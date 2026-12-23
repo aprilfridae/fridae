@@ -39,7 +39,7 @@ pub(super) fn request(
     email: &str,
     site: &str,
     body: &Value,
-) -> Result<Value, String> {
+) -> Result<Value> {
     request_with_base(provider, scope, token, email, site, body, None)
 }
 
@@ -51,7 +51,7 @@ fn request_with_base(
     site: &str,
     body: &Value,
     base_override: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<Value> {
     let canonical = match provider.trim().to_ascii_lowercase().as_str() {
         "github" => "github",
         "gitlab" | "gitlab.com" => "gitlab",
@@ -93,7 +93,7 @@ fn http_agent() -> ureq::Agent {
     use ureq::tls::{TlsConfig, TlsProvider};
     static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(20)))
+            .timeout_global(Some(secs(20)))
             .http_status_as_error(false)
             .max_redirects(0)
             .proxy(None)
@@ -108,7 +108,7 @@ fn http_agent() -> ureq::Agent {
     AGENT.clone()
 }
 
-fn checked_token<'a>(who: &str, token: &'a str) -> Result<&'a str, String> {
+fn checked_token<'a>(who: &str, token: &'a str) -> Result<&'a str> {
     let token = token.trim();
     if token.is_empty() {
         bail!("{who} token is missing.");
@@ -159,8 +159,7 @@ fn redact(text: &str, secrets: &[String]) -> String {
                 word
             }
         })
-        .collect::<Vec<_>>()
-        .join(" ");
+        .joined(" ");
     if collapsed.chars().count() > 240 {
         let mut short: String = collapsed.chars().take(240).collect();
         short.push_str("...");
@@ -181,7 +180,7 @@ fn send(
     url: &str,
     headers: &[(&str, String)],
     payload: Option<&Value>,
-) -> Result<Reply, String> {
+) -> Result<Reply> {
     let agent = http_agent();
     let result = if method == "GET" {
         let mut req = agent.get(url);
@@ -287,7 +286,7 @@ fn provider_message(provider: &str, value: &Value) -> String {
     parts.join("; ")
 }
 
-fn expect_ok(provider: &str, reply: Reply, secrets: &[String]) -> Result<Value, String> {
+fn expect_ok(provider: &str, reply: Reply, secrets: &[String]) -> Result<Value> {
     if (300..400).contains(&reply.status) {
         bail!(
             "{provider} returned a redirect, which is not allowed."
@@ -315,9 +314,9 @@ fn expect_ok(provider: &str, reply: Reply, secrets: &[String]) -> Result<Value, 
 
 fn status_of(
     provider: &str,
-    reply: Result<Reply, String>,
+    reply: Result<Reply>,
     secrets: &[String],
-) -> Result<Value, String> {
+) -> Result<Value> {
     expect_ok(provider, reply?, secrets)
 }
 
@@ -370,7 +369,7 @@ fn make_state(id: &str, name: &str) -> Value {
     json!({"id": id, "name": name})
 }
 
-fn checked_text(body: &Value, key: &str) -> Result<Option<String>, String> {
+fn checked_text(body: &Value, key: &str) -> Result<Option<String>> {
     match body.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => {
@@ -384,7 +383,7 @@ fn checked_text(body: &Value, key: &str) -> Result<Option<String>, String> {
     }
 }
 
-fn required_text(body: &Value, key: &str, missing: &str, max: usize) -> Result<String, String> {
+fn required_text(body: &Value, key: &str, missing: &str, max: usize) -> Result<String> {
     let value = checked_text(body, key)?.unwrap_or_default();
     if value.trim().is_empty() {
         return Err(missing.into());
@@ -395,7 +394,7 @@ fn required_text(body: &Value, key: &str, missing: &str, max: usize) -> Result<S
     Ok(value)
 }
 
-fn query_text(body: &Value) -> Result<Option<String>, String> {
+fn query_text(body: &Value) -> Result<Option<String>> {
     match body.get("query") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => {
@@ -412,7 +411,7 @@ fn query_text(body: &Value) -> Result<Option<String>, String> {
     }
 }
 
-fn state_text(body: &Value) -> Result<Option<String>, String> {
+fn state_text(body: &Value) -> Result<Option<String>> {
     match body.get("state") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => {
@@ -429,7 +428,7 @@ fn state_text(body: &Value) -> Result<Option<String>, String> {
     }
 }
 
-fn id_text(body: &Value) -> Result<String, String> {
+fn id_text(body: &Value) -> Result<String> {
     let value = match body.get("id") {
         Some(Value::String(s)) => s.trim().to_string(),
         Some(Value::Number(n)) => n.to_string(),
@@ -441,14 +440,13 @@ fn id_text(body: &Value) -> Result<String, String> {
     Ok(value)
 }
 
-fn validate_segment(segment: &str) -> Result<(), String> {
+fn validate_segment(segment: &str) -> Result {
     if segment.is_empty()
         || segment.len() > 100
         || segment == "."
         || segment == ".."
         || !segment
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            .is_plain("-_.")
     {
         bail!("Invalid repository scope.");
     }
@@ -456,7 +454,7 @@ fn validate_segment(segment: &str) -> Result<(), String> {
 }
 
 /// The parts of `owner/repo`, or of a group path of up to `max` parts.
-fn split_scope(scope: &str, max: usize) -> Result<Vec<String>, String> {
+fn split_scope(scope: &str, max: usize) -> Result<Vec<String>> {
     let raw = scope.trim();
     if raw.is_empty() || raw.len() > 256 {
         bail!("Invalid repository scope.");
@@ -468,12 +466,12 @@ fn split_scope(scope: &str, max: usize) -> Result<Vec<String>, String> {
     for part in &parts {
         validate_segment(part)?;
     }
-    Ok(parts.into_iter().map(str::to_string).collect())
+    Ok(parts.into_iter().owned().collect())
 }
 
-fn strip_number_id(id: &str) -> Result<String, String> {
+fn strip_number_id(id: &str) -> Result<String> {
     let raw = id.trim().trim_start_matches('#');
-    if raw.is_empty() || raw.len() > 20 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+    if raw.is_empty() || raw.len() > 20 || !raw.is_digits() {
         bail!("Invalid issue id.");
     }
     let n: u64 = raw.parse().map_err(|_| "Invalid issue id.".to_string())?;
@@ -506,7 +504,7 @@ struct Tracker {
     state: &'static str,
 }
 
-fn github_request(scope: &str, token: &str, action: &str, body: &Value, base_override: Option<&str>) -> Result<Value, String> {
+fn github_request(scope: &str, token: &str, action: &str, body: &Value, base_override: Option<&str>) -> Result<Value> {
     let base = base_override.unwrap_or(GITHUB_API).trim_end_matches('/');
     let parts = split_scope(scope, 2)?;
     let (owner, repo) = (parts[0].as_str(), parts[1].as_str());
@@ -535,7 +533,7 @@ fn github_request(scope: &str, token: &str, action: &str, body: &Value, base_ove
     })
 }
 
-fn gitlab_request(scope: &str, token: &str, action: &str, body: &Value, base_override: Option<&str>) -> Result<Value, String> {
+fn gitlab_request(scope: &str, token: &str, action: &str, body: &Value, base_override: Option<&str>) -> Result<Value> {
     let base = base_override.unwrap_or(GITLAB_API).trim_end_matches('/');
     let issues = format!("{base}/projects/{}/issues", encode_query_component(&split_scope(scope, 20)?.join("/")));
     let mut list = format!("{issues}?per_page=50&order_by=updated_at&sort=desc");
@@ -559,7 +557,7 @@ fn gitlab_request(scope: &str, token: &str, action: &str, body: &Value, base_ove
 
 impl Tracker {
     /// `ours` says which listed issues to show; `state_word` what the tracker calls a wanted state.
-    fn request(self, action: &str, body: &Value, ours: impl Fn(&Value) -> bool, state_word: impl Fn(&str) -> Option<&'static str>) -> Result<Value, String> {
+    fn request(self, action: &str, body: &Value, ours: impl Fn(&Value) -> bool, state_word: impl Fn(&str) -> Option<&'static str>) -> Result<Value> {
         let call = |method: &str, url: &str, payload: Option<&Value>| status_of(self.who, send(self.who, method, url, &self.headers, payload), &self.secrets);
         match action {
             "list" => {
@@ -655,24 +653,22 @@ mutation UpdateIssue($id: String!, $input: IssueUpdateInput!) {
 }
 "#;
 
-fn linear_scope(scope: &str) -> Result<String, String> {
+fn linear_scope(scope: &str) -> Result<String> {
     let key = scope.trim();
     if key.is_empty()
         || key.len() > 64
         || !key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            .is_plain("-_")
     {
         bail!("Invalid Linear team key.");
     }
     Ok(key.to_string())
 }
 
-fn linear_issue_id(body: &Value) -> Result<String, String> {
+fn linear_issue_id(body: &Value) -> Result<String> {
     let id = id_text(body)?;
     if !id
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        .is_plain("-_")
     {
         bail!("Invalid issue id.");
     }
@@ -700,7 +696,7 @@ fn linear_graphql(
     query: &str,
     variables: Value,
     secrets: &[String],
-) -> Result<Value, String> {
+) -> Result<Value> {
     let headers = vec![
         ("Accept", "application/json".to_string()),
         ("Authorization", linear_auth(token)),
@@ -755,7 +751,7 @@ fn linear_team_info(
     token: &str,
     team_key: &str,
     secrets: &[String],
-) -> Result<(String, Vec<Value>), String> {
+) -> Result<(String, Vec<Value>)> {
     let value = linear_graphql(
         endpoint,
         token,
@@ -779,7 +775,7 @@ fn linear_resolve_issue(
     token: &str,
     id: &str,
     secrets: &[String],
-) -> Result<String, String> {
+) -> Result<String> {
     if looks_like_uuid(id) {
         return Ok(id.to_string());
     }
@@ -803,7 +799,7 @@ fn linear_request(
     action: &str,
     body: &Value,
     base_override: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<Value> {
     let endpoint = base_override.unwrap_or(LINEAR_API);
     let team_key = linear_scope(scope)?;
     let secrets = secret_list(&[token, &linear_auth(token)]);
@@ -960,7 +956,7 @@ struct JiraTransition {
     to_name: String,
 }
 
-fn jira_host(site: &str) -> Result<String, String> {
+fn jira_host(site: &str) -> Result<String> {
     let host = site.trim().to_ascii_lowercase();
     if host.is_empty() || host.len() > 253 {
         bail!("Invalid Jira site. Use a *.atlassian.net host.");
@@ -982,20 +978,19 @@ fn jira_host(site: &str) -> Result<String, String> {
     Ok(host)
 }
 
-fn jira_key(value: &str, label: &str) -> Result<String, String> {
+fn jira_key(value: &str, label: &str) -> Result<String> {
     let key = value.trim();
     if key.is_empty()
         || key.len() > 64
         || !key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            .is_plain("-_")
     {
         bail!("Invalid {label}.");
     }
     Ok(key.to_string())
 }
 
-fn jira_auth(token: &str, email: &str) -> Result<(String, Vec<String>), String> {
+fn jira_auth(token: &str, email: &str) -> Result<(String, Vec<String>)> {
     let email = email.trim();
     if email.is_empty() || email.len() > 320 || email.chars().any(|c| c.is_control()) {
         bail!("Jira email is required.");
@@ -1012,7 +1007,7 @@ fn jira_send(
     headers: &[(&str, String)],
     payload: Option<&Value>,
     secrets: &[String],
-) -> Result<Value, String> {
+) -> Result<Value> {
     status_of("Jira", send("Jira", method, url, headers, payload), secrets)
 }
 
@@ -1129,7 +1124,7 @@ fn jira_fetch_statuses(
     headers: &[(&str, String)],
     project_key: &str,
     secrets: &[String],
-) -> Result<Vec<Value>, String> {
+) -> Result<Vec<Value>> {
     let url = format!("{base}/rest/api/3/project/{}/statuses", encode_query_component(project_key));
     let value = jira_send("GET", &url, headers, None, secrets)?;
     Ok(jira_status_listing(&value))
@@ -1140,7 +1135,7 @@ fn jira_fetch_transitions(
     headers: &[(&str, String)],
     issue_id: &str,
     secrets: &[String],
-) -> Result<Vec<JiraTransition>, String> {
+) -> Result<Vec<JiraTransition>> {
     let url = format!("{base}/rest/api/3/issue/{}/transitions", encode_query_component(issue_id));
     let value = jira_send("GET", &url, headers, None, secrets)?;
     let mut out = Vec::new();
@@ -1168,7 +1163,7 @@ fn jira_request(
     action: &str,
     body: &Value,
     base_override: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<Value> {
     let host = jira_host(site)?;
     let base = base_override
         .map(|b| b.trim_end_matches('/').to_string())

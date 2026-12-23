@@ -16,9 +16,9 @@ const STALE_AFTER: f64 = 14.0 * 86400.0;
 const ARCHIVE_AFTER: f64 = 30.0 * 86400.0;
 const IDLE_FOR: f64 = 2.0 * 3600.0;
 const EVERY: f64 = 7.0 * 86400.0;
-const LOOK: Duration = Duration::from_secs(600);
-const SAMPLE: Duration = Duration::from_secs(30);
-const DEBOUNCE: Duration = Duration::from_secs(5);
+const LOOK: Duration = secs(600);
+const SAMPLE: Duration = secs(30);
+const DEBOUNCE: Duration = secs(5);
 const FILE: &str = "skills.json";
 const LEARN_DIR: &str = ".fridae-learning";
 #[cfg(test)]
@@ -179,7 +179,7 @@ fn key_of(know: &Path, path: &Path) -> Option<String> {
 }
 
 fn scan_ledger_creates(know: &Path, skill_only: bool, mut visit: impl FnMut(String, &Value)) {
-    let text = std::fs::read_to_string(know.join(LEARN_DIR).join("ledger.jsonl")).unwrap_or_default();
+    let text = fs::read_to_string(know.join(LEARN_DIR).join("ledger.jsonl")).unwrap_or_default();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         if v["action"] != "create" || (skill_only && v["kind"] != "skill") { continue; }
@@ -256,11 +256,11 @@ fn resolve_in(know: &Path, name: &str) -> String {
     let name = name.trim().trim_start_matches('/');
     let bare = name.rsplit(':').next().unwrap_or(name).split('/').next().unwrap_or(name);
     if !bare.is_empty() && !bare.starts_with('.') && !bare.contains(['\\', '\0']) {
-        let mut cats: Vec<PathBuf> = std::fs::read_dir(know).into_iter().flatten().flatten().map(|e| e.path())
+        let mut cats: Vec<PathBuf> = fs::read_dir(know).into_iter().flatten().flatten().map(|e| e.path())
             .filter(|p| p.file_name().is_some_and(|n| !n.to_string_lossy().starts_with('.'))).collect();
         cats.sort();
         for cat in cats {
-            let hit = std::fs::read_dir(cat.join(crate::categories::SKILLS)).into_iter().flatten().flatten()
+            let hit = fs::read_dir(cat.join(crate::categories::SKILLS)).into_iter().flatten().flatten()
                 .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(bare) && e.path().join("SKILL.md").is_file());
             if let Some(k) = hit.and_then(|e| key_of(know, &e.path())) { return k; }
         }
@@ -270,14 +270,14 @@ fn resolve_in(know: &Path, name: &str) -> String {
 
 static PENDING: Mutex<Vec<(String, f64)>> = Mutex::new(Vec::new());
 static PENDING_OUTCOMES: Mutex<Vec<(String, bool, f64)>> = Mutex::new(Vec::new());
-static FLUSHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FLUSHING: AtomicBool = AtomicBool::new(false);
 
 fn schedule_flush() {
     #[cfg(not(test))]
-    if !FLUSHING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        std::thread::spawn(|| {
-            std::thread::sleep(DEBOUNCE);
-            FLUSHING.store(false, std::sync::atomic::Ordering::SeqCst);
+    if !FLUSHING.replace(true) {
+        thread::spawn(|| {
+            sleep(DEBOUNCE);
+            FLUSHING.set(false);
             flush_in(&knowledge());
         });
     }
@@ -300,8 +300,8 @@ pub fn needs_refinement(item: &Item) -> bool {
 }
 
 fn flush_in(know: &Path) {
-    let waiting = std::mem::take(&mut *lock(&PENDING));
-    let outcomes = std::mem::take(&mut *lock(&PENDING_OUTCOMES));
+    let waiting = mem::take(&mut *lock(&PENDING));
+    let outcomes = mem::take(&mut *lock(&PENDING_OUTCOMES));
     if waiting.is_empty() && outcomes.is_empty() { return; }
     let resolve_key = |n: String| {
         let t = n.trim();
@@ -325,7 +325,7 @@ fn learn_cli(args: &[String]) -> Option<Value> {
     #[cfg(test)]
     if let Some(v) = MOVER.with(|m| m.borrow().as_ref().map(|f| f(args))) { return v; }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (out, _, ok) = crate::signin::run_limited(paths::cli(&args), Duration::from_secs(30))?;
+    let (out, _, ok) = crate::signin::run_limited(paths::cli(&args), secs(30))?;
     ok.then(|| parse_json(out.trim())).flatten()
 }
 
@@ -424,10 +424,10 @@ pub fn watch() {
     let mut last_busy = paths::now_secs();
     let mut next_look = Instant::now() + LOOK;
     loop {
-        std::thread::sleep(SAMPLE);
-        if crate::agents::shutting() { return; }
+        sleep(SAMPLE);
+        if agents::shutting() { return; }
         let now = paths::now_secs();
-        if crate::agents::agents().iter().any(|a| a.busy()) { last_busy = now; }
+        if agents::agents().iter().any(|a| a.busy()) { last_busy = now; }
         if Instant::now() < next_look { continue; }
         next_look = Instant::now() + LOOK;
         flush_in(&knowledge());
@@ -477,7 +477,7 @@ pub fn summary() -> Value {
     let mut v = summary_in(&knowledge());
     v["on"] = json!(paths::skills_cleanup_on());
     for it in v["items"].as_array_mut().into_iter().flatten() {
-        let name = it.str("chat").nonempty().and_then(crate::agents::get).map(|a| a.name());
+        let name = it.str("chat").nonempty().and_then(agents::get).map(|a| a.name());
         it["chat_name"] = json!(name.unwrap_or_default());
     }
     v

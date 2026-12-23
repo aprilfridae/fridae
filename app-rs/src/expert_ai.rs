@@ -8,13 +8,13 @@ use crate::{agents, antigravity, codex, cursor, opencode, paths};
 
 /// Settings key for "The Lead may pick an AI for a job".
 pub const LEAD_PICKS: &str = "lead_picks_ai";
-pub fn lead_may_pick(cfg: &serde_json::Map<String, Value>) -> bool { cfg.get(LEAD_PICKS).and_then(Value::as_bool).unwrap_or(true) }
+pub fn lead_may_pick(cfg: &Object) -> bool { cfg.get(LEAD_PICKS).and_then(Value::as_bool).unwrap_or(true) }
 
 /// Check that a CLI model id is safe (alphanumeric start, <=120 chars, safe charset).
 pub fn model_id_ok(id: &str) -> bool {
     id.len() <= 120
         && id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || "._:[]=,-/".contains(c))
+        && id.is_plain("._:[]=,-/")
 }
 
 pub fn ai_name(ai: &str) -> &'static str {
@@ -91,16 +91,16 @@ pub fn model_name(ai: &str, id: &str) -> String {
 
 /// `"AI · Model"` badge when an expert differs from its Lead's AI/model.
 pub fn runs_on(ai: &str, model: Option<&str>, lead_ai: &str, lead_model: Option<&str>) -> Option<String> {
-    let mine = model.map(str::to_string).or_else(|| default_of(ai));
-    let lead = lead_model.map(str::to_string).or_else(|| default_of(lead_ai));
+    let mine = model.owned().or_else(|| default_of(ai));
+    let lead = lead_model.owned().or_else(|| default_of(lead_ai));
     if ai == lead_ai && mine == lead { return None; }
     Some(mine.map_or_else(|| ai_name(ai).to_string(), |m| format!("{} · {}", ai_name(ai), model_name(ai, &m))))
 }
 
 /// Save or clear one Setup > Experts row.
-pub fn set_entry(expert: &str, ai: &str, model: &str) -> Result<Value, String> {
+pub fn set_entry(expert: &str, ai: &str, model: &str) -> Result<Value> {
     let expert = expert.trim();
-    if expert.is_empty() || expert.len() > 40 || !expert.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if expert.is_empty() || expert.len() > 40 || !expert.is_plain("-_") {
         bail!("Not an expert id.");
     }
     let ai = ai.trim().to_ascii_lowercase();

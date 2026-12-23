@@ -38,7 +38,7 @@ pub fn said(text: &str) -> String {
 fn words(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
-        Value::Array(parts) => parts.iter().filter(|b| b["type"] == "text").filter_map(|b| b.str("text")).collect::<Vec<_>>().join("\n\n"),
+        Value::Array(parts) => parts.iter().filter(|b| b["type"] == "text").filter_map(|b| b.str("text")).joined("\n\n"),
         _ => String::new(),
     }
 }
@@ -71,7 +71,7 @@ fn origin(entry: &str) -> &'static str {
 }
 
 pub fn tail(path: &Path) -> Vec<u8> {
-    let read = || -> std::io::Result<Vec<u8>> {
+    let read = || -> io::Result<Vec<u8>> {
         let mut f = File::open(path)?;
         let from = f.metadata()?.len().saturating_sub(TAIL);
         f.seek(SeekFrom::Start(from))?;
@@ -146,7 +146,7 @@ fn files(root: &Path) -> Vec<PathBuf> {
     let folders = fs::read_dir(root.join("projects")).into_iter().flatten().flatten().map(|d| d.path()).filter(|p| p.is_dir());
     let mut out: Vec<PathBuf> = folders
         .flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "jsonl") && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| !n.starts_with("agent-")))
+        .filter(|p| p.extension().is_some_and(|e| e == "jsonl") && p.name_text().is_some_and(|n| !n.starts_with("agent-")))
         .collect();
     out.sort();
     out
@@ -227,7 +227,7 @@ fn kept(rows: &[Row]) -> Vec<bool> {
     asked.into_iter().map(|a| a.is_none_or(|a| active.contains(&a))).collect()
 }
 
-pub fn load(found: &Found) -> Result<Vec<Value>, String> {
+pub fn load(found: &Found) -> Result<Vec<Value>> {
     let path = found.session.as_ref().and_then(|s| s.file.as_deref()).ok_or("Its file is gone.")?;
     let mut rows: Vec<Row> = Vec::new();
     each_line(path, usize::MAX, |line| {
@@ -242,7 +242,7 @@ pub fn load(found: &Found) -> Result<Vec<Value>, String> {
         let steps = steps(&row);
         rows.push(Row {
             uuid: uuid.to_string(),
-            parent: row.str("parentUuid").or(row.str("logicalParentUuid")).map(str::to_string),
+            parent: row.str("parentUuid").or(row.str("logicalParentUuid")).owned(),
             human: matches!(steps.first(), Some(Step::User(..))),
             steps,
         });

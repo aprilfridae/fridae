@@ -20,10 +20,10 @@ fn schema_set() -> Value {
     obj_schema(&[("themeId", prop_enum(&ids, "A built-in theme's id from theme_read.")), ("appearance", prop_enum(&MODES, "light, dark, or system."))], &[])
 }
 
-fn labels_read(_: &Map<String, Value>) -> (Labels, Summary) { words("Read", "Reading", "Read", "themes", "Read", "theme list", "theme lists") }
-fn labels_set(_: &Map<String, Value>) -> (Labels, Summary) { words("Set", "Setting", "Set", "the theme", "Set", "theme", "themes") }
+fn labels_read(_: &Object) -> (Labels, Summary) { words("Read", "Reading", "Read", "themes", "Read", "theme list", "theme lists") }
+fn labels_set(_: &Object) -> (Labels, Summary) { words("Set", "Setting", "Set", "the theme", "Set", "theme", "themes") }
 
-fn read(_call: &Call, _args: &Map<String, Value>) -> Outcome {
+fn read(_call: &Call, _args: &Object) -> Outcome {
     let current = events::theme_now().map(|(id, mode)| json!({"themeId": id, "appearance": mode})).unwrap_or(Value::Null);
     let built_in: Vec<Value> = THEMES.iter().map(|(id, name)| json!({"id": id, "name": name})).collect();
     Ok(json!({"current": current, "builtIn": built_in, "appearances": MODES}))
@@ -40,7 +40,7 @@ fn sentence(theme: Option<&str>, mode: Option<&str>) -> String {
     }
 }
 
-fn set(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn set(call: &Call, args: &Object) -> Outcome {
     let ids: Vec<&str> = THEMES.iter().map(|(id, _)| *id).collect();
     let theme = opt_choice(args, "themeId", &ids)?;
     let mode = opt_choice(args, "appearance", &MODES)?;

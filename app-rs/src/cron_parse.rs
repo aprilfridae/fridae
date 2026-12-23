@@ -42,7 +42,7 @@ pub struct PipelineStage {
 }
 
 impl PipelineStage {
-    pub fn normalize(mut self, index: usize) -> Result<Self, String> {
+    pub fn normalize(mut self, index: usize) -> Result<Self> {
         let name = sanitize_single_line(&self.name, MAX_STAGE_NAME_CHARS);
         self.name = if name.is_empty() { format!("Stage {}", index + 1) } else { name };
         self.prompt = self.prompt.trim().to_string();
@@ -80,7 +80,7 @@ pub struct StageResult {
 }
 
 /// Parse an optional JSON array of `PipelineStage` entries.
-pub fn parse_stages(v: &Value) -> Result<Vec<PipelineStage>, String> {
+pub fn parse_stages(v: &Value) -> Result<Vec<PipelineStage>> {
     if v.is_null() {
         return Ok(Vec::new());
     }
@@ -98,7 +98,7 @@ pub fn parse_stages(v: &Value) -> Result<Vec<PipelineStage>, String> {
 }
 
 /// Parse a Hermes-compatible natural-language, cron, duration, or ISO-8601 schedule string.
-pub fn parse_schedule_str(raw: &str, now_epoch: f64) -> Result<Schedule, String> {
+pub fn parse_schedule_str(raw: &str, now_epoch: f64) -> Result<Schedule> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("manual") || trimmed.eq_ignore_ascii_case("none") {
         return Ok(Schedule::Manual);

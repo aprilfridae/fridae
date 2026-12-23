@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{io::{Read, Write}, process::Stdio, sync::mpsc, thread, time::Duration};
 
 pub const PER_PART: usize = 3;
-const SEARCH_LIMIT: Duration = Duration::from_secs(15);
+const SEARCH_LIMIT: Duration = secs(15);
 const QUOTE_MATCH: f64 = 0.9;
 const QUOTE_MIN_WORDS: usize = 3;
 
@@ -30,7 +30,7 @@ pub struct Part { pub question: String, pub hits: Vec<Hit> }
 fn words(text: &str) -> Vec<String> {
     text.chars().filter(|c| !matches!(c, '\'' | '\u{2019}'))
         .map(|c| if c.is_alphanumeric() { c.to_lowercase().next().unwrap_or(c) } else { ' ' })
-        .collect::<String>().split_whitespace().map(str::to_string).collect()
+        .collect::<String>().split_whitespace().owned().collect()
 }
 
 fn is_fact_word(w: &str) -> bool { w.chars().any(char::is_numeric) || NEGATIONS.contains(&w) }
@@ -56,7 +56,7 @@ pub fn quote_found(quote: &str, passage: &str) -> bool {
 }
 
 /// Parse `rbx lookup` JSON output into ordered `Part` results.
-pub fn parse_lookup(asked: &[String], out: &str) -> Result<Vec<Part>, String> {
+pub fn parse_lookup(asked: &[String], out: &str) -> Result<Vec<Part>> {
     let v: Value = serde_json::from_str(out.trim()).context("the lookup's answer did not read")?;
     let got = v["parts"].as_array().ok_or("the lookup gave no parts")?;
     if !got.is_empty() && got.iter().all(|p| p["error"].is_string()) {
@@ -72,7 +72,7 @@ pub fn parse_lookup(asked: &[String], out: &str) -> Result<Vec<Part>, String> {
 }
 
 /// Run `rbx lookup` for all question parts in a single subprocess call.
-pub fn search_cli(project: &str, asked: &[String]) -> Result<Vec<Part>, String> {
+pub fn search_cli(project: &str, asked: &[String]) -> Result<Vec<Part>> {
     let mut cmd = paths::cli(&["lookup"]);
     cmd.env("RBXKIT_PROJECT", project).env("FRIDAE_RAG_FILE", crate::rag::endpoint_file())
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());

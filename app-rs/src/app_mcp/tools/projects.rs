@@ -44,11 +44,11 @@ fn schema_update() -> Value {
 }
 fn schema_delete() -> Value { obj_schema(&[("projectId", project_id_prop()), ("force", prop_bool(""))], &["projectId"]) }
 
-fn labels_list(_: &Map<String, Value>) -> (Labels, Summary) { words("List", "Listing", "Listed", "projects", "Listed", "project list", "project lists") }
-fn labels_read(_: &Map<String, Value>) -> (Labels, Summary) { words("Read", "Reading", "Read", "a project", "Read", "project", "projects") }
-fn labels_create(_: &Map<String, Value>) -> (Labels, Summary) { words("Add", "Adding", "Added", "a project", "Added", "project", "projects") }
-fn labels_update(_: &Map<String, Value>) -> (Labels, Summary) { words("Update", "Updating", "Updated", "a project", "Updated", "project", "projects") }
-fn labels_delete(_: &Map<String, Value>) -> (Labels, Summary) { words("Remove", "Removing", "Removed", "a project", "Removed", "project", "projects") }
+fn labels_list(_: &Object) -> (Labels, Summary) { words("List", "Listing", "Listed", "projects", "Listed", "project list", "project lists") }
+fn labels_read(_: &Object) -> (Labels, Summary) { words("Read", "Reading", "Read", "a project", "Read", "project", "projects") }
+fn labels_create(_: &Object) -> (Labels, Summary) { words("Add", "Adding", "Added", "a project", "Added", "project", "projects") }
+fn labels_update(_: &Object) -> (Labels, Summary) { words("Update", "Updating", "Updated", "a project", "Updated", "project", "projects") }
+fn labels_delete(_: &Object) -> (Labels, Summary) { words("Remove", "Removing", "Removed", "a project", "Removed", "project", "projects") }
 
 /// A project as agents see it, from `projects::describe`.
 fn item(d: &Value) -> Value {
@@ -59,14 +59,14 @@ fn item(d: &Value) -> Value {
 
 /// The folder of the project an id names (a project whose folder is gone is not listed, as on the page).
 pub(crate) fn path_of(id: &str) -> Option<String> {
-    projects::list().iter().filter_map(|p| p.str("path")).find(|p| project_id(p) == id.trim()).map(str::to_string)
+    projects::list().iter().filter_map(|p| p.str("path")).find(|p| project_id(p) == id.trim()).owned()
 }
 
 pub(crate) fn not_found() -> Failure {
     fail("invalid_request", "That project was not found. project_list names them.")
 }
 
-fn found(args: &Map<String, Value>) -> Result<String, Failure> {
+fn found(args: &Object) -> Result<String, Failure> {
     let id = text(args, "projectId").ok_or_else(|| fail("invalid_request", "Pass projectId."))?;
     path_of(id).ok_or_else(not_found)
 }
@@ -89,7 +89,7 @@ fn chats_in(path: &str) -> Vec<Value> {
     out
 }
 
-pub(super) fn list(_call: &Call, args: &Map<String, Value>) -> Outcome {
+pub(super) fn list(_call: &Call, args: &Object) -> Outcome {
     let limit = opt_int(args, "limit", 1, 100)?.unwrap_or(25) as usize;
     let all: Vec<Value> = projects::list().iter().map(item).collect();
     let (projects, next) = page(&all, cursor_of(args)?, limit);
@@ -100,7 +100,7 @@ fn chip_of(out: &Value) -> Value {
     project_chip(out.text("projectId"), out.text("name"))
 }
 
-fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn read(call: &Call, args: &Object) -> Outcome {
     let path = found(args)?;
     let d = projects::describe(&path);
     let mut out = item(&d);
@@ -126,7 +126,7 @@ fn quote(s: &str) -> String {
     format!("\"{s}\"")
 }
 
-fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn create(call: &Call, args: &Object) -> Outcome {
     let title = text(args, "title").ok_or_else(|| fail("invalid_request", "Pass a title."))?.to_string();
     max_len("title", &title, 80)?;
     let kind = opt_choice(args, "kind", &["roblox", "plain"])?;
@@ -143,7 +143,7 @@ fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
         }
         Some(root) => {
             let dir = Path::new(&root);
-            if !dir.is_absolute() || !crate::paths::on_local_disk(&root) {
+            if !dir.is_absolute() || !paths::on_local_disk(&root) {
                 return Err(fail("invalid_request", "workspaceRoot must be a full path on a local disk."));
             }
             if projects::known(&root) {
@@ -159,7 +159,7 @@ fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
                     return Err(fail("invalid_request", "workspaceRoot must name a folder inside another."));
                 };
                 let parent_str = parent.shown();
-                if !crate::paths::on_local_disk(&parent_str) {
+                if !paths::on_local_disk(&parent_str) {
                     return Err(fail("invalid_request", "workspaceRoot must name a folder on a local disk."));
                 }
                 let name = name.shown();
@@ -186,7 +186,7 @@ fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
     Ok(out)
 }
 
-fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn update(call: &Call, args: &Object) -> Outcome {
     let path = found(args)?;
     let title = opt_text(args, "title")?.map(|t| flat_ws(&t));
     if title.as_deref() == Some("") {
@@ -223,7 +223,7 @@ fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
     Ok(changed(call, &projects::describe(&path)))
 }
 
-fn delete(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn delete(call: &Call, args: &Object) -> Outcome {
     let path = found(args)?;
     let force = opt_bool(args, "force")?.unwrap_or(false);
     let caller = access::writing_caller(call.scope)?;

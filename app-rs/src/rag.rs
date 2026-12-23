@@ -25,13 +25,13 @@ use crate::store_util::read_all;
 pub const MODES: [&str; 3] = ["off", "light", "heavy"];
 pub const SETUP_STEPS: [&str; 4] = ["models", "ollama-install", "ollama-pull", "qdrant-install"];
 const SHELVES: [&str; 5] = ["vault", "guides", "team", "game", "yours"];
-pub const RESTART_EVERY: Duration = Duration::from_secs(30);
-const LISTEN_WAIT: Duration = Duration::from_secs(60);
-const QDRANT_WAIT: Duration = Duration::from_secs(30);
-const CHECK_FRESH: Duration = Duration::from_secs(5);
-const IDLE_SLEEP: Duration = Duration::from_secs(10 * 60);
+pub const RESTART_EVERY: Duration = secs(30);
+const LISTEN_WAIT: Duration = secs(60);
+const QDRANT_WAIT: Duration = secs(30);
+const CHECK_FRESH: Duration = secs(5);
+const IDLE_SLEEP: Duration = secs(10 * 60);
 const GIVE_UP_AFTER: u32 = 5;
-const PROBE_EVERY: Duration = Duration::from_secs(30);
+const PROBE_EVERY: Duration = secs(30);
 const TEST_QUERY_MAX: usize = 500;
 pub const HEAVY_HERE: bool = cfg!(target_os = "macos");
 
@@ -51,7 +51,7 @@ fn qdrant_exe() -> PathBuf { dir().join("bin").join(if cfg!(windows) { "qdrant.e
 pub fn endpoint_file() -> PathBuf { dir().join("endpoint.json") }
 fn forget_endpoint() { let _ = fs::remove_file(endpoint_file()); }
 
-pub fn set_mode(mode: &str) -> Result<(), String> {
+pub fn set_mode(mode: &str) -> Result {
     if !MODES.contains(&mode) { bail!("Pick Off, Light or Heavy."); }
     if mode == "heavy" && !HEAVY_HERE { bail!("Heavy is Mac only for now."); }
     paths::update_config(|cfg| { cfg.set("rag_mode", json!(mode)); });
@@ -69,7 +69,7 @@ fn new_token() -> Option<String> {
     Some(paths::random_hex(4))
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn write_private(path: &Path, bytes: &[u8]) -> Result {
     paths::write_atomic_file(path, bytes, true)
         .map_err(|e| format!("Fridae could not write {}: {e}", path.file_name().map(|n| n.shown()).unwrap_or_default()))
 }
@@ -105,12 +105,12 @@ fn setup_command(step: &str, mode: &str, data: &Path) -> Command {
     let data = data.shown();
     let mut c = paths::cli(&["rag", "setup", step, "--mode", mode, "--data", &data, "--json-progress"]);
     paths::own_group(&mut c);
-    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.captured();
     c
 }
 
-fn run_json(mut cmd: Command, limit: Duration) -> Result<Value, String> {
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+fn run_json(mut cmd: Command, limit: Duration) -> Result<Value> {
+    cmd.captured();
     paths::own_group(&mut cmd);
     let mut child = cmd.start().context("Could not run the tools")?;
     let (out, err) = (read_all(child.stdout.take()), read_all(child.stderr.take()));
@@ -118,7 +118,7 @@ fn run_json(mut cmd: Command, limit: Duration) -> Result<Value, String> {
     let code = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s.code(),
-            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(50)),
+            Ok(None) if Instant::now() < until => sleep(millis(50)),
             _ => { paths::end_trees(&[child.id()]); let _ = child.wait(); bail!("The tools took too long to answer."); }
         }
     };
@@ -140,9 +140,9 @@ fn setup_complete(mode: &str, check: &Value) -> bool {
     }
 }
 
-fn check_now(mode: &str) -> Result<Value, String> {
+fn check_now(mode: &str) -> Result<Value> {
     let data = dir().shown();
-    run_json(paths::cli(&["rag", "check", "--mode", mode, "--data", &data, "--json"]), Duration::from_secs(20))
+    run_json(paths::cli(&["rag", "check", "--mode", mode, "--data", &data, "--json"]), secs(20))
 }
 
 #[derive(Default)]
@@ -152,7 +152,7 @@ struct Check {
     busy: bool,
 }
 
-static CHECKS: LazyLock<Mutex<HashMap<String, Check>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static CHECKS: LazyLock<Mutex<HashMap<String, Check>>> = LazyLock::new(Default::default);
 
 fn run_check(mode: &str) -> Value {
     let asked = Instant::now();
@@ -189,7 +189,7 @@ fn check_fresh(mode: &str) -> Value {
                 break;
             }
         }
-        thread::sleep(Duration::from_millis(100));
+        sleep(millis(100));
     }
     run_check(mode)
 }
@@ -256,11 +256,11 @@ pub fn wake() {
     let should_wake = {
         let mut s = lock(&STATE);
         s.last_used = Some(Instant::now());
-        std::mem::take(&mut s.asleep)
+        mem::take(&mut s.asleep)
     };
     if should_wake {
         wake_watch();
-        if LAUNCHED.load(Ordering::SeqCst) { thread::spawn(apply_chosen); }
+        if LAUNCHED.get() { thread::spawn(apply_chosen); }
     }
 }
 
@@ -291,7 +291,7 @@ fn keep_tail(r: impl Read + Send + 'static, tail: Arc<Mutex<String>>) {
     });
 }
 
-fn spawn(mut cmd: Command, owner: &str, listen: bool) -> Result<(Proc, Option<mpsc::Receiver<u16>>), String> {
+fn spawn(mut cmd: Command, owner: &str, listen: bool) -> Result<(Proc, Option<mpsc::Receiver<u16>>)> {
     cmd.stdin(if listen { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     paths::own_group(&mut cmd);
     let mut child = {
@@ -352,17 +352,17 @@ fn gone_why(what: &str, p: &mut Proc, token: &str) -> Option<String> {
     Some(if said.is_empty() { format!("{what} stopped ({exit}).") } else { format!("{what} stopped ({exit}): {said}") })
 }
 
-fn wait_qdrant(port: u16, p: &mut Proc, token: &str) -> Result<(), String> {
+fn wait_qdrant(port: u16, p: &mut Proc, token: &str) -> Result {
     let (until, url) = (Instant::now() + QDRANT_WAIT, format!("http://127.0.0.1:{port}"));
     loop {
         if let Some(why) = gone_why("Qdrant", p, token) { return Err(why); }
-        if call(&url, "", "GET", "/readyz", None, Duration::from_secs(2)).is_ok_and(|(s, _)| s == 200) { return Ok(()); }
+        if call(&url, "", "GET", "/readyz", None, secs(2)).is_ok_and(|(s, _)| s == 200) { return Ok(()); }
         if Instant::now() >= until { bail!("Qdrant did not start in time."); }
-        thread::sleep(Duration::from_millis(250));
+        sleep(millis(250));
     }
 }
 
-fn start(mode: &str, l: Launch) -> Result<Running, String> {
+fn start(mode: &str, l: Launch) -> Result<Running> {
     let token = l.token;
     let qdrant = match l.qdrant {
         Some((cmd, port)) => {
@@ -372,7 +372,7 @@ fn start(mode: &str, l: Launch) -> Result<Running, String> {
         }
         None => None,
     };
-    let fail = |q: Option<Proc>, e: String| -> Result<Running, String> {
+    let fail = |q: Option<Proc>, e: String| -> Result<Running> {
         if let Some(q) = q { end(q); }
         Err(e)
     };
@@ -380,7 +380,7 @@ fn start(mode: &str, l: Launch) -> Result<Running, String> {
     let rx = rx.expect("listening");
     let until = Instant::now() + LISTEN_WAIT;
     let port = loop {
-        match rx.recv_timeout(Duration::from_millis(200)) {
+        match rx.recv_timeout(millis(200)) {
             Ok(p) => break p,
             Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < until => {
                 if let Some(why) = gone_why("The knowledge index", &mut rag, &token) { end(rag); return fail(qdrant, why); }
@@ -417,14 +417,14 @@ fn turned_ready(url: &str) {
     }
 }
 
-fn two_free_ports() -> Result<(u16, u16), String> {
-    let why = |e: std::io::Error| format!("Fridae could not find a free port: {e}");
+fn two_free_ports() -> Result<(u16, u16)> {
+    let why = |e: io::Error| format!("Fridae could not find a free port: {e}");
     let a = std::net::TcpListener::bind("127.0.0.1:0").map_err(why)?;
     let b = std::net::TcpListener::bind("127.0.0.1:0").map_err(why)?;
     Ok((a.local_addr().map_err(why)?.port(), b.local_addr().map_err(why)?.port()))
 }
 
-fn launch_for(mode: &str) -> Result<Option<Launch>, String> {
+fn launch_for(mode: &str) -> Result<Option<Launch>> {
     if mode == "heavy" && !HEAVY_HERE { bail!("Heavy is Mac only for now."); }
     let check = check_fresh(mode);
     if let Some(e) = check.str("error") { return Err(e.to_string()); }
@@ -462,7 +462,7 @@ fn apply_with(mode: &str, retry: bool, launch: impl FnOnce(&str) -> Result<Optio
     apply_locked(mode, retry, launch)
 }
 
-fn apply_locked(mode: &str, retry: bool, launch: impl FnOnce(&str) -> Result<Option<Launch>, String>) -> bool {
+fn apply_locked(mode: &str, retry: bool, launch: impl FnOnce(&str) -> Result<Option<Launch>>) -> bool {
     forget_endpoint();
     stop_service();
     {
@@ -500,7 +500,7 @@ fn alive_for(mode: &str) -> bool {
     s.running.as_mut().is_some_and(|r| r.mode == mode && exited(&mut r.rag).is_none() && r.qdrant.as_mut().is_none_or(|q| exited(q).is_none()))
 }
 
-fn apply_chosen_with(retry_of: Option<&str>, force: bool, launch: impl FnOnce(&str) -> Result<Option<Launch>, String>) -> bool {
+fn apply_chosen_with(retry_of: Option<&str>, force: bool, launch: impl FnOnce(&str) -> Result<Option<Launch>>) -> bool {
     let _one = lock(&APPLY);
     let chosen = paths::rag_mode();
     if retry_of.is_some_and(|m| m != chosen) {
@@ -529,7 +529,7 @@ fn user_acted() {
 }
 
 pub fn mode_changed() {
-    if LAUNCHED.load(Ordering::SeqCst) {
+    if LAUNCHED.get() {
         user_acted();
         thread::spawn(apply_chosen);
     }
@@ -542,21 +542,21 @@ fn serving(mode: &str) -> bool {
 
 pub fn start_on_launch() {
     forget_endpoint();
-    LAUNCHED.store(true, Ordering::SeqCst);
+    LAUNCHED.set(true);
     thread::spawn(|| {
         apply_chosen();
-        while !crate::agents::shutting() {
+        while !agents::shutting() {
             let wake_gen = *lock(&WATCH_WAKE.0);
             let sleep_for = {
                 let s = lock(&STATE);
                 if s.stopping { break; }
                 let chosen = paths::rag_mode();
                 if (chosen == "off" || s.asleep) && s.running.is_none() && s.restart.is_none() { None }
-                else if s.running.is_some() || s.restart.is_some() { Some(Duration::from_secs(2)) }
+                else if s.running.is_some() || s.restart.is_some() { Some(secs(2)) }
                 else { Some(PROBE_EVERY) }
             };
             let g = lock(&WATCH_WAKE.0);
-            if *g == wake_gen && !crate::agents::shutting() && !lock(&STATE).stopping {
+            if *g == wake_gen && !agents::shutting() && !lock(&STATE).stopping {
                 match sleep_for {
                     Some(d) => drop(WATCH_WAKE.1.wait_timeout(g, d)),
                     None => drop(WATCH_WAKE.1.wait(g)),
@@ -564,7 +564,7 @@ pub fn start_on_launch() {
             } else {
                 drop(g);
             }
-            if crate::agents::shutting() || lock(&STATE).stopping { break; }
+            if agents::shutting() || lock(&STATE).stopping { break; }
             tick(Instant::now());
         }
     });
@@ -574,7 +574,7 @@ fn idle_since(s: &State, now: Instant) -> Option<Instant> {
     let at = s.last_used?;
     (!s.stopping && s.running.is_some() && !s.asleep
         && now.saturating_duration_since(at) >= IDLE_SLEEP
-        && !crate::agents::agents().iter().any(|a| a.busy()))
+        && !agents::agents().iter().any(|a| a.busy()))
         .then_some(at)
 }
 
@@ -635,7 +635,7 @@ fn probe(now: Instant) {
 }
 
 fn agent_for(limit: Duration) -> ureq::Agent {
-    static AGENTS: LazyLock<Mutex<HashMap<u64, ureq::Agent>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    static AGENTS: LazyLock<Mutex<HashMap<u64, ureq::Agent>>> = LazyLock::new(Default::default);
     let ms = limit.as_millis().min(u64::MAX as u128) as u64;
     lock(&AGENTS)
         .entry(ms)
@@ -643,7 +643,7 @@ fn agent_for(limit: Duration) -> ureq::Agent {
         .clone()
 }
 
-fn call(url: &str, token: &str, method: &str, path: &str, body: Option<&Value>, limit: Duration) -> Result<(u16, Value), String> {
+fn call(url: &str, token: &str, method: &str, path: &str, body: Option<&Value>, limit: Duration) -> Result<(u16, Value)> {
     let (agent, address, bearer) = (agent_for(limit), format!("{url}{path}"), format!("Bearer {token}"));
     macro_rules! with_auth {
         ($r:expr) => {{ let mut r = $r; if !token.is_empty() { r = r.header("Authorization", bearer.as_str()); } r }};
@@ -677,7 +677,7 @@ pub fn suggest(q: &str, kind: &str, k: usize, limit: Duration) -> Option<(String
 }
 
 fn service_status(url: &str, token: &str) -> Value {
-    match call(url, token, "GET", "/status", None, Duration::from_secs(2)) {
+    match call(url, token, "GET", "/status", None, secs(2)) {
         Ok((200, v)) if v.is_object() => { if v["ready"] == true { turned_ready(url); } v }
         _ => Value::Null,
     }
@@ -708,7 +708,7 @@ pub fn test_query(body: &Value) -> Value {
     let q: String = body.text("q").trim().chars().take(TEST_QUERY_MAX).collect();
     if q.is_empty() { return err_json("Type something to look for."); }
     let Some((url, token)) = running_endpoint() else { return err_json("The knowledge index is not running.") };
-    match call(&url, &token, "POST", "/query", Some(&json!({"q": q, "shelves": SHELVES, "k": 3, "project": ""})), Duration::from_secs(15)) {
+    match call(&url, &token, "POST", "/query", Some(&json!({"q": q, "shelves": SHELVES, "k": 3, "project": ""})), secs(15)) {
         Ok((200, v)) => {
             let hits: Vec<Value> = v.items("hits").take(3).map(|h| json!({"title": h["title"], "heading": h["heading"], "shelf": h["shelf"]})).collect();
             let titles: Vec<String> = hits.iter().map(|h| h.text("title").to_string()).collect();
@@ -730,7 +730,7 @@ pub fn rebuild() -> Value {
     };
     if starting { return json!({"ok": true, "started": true}); }
     let Some((url, token)) = running else { thread::spawn(apply_chosen); return json!({"ok": true, "started": true}); };
-    match call(&url, &token, "POST", "/rebuild", None, Duration::from_secs(10)) {
+    match call(&url, &token, "POST", "/rebuild", None, secs(10)) {
         Ok((200, v)) => {
             if v["started"] == true { withdraw_readiness_for_rebuild(&url); }
             json!({"ok": true, "started": v["started"] == true})
@@ -852,7 +852,7 @@ pub fn shut_down() {
         s.stopping = true;
         s.asleep = false;
         s.restart = None;
-        std::mem::take(&mut s.starting_pids)
+        mem::take(&mut s.starting_pids)
     };
     wake_watch();
     stop_service();

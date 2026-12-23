@@ -90,7 +90,7 @@ fn for_each_token(text: &str, mut f: impl FnMut(&str)) {
 
 fn collapse_body(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
-    for line in body.lines().map(str::trim).nonempty() {
+    for line in body.lines().trimmed() {
         if !out.is_empty() { out.push(' '); }
         out.push_str(line);
     }
@@ -325,7 +325,7 @@ fn arm_guides_watch(dir: &Path) -> Option<crate::store_util::DirNotify> {
 }
 
 const MAX_GUIDES_CACHE: usize = 8;
-static GUIDES_CACHE: LazyLock<Mutex<Vec<CachedGuides>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+static GUIDES_CACHE: LazyLock<Mutex<Vec<CachedGuides>>> = LazyLock::new(Default::default);
 
 fn collect_guides(dir: &Path, root: &Path, out: &mut CorpusBuilder, depth: usize, limit: usize) {
     if depth > 4 || out.docs.len() >= limit {
@@ -443,7 +443,7 @@ pub fn search(
         return live.docs.iter().take(limit).map(|d| d.to_hit(&[], 1.0)).collect();
     }
 
-    let proj_key = project.map(str::trim).nonempty().map(categories::path_key);
+    let proj_key = project.trimmed().map(categories::path_key);
     let guide_cap = MAX_DOCS.saturating_sub(live_len);
     let guides = if include_roblox_guides && guide_cap > 0 {
         kit_dir

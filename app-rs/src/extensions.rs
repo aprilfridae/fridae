@@ -22,7 +22,7 @@ const FEED: &str =
 fn bundled() -> Value {
     serde_json::from_str(include_str!("../../official-plugins/catalog.json")).unwrap()
 }
-fn verify(c: &Value) -> Result<(), String> {
+fn verify(c: &Value) -> Result {
     let approved = bundled();
     if *c == approved {
         return Ok(());
@@ -60,7 +60,7 @@ fn verify(c: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn download() -> Result<Value, String> {
+fn download() -> Result<Value> {
     let http = crate::vault_sync::build_http_agent(12);
     let mut req = http
         .get(FEED)
@@ -97,10 +97,10 @@ fn initial(existing: bool) -> Value {
     }
     s
 }
-fn file() -> std::path::PathBuf {
+fn file() -> PathBuf {
     paths::work("official-plugins.json")
 }
-fn save(s: &Value) -> Result<(), String> {
+fn save(s: &Value) -> Result {
     paths::write_atomic_file(&file(), s.to_string().as_bytes(), true)
         .map_err(|e| format!("Could not save plugins. {e}"))
 }
@@ -119,7 +119,7 @@ fn registry_changed(old: &Value, approved: &Value) -> bool {
             .all(|(id, p)| current.get(id).is_none_or(|next| next == p))
 }
 
-fn load() -> Result<Value, String> {
+fn load() -> Result<Value> {
     match fs::read(file()) {
         Ok(bytes) => {
             let mut s: Value = serde_json::from_slice(&bytes)
@@ -185,9 +185,9 @@ fn load() -> Result<Value, String> {
             }
             Ok(s)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let existing = cfg!(test)
-                || !crate::projects::saved_paths().is_empty()
+                || !projects::saved_paths().is_empty()
                 || paths::shorts_panel_on()
                 || crate::shorts_publish::schedules_file().is_file()
                 || crate::shorts_publish::connections_file().is_file()
@@ -204,7 +204,7 @@ fn load() -> Result<Value, String> {
         Err(e) => Err(format!("Cannot read plugin settings. {e}")),
     }
 }
-static STATE: LazyLock<Mutex<Result<Value, String>>> = LazyLock::new(|| Mutex::new(load()));
+static STATE: LazyLock<Mutex<Result<Value>>> = LazyLock::new(|| Mutex::new(load()));
 fn read<T>(f: impl FnOnce(&Value) -> T) -> Option<T> {
     lock(&STATE)
         .as_ref()
@@ -320,7 +320,7 @@ fn change(s: &mut Value, b: &Value) -> Reply {
     dispatch(&mut Context::new(id, s), event)
 }
 
-fn apply(b: &Value) -> Result<Value, String> {
+fn apply(b: &Value) -> Result<Value> {
     let catalog = if b["action"] == "check" {
         Some(download()?)
     } else {
@@ -393,7 +393,7 @@ pub fn blocked(path: &str, body: &Value) -> Option<&'static str> {
     }
     if matches!(path, "/api/new" | "/api/project") {
         let kind = body.text("kind");
-        if crate::projects::kind_word(Some(kind)) == Some("game") && !enabled("roblox") {
+        if projects::kind_word(Some(kind)) == Some("game") && !enabled("roblox") {
             return Some("Install or enable Roblox first.");
         }
         if (kind.trim().eq_ignore_ascii_case("shorts")
@@ -411,13 +411,13 @@ pub fn start() {
     let _ = status();
     thread::spawn(|| {
         loop {
-            thread::sleep(Duration::from_secs(45));
+            sleep(secs(45));
             if option("auto")
                 && read(|s| s["active"].as_object().is_some_and(|m| !m.is_empty())) == Some(true)
             {
                 let _ = apply(&json!({"action":"check","automatic":true}));
             }
-            thread::sleep(Duration::from_secs(6 * 3600));
+            sleep(secs(6 * 3600));
         }
     });
 }

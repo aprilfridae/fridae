@@ -45,11 +45,11 @@ fn is_local(endpoint: &str) -> bool {
     let Some(rest) = endpoint.strip_prefix("http://") else { return false };
     let host_port = rest.split('/').next().unwrap_or("");
     let Some((host, port)) = host_port.rsplit_once(':') else { return false };
-    matches!(host, "127.0.0.1" | "localhost" | "[::1]") && !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]") && !port.is_empty() && port.is_digits()
 }
 
 /// The bridge's settings from its environment.
-pub fn config_from(env: impl Fn(&str) -> Option<String>) -> Result<BridgeConfig, String> {
+pub fn config_from(env: impl Fn(&str) -> Option<String>) -> Result<BridgeConfig> {
     // an empty value, or a placeholder left as it was (an AI that does not fill `${env:X}` in its tool list), is missing
     let set = |k: &str| env(k).filter(|v| !v.trim().is_empty() && !v.contains("${"));
     match (set("FRIDAE_MCP_ENDPOINT"), set("FRIDAE_MCP_AUTHORIZATION")) {
@@ -65,7 +65,7 @@ pub fn config_from(env: impl Fn(&str) -> Option<String>) -> Result<BridgeConfig,
 /// The bridge with its environment, streams and the real transport: missing settings → a line on `err` and 2.
 pub fn main_with(env: impl Fn(&str) -> Option<String>, input: impl Read, output: Arc<Mutex<dyn Write + Send>>, err: &mut dyn Write) -> i32 {
     match config_from(env) {
-        Ok(cfg) => run(std::io::BufReader::new(input), output, &cfg, &http_send),
+        Ok(cfg) => run(io::BufReader::new(input), output, &cfg, &http_send),
         Err(m) => {
             let _ = writeln!(err, "{m}");
             2
@@ -75,17 +75,17 @@ pub fn main_with(env: impl Fn(&str) -> Option<String>, input: impl Read, output:
 
 /// Runs the bridge (`Fridae --mcp-bridge`); the process exit code.
 pub fn main() -> i32 {
-    let out: Arc<Mutex<dyn Write + Send>> = Arc::new(Mutex::new(std::io::stdout()));
-    main_with(|k| std::env::var(k).ok(), std::io::stdin(), out, &mut std::io::stderr())
+    let out: Arc<Mutex<dyn Write + Send>> = Arc::new(Mutex::new(io::stdout()));
+    main_with(|k| env::var(k).ok(), io::stdin(), out, &mut io::stderr())
 }
 
-static HTTP_AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+static HTTP_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
     ureq::Agent::config_builder().http_status_as_error(false).proxy(None).build().into()
 });
 
 /// One request over HTTP: no time limit (an Allow/Don't card waits up to 10 minutes) and no proxy (the endpoint is on
 /// 127.0.0.1). A non-2xx status is an answer, not an error.
-pub fn http_send(method: &str, cfg: &BridgeConfig, headers: &Headers, body: &str) -> Result<HttpAnswer, String> {
+pub fn http_send(method: &str, cfg: &BridgeConfig, headers: &Headers, body: &str) -> Result<HttpAnswer> {
     let agent: &ureq::Agent = &HTTP_AGENT;
     macro_rules! hdrs {
         ($r:expr) => {{
@@ -114,11 +114,11 @@ fn header<'a>(headers: &'a Headers, name: &str) -> Option<&'a str> {
 
 /// The protocol version an initialize answer names.
 fn protocol_version_of(entry: &Value) -> Option<String> {
-    entry.get("result").and_then(|r| r.get("protocolVersion")).and_then(Value::as_str).nonempty().map(str::to_string)
+    entry.get("result").and_then(|r| r.get("protocolVersion")).and_then(Value::as_str).nonempty().owned()
 }
 
 /// The JSON-RPC messages of an answer: its body as JSON, or the `data:` of each server-sent event.
-fn payloads(answer: &HttpAnswer) -> Result<Vec<Value>, String> {
+fn payloads(answer: &HttpAnswer) -> Result<Vec<Value>> {
     let text = String::from_utf8_lossy(&answer.body);
     let sse = header(&answer.headers, "content-type").is_some_and(|t| t.to_ascii_lowercase().starts_with("text/event-stream"));
     if !sse {
@@ -129,7 +129,7 @@ fn payloads(answer: &HttpAnswer) -> Result<Vec<Value>, String> {
     }
     let mut out = Vec::new();
     let mut data: Vec<String> = Vec::new();
-    let flush = |data: &mut Vec<String>, out: &mut Vec<Value>| -> Result<(), String> {
+    let flush = |data: &mut Vec<String>, out: &mut Vec<Value>| -> Result {
         if !data.is_empty() {
             let joined = data.join("\n");
             data.clear();
@@ -164,7 +164,7 @@ impl Gate {
     fn wait(&self) {
         let mut open = lock(&self.open);
         while !*open {
-            open = self.opened.wait(open).unwrap_or_else(|e| e.into_inner());
+            open = self.opened.wait_on(open);
         }
     }
     fn release(&self) {
@@ -185,7 +185,7 @@ impl Drop for Releases {
 /// What the bridge carries from one answer to the next requests.
 struct Shared<'a> {
     cfg: &'a BridgeConfig,
-    send: &'a (dyn Fn(&str, &BridgeConfig, &Headers, &str) -> Result<HttpAnswer, String> + Sync),
+    send: &'a (dyn Fn(&str, &BridgeConfig, &Headers, &str) -> Result<HttpAnswer> + Sync),
     output: Arc<Mutex<dyn Write + Send>>,
     session: Mutex<Option<String>>,
     protocol: Mutex<Option<String>>,
@@ -273,7 +273,7 @@ impl<'a> Place<'a> {
         let (n, freed) = pool;
         let mut n = lock(&n);
         while *n >= MOST_AT_ONCE {
-            n = freed.wait(n).unwrap_or_else(|e| e.into_inner());
+            n = freed.wait_on(n);
         }
         *n += 1;
         Place(pool)
@@ -293,14 +293,14 @@ impl Drop for Place<'_> {
 /// wait at; a client's answer to a server request never waits (it could be what the server is waiting for). Other
 /// requests run at once, each on a thread of its own. At the end of stdin: every request finished, the session
 /// ended, 0.
-pub fn run(input: impl BufRead, output: Arc<Mutex<dyn Write + Send>>, cfg: &BridgeConfig, send: &(dyn Fn(&str, &BridgeConfig, &Headers, &str) -> Result<HttpAnswer, String> + Sync)) -> i32 {
+pub fn run(input: impl BufRead, output: Arc<Mutex<dyn Write + Send>>, cfg: &BridgeConfig, send: &(dyn Fn(&str, &BridgeConfig, &Headers, &str) -> Result<HttpAnswer> + Sync)) -> i32 {
     let shared = Shared { cfg, send, output, session: Mutex::new(None), protocol: Mutex::new(None) };
     let shared = &shared;
     let at_once = &(Mutex::new(0usize), Condvar::new());
     // answers to the server's own requests and the set-up steps have places of their own: they never wait behind
     // requests (the server may be waiting for an answer to finish one), but are no more at once either
     let replies = &(Mutex::new(0usize), Condvar::new());
-    std::thread::scope(|scope| {
+    thread::scope(|scope| {
         let mut barrier: Option<Arc<Gate>> = None;
         let mut input = input;
         let mut raw = Vec::new();

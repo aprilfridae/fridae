@@ -20,7 +20,7 @@ pub const MODELS: [&str; 3] = crate::opencode::WRITERS;
 /// Wall-clock time budgets for a writer run.
 pub struct Limits { pub all: Duration, pub one: Duration, pub reserve: Duration }
 
-pub const LIMITS: Limits = Limits { all: Duration::from_secs(120), one: Duration::from_secs(45), reserve: Duration::from_secs(30) };
+pub const LIMITS: Limits = Limits { all: secs(120), one: secs(45), reserve: secs(30) };
 pub const SUMMARY_MAX: usize = 2_600;
 const INPUT_CAP: usize = 120_000;
 const INPUT_HEAD: usize = 20_000;
@@ -69,7 +69,7 @@ pub(crate) fn known_secrets() -> Vec<String> {
     let named = ["claude", "cursor", "gemini", "chatgpt", "opencode"].iter()
         .flat_map(|ai| paths::plan_keys(ai).iter().copied())
         .chain(["GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"]);
-    for name in named { out.extend(std::env::var(name).ok()); }
+    for name in named { out.extend(env::var(name).ok()); }
     out.retain(|s| s.trim().chars().count() >= 8);
     out
 }
@@ -240,7 +240,7 @@ fn model_name(model: &str) -> String {
     let name = model.split('#').next().unwrap_or(model);
     let name = name.rsplit('/').next().unwrap_or(name);
     let mut words: Vec<String> = Vec::new();
-    let is_num = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let is_num = |s: &str| !s.is_empty() && s.is_digits();
     for w in name.split('-').nonempty() {
         let word = match w {
             "deepseek" => "DeepSeek".into(),
@@ -308,13 +308,13 @@ fn first_kept(tries: Vec<Try>, limits: &Limits, stop: &dyn Fn() -> bool, startin
         starting(&t);
         let (cancel, (tx, rx)) = (Arc::new(AtomicBool::new(false)), mpsc::channel());
         let (run, flag) = (t.run, cancel.clone());
-        std::thread::spawn(move || { let _ = tx.send(run(flag)); });
+        thread::spawn(move || { let _ = tx.send(run(flag)); });
         let began = Instant::now();
         let answer = loop {
             let left = wait.saturating_sub(began.elapsed());
             if stop() { out.stopped = true; break None; }
             if left.is_zero() { break None; }
-            match rx.recv_timeout(left.min(Duration::from_millis(100))) {
+            match rx.recv_timeout(left.min(millis(100))) {
                 Ok(r) => break Some(r),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break Some(Err("It ended without an answer.".into())),
@@ -331,7 +331,7 @@ fn first_kept(tries: Vec<Try>, limits: &Limits, stop: &dyn Fn() -> bool, startin
             }
             Some(Err(f)) => { server_down |= f.server; out.failed.push((t.model, f.why)); }
             None => {
-                cancel.store(true, Ordering::SeqCst);
+                cancel.set(true);
                 if out.stopped { return out; }
                 out.failed.push((t.model, "It took too long.".into()));
             }
@@ -441,7 +441,7 @@ pub fn summary(older: &str, writers: Vec<Try>, stop: &dyn Fn() -> bool, starting
     };
     let mut out = first_written(writers, &LIMITS, stop, &|t| starting(&writer_name(t.ai, &t.model)));
     if let Some(s) = out.summary.as_mut() { s.text = mask(&s.text); }
-    for (model, why) in &out.failed { eprintln!("summary: {model} did not write it: {}", why.chars().take(300).collect::<String>()); }
+    for (model, why) in &out.failed { eprintln!("summary: {model} did not write it: {}", clamp_chars(&why, 300)); }
     if let Some(s) = &out.summary { eprintln!("summary: written by {} ({})", s.model, s.ai); }
     out
 }
@@ -452,8 +452,8 @@ pub const OWN_PROMPT: &str = "Stop working on the task for a moment. This conver
 fn claude_finish_cmd(mut cmd: Command, account: Option<&str>, folder: &Path) -> Option<Command> {
     cmd.current_dir(folder);
     paths::child_env(&mut cmd, "claude");
-    if let Some(home) = crate::agents::claude_home() { cmd.env("HOME", home); }
-    crate::accounts::env_of(&mut cmd, "claude", account).then_some(cmd)
+    if let Some(home) = agents::claude_home() { cmd.env("HOME", home); }
+    accounts::env_of(&mut cmd, "claude", account).then_some(cmd)
 }
 
 /// Build a forked no-tool Claude Code command to summarize an existing session.
@@ -465,16 +465,16 @@ pub fn own_claude_command(exe: &Path, account: Option<&str>, session: &str, mode
 }
 
 /// Run a one-off writer command with stdin `input`, time limit, cancellation, and output parser `read`.
-pub fn own_writes(cmd: Command, input: String, limit: Duration, cancel: &AtomicBool, read: &dyn Fn(&str) -> Result<(String, usage::Turn), String>) -> Wrote {
-    match crate::signin::run_fed(cmd, limit, Some(input), "writer", &|| cancel.load(Ordering::SeqCst) || crate::agents::shutting()) {
+pub fn own_writes(cmd: Command, input: String, limit: Duration, cancel: &AtomicBool, read: &dyn Fn(&str) -> Result<(String, usage::Turn)>) -> Wrote {
+    match crate::signin::run_fed(cmd, limit, Some(input), "writer", &|| cancel.get() || agents::shutting()) {
         Some((out, _, true)) => Ok(read(&out)?),
         Some((out, err, false)) => Err(read(&out).err().unwrap_or_else(|| err.trim().chars().take(300).collect()).into()),
         None => Err("It took too long, was told to give up, or could not be started.".into()),
     }
 }
 
-pub const ADVICE_LIMITS: Limits = Limits { all: Duration::from_secs(240), one: Duration::from_secs(120), reserve: Duration::from_secs(60) };
-pub const COMMIT_LIMITS: Limits = Limits { all: Duration::from_secs(60), one: Duration::from_secs(30), reserve: Duration::from_secs(20) };
+pub const ADVICE_LIMITS: Limits = Limits { all: secs(240), one: secs(120), reserve: secs(60) };
+pub const COMMIT_LIMITS: Limits = Limits { all: secs(60), one: secs(30), reserve: secs(20) };
 
 #[cfg_attr(test, allow(unused_variables))]
 fn run_once_kept(target: &str, prompt: &str, advice_plan: bool, live_limits: &Limits, stop: &dyn Fn() -> bool, log_tag: Option<&str>, log_win: bool) -> Outcome {
@@ -498,7 +498,7 @@ fn run_once_kept(target: &str, prompt: &str, advice_plan: bool, live_limits: &Li
     };
     let out = first_kept(tries(target, (1, None), prompt, &means, limits), limits, stop, &|_| {}, &|text| text.trim().into());
     if let Some(tag) = log_tag {
-        for (model, why) in &out.failed { eprintln!("{tag}: {model} did not answer: {}", why.chars().take(300).collect::<String>()); }
+        for (model, why) in &out.failed { eprintln!("{tag}: {model} did not answer: {}", clamp_chars(&why, 300)); }
         if log_win && let Some(s) = &out.summary { eprintln!("{tag}: written by {} ({})", s.model, s.ai); }
     }
     out
@@ -519,7 +519,7 @@ pub fn claude_command(exe: &Path, account: Option<&str>, folder: &Path, model: O
 }
 
 /// Parse Claude Code `--output-format json` result event into text and turn usage.
-pub fn claude_answer(printed: &str) -> Result<(String, usage::Turn), String> {
+pub fn claude_answer(printed: &str) -> Result<(String, usage::Turn)> {
     let v: Value = serde_json::from_str(printed.trim()).map_err(|_| "Claude Code's answer could not be read.".to_string())?;
     let result = match &v {
         Value::Array(all) => all.iter().rev().find(|e| e["type"] == "result").cloned().unwrap_or(Value::Null),
@@ -534,7 +534,7 @@ pub fn claude_answer(printed: &str) -> Result<(String, usage::Turn), String> {
 
 fn claude_writes(exe: &Path, account: Option<String>, prompt: String, limit: Duration, cancel: &AtomicBool) -> Wrote {
     let folder = folder();
-    let _ = std::fs::create_dir_all(&folder);
+    let _ = fs::create_dir_all(&folder);
     let cmd = claude_command(exe, account.as_deref(), &folder, Some(CLAUDE_MODEL)).ok_or("The account's folder is not there.")?;
     own_writes(cmd, prompt, limit, cancel, &claude_answer)
 }

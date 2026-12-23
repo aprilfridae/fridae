@@ -58,7 +58,7 @@ fn text() -> String {
         format!("- Roblox Studio's MCP server: {}", presence(paths::studio_mcp().is_some(), "on")),
         format!("- Studio plugin: {plugin_line}"),
         format!("- Blender: {}", presence(paths::find_blender().is_some(), "found")),
-        format!("- Git: {}", presence(crate::projects::git_installed(), "found")),
+        format!("- Git: {}", presence(projects::git_installed(), "found")),
         format!("- Updates: {}{}", update.str("status").nonempty().unwrap_or("not checked"), update.str("error").map(|e| format!(" ({e})")).unwrap_or_default()),
         String::new(),
     ]);
@@ -78,7 +78,7 @@ fn text() -> String {
 
 /// One error on one line, cut short.
 fn one_line(text: &str) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = text.split_whitespace().joined(" ");
     match flat.char_indices().nth(ERROR_CHARS) {
         Some((at, _)) => format!("{}...", &flat[..at]),
         None => flat,
@@ -107,9 +107,9 @@ fn system() -> String {
     } else if cfg!(windows) {
         "Windows".into()
     } else {
-        std::env::consts::OS.into()
+        env::consts::OS.into()
     };
-    format!("{} ({})", named.trim(), std::env::consts::ARCH)
+    format!("{} ({})", named.trim(), env::consts::ARCH)
 }
 
 /// An AI program's version from its own files, without running it: the npm package it belongs to (its package.json
@@ -152,11 +152,11 @@ fn version_in_path(path: &Path) -> Option<String> {
 /// The report's text with nothing private left in it.
 pub fn clean(text: &str) -> String {
     let home = paths::home_dir();
-    let user = std::env::var("USER")
-        .or_else(|_| std::env::var("USERNAME"))
+    let user = env::var("USER")
+        .or_else(|_| env::var("USERNAME"))
         .ok()
         .nonblank()
-        .or_else(|| home.file_name().and_then(|n| n.to_str()).map(str::to_string))
+        .or_else(|| home.name_text().owned())
         .unwrap_or_default();
     crate::compact::known_secrets().into_iter().fold(clean_with(text, &home.to_string_lossy(), &user), |acc, secret| {
         if acc.contains(&secret) { acc.replace(&secret, "[secret]") } else { acc }
@@ -198,7 +198,7 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
 /// every time, so each pattern is compiled once and reused.
 fn scrub_regex(pattern: &str) -> Option<Regex> {
     const MAX: usize = 32;
-    static CACHE: LazyLock<Mutex<HashMap<String, Option<Regex>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    static CACHE: LazyLock<Mutex<HashMap<String, Option<Regex>>>> = LazyLock::new(Default::default);
     let mut cache = lock(&CACHE);
     if let Some(re) = cache.get(pattern) {
         return re.clone();

@@ -30,12 +30,12 @@ fn folder() -> PathBuf {
     #[cfg(test)]
     return crate::paths::test_dir("procs");
     #[allow(unreachable_code)]
-    crate::paths::PATHS.work.join("processes")
+    paths::PATHS.work.join("processes")
 }
 
 /// This run's file, in a ledger folder.
-fn mine_in(dir: &std::path::Path) -> PathBuf {
-    dir.join(format!("{}.json", std::process::id()))
+fn mine_in(dir: &Path) -> PathBuf {
+    dir.join(format!("{}.json", process::id()))
 }
 
 /// A process in Linux's own table. The app asks about its processes at every turn, and starting `ps` for it held up a
@@ -81,7 +81,7 @@ pub fn all() -> impl Iterator<Item = Row> {
 fn command_line(pid: u32) -> Option<String> {
     let raw = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
     let shown: String = raw.iter().map(|b| match b { 0 | b'\n' => ' ', b' '..=b'~' => *b as char, _ => '?' }).collect();
-    let line = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = shown.split_whitespace().joined(" ");
     (!line.is_empty()).then_some(line)
 }
 
@@ -100,7 +100,7 @@ fn start_time(ticks: u64) -> Option<String> {
         let at = ctime_r(&(boot + (ticks / per_second) as i64), out.as_mut_ptr());
         (!at.is_null()).then(|| std::ffi::CStr::from_ptr(at))?
     };
-    Some(text.to_str().ok()?.split_whitespace().collect::<Vec<_>>().join(" "))
+    Some(text.to_str().ok()?.split_whitespace().joined(" "))
 }
 
 /// A process as `ps` shows it: (process group, start time, command line). None when it is gone.
@@ -142,7 +142,7 @@ fn parse_ps(text: &str) -> Option<(u32, String, String)> {
     if started.len() < 5 {
         return None;
     }
-    let command = words.collect::<Vec<_>>().join(" ");
+    let command = words.joined(" ");
     (!command.is_empty()).then(|| (pgid, started.join(" "), command))
 }
 
@@ -163,9 +163,9 @@ fn write_in(file: &Path, v: &Value) {
 
 /// This app's own pid, start time and command line (read once).
 fn me() -> Value {
-    static ME: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    static ME: OnceLock<Value> = OnceLock::new();
     ME.get_or_init(|| {
-        let pid = std::process::id();
+        let pid = process::id();
         let (started, command) = describe(pid).map(|(_, s, c)| (s, c)).unwrap_or_default();
         json!({"pid": pid, "started": started, "command": command})
     })
@@ -174,13 +174,13 @@ fn me() -> Value {
 
 /// A process just started, once it is what it stays: a script begins as the `env` that looks its interpreter up.
 fn settled(pid: u32) -> Option<(u32, String, String)> {
-    let until = Instant::now() + Duration::from_millis(50);
+    let until = Instant::now() + millis(50);
     loop {
         let found = describe(pid)?;
         if !found.2.split(' ').next().is_some_and(|program| program.ends_with("/env")) || Instant::now() > until {
             return Some(found);
         }
-        thread::sleep(Duration::from_micros(300));
+        sleep(Duration::from_micros(300));
     }
 }
 
@@ -190,7 +190,7 @@ pub fn record(owner: &str, pid: u32) {
 }
 
 /// The same, in a ledger folder (the app has one; a test of the ledger itself uses its own).
-fn record_in(dir: &std::path::Path, owner: &str, pid: u32) {
+fn record_in(dir: &Path, owner: &str, pid: u32) {
     if cfg!(windows) {
         return;
     }
@@ -223,7 +223,7 @@ pub fn forget(pid: u32) {
     forget_in(&folder(), pid)
 }
 
-fn forget_in(dir: &std::path::Path, pid: u32) {
+fn forget_in(dir: &Path, pid: u32) {
     let _l = lock(&LOCK);
     let file = mine_in(dir);
     let mut v = read_in(&file);
@@ -254,7 +254,7 @@ pub fn reap_orphans() -> usize {
     reap_in(&folder())
 }
 
-fn reap_in(dir: &std::path::Path) -> usize {
+fn reap_in(dir: &Path) -> usize {
     // the ledgers are read under the lock; asking `ps` about each process and ending them (seconds, for one that
     // takes its time) is done without it, so this run's first chats can note their processes meanwhile. Only the
     // files of other runs are acted on, and this run never writes those.
@@ -264,7 +264,7 @@ fn reap_in(dir: &std::path::Path) -> usize {
         let mut files: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
         // the single ledger file of earlier versions
         #[cfg(not(test))]
-        files.push(crate::paths::PATHS.work.join("processes.json"));
+        files.push(paths::PATHS.work.join("processes.json"));
         files.into_iter().filter_map(|file| read_json(&file).map(|raw| (file, raw))).collect()
     };
     if ledgers.is_empty() {
@@ -282,8 +282,8 @@ fn reap_in(dir: &std::path::Path) -> usize {
         if app.str("started").is_none_or(str::is_empty) {
             continue; // not told apart from a running copy: left alone
         }
-        let this_run = app_pid == std::process::id() && app["started"] == here["started"];
-        if this_run || (app_pid != std::process::id() && same(&app, describe(app_pid).as_ref())) {
+        let this_run = app_pid == process::id() && app["started"] == here["started"];
+        if this_run || (app_pid != process::id() && same(&app, describe(app_pid).as_ref())) {
             continue; // this run's own, or a copy of the app still running: that app's to end
         }
         for e in &list {
@@ -309,7 +309,7 @@ fn reap_in(dir: &std::path::Path) -> usize {
         let _ = fs::remove_file(&file);
     }
     let ended = groups.len();
-    crate::paths::end_trees(&groups);
+    paths::end_trees(&groups);
     ended
 }
 
@@ -377,12 +377,12 @@ fn under(text: &str, prefix: &str) -> Vec<(u32, u32)> {
         .filter_map(|l| {
             let mut w = l.split_whitespace();
             let (pid, pgid, ppid): (u32, u32, u32) = (w.next()?.parse().ok()?, w.next()?.parse().ok()?, w.next()?.parse().ok()?);
-            Some((pid, pgid, ppid, w.collect::<Vec<_>>().join(" ")))
+            Some((pid, pgid, ppid, w.joined(" ")))
         })
         .collect();
     let reapers: Vec<u32> = rows.iter().filter(|(_, _, _, c)| is_user_systemd(c)).map(|r| r.0).chain([1]).collect();
     rows.iter()
-        .filter(|(pid, _, ppid, command)| reapers.contains(ppid) && command.starts_with(prefix) && *pid != std::process::id())
+        .filter(|(pid, _, ppid, command)| reapers.contains(ppid) && command.starts_with(prefix) && *pid != process::id())
         .map(|&(pid, pgid, _, _)| (pid, pgid))
         .collect()
 }

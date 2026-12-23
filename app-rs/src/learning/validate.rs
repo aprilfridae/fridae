@@ -33,7 +33,7 @@ pub struct Span {
 
 fn clip(s: &str, n: usize) -> String {
     let s = flat_ws(s);
-    if chars(&s) <= n { s } else { format!("{}…", s.chars().take(n.saturating_sub(1)).collect::<String>().trim_end()) }
+    if chars(&s) <= n { s } else { format!("{}…", clamp_chars(&s, n.saturating_sub(1)).trim_end()) }
 }
 
 /// The span of `log` from index `since` (the event after the last review): the user's own messages, and as context
@@ -151,7 +151,7 @@ fn caps_problem(item: &Value) -> Option<String> {
 
 /// Everything in an item that would be kept, for the safety scan.
 pub(crate) fn kept_text(item: &Value) -> String {
-    ["title", "name", "description", "text", "new"].iter().map(|k| s(item, k)).nonempty().collect::<Vec<_>>().join("\n")
+    ["title", "name", "description", "text", "new"].iter().map(|k| s(item, k)).nonempty().joined("\n")
 }
 
 fn patch_problem(item: &Value, loaded: &[(String, String)], editable: &dyn Fn(&str) -> bool) -> Option<String> {

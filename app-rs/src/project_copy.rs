@@ -62,7 +62,7 @@ fn skipped(rel: &str, is_dir: bool, parent: &Path) -> bool {
     SKIP_FILES.contains(&name) || name.ends_with(PART) || (rel.starts_with(".git/") && name.ends_with(".lock"))
 }
 
-fn hash_of(path: &Path) -> std::io::Result<String> {
+fn hash_of(path: &Path) -> io::Result<String> {
     let mut f = fs::File::open(path)?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
@@ -77,7 +77,7 @@ fn hash_of(path: &Path) -> std::io::Result<String> {
 }
 
 /// The project's files, but for what stays behind. Links are not followed.
-pub fn list(root: &Path) -> Result<Vec<File>, String> {
+pub fn list(root: &Path) -> Result<Vec<File>> {
     list_files(root, false)
 }
 
@@ -88,7 +88,7 @@ fn workspace_private(rel: &str) -> bool {
         || crate::chat_tree::looks_secret(&rel.to_ascii_lowercase())
 }
 
-fn list_files(root: &Path, workspace: bool) -> Result<Vec<File>, String> {
+fn list_files(root: &Path, workspace: bool) -> Result<Vec<File>> {
     if !root.is_dir() {
         bail!("{} isn't there.", root.display());
     }
@@ -104,7 +104,7 @@ fn list_files(root: &Path, workspace: bool) -> Result<Vec<File>, String> {
         for entry in entries {
             let Ok(e) = entry else { if workspace { return Err(unreadable()); } continue };
             let Ok(kind) = e.file_type() else { if workspace { return Err(unreadable()); } continue };
-            let Some(name) = e.file_name().to_str().map(str::to_string) else {
+            let Some(name) = e.file_name().to_str().owned() else {
                 if workspace { bail!("A workspace file name can't be copied to another computer."); }
                 continue;
             };
@@ -161,7 +161,7 @@ fn no_links(root: &Path, path: &Path) -> bool {
 }
 
 /// Part of a file, `len` bytes from `offset`. Only a plain file really inside the project: never through a link.
-pub fn read_piece(root: &Path, rel: &str, offset: u64, len: usize) -> Result<Vec<u8>, String> {
+pub fn read_piece(root: &Path, rel: &str, offset: u64, len: usize) -> Result<Vec<u8>> {
     let path = inside(root, rel).ok_or("That file isn't in the project.")?;
     if len > PIECE {
         bail!("Too much at once.");
@@ -183,7 +183,7 @@ pub fn read_piece(root: &Path, rel: &str, offset: u64, len: usize) -> Result<Vec
 /// (the SHA-256 the other computer listed: a file changed there while it was read arrives torn, and is refused) and
 /// saved to the disk before it goes in place. A different file already in its place is first set aside, under
 /// `aside` (`aside_dir`), never lost.
-pub fn write_piece(root: &Path, rel: &str, offset: u64, total: u64, data: &[u8], hash: Option<&str>, aside: Option<&Path>) -> Result<(), String> {
+pub fn write_piece(root: &Path, rel: &str, offset: u64, total: u64, data: &[u8], hash: Option<&str>, aside: Option<&Path>) -> Result {
     let path = inside(root, rel).ok_or("That file isn't in the project.")?;
     let parent = path.parent().ok_or("That file isn't in the project.")?;
     // a folder that is a link could lead out of the project: looked at before any folder is made
@@ -195,7 +195,7 @@ pub fn write_piece(root: &Path, rel: &str, offset: u64, total: u64, data: &[u8],
     if !real_parent.starts_with(&real_root) || !no_links(root, parent) {
         bail!("That file isn't in the project.");
     }
-    let part = parent.join(format!("{}{PART}", path.file_name().and_then(|n| n.to_str()).unwrap_or("file")));
+    let part = parent.join(format!("{}{PART}", path.name_text().unwrap_or("file")));
     let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
     let mut f = if offset == 0 {
         // a new file of its own (a link left there is taken away, never written through)
@@ -236,13 +236,13 @@ pub fn write_piece(root: &Path, rel: &str, offset: u64, total: u64, data: &[u8],
 fn aside_dir(root: &Path, stamp: &str) -> Option<PathBuf> {
     let name = root.file_name()?.to_str()?;
     let stamp: String = stamp.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(40).collect();
-    (!stamp.is_empty()).then(|| crate::paths::work("moved-aside").join(name).join(stamp))
+    (!stamp.is_empty()).then(|| paths::work("moved-aside").join(name).join(stamp))
 }
 
 /// Two of the project's files whose names differ only in capital letters: one would replace the other on a computer
 /// whose folders don't tell them apart (a Mac's, Windows').
 fn case_clash(files: &[File]) -> Option<(String, String)> {
-    let mut seen: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
+    let mut seen: HashMap<String, &str> = HashMap::new();
     for f in files {
         if let Some(other) = seen.insert(f.rel.to_lowercase(), &f.rel) {
             return Some((other.to_string(), f.rel.clone()));
@@ -266,7 +266,7 @@ fn files_of(v: &Value) -> Vec<File> {
 
 /// What to send: every file of `from` that `to` lacks or has otherwise, but never over `to`'s own `.git/config`.
 pub fn wanted(from: &[File], to: &[File]) -> Vec<File> {
-    let there: std::collections::HashMap<&str, &File> = to.iter().map(|f| (f.rel.as_str(), f)).collect();
+    let there: HashMap<&str, &File> = to.iter().map(|f| (f.rel.as_str(), f)).collect();
     from.iter()
         .filter(|f| !jj_metadata(&f.rel))
         .filter(|f| match there.get(f.rel.as_str()) {
@@ -280,7 +280,7 @@ pub fn wanted(from: &[File], to: &[File]) -> Vec<File> {
 
 /// This computer's project called `name` (any case), else one made for it in the usual projects folder (or the
 /// folder of that name there, if one is waiting).
-fn target(name: &str, kind: Option<&str>) -> Result<String, String> {
+fn target(name: &str, kind: Option<&str>) -> Result<String> {
     let name = name.trim();
     // no name would be the projects folder itself, every project in it
     if !name.chars().any(char::is_alphanumeric) {
@@ -316,7 +316,7 @@ pub fn api(body: &Value) -> Value {
         if !matches!(body.str("action"), Some("list" | "read")) {
             return refused("A moving workspace is read-only.");
         }
-        return match crate::agents::moving_workspace(key) {
+        return match agents::moving_workspace(key) {
             Ok((project, root)) => on_root(&project, &root, body, true),
             Err(e) => refused(e),
         };
@@ -391,7 +391,7 @@ fn call(m: &str, body: Value) -> Value {
     }
     let raw = body.to_string().into_bytes();
     let heads = [("Content-Type".to_string(), "application/json".to_string())];
-    let a = crate::remote_client::forward_within(crate::remote_client::book(), m, "POST", "/api/project-copy", &heads, &raw, std::time::Duration::from_secs(600));
+    let a = crate::remote_client::forward_within(crate::remote_client::book(), m, "POST", "/api/project-copy", &heads, &raw, secs(600));
     let mut text = Vec::new();
     let _ = a.body.take(64_000_000).read_to_end(&mut text);
     match serde_json::from_slice::<Value>(&text) {
@@ -401,7 +401,7 @@ fn call(m: &str, body: Value) -> Value {
 }
 
 /// The copies running now, by the page's `job`: (bytes sent, bytes to send).
-static PROGRESS: std::sync::LazyLock<Mutex<HashMap<String, (u64, u64)>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static PROGRESS: LazyLock<Mutex<HashMap<String, (u64, u64)>>> = LazyLock::new(Default::default);
 
 /// A copy's progress (`None`: it is over).
 fn note_progress(job: &str, at: Option<(u64, u64)>) {
@@ -462,8 +462,8 @@ pub fn copy_reporting(src: &dyn Fn(Value) -> Value, dst: &dyn Fn(Value) -> Value
     }
     // the other computer's own copies of the files that are replaced are kept there, all under one folder for this copy
     let replaced = send.iter().filter(|f| theirs.iter().any(|t| t.rel == f.rel)).count();
-    let aside = format!("{}-{}", (crate::paths::now_secs() * 1000.0) as u64, &crate::paths::random_hex(4)[..6]);
-    let hashes: std::collections::HashMap<&str, &str> = send.iter().map(|f| (f.rel.as_str(), f.hash.as_str())).collect();
+    let aside = format!("{}-{}", (paths::now_secs() * 1000.0) as u64, &paths::random_hex(4)[..6]);
+    let hashes: HashMap<&str, &str> = send.iter().map(|f| (f.rel.as_str(), f.hash.as_str())).collect();
     // in pieces of at most PIECE bytes, a large file in several
     let mut batch: Vec<(String, u64, usize, u64)> = Vec::new();
     let mut size = 0usize;

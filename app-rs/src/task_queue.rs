@@ -175,10 +175,10 @@ fn cap_opt_bytes(opt: Option<String>, max_bytes: usize) -> Option<String> {
 }
 
 #[cfg(unix)]
-static VERIFIED_DIRS_700: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+static VERIFIED_DIRS_700: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
 #[cfg(unix)]
-fn ensure_dir_700(parent: &Path) -> Result<(), String> {
+fn ensure_dir_700(parent: &Path) -> Result {
     use std::os::unix::fs::PermissionsExt;
     {
         if lock(&VERIFIED_DIRS_700).contains(parent) {
@@ -192,7 +192,7 @@ fn ensure_dir_700(parent: &Path) -> Result<(), String> {
             set.insert(parent.to_path_buf());
             Ok(())
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
             fs::create_dir_all(parent).context("Could not create store directory")?;
             let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
             let mut set = lock(&VERIFIED_DIRS_700);
@@ -212,18 +212,18 @@ fn forget_dir_700(path: &Path) {
 }
 
 #[cfg(not(unix))]
-fn ensure_dir_700(parent: &Path) -> Result<(), String> {
+fn ensure_dir_700(parent: &Path) -> Result {
     fs::create_dir_all(parent).context("Could not create store directory")
 }
 
-fn prepare_parent_700(path: &Path) -> Result<(), String> {
+fn prepare_parent_700(path: &Path) -> Result {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         ensure_dir_700(parent)?;
     }
     Ok(())
 }
 
-pub(crate) fn write_private_json_700<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
+pub(crate) fn write_private_json_700<T: Serialize>(path: &Path, val: &T) -> Result {
     prepare_parent_700(path)?;
     atomic_write_json(path, val, true)
 }
@@ -296,7 +296,7 @@ struct CachedQueue {
 
 static QUEUE_CACHE_REV: AtomicU64 = AtomicU64::new(1);
 static QUEUE_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedQueue>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+    LazyLock::new(Default::default);
 
 std::thread_local! {
     static QUEUE_WRITE_BUF: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(Vec::with_capacity(65_536));
@@ -433,10 +433,10 @@ impl QueueStore {
     }
 
     /// Atomically persist the queue to `self.path` with `0600` permissions on Unix.
-    pub fn save(&self) -> Result<(), String> {
+    pub fn save(&self) -> Result {
         prepare_parent_700(&self.path)?;
         let raw = self.all_written();
-        QUEUE_WRITE_BUF.with(|cell| -> Result<(), String> {
+        QUEUE_WRITE_BUF.with(|cell| -> Result {
             let mut buf = cell.borrow_mut();
             buf.clear();
             buf.extend_from_slice(b"{\"version\":1,\"tasks\":[");
@@ -447,7 +447,7 @@ impl QueueStore {
             buf.extend_from_slice(b"]}");
             match paths::write_atomic_fast_bytes(&self.path, &buf, true) {
                 Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     #[cfg(unix)]
                     forget_dir_700(&self.path);
                     prepare_parent_700(&self.path)?;
@@ -631,7 +631,7 @@ impl QueueStore {
             .iter()
             .filter_map(|dep_id| {
                 let dep = self.get(dep_id)?;
-                let summary = dep.result_summary.as_deref().map(str::trim).nonempty()?;
+                let summary = dep.result_summary.as_deref().trimmed()?;
                 Some((dep.title.clone(), summary.to_string()))
             })
             .collect()
@@ -639,7 +639,7 @@ impl QueueStore {
 
     // ------------------------------------------------------------------ Lifecycle Mutations
 
-    fn apply_task_fields(&self, task: &mut TaskItem, body: &Value, is_create: bool, now: i64) -> Result<(), String> {
+    fn apply_task_fields(&self, task: &mut TaskItem, body: &Value, is_create: bool, now: i64) -> Result {
         let deps = if is_create || body.get("depends_on").is_some() {
             Some(self.parse_deps(&task.id, &body["depends_on"])?)
         } else {
@@ -689,7 +689,7 @@ impl QueueStore {
         Ok(())
     }
 
-    pub fn enqueue(&mut self, body: &Value, now: i64) -> Result<TaskItem, String> {
+    pub fn enqueue(&mut self, body: &Value, now: i64) -> Result<TaskItem> {
         let mut item = TaskItem {
             id: format!("tsk_{}", rc::random_hex(6)),
             verify_timeout_secs: DEFAULT_VERIFY_TIMEOUT_SECS,
@@ -708,7 +708,7 @@ impl QueueStore {
         Ok(item)
     }
 
-    pub fn update(&mut self, body: &Value, now: i64) -> Result<TaskItem, String> {
+    pub fn update(&mut self, body: &Value, now: i64) -> Result<TaskItem> {
         let id = opt_str(&body["id"]).ok_or("Missing task id.")?;
         let &idx = self.id_index.get(&id).ok_or("Task not found.")?;
         let mut next = (*self.tasks[idx]).clone();
@@ -733,13 +733,13 @@ impl QueueStore {
         if next.started_at.is_none() {
             next.started_at = Some(now);
         }
-        if let Some(c) = chat_id.map(str::trim).nonempty() {
+        if let Some(c) = chat_id.trimmed() {
             next.chat_id = Some(c.to_string());
         }
-        if let Some(b) = worktree_branch.map(str::trim).nonempty() {
+        if let Some(b) = worktree_branch.trimmed() {
             next.worktree_branch = Some(b.to_string());
         }
-        if let Some(p) = worktree_path.map(str::trim).nonempty() {
+        if let Some(p) = worktree_path.trimmed() {
             next.worktree_path = Some(p.to_string());
             next.worktree_merged = false;
             next.worktree_discarded = false;
@@ -781,10 +781,10 @@ impl QueueStore {
         task.lease_until = None;
         task.finished_at = Some(now);
         task.error = None;
-        if let Some(s) = summary.map(str::trim).nonempty() {
+        if let Some(s) = summary.trimmed() {
             task.result_summary = Some(clip_bytes(s, MAX_SUMMARY_BYTES));
         }
-        if let Some(d) = diff_summary.map(str::trim).nonempty() {
+        if let Some(d) = diff_summary.trimmed() {
             task.diff_summary = Some(clip_bytes(d, MAX_DIFF_SUMMARY_BYTES));
         }
         task.updated_at = now;
@@ -815,7 +815,7 @@ impl QueueStore {
         self.mark_terminal_err(task_id, TaskState::Blocked, reason, false, now)
     }
 
-    pub fn cancel(&mut self, task_id: &str, now: i64) -> Result<TaskItem, String> {
+    pub fn cancel(&mut self, task_id: &str, now: i64) -> Result<TaskItem> {
         let task = self.get_mut(task_id).ok_or("Task not found.")?;
         if task.state == TaskState::Done {
             bail!("Cannot cancel a completed task.");
@@ -829,7 +829,7 @@ impl QueueStore {
         Ok(out)
     }
 
-    fn reset_to_queued(&mut self, task_id: &str, clear_started: bool, require_retriable: bool, now: i64) -> Result<TaskItem, String> {
+    fn reset_to_queued(&mut self, task_id: &str, clear_started: bool, require_retriable: bool, now: i64) -> Result<TaskItem> {
         let task = self.get_mut(task_id).ok_or("Task not found.")?;
         if require_retriable && !matches!(task.state, TaskState::Failed | TaskState::Blocked | TaskState::Cancelled) {
             bail!("Only failed, blocked, or cancelled tasks can be retried (current state: {}).", task.state.as_str());
@@ -849,15 +849,15 @@ impl QueueStore {
         Ok(task.clone())
     }
 
-    pub fn retry(&mut self, task_id: &str, now: i64) -> Result<TaskItem, String> {
+    pub fn retry(&mut self, task_id: &str, now: i64) -> Result<TaskItem> {
         self.reset_to_queued(task_id, false, true, now)
     }
 
-    pub fn requeue(&mut self, task_id: &str, now: i64) -> Result<TaskItem, String> {
+    pub fn requeue(&mut self, task_id: &str, now: i64) -> Result<TaskItem> {
         self.reset_to_queued(task_id, true, false, now)
     }
 
-    pub fn delete(&mut self, task_id: &str) -> Result<TaskItem, String> {
+    pub fn delete(&mut self, task_id: &str) -> Result<TaskItem> {
         let &pos = self.id_index.get(task_id).ok_or("Task not found.")?;
         if self.tasks[pos].state.is_active() {
             bail!("Cancel the active task before deleting it.");
@@ -888,7 +888,7 @@ impl QueueStore {
         project_filter: Option<&str>,
     ) -> Vec<u8> {
         use std::io::Write;
-        fn clean_s(o: Option<&str>) -> Option<&str> { o.map(str::trim).nonempty() }
+        fn clean_s(o: Option<&str>) -> Option<&str> { o.trimmed() }
         let (agent_f, state_f, project_f) = (clean_s(agent_filter), clean_s(state_filter), clean_s(project_filter));
         let raw = self.all_written();
         let mut counts = [0usize; 6];
@@ -935,7 +935,7 @@ impl QueueStore {
         out
     }
 
-    fn worktree_target(&self, id: &str, verb: &str) -> Result<(String, String, String), String> {
+    fn worktree_target(&self, id: &str, verb: &str) -> Result<(String, String, String)> {
         let t = self.get(id).ok_or("Task not found.")?;
         if t.state.is_active() {
             bail!("Cannot merge or discard a worktree while the task is still running.");
@@ -965,7 +965,7 @@ impl QueueStore {
         }
     }
 
-    fn save_task_res(&self, res: Result<TaskItem, String>) -> Value {
+    fn save_task_res(&self, res: Result<TaskItem>) -> Value {
         match res.and_then(|task| self.save().map(|()| task)) {
             Ok(task) => json!({"ok": true, "task": task.to_json()}),
             Err(e) => err_json(e),
@@ -1004,7 +1004,7 @@ impl QueueStore {
         }
     }
 
-    fn parse_deps(&self, self_id: &str, raw: &Value) -> Result<Vec<String>, String> {
+    fn parse_deps(&self, self_id: &str, raw: &Value) -> Result<Vec<String>> {
         if raw.is_null() {
             return Ok(Vec::new());
         }
@@ -1015,7 +1015,7 @@ impl QueueStore {
         let mut deps = Vec::new();
         let mut seen = HashSet::new();
         for x in arr {
-            let Some(dep_id) = x.as_str().map(str::trim).nonempty() else { continue };
+            let Some(dep_id) = x.as_str().trimmed() else { continue };
             if dep_id == self_id {
                 bail!("A task cannot depend on itself.");
             }
@@ -1033,7 +1033,7 @@ impl QueueStore {
     }
 }
 
-fn run_worktree_action(merge: bool, project: &Path, branch: &str, wt_path: &Path) -> Result<Option<String>, String> {
+fn run_worktree_action(merge: bool, project: &Path, branch: &str, wt_path: &Path) -> Result<Option<String>> {
     if merge {
         merge_task_worktree(project, branch, wt_path).map(Some)
     } else {
@@ -1041,7 +1041,7 @@ fn run_worktree_action(merge: bool, project: &Path, branch: &str, wt_path: &Path
     }
 }
 
-fn validate_prompt(raw: &str) -> Result<String, String> {
+fn validate_prompt(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         bail!("Task prompt cannot be empty.");
@@ -1257,7 +1257,7 @@ pub(crate) fn run_shell_captured(
     stream_cap: usize,
     tail: bool,
     timeout_note: &str,
-) -> Result<ShellOut, String> {
+) -> Result<ShellOut> {
     let started = Instant::now();
     #[cfg(windows)]
     let mut command = {
@@ -1274,9 +1274,7 @@ pub(crate) fn run_shell_captured(
     };
     command
         .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .captured()
         .env("GIT_TERMINAL_PROMPT", "0");
     paths::strip_secret_env(&mut command);
     paths::quiet(&mut command);
@@ -1300,7 +1298,7 @@ pub(crate) fn run_shell_captured(
     let rx_err = spawn_reader(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
 
     let (mut timed_out, mut exit_code, mut killed_group) = (false, None, false);
-    let kill_child = |child: &mut std::process::Child, killed: &mut bool| {
+    let kill_child = |child: &mut Child, killed: &mut bool| {
         *killed = true;
         paths::end_trees(&[pid]);
         let _ = child.kill();
@@ -1317,7 +1315,7 @@ pub(crate) fn run_shell_captured(
                 kill_child(&mut child, &mut killed_group);
                 break;
             }
-            Ok(None) => thread::sleep(Duration::from_millis(25)),
+            Ok(None) => sleep(millis(25)),
             Err(_) => {
                 kill_child(&mut child, &mut killed_group);
                 break;
@@ -1328,9 +1326,9 @@ pub(crate) fn run_shell_captured(
     let deadline = started + timeout;
     let recv_pipe = |rx: mpsc::Receiver<Vec<u8>>, killed: &mut bool, timed: &mut bool| -> Vec<u8> {
         let rem = if *timed {
-            Duration::from_millis(250)
+            millis(250)
         } else {
-            deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(150))
+            deadline.saturating_duration_since(Instant::now()).max(millis(150))
         };
         match rx.recv_timeout(rem) {
             Ok(bytes) => bytes,
@@ -1340,7 +1338,7 @@ pub(crate) fn run_shell_captured(
                     *killed = true;
                     paths::end_trees(&[pid]);
                 }
-                rx.recv_timeout(Duration::from_millis(200)).unwrap_or_default()
+                rx.recv_timeout(millis(200)).unwrap_or_default()
             }
         }
     };
@@ -1376,7 +1374,7 @@ pub fn run_verify_cmd(work_dir: &Path, cmd: &str, timeout_secs: u64) -> VerifyOu
     if !work_dir.is_dir() {
         return VerifyOutcome::fail(format!("Verification working directory does not exist: {}", work_dir.display()));
     }
-    let timeout = Duration::from_secs(timeout_secs.clamp(1, MAX_VERIFY_TIMEOUT_SECS));
+    let timeout = secs(timeout_secs.clamp(1, MAX_VERIFY_TIMEOUT_SECS));
     let note = format!("[verification timed out after {}s]", timeout.as_secs());
     match run_shell_captured(trimmed, work_dir, timeout, MAX_VERIFY_OUTPUT_BYTES * 2, true, &note) {
         Ok(res) => VerifyOutcome {
@@ -1430,7 +1428,7 @@ fn read_tail<R: Read>(mut reader: R, cap: usize) -> Vec<u8> {
 
 // ------------------------------------------------------------------ Worktree Diff / Merge / Discard Helpers
 
-fn validate_local_git_dir(project: &Path, label: &str) -> Result<(), String> {
+fn validate_local_git_dir(project: &Path, label: &str) -> Result {
     let proj_str = project.shown();
     if !paths::on_local_disk(&proj_str) || !project.is_dir() {
         bail!("{label} must be an existing directory on a local disk.");
@@ -1443,7 +1441,7 @@ fn validate_local_git_dir(project: &Path, label: &str) -> Result<(), String> {
 
 /// Creates an isolated git worktree under `<project>/.fridae/worktrees/task-<task_id>` on branch
 /// `fridae/task-<task_id>`. Returns `(branch, worktree_path)`.
-pub fn create_task_worktree(project: &Path, task_id: &str) -> Result<(String, String), String> {
+pub fn create_task_worktree(project: &Path, task_id: &str) -> Result<(String, String)> {
     if !safe_task_id(task_id) {
         bail!("Invalid task identifier for worktree.");
     }
@@ -1535,7 +1533,7 @@ pub fn worktree_diff_stat(worktree_path: &Path) -> Option<String> {
     (!sections.is_empty()).then(|| clip_bytes(&sections.join("\n\n"), MAX_DIFF_SUMMARY_BYTES))
 }
 
-fn validate_worktree_op(project: &Path, branch: &str, worktree_path: &Path) -> Result<(), String> {
+fn validate_worktree_op(project: &Path, branch: &str, worktree_path: &Path) -> Result {
     validate_local_git_dir(project, "Project folder")?;
     if !safe_branch_name(branch) {
         bail!("Invalid git branch name.");
@@ -1546,7 +1544,7 @@ fn validate_worktree_op(project: &Path, branch: &str, worktree_path: &Path) -> R
 /// Merges `branch` from a task's isolated worktree back into `project`, refusing if `project`'s
 /// main working tree has uncommitted changes (ignoring `.fridae/`). Removes the worktree and
 /// deletes the merged branch on success; aborts cleanly on merge conflict.
-pub fn merge_task_worktree(project: &Path, branch: &str, worktree_path: &Path) -> Result<String, String> {
+pub fn merge_task_worktree(project: &Path, branch: &str, worktree_path: &Path) -> Result<String> {
     validate_worktree_op(project, branch, worktree_path)?;
 
     // Refuse if main working tree is dirty (excluding Fridae's own .fridae directory).
@@ -1594,7 +1592,7 @@ pub fn merge_task_worktree(project: &Path, branch: &str, worktree_path: &Path) -
 }
 
 /// Removes the task's isolated worktree and force-deletes its branch cleanly.
-pub fn discard_task_worktree(project: &Path, branch: &str, worktree_path: &Path) -> Result<(), String> {
+pub fn discard_task_worktree(project: &Path, branch: &str, worktree_path: &Path) -> Result {
     validate_worktree_op(project, branch, worktree_path)?;
     remove_worktree_dir(project, worktree_path)?;
     let (ok_del, why) = git_run(project, &["branch", "-D", branch]);
@@ -1608,7 +1606,7 @@ fn worktrees_root(project: &Path) -> PathBuf {
     project.join(".fridae").join("worktrees")
 }
 
-fn check_worktree_path_safe(project: &Path, worktree_path: &Path) -> Result<(), String> {
+fn check_worktree_path_safe(project: &Path, worktree_path: &Path) -> Result {
     if worktree_path.components().any(|c| matches!(c, Component::ParentDir)) {
         bail!("Worktree path cannot contain parent directory traversal.");
     }
@@ -1638,7 +1636,7 @@ fn check_worktree_path_safe(project: &Path, worktree_path: &Path) -> Result<(), 
     Ok(())
 }
 
-fn remove_worktree_dir(project: &Path, worktree_path: &Path) -> Result<(), String> {
+fn remove_worktree_dir(project: &Path, worktree_path: &Path) -> Result {
     check_worktree_path_safe(project, worktree_path)?;
     if fs::symlink_metadata(worktree_path).is_ok() {
         let _ = git_run(project, &["worktree", "remove", "--force", &worktree_path.shown()]);
@@ -1708,7 +1706,7 @@ fn git_id(dir: &Path, args: &[&str]) -> (bool, String) {
 
 /// CLI side (`fridae-headless --enqueue`): sends `payload` to the running headless copy via `0600`
 /// private files (`enqueue-request` / `enqueue-answer`) and waits up to `wait` for the response.
-pub fn ask_enqueue(lock_dir: &Path, dir: &Path, payload: Value, wait: Duration) -> Result<Value, String> {
+pub fn ask_enqueue(lock_dir: &Path, dir: &Path, payload: Value, wait: Duration) -> Result<Value> {
     if !headless::Lock::held(lock_dir) {
         return Err(headless::NOT_RUNNING.into());
     }
@@ -1731,7 +1729,7 @@ pub fn ask_enqueue(lock_dir: &Path, dir: &Path, payload: Value, wait: Duration) 
             }
             return Ok(v);
         }
-        thread::sleep(Duration::from_millis(50));
+        sleep(millis(50));
     }
     let _ = fs::remove_file(dir.join(ENQUEUE_REQUEST));
     Err(headless::NOT_RUNNING.into())
@@ -1765,7 +1763,7 @@ fn sanitize_title(raw: &str) -> Option<String> {
 }
 
 fn safe_task_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    !id.is_empty() && id.len() <= 64 && id.is_plain("-_")
 }
 
 fn safe_branch_name(branch: &str) -> bool {
@@ -1777,10 +1775,10 @@ fn safe_branch_name(branch: &str) -> bool {
         && !branch.contains("..")
         && !branch.contains("//")
         && !branch.contains("@{")
-        && branch.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/' | b'.'))
+        && branch.is_plain("-_/.")
 }
 
-fn parse_project_opt(v: &Value) -> Result<Option<String>, String> {
+fn parse_project_opt(v: &Value) -> Result<Option<String>> {
     let Some(p) = opt_str(v) else {
         return Ok(None);
     };
@@ -1790,7 +1788,7 @@ fn parse_project_opt(v: &Value) -> Result<Option<String>, String> {
     Ok(Some(p))
 }
 
-fn parse_single_line_opt(v: &Value, max_chars: usize, use_bytes: bool, err: impl FnOnce() -> String) -> Result<Option<String>, String> {
+fn parse_single_line_opt(v: &Value, max_chars: usize, use_bytes: bool, err: impl FnOnce() -> String) -> Result<Option<String>> {
     let Some(s) = opt_str(v) else { return Ok(None) };
     let too_long = if use_bytes { s.len() > max_chars } else { s.chars().count() > max_chars };
     if too_long || s.contains(['\0', '\n', '\r']) {
@@ -1799,11 +1797,11 @@ fn parse_single_line_opt(v: &Value, max_chars: usize, use_bytes: bool, err: impl
     Ok(Some(s))
 }
 
-fn parse_agent_id_opt(v: &Value) -> Result<Option<String>, String> {
+fn parse_agent_id_opt(v: &Value) -> Result<Option<String>> {
     parse_single_line_opt(v, 80, true, || "Invalid agent id.".into())
 }
 
-fn parse_priority(v: &Value, default: Priority) -> Result<Priority, String> {
+fn parse_priority(v: &Value, default: Priority) -> Result<Priority> {
     if v.is_null() {
         return Ok(default);
     }
@@ -1811,13 +1809,13 @@ fn parse_priority(v: &Value, default: Priority) -> Result<Priority, String> {
     Priority::parse(raw).ok_or_else(|| format!("Unsupported priority `{raw}`."))
 }
 
-fn parse_verify_cmd(v: &Value) -> Result<Option<String>, String> {
+fn parse_verify_cmd(v: &Value) -> Result<Option<String>> {
     parse_single_line_opt(v, MAX_VERIFY_CMD_CHARS, false, || {
         format!("Verification command must be a single line of at most {MAX_VERIFY_CMD_CHARS} characters.")
     })
 }
 
-fn parse_verify_mode(v: &Value, has_cmd: bool) -> Result<VerifyMode, String> {
+fn parse_verify_mode(v: &Value, has_cmd: bool) -> Result<VerifyMode> {
     if v.is_null() {
         return Ok(if has_cmd { VerifyMode::Command } else { VerifyMode::None });
     }
@@ -1856,9 +1854,9 @@ fn tail_utf8_bytes(s: &str, max_bytes: usize) -> String {
 
 // ------------------------------------------------------------------ Autonomous Dispatcher & /goal Verifier Loop
 
-static DISPATCHER_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static DISPATCHER_WAKE: LazyLock<(Mutex<bool>, std::sync::Condvar)> =
-    LazyLock::new(|| (Mutex::new(false), std::sync::Condvar::new()));
+static DISPATCHER_STARTED: AtomicBool = AtomicBool::new(false);
+static DISPATCHER_WAKE: LazyLock<(Mutex<bool>, Condvar)> =
+    LazyLock::new(|| (Mutex::new(false), Condvar::new()));
 
 /// Wake the background task dispatcher immediately (called after enqueue, retry, or agent resume).
 pub fn wake_dispatcher() {
@@ -1888,8 +1886,8 @@ fn wait_poller_tick(seq: u64, timeout: Duration) {
 
 pub(crate) fn notify_queue_changed() {
     wake_pollers();
-    crate::agents::BUS.put("tasks_changed", json!({}));
-    crate::agents::BUS.put("server_agents_changed", json!({}));
+    agents::BUS.put("tasks_changed", json!({}));
+    agents::BUS.put("server_agents_changed", json!({}));
 }
 
 fn should_use_worktree(task: &TaskItem, worktree_mode: &str) -> bool {
@@ -1924,8 +1922,7 @@ struct CriticVerdict {
 
 fn build_critic_prompt(task: &TaskItem, assistant_summary: Option<&str>, diff_stat: Option<&str>) -> String {
     let mask_opt = |opt: Option<&str>, fallback: &str| {
-        opt.map(str::trim)
-            .nonempty()
+        opt.trimmed()
             .map(|s| clip_bytes(&compact::mask(s), 4_000))
             .unwrap_or_else(|| fallback.to_string())
     };
@@ -1991,7 +1988,7 @@ fn format_critic_retry_feedback(attempt: u32, max_attempts: u32, feedback: &str)
 }
 
 fn run_critic_verify(
-    chat: &crate::agents::Agent,
+    chat: &agents::Agent,
     task: &TaskItem,
     assistant_summary: Option<&str>,
     diff_stat: Option<&str>,
@@ -2002,7 +1999,7 @@ fn run_critic_verify(
         return fail("No read-only Critic reviewer model is available for this AI.".into());
     };
     let prompt = build_critic_prompt(task, assistant_summary, diff_stat);
-    match crate::learning::review::ask_fast(&writer, &prompt, Duration::from_secs(CRITIC_TIMEOUT_SECS)) {
+    match crate::learning::review::ask_fast(&writer, &prompt, secs(CRITIC_TIMEOUT_SECS)) {
         Ok((text, used)) => {
             crate::usage::record_tagged(
                 &writer.ai, (writer.account, writer.account_name.as_deref()),
@@ -2071,7 +2068,7 @@ impl ActiveTaskGuard {
 impl Drop for ActiveTaskGuard {
     fn drop(&mut self) {
         self.flush_tokens();
-        if let Some(id) = self.chat_id.as_deref() { crate::agents::remove_agent(id); }
+        if let Some(id) = self.chat_id.as_deref() { agents::remove_agent(id); }
         if !self.finished {
             crate::server_agents::release_active_task(&self.agent_id, &self.task_id);
             notify_queue_changed();
@@ -2107,8 +2104,8 @@ fn retry_or_block_verify(
     task_id: &str,
     agent_prof: &crate::server_agents::ServerAgent,
     task: &TaskItem,
-    chat: &std::sync::Arc<crate::agents::Agent>,
-    ask: &crate::agents::Ask,
+    chat: &Arc<agents::Agent>,
+    ask: &agents::Ask,
     wt_branch: Option<&str>,
     wt_path: Option<&str>,
     verify_attempts: u32,
@@ -2125,7 +2122,7 @@ fn retry_or_block_verify(
     if verify_attempts < task.max_verify_attempts {
         mark_running(task_id, Some(&chat.id), wt_branch, wt_path, now_unix(), DEFAULT_LEASE_SECS);
         notify_queue_changed();
-        let retry_ask = crate::agents::Ask { silent: true, ..ask.clone() };
+        let retry_ask = agents::Ask { silent: true, ..ask.clone() };
         if chat.try_ask_with(feedback_prompt, &retry_ask, || {}) {
             return true;
         }
@@ -2135,7 +2132,7 @@ fn retry_or_block_verify(
 }
 
 fn spawn_trajectory_for_task(
-    chat: &crate::agents::Agent,
+    chat: &agents::Agent,
     agent_prof: &crate::server_agents::ServerAgent,
     task: &TaskItem,
     log: Vec<Value>,
@@ -2169,7 +2166,7 @@ fn spawn_trajectory_for_task(
 }
 
 fn renew_lease_if_due(task_id: &str, last_lease: &mut Instant) {
-    if last_lease.elapsed() >= Duration::from_secs(30) {
+    if last_lease.elapsed() >= secs(30) {
         renew_lease(task_id, now_unix(), DEFAULT_LEASE_SECS);
         *last_lease = Instant::now();
     }
@@ -2247,7 +2244,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
         (task.project.clone(), None, None)
     };
 
-    let chat_opt = crate::agents::new_routine_chat(&task.title, work_dir_opt.clone(), agent_prof.ai.clone(), agent_prof.model.clone());
+    let chat_opt = agents::new_routine_chat(&task.title, work_dir_opt.clone(), agent_prof.ai.clone(), agent_prof.model.clone());
     // Nothing is persisted on the task until `mark_running`, so a return before it must remove the worktree and
     // branch itself or they leak on disk with no `worktree_path` in the queue to ever clean them up.
     let discard_wt = || {
@@ -2272,16 +2269,16 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
 
     let deps = dependency_summaries(&task);
     let prompt = crate::server_agents::build_agent_prompt(&agent_prof, &task.title, &task.prompt, &deps, task.verify_cmd.as_deref());
-    let ask = crate::agents::Ask {
+    let ask = agents::Ask {
         autopilot: true, full: agent_prof.full_auto, model: agent_prof.model.clone(),
-        effort: agent_prof.effort.clone(), from: crate::agents::Sender::App, ..Default::default()
+        effort: agent_prof.effort.clone(), from: agents::Sender::App, ..Default::default()
     };
     if !chat.try_ask_with(&prompt, &ask, || {}) {
         end_task_unsuccessful("failed", &task_id, &agent_prof, &task, &mut active_guard, "Could not start agent turn.", "Could not start agent turn.", false);
         return;
     }
 
-    let deadline = (agent_prof.max_run_minutes > 0).then(|| Instant::now() + Duration::from_secs(agent_prof.max_run_minutes as u64 * 60));
+    let deadline = (agent_prof.max_run_minutes > 0).then(|| Instant::now() + secs(agent_prof.max_run_minutes as u64 * 60));
     let (mut verify_attempts, mut verify_failures, mut last_mid_steps) = (0u32, Vec::<String>::new(), 0usize);
 
     loop {
@@ -2290,7 +2287,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
             if !chat.busy() {
                 break;
             }
-            if crate::agents::shutting() {
+            if agents::shutting() {
                 return;
             }
             if get_task(&task_id).is_some_and(|t| t.state == TaskState::Cancelled) {
@@ -2313,9 +2310,9 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
                 last_mid_steps = steps_now;
                 spawn_trajectory_for_task(&chat, &agent_prof, &task, log_snap, chat.loaded_skills(), verify_failures.clone(), false, steps_now, false);
             }
-            wait_poller_tick(seq, Duration::from_millis(250));
+            wait_poller_tick(seq, millis(250));
         }
-        if crate::agents::shutting() {
+        if agents::shutting() {
             return;
         }
         if get_task(&task_id).is_some_and(|t| t.state == TaskState::Cancelled) {
@@ -2348,7 +2345,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
             if needs_cmd {
                 let verify_dir = work_dir_opt.as_deref().map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(|| paths::PATHS.work.clone());
                 let outcome = run_verify_cmd(&verify_dir, task.verify_cmd.as_deref().unwrap_or(""), task.verify_timeout_secs);
-                if crate::agents::shutting() || release_if_not_state(&task_id, TaskState::Verifying, &mut active_guard) {
+                if agents::shutting() || release_if_not_state(&task_id, TaskState::Verifying, &mut active_guard) {
                     return;
                 }
                 record_verify_result(&task_id, verify_attempts, &outcome.output_tail, now_unix());
@@ -2368,7 +2365,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
                 let critic_summary = summary_with_fallback(&log_for_critic, &outcome_text);
                 let critic_diff = wt_path.as_deref().and_then(|p| worktree_diff_stat(Path::new(p)));
                 let verdict = run_critic_verify(&chat, &task, critic_summary.as_deref(), critic_diff.as_deref());
-                if crate::agents::shutting() || release_if_not_state(&task_id, TaskState::Verifying, &mut active_guard) {
+                if agents::shutting() || release_if_not_state(&task_id, TaskState::Verifying, &mut active_guard) {
                     return;
                 }
                 if !verdict.passed {
@@ -2409,7 +2406,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
 
 /// Start the autonomous background dispatcher for always-on persistent server agents and queued tasks.
 pub fn start_dispatcher() {
-    if DISPATCHER_STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    if DISPATCHER_STARTED.replace(true) {
         return;
     }
     #[cfg(test)]
@@ -2417,7 +2414,7 @@ pub fn start_dispatcher() {
     #[cfg(not(test))]
     thread::spawn(|| {
         loop {
-            if crate::agents::shutting() {
+            if agents::shutting() {
                 break;
             }
             let now = now_unix();
@@ -2458,8 +2455,8 @@ pub fn start_dispatcher() {
             let mut flag = lock(mutex);
             if !*flag {
                 // new work wakes it (`wake_dispatcher`); only work there is needs looking after meanwhile
-                let nap = Duration::from_secs(if waiting { 3 } else { 60 });
-                flag = cv.wait_timeout(flag, nap).unwrap_or_else(|e| e.into_inner()).0;
+                let nap = secs(if waiting { 3 } else { 60 });
+                flag = cv.wait_for(flag, nap);
             }
             *flag = false;
         }

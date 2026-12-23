@@ -34,8 +34,8 @@ pub const MAX_NAME: usize = 60;
 pub const MAX_COMMAND: usize = 2000;
 pub const MAX_OUTPUT_LINES: usize = 200;
 const MAX_RUNS: usize = 40;
-const RUN_TIMEOUT: Duration = Duration::from_secs(300);
-const POLL_EVERY: Duration = Duration::from_millis(1500);
+const RUN_TIMEOUT: Duration = secs(300);
+const POLL_EVERY: Duration = millis(1500);
 
 static LOCAL_LOCK: Mutex<()> = Mutex::new(());
 
@@ -156,7 +156,7 @@ fn local_path() -> PathBuf {
     }
     #[cfg(not(test))]
     {
-        crate::paths::PATHS.work.join("project-scripts.json")
+        paths::PATHS.work.join("project-scripts.json")
     }
 }
 
@@ -172,7 +172,7 @@ fn read_local_unlocked() -> HashMap<String, Vec<ProjectScript>> {
         .unwrap_or_default()
 }
 
-fn write_local_unlocked(map: &HashMap<String, Vec<ProjectScript>>) -> Result<(), String> {
+fn write_local_unlocked(map: &HashMap<String, Vec<ProjectScript>>) -> Result {
     let path = local_path();
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).context("Could not save local scripts")?;
@@ -193,7 +193,7 @@ fn local_for(project: &Path) -> Vec<ProjectScript> {
     read_local_unlocked().remove(&key).unwrap_or_default()
 }
 
-fn save_local_script(project: &Path, script: ProjectScript) -> Result<(), String> {
+fn save_local_script(project: &Path, script: ProjectScript) -> Result {
     let key = local_key(project);
     let _guard = lock(&LOCAL_LOCK);
     let mut map = read_local_unlocked();
@@ -210,7 +210,7 @@ fn save_local_script(project: &Path, script: ProjectScript) -> Result<(), String
     write_local_unlocked(&map)
 }
 
-fn remove_local_script(project: &Path, id: &str) -> Result<bool, String> {
+fn remove_local_script(project: &Path, id: &str) -> Result<bool> {
     let key = local_key(project);
     let _guard = lock(&LOCAL_LOCK);
     let mut map = read_local_unlocked();
@@ -280,7 +280,7 @@ fn list_scripts_for(project: &Path, worktree_folder: &Path) -> (Vec<ProjectScrip
 /// A port-matching pattern compiled once and kept by its source text (`None` if it cannot compile), so a run's
 /// output polling never builds the same regex twice.
 fn cached_regex(pattern: &str) -> Option<Regex> {
-    static CACHE: LazyLock<Mutex<HashMap<String, Option<Regex>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    static CACHE: LazyLock<Mutex<HashMap<String, Option<Regex>>>> = LazyLock::new(Default::default);
     let mut cache = lock(&CACHE);
     cache.entry(pattern.to_string()).or_insert_with(|| Regex::new(pattern).ok()).clone()
 }
@@ -364,7 +364,7 @@ where
 #[cfg(target_os = "linux")]
 fn socket_ports(pid: u32) -> Vec<u16> {
     let pids = tree_pids(pid);
-    let mut inodes = std::collections::HashSet::new();
+    let mut inodes = HashSet::new();
     for p in pids {
         if let Ok(fds) = fs::read_dir(format!("/proc/{p}/fd")) {
             for fd in fds.flatten() {
@@ -449,12 +449,12 @@ pub(crate) fn running_under(tree: &Path) -> bool {
     })
 }
 
-fn lock_runs() -> std::sync::MutexGuard<'static, RunMap> {
+fn lock_runs() -> MutexGuard<'static, RunMap> {
     lock(&runs())
 }
 
 fn emit_fields(project: &str, chat_id: Option<&str>, run_id: &str, status: &str, ports: &[u16]) {
-    crate::agents::BUS.put(
+    agents::BUS.put(
         "project_scripts",
         json!({
             "project": project,
@@ -505,7 +505,7 @@ fn prune_finished(map: &mut RunMap) {
 fn poll_ports(arc: Arc<Mutex<ScriptRun>>, run_id: String) {
     let mut output_ports = OutputPorts::default();
     loop {
-        thread::sleep(POLL_EVERY);
+        sleep(POLL_EVERY);
         let (pid, mut ports) = {
             let r = lock(&arc);
             if r.status != "running" {
@@ -537,7 +537,7 @@ fn poll_ports(arc: Arc<Mutex<ScriptRun>>, run_id: String) {
     }
 }
 
-fn spawn_run(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option<&str>, branch: Option<&str>) -> Result<String, String> {
+fn spawn_run(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option<&str>, branch: Option<&str>) -> Result<String> {
     let command = script.command.trim();
     if command.is_empty() {
         bail!("This script has no command.");
@@ -545,7 +545,7 @@ fn spawn_run(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option
     if !cwd.is_dir() {
         bail!("The folder {} isn't there.", cwd.display());
     }
-    let run_id = format!("sr-{}", crate::paths::random_hex(8));
+    let run_id = format!("sr-{}", paths::random_hex(8));
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("cmd");
         c.args(["/C", command]);
@@ -560,11 +560,9 @@ fn spawn_run(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option
         .env("FRIDAE_WORKTREE_PATH", cwd)
         .env("FRIDAE_BRANCH", branch.unwrap_or(""))
         .env("FRIDAE_CHAT_ID", chat_id.unwrap_or(""))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    crate::paths::quiet(&mut cmd);
-    crate::paths::own_group(&mut cmd);
+        .captured();
+    paths::quiet(&mut cmd);
+    paths::own_group(&mut cmd);
     let mut child = cmd.start().context("Could not start the script")?;
     let pid = child.id();
 
@@ -575,13 +573,13 @@ fn spawn_run(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option
         icon: script.icon.clone(),
         project: project.shown(),
         cwd: cwd.shown(),
-        chat_id: chat_id.map(str::to_string),
-        branch: branch.map(str::to_string),
+        chat_id: chat_id.owned(),
+        branch: branch.owned(),
         command: command.to_string(),
         pid: Some(pid),
         status: "running".into(),
         exit_code: None,
-        started_at: crate::paths::now_secs(),
+        started_at: paths::now_secs(),
         ended_at: None,
         ports: Vec::new(),
         preview_url: script.preview_url.clone(),
@@ -638,7 +636,7 @@ fn spawn_run(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option
             r.exit_code = code;
             if was_running {
                 r.status = if success { "ok".into() } else { "failed".into() };
-                r.ended_at = Some(crate::paths::now_secs());
+                r.ended_at = Some(paths::now_secs());
                 let lines: Vec<String> = r.output.iter().cloned().collect();
                 let mut ports = r.ports.clone();
                 for p in detect_ports(None, lines.iter().map(String::as_str)) {
@@ -671,7 +669,7 @@ fn list_runs(project: &str) -> Vec<ScriptRun> {
         map.values()
             .filter(|arc| {
                 let r = lock(&arc);
-                project.is_empty() || crate::projects::same(&r.project, project)
+                project.is_empty() || projects::same(&r.project, project)
             })
             .cloned()
             .collect()
@@ -690,11 +688,11 @@ pub fn stop_run(run_id: &str) -> bool {
             return false;
         }
         r.status = "stopped".into();
-        r.ended_at = Some(crate::paths::now_secs());
+        r.ended_at = Some(paths::now_secs());
         (r.pid, r.clone())
     };
     if let Some(pid) = pid {
-        crate::paths::end_trees(&[pid]);
+        paths::end_trees(&[pid]);
         crate::procs::forget(pid);
     }
     emit_fields(&snapshot.project, snapshot.chat_id.as_deref(), &snapshot.run_id, &snapshot.status, &snapshot.ports);
@@ -712,16 +710,16 @@ fn wait_run(run_id: &str, timeout: Duration) -> Option<ScriptRun> {
             stop_run(run_id);
             return get_run(run_id);
         }
-        thread::sleep(Duration::from_millis(40));
+        sleep(millis(40));
     }
 }
 
-fn run_and_wait(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option<&str>, branch: Option<&str>, timeout: Duration) -> Result<ScriptRun, String> {
+fn run_and_wait(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option<&str>, branch: Option<&str>, timeout: Duration) -> Result<ScriptRun> {
     let run_id = spawn_run(project, cwd, script, chat_id, branch)?;
     wait_run(&run_id, timeout).ok_or_else(|| "The script run disappeared.".to_string())
 }
 
-fn setup_summary(script: &ProjectScript, result: Result<ScriptRun, String>) -> String {
+fn setup_summary(script: &ProjectScript, result: Result<ScriptRun>) -> String {
     match result {
         Ok(r) if r.status == "ok" => format!("Ran setup script '{}'", script.name),
         Ok(r) => {
@@ -890,14 +888,14 @@ fn body_save(body: &Value) -> Value {
 
 fn body_clear(body: &Value) -> Value {
     let mut map = lock_runs();
-    if let Some(id) = body.str("runId").or_else(|| body.str("run_id")).map(str::trim).nonempty() {
+    if let Some(id) = body.str("runId").or_else(|| body.str("run_id")).trimmed() {
         map.remove(id);
         return json!({"ok": true});
     }
     let project = body.text("project").trim();
     map.retain(|_, arc| {
         let r = lock(&arc);
-        r.status == "running" || (!project.is_empty() && !crate::projects::same(&r.project, project))
+        r.status == "running" || (!project.is_empty() && !projects::same(&r.project, project))
     });
     json!({"ok": true})
 }

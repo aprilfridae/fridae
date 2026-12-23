@@ -16,11 +16,11 @@ use serde_json::{Value, json};
 use crate::prelude::*;
 use crate::paths::{self, PATHS};
 
-const KEEP: Duration = Duration::from_secs(600);
-const LIMIT: Duration = Duration::from_secs(8);
+const KEEP: Duration = secs(600);
+const LIMIT: Duration = secs(8);
 const SUGGEST_MAX: usize = 3;
 const GATE_WORDS: usize = 3;
-const SUGGEST_WAIT: Duration = Duration::from_millis(120);
+const SUGGEST_WAIT: Duration = millis(120);
 const SUGGEST_MIN: f64 = 0.60;
 const SUGGEST_REL: f64 = 0.02;
 const THRESHOLDS: [(&str, f64, f64); 2] = [("bge-small-en-v1.5", SUGGEST_MIN, SUGGEST_REL), ("mxbai-embed-large", SUGGEST_MIN, SUGGEST_REL)];
@@ -29,16 +29,16 @@ const KEYWORD_REL: f64 = 0.10;
 const KEYWORD_WORDS: usize = 3;
 const SUGGEST_ASK: usize = 10;
 const WHY_MAX: usize = 40;
-const CLI_LIMIT: Duration = Duration::from_secs(120);
+const CLI_LIMIT: Duration = secs(120);
 const CHOICES: [&str; 4] = ["keep", "replace", "merge", "keep_both"];
 const ADVICE: [&str; 3] = ["keep", "replace", "merge"];
 pub const APP_SKILL: &str = "That is one of Fridae's own skills.";
 pub const SORTED_KEY: &str = "knowledge_sorted";
 pub const UPKEEP_KEY: &str = "skills_upkeep_at";
 const SIDE_CAP: usize = 30_000;
-const RETRY: Duration = Duration::from_secs(3600);
+const RETRY: Duration = secs(3600);
 const UPKEEP_EVERY: f64 = 7.0 * 86400.0;
-const UPKEEP_LOOK: Duration = Duration::from_secs(600);
+const UPKEEP_LOOK: Duration = secs(600);
 
 const SHORT_WORDS: &[&str] = &["ui", "ux", "2d", "3d", "ai", "db", "qa", "ci"];
 const STOP: &[&str] = &[
@@ -90,7 +90,7 @@ impl<K: Clone + Eq + std::hash::Hash + Send + 'static, V: Send + Sync + 'static>
         let hit = self.known(&key);
         if self.claim(&key, &print()) {
             let me = self.clone();
-            std::thread::spawn(move || me.put(&key, load().map(|value| (print(), value))));
+            thread::spawn(move || me.put(&key, load().map(|value| (print(), value))));
         }
         hit
     }
@@ -117,7 +117,7 @@ fn canonical_project(project: Option<&str>) -> Option<String> {
     if raw.is_empty() { return None; }
     let git_file = Path::new(raw).join(".git");
     if git_file.is_file()
-        && let Ok(txt) = std::fs::read_to_string(&git_file)
+        && let Ok(txt) = fs::read_to_string(&git_file)
         && let Some(dir) = txt.lines().next().and_then(|l| l.strip_prefix("gitdir:"))
     {
         let dir = PathBuf::from(dir.trim());
@@ -140,7 +140,7 @@ fn listed_project(project: Option<&str>) -> Option<String> {
 }
 
 fn users_claude() -> PathBuf {
-    std::env::var_os("CLAUDE_CONFIG_DIR").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".claude"))
+    env::var_os("CLAUDE_CONFIG_DIR").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".claude"))
 }
 
 fn watched(project: Option<&str>) -> Vec<PathBuf> {
@@ -148,7 +148,7 @@ fn watched(project: Option<&str>) -> Vec<PathBuf> {
     let mut out = vec![claude.join("skills"), claude.join("settings.json"), claude.join("plugins/installed_plugins.json")];
     for base in [claude.join("plugins/synced"), claude.join("skills/synced")] {
         out.push(base.clone());
-        let mut subs: Vec<PathBuf> = std::fs::read_dir(&base).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        let mut subs: Vec<PathBuf> = fs::read_dir(&base).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
         subs.sort();
         out.extend(subs);
     }
@@ -166,7 +166,7 @@ fn watched(project: Option<&str>) -> Vec<PathBuf> {
 
 pub fn kit_roots(kit: &Path) -> Vec<PathBuf> {
     let vault = kit.join("vault");
-    let mut cats: Vec<String> = std::fs::read_dir(&vault).into_iter().flatten().flatten()
+    let mut cats: Vec<String> = fs::read_dir(&vault).into_iter().flatten().flatten()
         .filter(|e| e.path().join("Skills").is_dir())
         .map(|e| e.file_name().shown())
         .filter(|n| !n.starts_with(['.', '_']))
@@ -187,11 +187,11 @@ fn hash_names(mut names: Vec<String>) -> u64 {
 
 fn knowledge_names(know: &Path) -> u64 {
     let mut names = Vec::new();
-    for c in std::fs::read_dir(know).into_iter().flatten().flatten() {
+    for c in fs::read_dir(know).into_iter().flatten().flatten() {
         let cat = c.file_name().shown();
         if cat.starts_with('.') || !c.path().is_dir() { continue; }
         let dir = if cat == "Skills" { c.path() } else { c.path().join("Skills") };
-        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
             let n = e.file_name().shown();
             if !n.starts_with('.') { names.push(format!("{cat}/{n}")); }
         }
@@ -200,11 +200,11 @@ fn knowledge_names(know: &Path) -> u64 {
 }
 
 fn fingerprint(paths: &[PathBuf]) -> Vec<Option<SystemTime>> {
-    paths.iter().map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).collect()
+    paths.iter().map(|p| fs::metadata(p).and_then(|m| m.modified()).ok()).collect()
 }
 
 fn library_names(dir: &Path) -> u64 {
-    hash_names(std::fs::read_dir(dir).into_iter().flatten().flatten()
+    hash_names(fs::read_dir(dir).into_iter().flatten().flatten()
         .map(|e| e.file_name().shown()).filter(|n| !n.starts_with('.')).collect())
 }
 
@@ -213,7 +213,7 @@ fn print_of(project: Option<&str>) -> Print {
     let key = canon.clone().unwrap_or_default();
     if cfg!(not(test)) {
         let hit = { PRINT_CACHE.lock().unwrap().as_ref().and_then(|m| m.get(&key)).cloned() };
-        if let Some((at, p)) = hit && at.elapsed() < Duration::from_secs(3) { return p; }
+        if let Some((at, p)) = hit && at.elapsed() < secs(3) { return p; }
     }
     let p = (
         {let mut watch=watched(canon.as_deref()); watch.push(paths::work("official-plugins.json")); fingerprint(&watch)},
@@ -225,7 +225,7 @@ fn print_of(project: Option<&str>) -> Print {
     p
 }
 
-fn command(args: &[&str]) -> std::process::Command {
+fn command(args: &[&str]) -> Command {
     match &PATHS.cli_exe {
         Some(_) => {
             let mut all = vec!["skills"];
@@ -233,7 +233,7 @@ fn command(args: &[&str]) -> std::process::Command {
             paths::cli(&all)
         }
         None => {
-            let mut c = std::process::Command::new(paths::python());
+            let mut c = Command::new(paths::python());
             c.arg(PATHS.kit.join("python/rbxskills.py")).arg("skills").args(args);
             paths::quiet(&mut c);
             c
@@ -256,25 +256,25 @@ fn catalog_args(ai: &str, kind: &str, project: Option<&str>, claude_config: Opti
     args
 }
 
-fn run(cmd: std::process::Command, limit: Duration) -> Option<String> { run_fed(cmd, limit, None) }
+fn run(cmd: Command, limit: Duration) -> Option<String> { run_fed(cmd, limit, None) }
 
-fn run_fed(mut cmd: std::process::Command, limit: Duration, input: Option<String>) -> Option<String> {
+fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>) -> Option<String> {
     use crate::paths::Start;
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.start().ok()?;
     if let (Some(mut pipe), Some(input)) = (child.stdin.take(), input) {
-        let _ = std::io::Write::write_all(&mut pipe, input.as_bytes());
+        let _ = io::Write::write_all(&mut pipe, input.as_bytes());
     }
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let reader = thread::spawn(move || {
         let mut out = String::new();
-        std::io::Read::read_to_string(&mut stdout, &mut out).ok().map(|_| out)
+        io::Read::read_to_string(&mut stdout, &mut out).ok().map(|_| out)
     });
     let began = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return status.success().then(|| reader.join().ok().flatten()).flatten(),
-            Ok(None) if began.elapsed() < limit => std::thread::sleep(Duration::from_millis(15)),
+            Ok(None) if began.elapsed() < limit => sleep(millis(15)),
             _ => { let _ = child.kill(); let _ = child.wait(); return None; }
         }
     }
@@ -313,7 +313,7 @@ impl Index {
         let entries: Vec<Entry> = v.as_array().into_iter().flatten()
             .filter(|e| e.str("id").is_some_and(|i| !i.is_empty()))
             .map(|e| {
-                let examples: Vec<String> = e.items("examples").filter_map(Value::as_str).map(str::to_string).collect();
+                let examples: Vec<String> = e.items("examples").filter_map(Value::as_str).owned().collect();
                 let (id, description) = (text(e, "id"), text(e, "description"));
                 let all = format!("{} {} {}", id.replace(['-', ':', '_'], " "), description, examples.join(" "));
                 Entry {
@@ -357,8 +357,8 @@ fn stem(w: &str) -> String {
 }
 
 fn surface_words(text: &str) -> Vec<String> {
-    static STOP_SET: std::sync::LazyLock<HashSet<&'static str>> =
-        std::sync::LazyLock::new(|| STOP.iter().copied().collect());
+    static STOP_SET: LazyLock<HashSet<&'static str>> =
+        LazyLock::new(|| STOP.iter().copied().collect());
     let content = |w: &str| (w.len() > 2 || SHORT_WORDS.contains(&w)) && !STOP_SET.contains(w);
     text.to_lowercase()
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '\''))
@@ -376,7 +376,7 @@ fn thresholds(model: &str) -> (f64, f64) {
 }
 
 fn cut_why(text: &str) -> String {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = text.split_whitespace().joined(" ");
     if text.chars().count() <= WHY_MAX { return text; }
     let head: String = text.chars().take(WHY_MAX - 3).collect();
     let head = head.rfind(' ').filter(|&i| i > 0).map_or(head.as_str(), |i| &head[..i]);
@@ -429,7 +429,7 @@ fn index_for(project: Option<&str>, claude_config: Option<&Path>) -> Option<Arc<
     let config = claude_config.map(|p| p.shown()).unwrap_or_default();
     let args = index_args(project, &config);
     let key = (project.unwrap_or("").to_string(), config);
-    let owned = project.map(str::to_string);
+    let owned = project.owned();
     let print: PrintOf = Arc::new(move || print_of(owned.as_deref()));
     #[cfg(test)]
     {
@@ -447,7 +447,7 @@ fn index_for(project: Option<&str>, claude_config: Option<&Path>) -> Option<Arc<
     }))
 }
 
-pub fn warm(project: Option<&str>) { warm_all(vec![project.map(str::to_string)]); }
+pub fn warm(project: Option<&str>) { warm_all(vec![project.owned()]); }
 
 /// Have what a chat in each of these projects (`None`: in no project) will need ready before its first message: the
 /// skills it can be offered and the lists its AI is given. One `rbx skills batch` answers for all of them.
@@ -458,12 +458,12 @@ pub fn warm_all(projects: Vec<Option<String>>) {
     #[cfg(test)]
     projects.iter().for_each(|p| { let _ = index_for(p.as_deref(), None); });
     #[cfg(not(test))]
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         let mut asked: Vec<(Vec<String>, Warmed)> = Vec::new();
         for project in projects {
             let print = print_of(project.as_deref());
             let kinds: &[&str] = match project.as_deref() {
-                Some(p) if crate::projects::is_game(p) => &["game"],
+                Some(p) if projects::is_game(p) => &["game"],
                 Some(_) => &["plain"],
                 None => &["plain", "game"],
             };
@@ -498,7 +498,7 @@ fn answers(asked: &[(Vec<String>, Warmed)]) -> Vec<Option<String>> {
         return all.into_iter().map(Some).collect();
     }
     let one = |args: &[String]| run(command(&args.iter().map(String::as_str).collect::<Vec<_>>()), CLI_LIMIT);
-    asked.chunks(3).flat_map(|some| std::thread::scope(|s| {
+    asked.chunks(3).flat_map(|some| thread::scope(|s| {
         let running: Vec<_> = some.iter().map(|(args, _)| s.spawn(|| one(args))).collect();
         running.into_iter().map(|r| r.join().ok().flatten()).collect::<Vec<_>>()
     })).collect()
@@ -679,8 +679,8 @@ fn decide(id: &str, choice: &str, merged: &str) -> Value {
 
 fn write_temp_work(prefix: &str, ext: &str, content: &str) -> Option<PathBuf> {
     let file = paths::work("skills").join(format!("{prefix}-{}.{ext}", paths::random_hex(1)));
-    let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
-    std::fs::write(&file, content).ok().map(|()| file)
+    let _ = fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
+    fs::write(&file, content).ok().map(|()| file)
 }
 
 fn settle(id: &str, choice: &str, merged: &str) -> Value {
@@ -696,13 +696,13 @@ fn settle(id: &str, choice: &str, merged: &str) -> Value {
     let mut args = vec!["decide", id, choice, "--json"];
     if file.is_some() { args.extend_from_slice(&["--merged-file", &path]); }
     let out = cli_json(&args).unwrap_or_else(|| refusal("The decision could not be saved."));
-    if let Some(f) = file { let _ = std::fs::remove_file(f); }
+    if let Some(f) = file { let _ = fs::remove_file(f); }
     out
 }
 
 fn accept_all() -> Value {
     let Some(open) = open_decisions() else { return refusal("The decisions could not be read.") };
-    let choice_of = |d: &Value| d["recommendation"].str("choice").filter(|c| ADVICE.contains(c)).map(str::to_string);
+    let choice_of = |d: &Value| d["recommendation"].str("choice").filter(|c| ADVICE.contains(c)).owned();
     let index = open.iter().filter_map(choice_of).any(|c| c != "keep").then(|| cli_json(&["index", "--json"])).flatten().unwrap_or(Value::Null);
     let (mut done, mut failed) = (Vec::new(), Vec::new());
     for d in &open {
@@ -806,7 +806,7 @@ pub fn parse_advice(text: &str) -> Option<Advice> {
 
 pub(crate) fn side_text(path: &str) -> Option<(String, bool)> {
     let p = Path::new(path);
-    let text = std::fs::read_to_string(if p.is_dir() { p.join("SKILL.md") } else { p.to_path_buf() }).ok()?;
+    let text = fs::read_to_string(if p.is_dir() { p.join("SKILL.md") } else { p.to_path_buf() }).ok()?;
     let n = text.chars().count();
     if n <= SIDE_CAP { return Some((text, false)); }
     let head: String = text.chars().take(SIDE_CAP / 2).collect();
@@ -818,16 +818,16 @@ static ADVISING: AtomicBool = AtomicBool::new(false);
 static TRIED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
 pub fn advise_open() {
-    if ADVISING.swap(true, Ordering::SeqCst) { return; }
-    std::thread::spawn(|| {
-        let stop = crate::agents::shutting;
+    if ADVISING.replace(true) { return; }
+    thread::spawn(|| {
+        let stop = agents::shutting;
         let advise = |prompt: &str| crate::compact::skill_advice(prompt, &stop);
         {
             let mut tried = lock(&TRIED);
             let tried = tried.get_or_insert_with(HashMap::new);
             while !stop() && advise_next(&advise, tried) {}
         }
-        ADVISING.store(false, Ordering::SeqCst);
+        ADVISING.set(false);
     });
 }
 
@@ -863,7 +863,7 @@ fn advise_next(advise: &dyn Fn(&str) -> crate::compact::Outcome, tried: &mut Has
         if cli(&["decide", &id, "advise", "--json-file", &path, "--json"]).is_none() {
             eprintln!("skill advice: the recommendation for {id} could not be stored");
         }
-        let _ = std::fs::remove_file(&file);
+        let _ = fs::remove_file(&file);
     }
     true
 }
@@ -884,7 +884,7 @@ fn upkeep_cli() -> Option<Value> {
 }
 
 fn check_notes() -> Value {
-    if CHECKING.swap(true, Ordering::SeqCst) { return refusal("Your notes are being checked already."); }
+    if CHECKING.replace(true) { return refusal("Your notes are being checked already."); }
     let out = { let _lowers = paths::Lowers(&CHECKING); upkeep_cli() };
     let Some(v) = out.filter(|v| v["decisions"].is_object()) else { return refusal("Your notes could not be checked.") };
     #[cfg(not(test))]
@@ -894,17 +894,17 @@ fn check_notes() -> Value {
 }
 
 pub fn upkeep_watch() {
-    std::thread::spawn(crate::skill_usage::watch);
+    thread::spawn(crate::skill_usage::watch);
     let mut failed: Option<Instant> = None;
     loop {
-        std::thread::sleep(UPKEEP_LOOK);
-        if crate::agents::shutting() { return; }
+        sleep(UPKEEP_LOOK);
+        if agents::shutting() { return; }
         if failed.is_some_and(|t| t.elapsed() < RETRY) { continue; }
         let last = paths::load_config_arc().get(UPKEEP_KEY).and_then(Value::as_f64);
-        let busy = crate::agents::agents().iter().any(|a| a.busy());
+        let busy = agents::agents().iter().any(|a| a.busy());
         if upkeep_due(last, paths::now_secs(), busy) {
             let out = check_notes();
-            failed = (out["ok"] != true && !CHECKING.load(Ordering::SeqCst)).then(Instant::now);
+            failed = (out["ok"] != true && !CHECKING.get()).then(Instant::now);
         }
     }
 }

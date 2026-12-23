@@ -26,7 +26,7 @@ use crate::paths::{self, PATHS};
 
 /// How long the app waits for a kept process's tool server to say its jobs are gone. The server looks at the file
 /// five times a second and kills a job's processes 0.3 s after asking them to end.
-pub const DROP_WAIT: Duration = Duration::from_secs(3);
+pub const DROP_WAIT: Duration = secs(3);
 
 /// The chat's notes file.
 pub fn file(chat_id: &str) -> PathBuf {
@@ -62,7 +62,7 @@ fn read_capped(file: &Path, from: u64, cap: u64) -> Option<(String, u64, bool)> 
     let mut bytes = Vec::new();
     let mut f = fs::File::open(file).ok()?;
     f.seek(SeekFrom::Start(from)).ok()?;
-    f.by_ref().take(cap).read_to_end(&mut bytes).ok()?;
+    (&f).take(cap).read_to_end(&mut bytes).ok()?;
     let whole = f.read(&mut [0u8; 1]).unwrap_or(0) == 0;
     let n = bytes.len() as u64;
     Some((String::from_utf8_lossy(&bytes).into_owned(), n, whole))
@@ -140,7 +140,7 @@ pub fn end_turn(file: &Path, wait: Option<Duration>) -> Vec<String> {
         // the server's answer comes after the app's line, so it is looked for from there on: a file grown past
         // READ_CAP before it would otherwise hide the answer, and the turn's end would wait out the whole `wait`
         let told = fs::OpenOptions::new().append(true).open(file).and_then(|mut f| {
-            std::io::Write::write_all(&mut f, ended.as_bytes())?;
+            io::Write::write_all(&mut f, ended.as_bytes())?;
             Ok(f.metadata()?.len().saturating_sub(ended.len() as u64))
         });
         let until = Instant::now() + wait;
@@ -149,7 +149,7 @@ pub fn end_turn(file: &Path, wait: Option<Duration>) -> Vec<String> {
             if answered || Instant::now() >= until {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(25));
+            sleep(millis(25));
             let (now, _) = read_from(file, from).unwrap_or_default();
             // what comes after the app's own line is the server's, from here on
             seen = from + ended.len() as u64;

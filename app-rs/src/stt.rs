@@ -19,7 +19,7 @@ const MODEL: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
 const MODEL_FILES: [&str; 4] = ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"];
 pub const MODEL_NAME: &str = "Parakeet TDT 0.6B v3";
 pub const MODEL_BYTES: u64 = 487_211_443;
-const TRANSCRIBE_WAIT: Duration = Duration::from_secs(180);
+const TRANSCRIBE_WAIT: Duration = secs(180);
 const MAX_AUDIO: usize = 64 * 1024 * 1024;
 
 /// The speech folder: the model under `models/`.
@@ -52,7 +52,7 @@ pub fn setup() -> Value {
         let data = dir().shown();
         let mut c = paths::cli(&["stt", "setup", "--data", &data, "--json-progress"]);
         paths::own_group(&mut c);
-        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c.captured();
         thread::spawn(move || run_setup(c));
     }
     let st = status();
@@ -71,7 +71,7 @@ fn run_setup(cmd: Command) {
     });
 }
 
-fn finish(end: Result<(), String>) {
+fn finish(end: Result) {
     lock(&SETUP).end(end.is_ok(), end.as_ref().err().map_or("", String::as_str));
     match end {
         Ok(()) => BUS.put("stt", json!({"done": true})),
@@ -81,11 +81,11 @@ fn finish(end: Result<(), String>) {
 
 /// A single decoder for this app. Keep the model warm between partial results,
 /// with no audio files on disk. The mutex serializes requests and their replies.
-const IDLE: Duration = Duration::from_secs(60);
+const IDLE: Duration = secs(60);
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 
 /// Asks for the words in a recording.
-fn decode(worker: &mut Worker, bytes: Vec<u8>, wait: Duration) -> Result<Value, String> {
+fn decode(worker: &mut Worker, bytes: Vec<u8>, wait: Duration) -> Result<Value> {
     let size = (bytes.len() as u32).to_le_bytes().to_vec();
     worker.ask([size, bytes], wait).map_err(|why| match why {
         Silent::TooSlow => "The speech tools took too long to answer.".into(),
@@ -106,7 +106,7 @@ fn decode(worker: &mut Worker, bytes: Vec<u8>, wait: Duration) -> Result<Value, 
     })
 }
 
-fn ready(slot: &mut Option<Worker>) -> Result<&mut Worker, String> {
+fn ready(slot: &mut Option<Worker>) -> Result<&mut Worker> {
     tool_child::ready(&WORKER, slot, IDLE, || {
         Worker::spawn(paths::cli(&["stt", "serve", "--data", &dir().shown()]), "stt").context("Could not start the speech tools")
     })

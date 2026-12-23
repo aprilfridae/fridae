@@ -10,6 +10,7 @@ use std::{
 
 use serde_json::Value;
 
+use crate::prelude::*;
 use crate::{
     paths::{self, Start},
     prelude::*,
@@ -182,13 +183,13 @@ impl Worker {
                 status = Some(st);
                 break;
             }
-            thread::sleep(Duration::from_millis(25));
+            sleep(millis(25));
         }
         // Let the stderr drain thread finish reading buffered bytes before checking `self.stderr`.
         if let Some(reader) = self.err_reader.take() {
-            let until = Instant::now() + Duration::from_millis(250);
+            let until = Instant::now() + millis(250);
             while !reader.is_finished() && Instant::now() < until {
-                thread::sleep(Duration::from_millis(10));
+                sleep(millis(10));
             }
             if reader.is_finished() {
                 let _ = reader.join();
@@ -234,7 +235,7 @@ pub(crate) fn reap_after(slot: &mut Option<Worker>, pid: u32, now: Instant, idle
 }
 
 /// The worker in `slot` (what `kept` holds), started by `start` when there is none that still runs.
-pub(crate) fn ready<'a>(kept: &'static Mutex<Option<Worker>>, slot: &'a mut Option<Worker>, idle: Duration, start: impl FnOnce() -> Result<Worker, String>) -> Result<&'a mut Worker, String> {
+pub(crate) fn ready<'a>(kept: &'static Mutex<Option<Worker>>, slot: &'a mut Option<Worker>, idle: Duration, start: impl FnOnce() -> Result<Worker>) -> Result<&'a mut Worker> {
     if slot.as_mut().is_some_and(|w| matches!(w.child.try_wait(), Ok(None))) {
         let worker = slot.as_mut().unwrap();
         worker.last = Instant::now();
@@ -245,7 +246,7 @@ pub(crate) fn ready<'a>(kept: &'static Mutex<Option<Worker>>, slot: &'a mut Opti
     thread::spawn(move || {
         let mut delay = Some(idle);
         while let Some(wait) = delay {
-            thread::sleep(wait);
+            sleep(wait);
             delay = reap_after(&mut lock(kept), pid, Instant::now(), idle);
         }
     });

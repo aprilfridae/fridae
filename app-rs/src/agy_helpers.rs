@@ -75,7 +75,7 @@ pub fn helpers_in(dir: &Path) -> Vec<Helper> {
         .take(SCAN_HELPERS)
         .filter_map(|e| {
             let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) != Some("json") {
+            if p.ending() != Some("json") {
                 return None;
             }
             // (the entry's own data, never what a link points at)
@@ -239,7 +239,7 @@ fn helper_of(v: &Value, modified: SystemTime) -> Option<Helper> {
     let conversation = v.str("conversationId").filter(|c| plain(c))?.to_string();
     let d = &v["subagentDescriptor"];
     let kind = d.text("typeName").to_string();
-    let role = d.filled("role").map(str::to_string).unwrap_or_else(|| "Gemini's helper".to_string());
+    let role = d.filled("role").owned().unwrap_or_else(|| "Gemini's helper".to_string());
     // working only while agy says so in words it is known to use; any other state (none, or one not seen yet) is not
     // taken for work, so a watch never waits on it for good (a helper whose transcript still grows is shown working)
     let state = v.text("state").to_ascii_uppercase();
@@ -250,7 +250,7 @@ fn helper_of(v: &Value, modified: SystemTime) -> Option<Helper> {
 
 /// A conversation id as agy writes them: nothing that could lead out of its folder.
 fn plain(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    !id.is_empty() && id.len() <= 80 && id.is_plain("-")
 }
 
 /// The helper's transcript, next to its conversation's in agy's `brain` folder.
@@ -308,16 +308,16 @@ static SHOWN: ShownBefore = ShownBefore::new();
 
 /// A helper still at work (its last step did not end it) that has not moved for this long while the chat that started
 /// it is idle is taken to be over: its helpers run inside that chat's agy, which has finished.
-const GONE: Duration = Duration::from_secs(120);
+const GONE: Duration = secs(120);
 /// How long a helper whose last step ended its work stays open, nothing more coming, before its chat closes: its last
 /// words are seen, and a reply that was not its last after all never closes it.
-const SETTLE: Duration = Duration::from_secs(5);
+const SETTLE: Duration = secs(5);
 
 /// A Gemini chat's turn is in conversation `dir` (`brain/<c>`): show the helpers it starts, from `since` on (a
 /// helper started by an earlier turn is shown again only if the app had not shown it, and it is still working).
 pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
     note_chat_dir(&chat.id, &dir);
-    watch_with(chat, dir, since, Duration::from_secs(1), SETTLE, GONE, 60);
+    watch_with(chat, dir, since, secs(1), SETTLE, GONE, 60);
 }
 
 pub(crate) fn watch_with(
@@ -337,7 +337,7 @@ pub(crate) fn watch_with(
         for h in helpers_in(&dir) {
             seen.insert(h.conversation.clone());
             if !mirrors.contains_key(&h.conversation) {
-                let fresh = h.modified >= since.checked_sub(Duration::from_secs(5)).unwrap_or(since);
+                let fresh = h.modified >= since.checked_sub(secs(5)).unwrap_or(since);
                 let mirror = match SHOWN.find(&h.conversation) {
                     // shown by an earlier look: carried on from where that one stopped reading, open or purged (a
                     // purged one opens again as a fresh mirror only if it gets more to do, never as duplicate)

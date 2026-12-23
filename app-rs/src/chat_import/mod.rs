@@ -71,7 +71,7 @@ pub struct Roots {
 impl Roots {
     fn here() -> Roots {
         let home = paths::home_dir();
-        let or = |key: &str, usual: PathBuf| std::env::var_os(key).nonempty().map(PathBuf::from).unwrap_or(usual);
+        let or = |key: &str, usual: PathBuf| env::var_os(key).nonempty().map(PathBuf::from).unwrap_or(usual);
         Roots {
             claude: or("CLAUDE_CONFIG_DIR", home.join(".claude")),
             codex: or("CODEX_HOME", home.join(".codex")),
@@ -92,7 +92,7 @@ impl Roots {
         }
     }
 
-    fn list(&self, source: &str) -> Result<Vec<Found>, String> {
+    fn list(&self, source: &str) -> Result<Vec<Found>> {
         match source {
             "claude" => Ok(claude_code::list(&self.claude)),
             "codex" => Ok(codex::list(&self.codex)),
@@ -103,7 +103,7 @@ impl Roots {
         }
     }
 
-    fn load(&self, source: &str, found: &Found) -> Result<Vec<Value>, String> {
+    fn load(&self, source: &str, found: &Found) -> Result<Vec<Value>> {
         match source {
             "claude" => claude_code::load(found),
             "codex" => codex::load(&self.codex, found),
@@ -181,10 +181,10 @@ impl Log {
 
 pub fn title_from(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-    let words = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = line.split_whitespace().joined(" ");
     let mut cut: String = words.chars().take(NAME_MOST).collect();
     if cut.chars().count() < words.chars().count() {
-        cut = format!("{}…", cut.chars().take(NAME_MOST - 1).collect::<String>().trim_end());
+        cut = format!("{}…", clamp_chars(&cut, NAME_MOST - 1).trim_end());
     }
     cut
 }
@@ -199,7 +199,7 @@ pub fn name_or(name: Option<&str>, said: &str) -> String {
 }
 
 pub fn modified(path: &Path) -> f64 {
-    path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
 pub fn time_of(v: &Value) -> Option<f64> {
@@ -215,9 +215,9 @@ pub fn from_fridae(text: &str) -> bool {
     text.contains("<fridae_now>") || text.contains("You are running inside the Fridae desktop app")
 }
 
-pub fn read_only(path: &Path) -> Result<Connection, String> {
+pub fn read_only(path: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
-    conn.busy_timeout(std::time::Duration::from_secs(4)).str_err()?;
+    conn.busy_timeout(secs(4)).str_err()?;
     Ok(conn)
 }
 
@@ -226,7 +226,7 @@ pub fn has_table(conn: &Connection, name: &str) -> bool {
 }
 
 pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> Option<R> + Sync) -> Vec<R> {
-    let next = std::sync::atomic::AtomicUsize::new(0);
+    let next = AtomicUsize::new(0);
     let out: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::new());
     thread::scope(|s| {
         for _ in 0..WORKERS.min(items.len()) {
@@ -311,22 +311,22 @@ fn ledger_path() -> PathBuf {
     paths::work(LEDGER)
 }
 
-fn read_ledger() -> Result<BTreeMap<String, String>, String> {
-    match std::fs::read(ledger_path()) {
+fn read_ledger() -> Result<BTreeMap<String, String>> {
+    match fs::read(ledger_path()) {
         Ok(b) => serde_json::from_slice(&b).context("Couldn't read the list of imported chats"),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(e) => Err(format!("Couldn't read the list of imported chats: {e}")),
     }
 }
 
-fn write_ledger(l: &BTreeMap<String, String>) -> Result<(), String> {
+fn write_ledger(l: &BTreeMap<String, String>) -> Result {
     let bytes = serde_json::to_vec_pretty(l).str_err()?;
     paths::write_atomic_file(&ledger_path(), &bytes, false).context("Couldn't note the imported chats")
 }
 
 static LEDGER_LOCK: Mutex<()> = Mutex::new(());
 
-fn note(keys: Vec<String>, chat: &str) -> Result<(), String> {
+fn note(keys: Vec<String>, chat: &str) -> Result {
     let _one = lock(&LEDGER_LOCK);
     let mut ledger = read_ledger()?;
     for k in keys {
@@ -363,7 +363,7 @@ fn chats_here() -> HashSet<String> {
     ChatDb::shared().list_active_ids().into_iter().map(|(id, _)| id).collect()
 }
 
-fn listing(source: &str, mut found: Vec<Found>) -> Result<Value, String> {
+fn listing(source: &str, mut found: Vec<Found>) -> Result<Value> {
     let (ledger, here) = (read_ledger()?, chats_here());
     let own: HashSet<String> = ChatDb::shared().sessions();
     found.retain(|f| match &f.session {
@@ -454,7 +454,7 @@ impl Job {
 static JOB: LazyLock<Mutex<Job>> = LazyLock::new(Default::default);
 static STOP: AtomicBool = AtomicBool::new(false);
 
-fn job() -> std::sync::MutexGuard<'static, Job> {
+fn job() -> MutexGuard<'static, Job> {
     lock(&JOB)
 }
 
@@ -491,7 +491,7 @@ fn start(source: &str, file: Option<PathBuf>, ids: Vec<String>, places: HashMap<
         }
         *j = Job { running: true, source: source.to_string(), total: ids.len(), ..Job::default() };
     }
-    STOP.store(false, Ordering::SeqCst);
+    STOP.set(false);
     let source = source.to_string();
     thread::spawn(move || {
         let _ended = Ended;
@@ -502,10 +502,10 @@ fn start(source: &str, file: Option<PathBuf>, ids: Vec<String>, places: HashMap<
     json!({"ok": true, "job": job().json()})
 }
 
-fn run(source: &str, file: Option<&Path>, ids: Vec<String>, places: &HashMap<String, String>) -> Result<(), String> {
+fn run(source: &str, file: Option<&Path>, ids: Vec<String>, places: &HashMap<String, String>) -> Result {
     let mut wanted: HashSet<String> = ids.into_iter().collect();
     let (mut ledger, mut here) = (read_ledger()?, chats_here());
-    let mut keep = |found: Found, events: &mut dyn FnMut() -> Result<Vec<Value>, String>| {
+    let mut keep = |found: Found, events: &mut dyn FnMut() -> Result<Vec<Value>>| {
         job().now = found.name.clone();
         let taken = imported_as(&ledger, source, &found, &here);
         let result = match taken {
@@ -524,7 +524,7 @@ fn run(source: &str, file: Option<&Path>, ids: Vec<String>, places: &HashMap<Str
         }
     };
     let stopped = || {
-        let stop = STOP.load(Ordering::SeqCst);
+        let stop = STOP.get();
         if stop {
             job().stopped = true;
         }
@@ -564,7 +564,7 @@ pub fn folder_of(folder: Option<&str>) -> Option<String> {
         _ => main,
     };
     let dir = Path::new(&main);
-    let nowhere = dir.parent().is_none() || projects::same(&main, &paths::home_dir().shown()) || dir.starts_with(std::env::temp_dir()) || dir.starts_with(&paths::PATHS.work) || slashed.contains("/.t3/scratch/");
+    let nowhere = dir.parent().is_none() || projects::same(&main, &paths::home_dir().shown()) || dir.starts_with(env::temp_dir()) || dir.starts_with(&paths::PATHS.work) || slashed.contains("/.t3/scratch/");
     (!nowhere).then_some(main)
 }
 
@@ -572,7 +572,7 @@ fn folder_key(folder: &str) -> String {
     if cfg!(windows) { folder.to_lowercase() } else { folder.to_string() }
 }
 
-fn project_for(folder: Option<&str>, places: &HashMap<String, String>) -> Result<Option<String>, String> {
+fn project_for(folder: Option<&str>, places: &HashMap<String, String>) -> Result<Option<String>> {
     let folder = folder_of(folder);
     let place = places.get(&folder.as_deref().map(folder_key).unwrap_or_default()).map(String::as_str).unwrap_or(OWN);
     match place {
@@ -589,9 +589,9 @@ fn project_for(folder: Option<&str>, places: &HashMap<String, String>) -> Result
     }
 }
 
-type Note<'a> = &'a dyn Fn(Vec<String>, &str) -> Result<(), String>;
+type Note<'a> = &'a dyn Fn(Vec<String>, &str) -> Result;
 
-fn store(source: &str, found: &Found, events: Vec<Value>, places: &HashMap<String, String>, note: Note<'_>) -> Result<String, String> {
+fn store(source: &str, found: &Found, events: Vec<Value>, places: &HashMap<String, String>, note: Note<'_>) -> Result<String> {
     if !events.iter().any(|e| e["kind"] == "user") {
         bail!("There are no messages in it.");
     }
@@ -630,12 +630,12 @@ pub fn api(body: &Value) -> Value {
             (_, file) => scan(&source, file.as_deref().filter(|_| source == "export")),
         },
         "import" => {
-            let ids = body.items("ids").filter_map(Value::as_str).map(str::to_string).collect::<HashSet<_>>();
+            let ids = body.items("ids").filter_map(Value::as_str).owned().collect::<HashSet<_>>();
             let places = body["places"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((folder_key(k), v.as_str()?.to_string()))).collect();
             start(&source, picked(&word("file")), ids.into_iter().collect(), places)
         }
         "stop" => {
-            STOP.store(true, Ordering::SeqCst);
+            STOP.set(true);
             json!({"ok": true, "job": job().json()})
         }
         _ => err_json("fridae doesn't know that action."),

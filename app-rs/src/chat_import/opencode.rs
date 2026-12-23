@@ -16,7 +16,7 @@ pub fn databases(root: &Path) -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("opencode") && n.ends_with(".db")))
+        .filter(|p| p.name_text().is_some_and(|n| n.starts_with("opencode") && n.ends_with(".db")))
         .collect();
     out.sort();
     out
@@ -31,7 +31,7 @@ const FIRST_V2: &str = "SELECT data FROM session_message WHERE session_id = ?1 A
 const FIRST_V1: &str = "SELECT p.data FROM part p JOIN message m ON m.id = p.message_id WHERE p.session_id = ?1 \
      AND json_extract(m.data, '$.role') = 'user' AND json_extract(p.data, '$.type') = 'text' ORDER BY m.time_created, p.id LIMIT 1";
 
-fn listed(conn: &Connection, table: &str, first: &str) -> Result<Vec<Found>, String> {
+fn listed(conn: &Connection, table: &str, first: &str) -> Result<Vec<Found>> {
     let sql = format!("SELECT id, coalesce(title, ''), directory, time_updated FROM {table} WHERE parent_id IS NULL");
     let mut stmt = conn.prepare(&sql).str_err()?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, f64>(3)?))).str_err()?;
@@ -55,7 +55,7 @@ fn listed(conn: &Connection, table: &str, first: &str) -> Result<Vec<Found>, Str
     Ok(out)
 }
 
-pub fn list(root: &Path) -> Result<Vec<Found>, String> {
+pub fn list(root: &Path) -> Result<Vec<Found>> {
     let mut out = Vec::new();
     for path in databases(root) {
         let conn = read_only(&path)?;
@@ -69,7 +69,7 @@ pub fn list(root: &Path) -> Result<Vec<Found>, String> {
     Ok(by_id(out))
 }
 
-fn rows(conn: &Connection, sql: &str, id: &str) -> Result<Vec<(String, Value)>, String> {
+fn rows(conn: &Connection, sql: &str, id: &str) -> Result<Vec<(String, Value)>> {
     let mut stmt = conn.prepare(sql).str_err()?;
     let rows = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).str_err()?;
     Ok(rows.filter_map(Result::ok).filter_map(|(k, d)| Some((k, parse_json(&d)?))).collect())
@@ -92,7 +92,7 @@ fn undone_from(conn: &Connection, table: &str, id: &str) -> Option<String> {
     parse_json(&data?)?.owned("messageID")
 }
 
-fn newer(conn: &Connection, id: &str) -> Result<Vec<Value>, String> {
+fn newer(conn: &Connection, id: &str) -> Result<Vec<Value>> {
     let mut log = Log::default();
     let end: Option<i64> = undone_from(conn, "session_v2", id).and_then(|m| conn.query_row("SELECT seq FROM session_message WHERE id = ?1", [m], |r| r.get(0)).ok());
     // OpenCode 2.6 keeps what an answer is made of in a table of its own. As it does, those come before any kept inline.
@@ -125,7 +125,7 @@ fn newer(conn: &Connection, id: &str) -> Result<Vec<Value>, String> {
     Ok(log.finish())
 }
 
-fn older(conn: &Connection, id: &str) -> Result<Vec<Value>, String> {
+fn older(conn: &Connection, id: &str) -> Result<Vec<Value>> {
     let messages = rows(conn, "SELECT id, data FROM message WHERE session_id = ?1 ORDER BY time_created, id", id)?;
     let parts = rows(conn, "SELECT message_id, data FROM part WHERE session_id = ?1 ORDER BY id", id)?;
     let mut log = Log::default();
@@ -136,7 +136,7 @@ fn older(conn: &Connection, id: &str) -> Result<Vec<Value>, String> {
         }
         let own: Vec<&Value> = parts.iter().filter(|(k, _)| *k == mid).map(|(_, p)| p).collect();
         if m["role"] == "user" {
-            let text = own.iter().filter(|p| p["type"] == "text" && p["synthetic"] != true && p["ignored"] != true).filter_map(|p| p.str("text")).collect::<Vec<_>>().join("\n\n");
+            let text = own.iter().filter(|p| p["type"] == "text" && p["synthetic"] != true && p["ignored"] != true).filter_map(|p| p.str("text")).joined("\n\n");
             let files: Vec<Value> = own.iter().filter(|p| p["type"] == "file").map(|p| (*p).clone()).collect();
             log.user(&text, pictures(&json!(files)));
             continue;
@@ -153,7 +153,7 @@ fn older(conn: &Connection, id: &str) -> Result<Vec<Value>, String> {
     Ok(log.finish())
 }
 
-pub fn load(root: &Path, id: &str) -> Result<Vec<Value>, String> {
+pub fn load(root: &Path, id: &str) -> Result<Vec<Value>> {
     for path in databases(root) {
         let conn = read_only(&path)?;
         let in_table = |t: &str| has_table(&conn, t) && conn.query_row(&format!("SELECT 1 FROM {t} WHERE id = ?1"), [id], |_| Ok(())).is_ok();

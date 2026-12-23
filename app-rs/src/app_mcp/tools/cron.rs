@@ -31,7 +31,7 @@ pub fn defs() -> Vec<ToolDef> {
     )]
 }
 
-fn cron_access(args: &Map<String, Value>) -> Access {
+fn cron_access(args: &Object) -> Access {
     if matches!(text(args, "action"), Some("list" | "get")) {
         Access::Reads
     } else {
@@ -39,7 +39,7 @@ fn cron_access(args: &Map<String, Value>) -> Access {
     }
 }
 
-fn labels_cronjob(args: &Map<String, Value>) -> (Labels, Summary) {
+fn labels_cronjob(args: &Object) -> (Labels, Summary) {
     match text(args, "action") {
         Some("list" | "get") => words("List", "Listing", "Listed", "scheduled jobs", "Listed", "job query", "job queries"),
         Some("create") => words("Schedule", "Scheduling", "Scheduled", "a cronjob", "Scheduled", "cronjob", "cronjobs"),
@@ -119,7 +119,7 @@ fn check_writer(call: &Call, destructive_card: Option<CardSpec>) -> Result<acces
     Ok(caller)
 }
 
-fn opt_str_list(args: &Map<String, Value>, key: &str) -> Result<Option<Vec<String>>, Failure> {
+fn opt_str_list(args: &Object, key: &str) -> Result<Option<Vec<String>>, Failure> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Array(arr)) => {
@@ -156,13 +156,13 @@ fn check_ok(res: Value, fallback: &str) -> Result<Value, Failure> {
     }
 }
 
-fn put_opt<T: serde::Serialize>(body: &mut Map<String, Value>, key: &str, val: Option<T>) {
+fn put_opt<T: serde::Serialize>(body: &mut Object, key: &str, val: Option<T>) {
     if let Some(v) = val {
         body.insert(key.into(), json!(v));
     }
 }
 
-fn run_cronjob(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn run_cronjob(call: &Call, args: &Object) -> Outcome {
     let action = opt_choice(args, "action", &ACTIONS)?
         .ok_or_else(|| fail("invalid_request", "Pass `action` (list, get, create, update, pause, resume, run, cancel, or remove)."))?;
 

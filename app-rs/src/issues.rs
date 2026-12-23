@@ -94,8 +94,7 @@ fn scope_ok(provider: &str, scope: &str) -> bool {
                 })
         }
         "linear" | "jira" => scope
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+            .is_plain("_"),
         _ => false,
     }
 }
@@ -105,7 +104,7 @@ fn jira_host(site: &str) -> bool {
             && s.len() <= 63
             && !s.starts_with('-')
             && !s.ends_with('-')
-            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && s.is_plain("-")
     })
 }
 fn remote_scope(provider: &str, url: &str) -> Option<String> {
@@ -122,7 +121,7 @@ fn remote_scope(provider: &str, url: &str) -> Option<String> {
 }
 
 const TRACKERS: [&str; 4] = ["github", "gitlab", "linear", "jira"];
-fn tracker_file(project: &str, provider: &str) -> std::path::PathBuf {
+fn tracker_file(project: &str, provider: &str) -> PathBuf {
     let hash = paths::hex(&Sha256::digest(project.as_bytes()));
     paths::private_dir()
         .join("issue-trackers")
@@ -136,7 +135,7 @@ pub(crate) fn forget(project: &str) {
 pub fn handle(body: &Value) -> Value {
     handle_checked(body).unwrap_or_else(|e| err_json(e))
 }
-fn handle_checked(body: &Value) -> Result<Value, String> {
+fn handle_checked(body: &Value) -> Result<Value> {
     let field = |key: &str| body.text(key).trim();
     let project = field("project");
     let provider = field("provider");
@@ -154,7 +153,7 @@ fn handle_checked(body: &Value) -> Result<Value, String> {
         Ok(b) => {
             Some(serde_json::from_slice(&b).map_err(|_| "Could not read tracker configuration.")?)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(_) => bail!("Could not open tracker settings."),
     };
     if action == "settings" {

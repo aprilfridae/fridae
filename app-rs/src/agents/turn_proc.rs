@@ -36,7 +36,7 @@ pub struct TurnProc {
     pub(super) wake: (Mutex<()>, Condvar),
 }
 
-pub(super) const START_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 90 });
+pub(super) const START_WAIT: Duration = secs(if cfg!(test) { 2 } else { 90 });
 
 impl TurnProc {
     pub(super) fn with_live(pid: u32, live: Option<Arc<Live>>) -> Arc<TurnProc> {
@@ -46,13 +46,13 @@ impl TurnProc {
     pub(super) fn on(live: &Arc<Live>) -> Arc<TurnProc> { Self::with_live(live.pid, Some(live.clone())) }
 
     pub(super) fn left_running(&self) -> bool {
-        if !self.acked.load(Ordering::SeqCst) {
+        if !self.acked.get() {
             return false;
         }
         let standing = lock(&self.standing).clone();
         let more = || crate::procs::tree_groups(self.pid).iter().any(|g| !standing.contains(g));
         more() && {
-            thread::sleep(Duration::from_millis(200));
+            sleep(millis(200));
             more()
         }
     }
@@ -74,46 +74,46 @@ impl TurnProc {
     }
 
     pub(super) fn taken(&self) {
-        self.heard.store(true, Ordering::SeqCst);
-        if !self.acked.load(Ordering::SeqCst) {
+        self.heard.set(true);
+        if !self.acked.get() {
             *lock(&self.standing) = crate::procs::tree_groups(self.pid);
-            self.acked.store(true, Ordering::SeqCst);
+            self.acked.set(true);
         }
         self.notify();
     }
 
     fn stop_live(&self, live: &Live) {
-        let done = || self.done.load(Ordering::SeqCst);
+        let done = || self.done.get();
         if done() {
             return;
         }
-        if !self.acked.load(Ordering::SeqCst) {
+        if !self.acked.get() {
             self.end();
             return;
         }
-        if self.tool_open.load(Ordering::SeqCst) {
-            self.discard.store(true, Ordering::SeqCst);
+        if self.tool_open.get() {
+            self.discard.set(true);
         }
         if live.ask_stop().is_none() {
             live.interrupt();
         }
         let until = Instant::now() + paths::STOP_WAIT;
-        let unstopped = || self.requeued.load(Ordering::SeqCst);
+        let unstopped = || self.requeued.get();
         while !done() && !unstopped() {
             let rem = until.saturating_duration_since(Instant::now());
             if rem.is_zero() {
                 break;
             }
-            self.wait_slice(Duration::from_millis(25).min(rem), || done() || unstopped());
+            self.wait_slice(millis(25).min(rem), || done() || unstopped());
         }
         if !done() {
             if !unstopped() {
-                self.killed.store(true, Ordering::SeqCst);
+                self.killed.set(true);
             }
             self.end();
             return;
         }
-        if self.discard.load(Ordering::SeqCst) {
+        if self.discard.get() {
             return;
         }
         let standing = lock(&self.standing).clone();
@@ -151,23 +151,23 @@ impl TurnProc {
         let groups = self.groups(*lock(&self.reaped));
         self.signal("-TERM", &groups);
         let until = Instant::now() + paths::STOP_WAIT;
-        while !self.done.load(Ordering::SeqCst) {
+        while !self.done.get() {
             let rem = until.saturating_duration_since(Instant::now());
             if rem.is_zero() {
                 break;
             }
-            self.wait_slice(Duration::from_millis(100).min(rem), || self.done.load(Ordering::SeqCst));
+            self.wait_slice(millis(100).min(rem), || self.done.get());
         }
-        if !self.done.load(Ordering::SeqCst) {
+        if !self.done.get() {
             if self.signal("-0", &groups) {
-                self.killed.store(true, Ordering::SeqCst);
+                self.killed.set(true);
                 self.signal("-KILL", &groups);
             }
             return;
         }
         let until = Instant::now() + paths::STOP_GRACE;
         while self.signal("-0", &groups) && Instant::now() < until {
-            thread::sleep(Duration::from_millis(100));
+            sleep(millis(100));
         }
         self.signal("-KILL", &groups);
     }
@@ -176,20 +176,20 @@ impl TurnProc {
 
     pub(super) fn trip_guard(&self, flag: &AtomicBool, skip: impl FnOnce() -> bool) {
         let gate = lock(&self.reaped);
-        if self.done.load(Ordering::SeqCst) || skip() {
+        if self.done.get() || skip() {
             return;
         }
-        flag.store(true, Ordering::SeqCst);
+        flag.set(true);
         drop(gate);
         self.end();
     }
 }
 
 pub(super) fn watch_stall(me: Arc<Agent>, tp: Arc<TurnProc>, last: Arc<Mutex<(Instant, bool, bool)>>) {
-    let step = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
-    while !tp.done.load(Ordering::SeqCst) {
-        tp.wait_slice(step, || tp.done.load(Ordering::SeqCst));
-        if tp.done.load(Ordering::SeqCst) {
+    let step = secs(if cfg!(test) { 1 } else { 5 });
+    while !tp.done.get() {
+        tp.wait_slice(step, || tp.done.get());
+        if tp.done.get() {
             break;
         }
         if paths::polled_too_long(me.lock().job_polls) {
@@ -220,13 +220,13 @@ pub(super) fn watch_stall(me: Arc<Agent>, tp: Arc<TurnProc>, last: Arc<Mutex<(In
 
 pub(super) fn watch_start(tp: Arc<TurnProc>) {
     let until = Instant::now() + START_WAIT;
-    while !tp.done.load(Ordering::SeqCst) && !tp.heard.load(Ordering::SeqCst) {
+    while !tp.done.get() && !tp.heard.get() {
         let rem = until.saturating_duration_since(Instant::now());
         if rem.is_zero() {
-            return tp.trip_guard(&tp.silent, || tp.heard.load(Ordering::SeqCst));
+            return tp.trip_guard(&tp.silent, || tp.heard.get());
         }
-        tp.wait_slice(Duration::from_millis(100).min(rem), || {
-            tp.done.load(Ordering::SeqCst) || tp.heard.load(Ordering::SeqCst)
+        tp.wait_slice(millis(100).min(rem), || {
+            tp.done.get() || tp.heard.get()
         });
     }
 }

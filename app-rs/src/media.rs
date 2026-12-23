@@ -10,6 +10,7 @@ use std::{
 
 use tiny_http::{Header, Response, StatusCode};
 
+use crate::prelude::*;
 use crate::civil;
 
 pub type Streamed = Response<Box<dyn Read + Send>>;
@@ -25,7 +26,7 @@ pub fn http_date(t: SystemTime) -> String {
 }
 
 /// Strong ETag derived from mtime nanos + byte length.
-pub fn file_etag(meta: &std::fs::Metadata) -> String {
+pub fn file_etag(meta: &fs::Metadata) -> String {
     let nanos = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
     format!("\"{nanos:x}-{:x}\"", meta.len())
 }
@@ -82,7 +83,7 @@ fn answer(code: u16, headers: Vec<Header>, body: Box<dyn Read + Send>, len: u64)
 
 fn empty(code: u16, mut headers: Vec<Header>) -> Streamed {
     headers.push(header("Content-Type", "text/plain"));
-    answer(code, headers, Box::new(std::io::empty()), 0)
+    answer(code, headers, Box::new(io::empty()), 0)
 }
 
 pub fn missing() -> Streamed {
@@ -123,7 +124,7 @@ pub fn serve_with(path: &Path, ctype: &str, range: &str, if_range: &str, head_on
     match parsed {
         None => {
             if head_only {
-                answer(200, headers, Box::new(std::io::empty()), len)
+                answer(200, headers, Box::new(io::empty()), len)
             } else {
                 answer(200, headers, Box::new(file), len)
             }
@@ -133,7 +134,7 @@ pub fn serve_with(path: &Path, ctype: &str, range: &str, if_range: &str, head_on
             let n = end - start + 1;
             headers.push(header("Content-Range", &format!("bytes {start}-{end}/{len}")));
             if head_only {
-                return answer(206, headers, Box::new(std::io::empty()), n);
+                return answer(206, headers, Box::new(io::empty()), n);
             }
             if file.seek(SeekFrom::Start(start)).is_err() {
                 return empty(500, vec![]);

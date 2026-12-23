@@ -137,12 +137,12 @@ fn quote_value(v: &str) -> String {
 }
 
 /// Create or refresh the managed default file. Never fails the app if the file cannot be written.
-pub fn ensure() -> std::io::Result<PathBuf> {
+pub fn ensure() -> io::Result<PathBuf> {
     ensure_at(&path())
 }
 
 /// Create or refresh the managed block at `path`, preserving user lines outside it. File mode is 0600.
-pub fn ensure_at(path: &Path) -> std::io::Result<PathBuf> {
+pub fn ensure_at(path: &Path) -> io::Result<PathBuf> {
     let existing = fs::read_to_string(path).unwrap_or_default();
     let rest = strip_managed_block(&existing);
     let discovered = discover();
@@ -164,7 +164,7 @@ pub fn ensure_at(path: &Path) -> std::io::Result<PathBuf> {
         fs::create_dir_all(parent)?;
     }
     paths::write_atomic_file(path, content.as_bytes(), true)?;
-    *SHARED_CACHE.write().unwrap_or_else(|e| e.into_inner()) = None;
+    *write_lock(&SHARED_CACHE) = None;
     Ok(path.to_path_buf())
 }
 
@@ -427,10 +427,10 @@ struct SharedEnvCache {
     hooks_sig: crate::store_util::FileSig,
     gh_token_sig: crate::store_util::FileSig,
     gh_hosts_sigs: Vec<crate::store_util::FileSig>,
-    pairs: std::sync::Arc<Vec<(String, String)>>,
+    pairs: Arc<Vec<(String, String)>>,
 }
 
-static SHARED_CACHE: std::sync::RwLock<Option<SharedEnvCache>> = std::sync::RwLock::new(None);
+static SHARED_CACHE: RwLock<Option<SharedEnvCache>> = RwLock::new(None);
 
 type SourceSigs = (
     crate::store_util::FileSig,
@@ -451,15 +451,15 @@ fn source_sigs(path: &Path) -> SourceSigs {
 
 /// Load parsed shared.env pairs using an in-memory signature-validated cache so hot spawns avoid
 /// redundant disk reads/writes while newly connected logins/keys still propagate immediately.
-fn load_cached_pairs() -> Option<(PathBuf, std::sync::Arc<Vec<(String, String)>>)> {
+fn load_cached_pairs() -> Option<(PathBuf, Arc<Vec<(String, String)>>)> {
     let p = path();
     let (file_sig, config_sig, hooks_sig, gh_token_sig, gh_hosts_sigs) = source_sigs(&p);
     if !file_sig.exists {
-        *SHARED_CACHE.write().unwrap_or_else(|e| e.into_inner()) = None;
+        *write_lock(&SHARED_CACHE) = None;
         return None;
     }
     {
-        let g = SHARED_CACHE.read().unwrap_or_else(|e| e.into_inner());
+        let g = read_lock(&SHARED_CACHE);
         if let Some(c) = g.as_ref()
             && c.path == p
             && c.file_sig == file_sig
@@ -469,7 +469,7 @@ fn load_cached_pairs() -> Option<(PathBuf, std::sync::Arc<Vec<(String, String)>>
             && c.gh_hosts_sigs == gh_hosts_sigs
             && !(cfg!(test) && file_sig.coarse_and_recent())
         {
-            return Some((p, std::sync::Arc::clone(&c.pairs)));
+            return Some((p, Arc::clone(&c.pairs)));
         }
     }
     let _ = ensure_at(&p);
@@ -477,16 +477,16 @@ fn load_cached_pairs() -> Option<(PathBuf, std::sync::Arc<Vec<(String, String)>>
     if text.len() > 256 * 1024 {
         return None;
     }
-    let pairs = std::sync::Arc::new(parse(&text));
+    let pairs = Arc::new(parse(&text));
     let (new_file_sig, config_sig, hooks_sig, gh_token_sig, gh_hosts_sigs) = source_sigs(&p);
-    *SHARED_CACHE.write().unwrap_or_else(|e| e.into_inner()) = Some(SharedEnvCache {
+    *write_lock(&SHARED_CACHE) = Some(SharedEnvCache {
         path: p.clone(),
         file_sig: new_file_sig,
         config_sig,
         hooks_sig,
         gh_token_sig,
         gh_hosts_sigs,
-        pairs: std::sync::Arc::clone(&pairs),
+        pairs: Arc::clone(&pairs),
     });
     Some((p, pairs))
 }

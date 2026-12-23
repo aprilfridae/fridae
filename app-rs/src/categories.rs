@@ -49,7 +49,7 @@ const FORMAT_DROP: &str = "\u{ad}\u{200b}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c
 /// from the games file, never made again here).
 pub fn safe_name(name: &str) -> String {
     let t: String = name.chars().map(|c| if c.is_control() || FORMAT_DROP.contains(c) || "/\\:*?\"<>|".contains(c) { ' ' } else { c }).collect();
-    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t = t.split_whitespace().joined(" ");
     let mut t = t.trim_start_matches(|c: char| c.is_whitespace() || c == '.' || c == '_').trim_end_matches(|c: char| c.is_whitespace() || c == '.').to_string();
     if t.chars().count() > NAME_MAX {
         let cut: String = t.chars().take(NAME_MAX).collect();
@@ -76,25 +76,25 @@ fn games(know: &Path) -> Map<String, Value> {
 
 /// The games file read once: its links (none when there is no file yet), or None when it is there but cannot be
 /// read as one (then it is never written over: that would lose every game's link).
-fn read_json_map(path: &Path, key: Option<&str>) -> Option<Map<String, Value>> {
-    let v = parse_json(&std::fs::read_to_string(path).ok()?)?;
+fn read_json_map(path: &Path, key: Option<&str>) -> Option<Object> {
+    let v = parse_json(&fs::read_to_string(path).ok()?)?;
     match key {
         Some(k) => v.get(k).and_then(Value::as_object).cloned(),
         None => v.as_object().cloned(),
     }
 }
 
-fn read_games(know: &Path) -> Option<Map<String, Value>> {
-    match std::fs::read_to_string(games_file(know)) {
+fn read_games(know: &Path) -> Option<Object> {
+    match fs::read_to_string(games_file(know)) {
         Ok(s) => parse_json(&s).and_then(|v| v.as_object().cloned()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Map::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(Map::new()),
         Err(_) => None,
     }
 }
 
 /// The games file's lock across processes (`games.json.lock`, as `rbxpaths.wait_lock` takes it in Python), held while
 /// the file is read, changed and written. None when it could not be had in time.
-fn games_lock(know: &Path, wait: std::time::Duration) -> Option<fridae_lock::Guard> {
+fn games_lock(know: &Path, wait: Duration) -> Option<fridae_lock::Guard> {
     fridae_lock::hold(games_file(know).with_extension("json.lock"), wait, fridae_lock::STALE)
 }
 
@@ -105,7 +105,7 @@ pub fn game_folder(know: &Path, project: &str, name: &str) -> String {
     // what is written is what was read, and one that cannot be read is never written over (it would lose every
     // game's link). The file's lock is waited for first, with this app's lock not yet held, so a wait for it never
     // holds up the app's other callers; only then is this app's lock taken, which is never held across a wait
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static LOCK: Mutex<()> = Mutex::new(());
     let key = path_key(project);
     let held = games_lock(know, fridae_lock::WAIT);
     let _one = lock(&LOCK);
@@ -129,11 +129,11 @@ pub fn game_folder(know: &Path, project: &str, name: &str) -> String {
     }
     have.insert(key, Value::String(folder.clone()));
     let file = games_file(know);
-    if readable && std::fs::create_dir_all(file.parent().unwrap_or(know)).is_ok() {
+    if readable && fs::create_dir_all(file.parent().unwrap_or(know)).is_ok() {
         // a temporary file of this write's own, so the Python side's never meets it
-        let tmp = file.with_extension(format!("json.{}.tmp", crate::paths::random_hex(1)));
-        if std::fs::write(&tmp, serde_json::to_string_pretty(&Value::Object(have)).unwrap_or_default()).is_ok() && std::fs::rename(&tmp, &file).is_err() {
-            let _ = std::fs::remove_file(&tmp);
+        let tmp = file.with_extension(format!("json.{}.tmp", paths::random_hex(1)));
+        if fs::write(&tmp, serde_json::to_string_pretty(&Value::Object(have)).unwrap_or_default()).is_ok() && fs::rename(&tmp, &file).is_err() {
+            let _ = fs::remove_file(&tmp);
         }
     }
     folder
@@ -181,7 +181,7 @@ pub fn yours(know: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![(know.to_path_buf(), String::new(), 0usize)];
     while let Some((dir, rel, depth)) = stack.pop() {
-        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = e.file_name().shown();
             let Ok(ft) = e.file_type() else { continue };
             if name.starts_with('.') || ft.is_symlink() {
@@ -208,14 +208,14 @@ pub fn yours(know: &Path) -> Vec<String> {
 /// for Settings to list until a later start moves it.
 pub fn left(home: &Path) -> Vec<Value> {
     let Some(map) = read_json_map(&knowledge(home).join(STATE).join("sorted.json"), Some("left")) else { return Vec::new() };
-    let mut out: Vec<Value> = map.iter().map(|(p, v)| serde_json::json!({"path": p, "reason": v.get("reason").cloned().unwrap_or(Value::Null), "at": v.get("at").cloned().unwrap_or(Value::Null)})).collect();
+    let mut out: Vec<Value> = map.iter().map(|(p, v)| json!({"path": p, "reason": v.get("reason").cloned().unwrap_or(Value::Null), "at": v.get("at").cloned().unwrap_or(Value::Null)})).collect();
     out.sort_by(|a, b| a.str("path").cmp(&b.str("path")));
     out
 }
 
 /// The house rules in a folder: the bullets of its House rules.md.
 pub fn rules_count(dir: &Path) -> usize {
-    std::fs::read_to_string(dir.join(RULES_FILE))
+    fs::read_to_string(dir.join(RULES_FILE))
         .map(|t| t.lines().filter(|l| l.trim_start().starts_with("- ") || l.trim_start().starts_with("* ")).count())
         .unwrap_or(0)
 }

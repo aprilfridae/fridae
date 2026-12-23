@@ -70,7 +70,7 @@ pub fn safe_ui_rel(rel: &str) -> bool {
         !s.is_empty()
             && !s.starts_with('.')
             && !s.contains("..")
-            && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            && s.is_plain(".-_")
     };
     if let Some(seg) = rel.strip_prefix("chunks/") {
         return seg.ends_with(".js") && valid_seg(seg);
@@ -361,15 +361,15 @@ pub fn apply_manifest<F>(
     source_name: &str,
     remote: &Value,
     mut fetch_file: F,
-) -> Result<SyncOutcome, String>
+) -> Result<SyncOutcome>
 where
-    F: FnMut(&str) -> Result<Vec<u8>, String>,
+    F: FnMut(&str) -> Result<Vec<u8>>,
 {
     if remote["ok"].as_bool() != Some(true) {
         bail!("Remote UI manifest was not ok.");
     }
     let remote_hash = remote.text("hash").trim();
-    if remote_hash.len() != 64 || !remote_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if remote_hash.len() != 64 || !remote_hash.is_hex() {
         bail!("Remote UI manifest hash is invalid.");
     }
     let remote_built = remote.uint("built_at");
@@ -414,7 +414,7 @@ where
         let sha = info.text("sha256");
         let size = info.uint("size");
         if sha.len() != 64
-            || !sha.bytes().all(|b| b.is_ascii_hexdigit())
+            || !sha.is_hex()
             || (size == 0 && REQUIRED_FILES.contains(&rel.as_str()))
             || size > MAX_FILE_BYTES
         {
@@ -460,7 +460,7 @@ where
         false
     };
 
-    let build_res: Result<(), String> = (|| {
+    let build_res: Result = (|| {
         for (rel, want_sha, want_size) in &entries {
             let dst = staging.join(rel);
             if copy_local(rel, want_sha, *want_size, &dst) {
@@ -540,7 +540,7 @@ pub fn sync_now() -> Value {
     if !enabled() {
         return state();
     }
-    if BUSY.swap(true, Ordering::SeqCst) {
+    if BUSY.replace(true) {
         return state();
     }
     let _lowers = paths::Lowers(&BUSY);
@@ -560,7 +560,7 @@ pub fn sync_now() -> Value {
         return state();
     };
 
-    let fetch_json = |path: &str| -> Result<Value, String> {
+    let fetch_json = |path: &str| -> Result<Value> {
         let a = crate::remote_client::forward_within(
             crate::remote_client::book(),
             &peer.id,
@@ -568,7 +568,7 @@ pub fn sync_now() -> Value {
             path,
             &[],
             b"",
-            Duration::from_secs(15),
+            secs(15),
         );
         if a.status != 200 {
             bail!("{} answered HTTP {} for {path}.", peer.name, a.status);
@@ -578,7 +578,7 @@ pub fn sync_now() -> Value {
         serde_json::from_slice(&raw).str_err()
     };
 
-    let outcome = (|| -> Result<SyncOutcome, String> {
+    let outcome = (|| -> Result<SyncOutcome> {
         let manifest = fetch_json("/api/ui-sync/manifest")?;
         apply_manifest(&live_dir(), &bundled_dir(), &peer.name, &manifest, |rel| {
             let url = format!("/api/ui-sync/file?path={rel}");
@@ -589,7 +589,7 @@ pub fn sync_now() -> Value {
                 &url,
                 &[],
                 b"",
-                Duration::from_secs(30),
+                secs(30),
             );
             if a.status != 200 {
                 bail!("Could not fetch {rel} (HTTP {}).", a.status);
@@ -612,7 +612,7 @@ pub fn sync_now() -> Value {
                 s["downloaded"] = json!(downloaded);
                 s["error"] = json!("");
             });
-            crate::agents::BUS.put("ui_updated", json!({"hash": hash, "source": peer.name, "css_only": css_only}));
+            agents::BUS.put("ui_updated", json!({"hash": hash, "source": peer.name, "css_only": css_only}));
         }
         Ok(SyncOutcome::UpToDate | SyncOutcome::SkippedOlder) => with_state(|s| {
             let active = live_valid(&live_dir(), &bundled_dir()).is_some();
@@ -623,7 +623,7 @@ pub fn sync_now() -> Value {
         }),
         Err(e) => with_state(|s| {
             s["status"] = json!("error");
-            s["error"] = json!(e.chars().take(200).collect::<String>());
+            s["error"] = json!(clamp_chars(&e, 200));
         }),
     }
     state()
@@ -658,12 +658,12 @@ pub fn diff_is_css_only(prev: &Value, next: &Value) -> bool {
 pub fn watch() {
     #[cfg(feature = "window")]
     {
-        std::thread::sleep(Duration::from_secs(3));
+        sleep(secs(3));
         loop {
             if enabled() {
                 let _ = sync_now();
             }
-            std::thread::sleep(Duration::from_secs(5));
+            sleep(secs(5));
         }
     }
     #[cfg(not(feature = "window"))]
@@ -677,15 +677,15 @@ pub fn watch() {
             let _ = n.add_dir(&dir.join("fonts"));
             ok
         });
-        while !crate::agents::shutting() {
+        while !agents::shutting() {
             let changed = match &notify {
-                Some(n) => n.wait(Duration::from_secs(5)),
+                Some(n) => n.wait(secs(5)),
                 None => {
-                    std::thread::sleep(Duration::from_secs(5));
+                    sleep(secs(5));
                     true
                 }
             };
-            if crate::agents::shutting() {
+            if agents::shutting() {
                 break;
             }
             if !changed {
@@ -705,7 +705,7 @@ pub fn watch() {
                 if let Ok(mut c) = MANIFEST_CACHE.lock() {
                     *c = None;
                 }
-                crate::agents::BUS.put("ui_updated", json!({"hash": next_h, "source": "local", "css_only": css_only}));
+                agents::BUS.put("ui_updated", json!({"hash": next_h, "source": "local", "css_only": css_only}));
                 prev = next;
             }
         }

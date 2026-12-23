@@ -158,7 +158,7 @@ fn load_state(know: &Path) -> VaultSyncState {
         .unwrap_or_default()
 }
 
-fn save_state(know: &Path, st: &VaultSyncState) -> Result<(), String> {
+fn save_state(know: &Path, st: &VaultSyncState) -> Result {
     let p = state_path(know);
     let bytes = serde_json::to_vec_pretty(st).context("Could not serialize vault state")?;
     paths::write_atomic_file(&p, &bytes, false).context("Could not save vault state")
@@ -173,7 +173,7 @@ fn last_error() -> Option<String> {
 }
 
 /// Strictly validate a GitHub `owner/repo` slug.
-pub fn validate_repo(raw: &str) -> Result<String, String> {
+pub fn validate_repo(raw: &str) -> Result<String> {
     let trimmed = raw.trim().trim_matches('/');
     let mut parts = trimmed.split('/');
     let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
@@ -185,7 +185,7 @@ pub fn validate_repo(raw: &str) -> Result<String, String> {
             && !s.starts_with('.')
             && !s.ends_with('.')
             && !s.contains("..")
-            && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            && s.is_plain("-_.")
     };
     if !ok_seg(owner) || !ok_seg(repo) {
         bail!("Vault repository name contains invalid characters.");
@@ -194,7 +194,7 @@ pub fn validate_repo(raw: &str) -> Result<String, String> {
 }
 
 /// Strictly validate a Git branch name.
-pub fn validate_branch(raw: &str) -> Result<String, String> {
+pub fn validate_branch(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > 128
@@ -203,14 +203,14 @@ pub fn validate_branch(raw: &str) -> Result<String, String> {
         || trimmed.ends_with('/')
         || trimmed.contains("..")
         || trimmed.contains('\\')
-        || !trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'))
+        || !trimmed.is_plain("-_./")
     {
         bail!("Invalid vault branch name.");
     }
     Ok(trimmed.to_string())
 }
 
-fn validate_github_url(url: &str) -> Result<(), String> {
+fn validate_github_url(url: &str) -> Result {
     let rest = url.strip_prefix("https://").ok_or_else(|| "Only HTTPS GitHub URLs are permitted.".to_string())?;
     let host = rest.split('/').next().unwrap_or("").to_ascii_lowercase();
     if !matches!(
@@ -225,7 +225,7 @@ fn validate_github_url(url: &str) -> Result<(), String> {
 pub(crate) fn build_http_agent(timeout_secs: u64) -> ureq::Agent {
     use ureq::tls::{TlsConfig, TlsProvider};
     ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(timeout_secs)))
+        .timeout_global(Some(secs(timeout_secs)))
         .http_status_as_error(false)
         .max_redirects(0)
         .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
@@ -246,7 +246,7 @@ fn http_agent(timeout_secs: u64) -> ureq::Agent {
     }
 }
 
-fn fetch_url_to_bytes(url: &str, accept: &str, etag: Option<&str>, max_bytes: u64, timeout_secs: u64) -> Result<(u16, Option<String>, Vec<u8>), String> {
+fn fetch_url_to_bytes(url: &str, accept: &str, etag: Option<&str>, max_bytes: u64, timeout_secs: u64) -> Result<(u16, Option<String>, Vec<u8>)> {
     let mut current = url.to_string();
     validate_github_url(&current)?;
     let agent = http_agent(timeout_secs);
@@ -274,7 +274,7 @@ fn fetch_url_to_bytes(url: &str, accept: &str, etag: Option<&str>, max_bytes: u6
             current = loc.to_string();
             continue;
         }
-        let resp_etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
+        let resp_etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).owned();
         if status == 304 {
             return Ok((304, resp_etag, Vec::new()));
         }
@@ -292,8 +292,8 @@ fn fetch_url_to_bytes(url: &str, accept: &str, etag: Option<&str>, max_bytes: u6
     Err("Too many redirects.".into())
 }
 
-fn download_archive_to_file(repo: &str, git_ref: &str, dest: &Path) -> Result<(), String> {
-    let url = if git_ref.len() == 40 && git_ref.bytes().all(|b| b.is_ascii_hexdigit()) {
+fn download_archive_to_file(repo: &str, git_ref: &str, dest: &Path) -> Result {
+    let url = if git_ref.len() == 40 && git_ref.is_hex() {
         format!("https://codeload.github.com/{repo}/zip/{git_ref}")
     } else {
         format!("https://codeload.github.com/{repo}/zip/refs/heads/{git_ref}")
@@ -370,17 +370,17 @@ fn sha256_file(path: &Path) -> Option<String> {
 
 /// Check the remote GitHub repository's HEAD commit SHA for `repo`/`branch`.
 /// Returns `(sha, new_etag)` or `Ok((prev_sha, prev_etag))` on HTTP 304 Not Modified.
-pub fn fetch_remote_sha(repo: &str, branch: &str, prev_etag: Option<&str>, prev_sha: Option<&str>) -> Result<(String, Option<String>), String> {
+pub fn fetch_remote_sha(repo: &str, branch: &str, prev_etag: Option<&str>, prev_sha: Option<&str>) -> Result<(String, Option<String>)> {
     let url = format!("https://api.github.com/repos/{repo}/commits/{branch}");
     let (status, etag, body) = fetch_url_to_bytes(&url, "application/vnd.github.sha", prev_etag, 64 * 1024, API_TIMEOUT_SECS)?;
     if status == 304 {
         if let Some(sha) = prev_sha {
-            return Ok((sha.to_string(), etag.or_else(|| prev_etag.map(str::to_string))));
+            return Ok((sha.to_string(), etag.or_else(|| prev_etag.owned())));
         }
     }
     if status == 200 {
         let sha = String::from_utf8_lossy(&body).trim().to_string();
-        if (7..=40).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if (7..=40).contains(&sha.len()) && sha.is_hex() {
             return Ok((sha, etag));
         }
         bail!("GitHub returned an unexpected commit SHA.");
@@ -430,12 +430,12 @@ fn parse_vault_skill_path(stripped: &Path) -> Option<(String, String, String)> {
     Some((category.clone(), slug.clone(), rel))
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result {
     paths::write_atomic_file(path, bytes, false).map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
 /// Verify that `rel` stays strictly inside `canon_know` and that no existing ancestor or target is a symlink.
-fn confined_path_no_symlinks(canon_know: &Path, rel: &str) -> Result<PathBuf, String> {
+fn confined_path_no_symlinks(canon_know: &Path, rel: &str) -> Result<PathBuf> {
     let mut cur = canon_know.to_path_buf();
     for comp in Path::new(rel).components() {
         match comp {
@@ -467,7 +467,7 @@ pub fn apply_archive_in(
     branch: &str,
     commit_sha: &str,
     overwrite_user_collisions: bool,
-) -> Result<(VaultSyncState, ApplyReport), String> {
+) -> Result<(VaultSyncState, ApplyReport)> {
     fs::create_dir_all(know).context("Could not create Knowledge folder")?;
     let canon_know = fs::canonicalize(know).context("Could not resolve Knowledge folder")?;
     let prev = load_state(&canon_know);
@@ -787,7 +787,7 @@ fn prune_empty_dirs(start: &Path, stop_at: &Path) {
 
 /// Safely uninstall only untouched vault-managed files by moving them to `Knowledge/.trash/fridae-vault-<ts>/`.
 /// Never touches user-authored skills, locally modified files, untracked files, or personal notes.
-pub fn uninstall_in(know: &Path) -> Result<(VaultSyncState, usize), String> {
+pub fn uninstall_in(know: &Path) -> Result<(VaultSyncState, usize)> {
     let canon_know = fs::canonicalize(know).unwrap_or_else(|_| know.to_path_buf());
     let prev = load_state(&canon_know);
     let trash_rel_prefix = format!(".trash/fridae-vault-{}", paths::now_secs() as u64);
@@ -853,13 +853,13 @@ pub fn uninstall_in(know: &Path) -> Result<(VaultSyncState, usize), String> {
 struct BusyGuard;
 impl BusyGuard {
     fn acquire() -> Self {
-        BUSY.store(true, Ordering::SeqCst);
+        BUSY.set(true);
         Self
     }
 }
 impl Drop for BusyGuard {
     fn drop(&mut self) {
-        BUSY.store(false, Ordering::SeqCst);
+        BUSY.set(false);
     }
 }
 
@@ -870,7 +870,7 @@ fn status_payload(st: &VaultSyncState) -> Value {
             _ => false,
         };
     let short = |s: &Option<String>| {
-        s.as_deref().map(|x| x.strip_prefix("manifest-").unwrap_or(x).chars().take(7).collect::<String>())
+        s.as_deref().map(|x| clamp_chars(&x.strip_prefix("manifest-").unwrap_or(x), 7))
     };
     json!({
         "ok": true,
@@ -891,7 +891,7 @@ fn status_payload(st: &VaultSyncState) -> Value {
         "installed_at": st.installed_at,
         "last_checked_at": st.last_checked_at,
         "last_synced_at": st.last_synced_at,
-        "busy": BUSY.load(Ordering::SeqCst),
+        "busy": BUSY.get(),
         "error": last_error(),
     })
 }
@@ -915,13 +915,13 @@ fn install_or_update_in(
     branch_override: Option<&str>,
     overwrite: bool,
     known_remote: Option<(String, Option<String>)>,
-) -> Result<(VaultSyncState, ApplyReport), String> {
+) -> Result<(VaultSyncState, ApplyReport)> {
     let prev = load_state(know);
-    let repo = match repo_override.map(str::trim).nonempty() {
+    let repo = match repo_override.trimmed() {
         Some(r) => validate_repo(r)?,
         None => validate_repo(&prev.repo).unwrap_or_else(|_| DEFAULT_REPO.to_string()),
     };
-    let branch = match branch_override.map(str::trim).nonempty() {
+    let branch = match branch_override.trimmed() {
         Some(b) => validate_branch(b)?,
         None => validate_branch(&prev.branch).unwrap_or_else(|_| DEFAULT_BRANCH.to_string()),
     };
@@ -931,7 +931,7 @@ fn install_or_update_in(
         None => fetch_remote_sha(&repo, &branch, None, prev.installed_sha.as_deref())?,
     };
     let download_ref = if crate::turns::is_sha(&remote_sha) { remote_sha.as_str() } else { branch.as_str() };
-    let tmp_zip = std::env::temp_dir().join(format!("fridae-vault-{}.zip", paths::random_hex(4)));
+    let tmp_zip = env::temp_dir().join(format!("fridae-vault-{}.zip", paths::random_hex(4)));
     let dl = download_archive_to_file(&repo, download_ref, &tmp_zip);
     if let Err(e) = dl {
         let _ = fs::remove_file(&tmp_zip);
@@ -945,7 +945,7 @@ fn install_or_update_in(
     Ok((next, report))
 }
 
-fn check_updates_in(know: &Path) -> Result<VaultSyncState, String> {
+fn check_updates_in(know: &Path) -> Result<VaultSyncState> {
     let mut st = load_state(know);
     let repo = validate_repo(&st.repo).unwrap_or_else(|_| DEFAULT_REPO.to_string());
     let branch = validate_branch(&st.branch).unwrap_or_else(|_| DEFAULT_BRANCH.to_string());
@@ -1045,7 +1045,7 @@ fn sleep_interruptible(total_secs: u64) -> bool {
             return false;
         }
         let step = (total_secs - waited).min(5);
-        thread::sleep(Duration::from_secs(step));
+        sleep(secs(step));
         waited += step;
     }
     !agents::shutting()
@@ -1053,7 +1053,7 @@ fn sleep_interruptible(total_secs: u64) -> bool {
 
 /// Start the silent background auto-updater for the installed Fridae Vault.
 pub fn start_watcher() {
-    if WATCHER_STARTED.swap(true, Ordering::SeqCst) {
+    if WATCHER_STARTED.replace(true) {
         return;
     }
     thread::spawn(|| {

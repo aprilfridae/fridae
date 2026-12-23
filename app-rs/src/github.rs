@@ -24,12 +24,12 @@ const SCOPES: &str = "repo read:user";
 pub const NOT_SET_UP: &str = "GitHub sign-in isn't set up in this copy of Fridae yet.";
 const ASKPASS_ENV: &str = "FRIDAE_GIT_ASKPASS";
 const USERNAME: &str = "x-access-token";
-const PUSH_WAIT: Duration = Duration::from_secs(300);
+const PUSH_WAIT: Duration = secs(300);
 const PUSH_HOME: &str = "fridae-home";
 const SHALLOW_MAX: u64 = 1 << 20;
 
 #[cfg(not(test))]
-const UNIT: Duration = Duration::from_secs(1);
+const UNIT: Duration = secs(1);
 #[cfg(test)]
 const UNIT: Duration = Duration::from_millis(10);
 
@@ -58,7 +58,7 @@ fn client_id() -> String {
     #[cfg(test)]
     return STAND_IN.lock().unwrap().as_ref().and_then(|s| s.client_id.clone()).unwrap_or_else(|| GITHUB_CLIENT_ID.to_string());
     #[allow(unreachable_code)]
-    std::env::var("FRIDAE_GITHUB_CLIENT_ID").unwrap_or_else(|_| GITHUB_CLIENT_ID.to_string()).trim().to_string()
+    env::var("FRIDAE_GITHUB_CLIENT_ID").unwrap_or_else(|_| GITHUB_CLIENT_ID.to_string()).trim().to_string()
 }
 
 pub fn configured() -> bool { !client_id().is_empty() }
@@ -81,7 +81,7 @@ fn known_project(path: &str) -> bool {
     #[cfg(test)]
     return STAND_IN.lock().unwrap().as_ref().is_some_and(|s| s.projects.iter().any(|p| p == path)) && Path::new(path).is_dir();
     #[allow(unreachable_code)]
-    { crate::projects::known(path) && Path::new(path).is_dir() }
+    { projects::known(path) && Path::new(path).is_dir() }
 }
 
 pub fn folder() -> PathBuf {
@@ -95,7 +95,7 @@ fn token_file() -> PathBuf { folder().join("token") }
 fn user_file() -> PathBuf { folder().join("user.json") }
 fn targets_file() -> PathBuf { folder().join("targets.json") }
 
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+fn write_private(path: &Path, text: &str) -> io::Result<()> {
     paths::write_atomic_file(path, text.as_bytes(), true)?;
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
@@ -105,7 +105,7 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn save_token(token: &str) -> std::io::Result<()> { write_private(&token_file(), token) }
+pub(crate) fn save_token(token: &str) -> io::Result<()> { write_private(&token_file(), token) }
 
 pub(crate) fn read_token() -> Option<String> {
     fs::read_to_string(token_file()).ok().map(|t| t.trim().to_string()).nonempty()
@@ -117,7 +117,7 @@ pub fn connected() -> bool { read_token().is_some() }
 struct Trade {
     env: String,
     stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 fn same(a: &str, b: &str) -> bool { crate::remote_common::same(a, b) }
@@ -129,15 +129,15 @@ fn open_trade(token: String) -> Option<Trade> {
     let code = paths::random_hex(2);
     let stop = Arc::new(AtomicBool::new(false));
     let (want, halt) = (code.clone(), stop.clone());
-    let thread = std::thread::spawn(move || {
+    let thread = thread::spawn(move || {
         let until = Instant::now() + PUSH_WAIT;
-        while !halt.load(Ordering::SeqCst) && Instant::now() < until {
+        while !halt.get() && Instant::now() < until {
             let Ok((stream, _)) = listener.accept() else {
-                std::thread::sleep(Duration::from_millis(10));
+                sleep(millis(10));
                 continue;
             };
             let _ = stream.set_nonblocking(false);
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+            let _ = stream.set_read_timeout(Some(secs(3)));
             let mut line = String::new();
             let _ = BufReader::new((&stream).take(200)).read_line(&mut line);
             if same(line.trim(), &want) {
@@ -151,7 +151,7 @@ fn open_trade(token: String) -> Option<Trade> {
 
 impl Drop for Trade {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.set(true);
         if let Some(t) = self.thread.take() { let _ = t.join(); }
     }
 }
@@ -162,9 +162,9 @@ pub fn askpass_answer(prompt: &str, spec: &str) -> Option<String> {
     if !low.starts_with("password") { return None; }
     let (port, code) = spec.split_once(':')?;
     let port: u16 = port.parse().ok().filter(|p| *p > 0)?;
-    if code.len() != 32 || !code.chars().all(|c| c.is_ascii_hexdigit()) { return None; }
-    let mut s = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(3)).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    if code.len() != 32 || !code.is_hex() { return None; }
+    let mut s = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), secs(3)).ok()?;
+    s.set_read_timeout(Some(secs(5))).ok()?;
     s.write_all(format!("{code}\n").as_bytes()).ok()?;
     let mut answer = String::new();
     let _ = (&mut s).take(4096).read_to_string(&mut answer);
@@ -173,8 +173,8 @@ pub fn askpass_answer(prompt: &str, spec: &str) -> Option<String> {
 }
 
 pub fn askpass_main() -> Option<i32> {
-    let spec = std::env::var_os(ASKPASS_ENV)?.to_string_lossy().to_string();
-    let prompt = std::env::args().nth(1).unwrap_or_default();
+    let spec = env::var_os(ASKPASS_ENV)?.to_string_lossy().to_string();
+    let prompt = env::args().nth(1).unwrap_or_default();
     Some(match askpass_answer(&prompt, &spec) {
         Some(answer) => { println!("{answer}"); 0 }
         None => 1,
@@ -182,7 +182,7 @@ pub fn askpass_main() -> Option<i32> {
 }
 
 fn askpass_program() -> Option<PathBuf> {
-    let me = crate::paths::current_exe()?;
+    let me = paths::current_exe()?;
     #[cfg(test)]
     return me.ancestors().skip(1).map(|d| d.join(if cfg!(windows) { "fridae.exe" } else { "fridae" })).find(|p| p.is_file());
     #[allow(unreachable_code)]
@@ -230,9 +230,9 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 
 pub(crate) fn http() -> ureq::Agent {
     use ureq::tls::{TlsConfig, TlsProvider};
-    static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(30)))
+            .timeout_global(Some(secs(30)))
             .http_status_as_error(false)
             .proxy(None)
             .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
@@ -242,18 +242,18 @@ pub(crate) fn http() -> ureq::Agent {
     AGENT.clone()
 }
 
-pub(crate) fn answer(resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, Value), String> {
+pub(crate) fn answer(resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, Value)> {
     let mut resp = resp.map_err(|_| OFFLINE.to_string())?;
     let code = resp.status().as_u16();
     let text = resp.body_mut().read_to_string().unwrap_or_default();
     Ok((code, serde_json::from_str(&text).unwrap_or(Value::Null)))
 }
 
-fn post_form(url: &str, form: &[(&str, &str)]) -> Result<(u16, Value), String> {
+fn post_form(url: &str, form: &[(&str, &str)]) -> Result<(u16, Value)> {
     answer(http().post(url).header("Accept", "application/json").header("User-Agent", "fridae-studios").send_form(form.iter().copied()))
 }
 
-pub(crate) fn api(method: &str, path: &str, token: &str, body: Option<Value>) -> Result<(u16, Value), String> {
+pub(crate) fn api(method: &str, path: &str, token: &str, body: Option<Value>) -> Result<(u16, Value)> {
     let url = format!("{}{path}", api_base());
     let auth = format!("Bearer {token}");
     let agent = http();
@@ -302,7 +302,7 @@ fn step(code: u16, v: &Value, interval: u64) -> Step {
 
 fn fetch_user(token: &str, flow: u64) -> bool {
     let Ok((200, v)) = api("GET", "/user", token, None) else { return false };
-    let Some(login) = v.str("login").filter(|l| !l.is_empty() && l.len() <= 39 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) else { return false };
+    let Some(login) = v.str("login").filter(|l| !l.is_empty() && l.len() <= 39 && l.is_plain("-")) else { return false };
     let avatar = v.str("avatar_url").filter(|a| a.starts_with("https://")).unwrap_or("");
     let text = json!({"login": login, "avatar_url": avatar}).to_string();
     with(|s| s.flow == flow && read_token().as_deref() == Some(token) && write_private(&user_file(), &text).is_ok())
@@ -331,7 +331,7 @@ pub fn connect() -> Value {
         return fail(if why.is_empty() { "GitHub did not give a code. Try again in a moment.".into() } else { format!("GitHub did not give a code: {why}") });
     };
     let base = web_base();
-    let page = v.str("verification_uri").filter(|u| u.starts_with(&format!("{base}/"))).map(str::to_string).unwrap_or_else(|| format!("{base}/login/device"));
+    let page = v.str("verification_uri").filter(|u| u.starts_with(&format!("{base}/"))).owned().unwrap_or_else(|| format!("{base}/login/device"));
     let expires_in = v["expires_in"].as_u64().unwrap_or(900).min(3600);
     let interval = v["interval"].as_u64().unwrap_or(5).clamp(1, 60);
     let current = with(|s| {
@@ -343,7 +343,7 @@ pub fn connect() -> Value {
     });
     if !current { return reply(false); }
     let device_code = device_code.to_string();
-    std::thread::spawn(move || wait_for_approval(flow, &id, &device_code, interval, Instant::now() + UNIT * expires_in as u32));
+    thread::spawn(move || wait_for_approval(flow, &id, &device_code, interval, Instant::now() + UNIT * expires_in as u32));
     open_page(&page);
     reply(true)
 }
@@ -356,7 +356,7 @@ fn wait_for_approval(flow: u64, id: &str, device_code: &str, mut interval: u64, 
     let current = || with(|s| s.flow == flow);
     let end = |error: &str| with(|s| if s.flow == flow { s.pending = None; s.error = error.to_string(); });
     loop {
-        std::thread::sleep(UNIT * interval as u32);
+        sleep(UNIT * interval as u32);
         if !current() { return; }
         if Instant::now() >= until { return end(EXPIRED); }
         let form = [("client_id", id), ("device_code", device_code), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")];
@@ -394,9 +394,9 @@ pub fn disconnect() -> Value {
 pub fn status(project: Option<&str>) -> Value {
     let connected = connected();
     let who = user();
-    if connected && who.is_null() && !with(|s| std::mem::replace(&mut s.asking_user, true)) {
+    if connected && who.is_null() && !with(|s| mem::replace(&mut s.asking_user, true)) {
         let flow = with(|s| s.flow);
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             if let Some(t) = read_token() { fetch_user(&t, flow); }
             with(|s| s.asking_user = false);
         });
@@ -423,7 +423,7 @@ fn reply(ok: bool) -> Value {
 
 fn git(dir: &Path, args: &[&str], askpass: Option<&str>) -> (bool, String) {
     let (ok, out, err) = git_parts(dir, args, askpass);
-    let text = [out.trim(), err.trim()].into_iter().nonempty().collect::<Vec<_>>().join("\n");
+    let text = [out.trim(), err.trim()].into_iter().nonempty().joined("\n");
     (ok, text)
 }
 
@@ -434,7 +434,7 @@ fn git_out(dir: &Path, args: &[&str]) -> (bool, String) {
 
 fn git_parts(dir: &Path, args: &[&str], askpass: Option<&str>) -> (bool, String, String) {
     let mut cmd = Command::new("git");
-    cmd.args(crate::projects::GIT_SAFE).args(["-c", "credential.helper=", "-c", "core.askPass="]).args(args).current_dir(dir).stdin(Stdio::null());
+    cmd.args(projects::GIT_SAFE).args(["-c", "credential.helper=", "-c", "core.askPass="]).args(args).current_dir(dir).stdin(Stdio::null());
     cmd.env("GIT_TERMINAL_PROMPT", "0").env_remove("SSH_ASKPASS").env_remove(ASKPASS_ENV).env_remove("GIT_ASKPASS");
     #[cfg(test)]
     tests::isolate(&mut cmd);
@@ -459,10 +459,10 @@ fn git_parts(dir: &Path, args: &[&str], askpass: Option<&str>) -> (bool, String,
 }
 
 fn repo_ok(repo: &str) -> bool {
-    repo.split_once('/').is_some_and(|(o, n)| !o.is_empty() && o.len() <= 39 && o.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && name_ok(n))
+    repo.split_once('/').is_some_and(|(o, n)| !o.is_empty() && o.len() <= 39 && o.is_plain("-") && name_ok(n))
 }
 
-fn targets() -> Map<String, Value> {
+fn targets() -> Object {
     crate::store_util::read_json_or_default::<Value>(&targets_file()).as_object().cloned().unwrap_or_default()
 }
 
@@ -490,17 +490,17 @@ fn project_info(path: &str) -> Value {
 }
 
 pub fn name_ok(name: &str) -> bool {
-    (1..=100).contains(&name.len()) && name != "." && name != ".." && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    (1..=100).contains(&name.len()) && name != "." && name != ".." && name.is_plain("-_.")
 }
 
 fn branch_ok(branch: &str) -> bool {
     !branch.is_empty() && !branch.starts_with('-') && !branch.contains([':', ' ', '\n', '\0'])
 }
 
-fn ready(path: &str) -> Result<(PathBuf, String), String> {
+fn ready(path: &str) -> Result<(PathBuf, String)> {
     if !known_project(path) { bail!("That folder is not one of your projects."); }
     let dir = PathBuf::from(path);
-    if !crate::projects::git_installed() { bail!("Git is not installed. Get it from https://git-scm.com and reopen the app."); }
+    if !projects::git_installed() { bail!("Git is not installed. Get it from https://git-scm.com and reopen the app."); }
     if !dir.join(".git").exists() { bail!("Start a git repository for this project first."); }
     if !git(&dir, &["rev-parse", "--verify", "--quiet", "HEAD"], None).0 { bail!("Commit your files first, then send them to GitHub."); }
     let (ok, branch) = git_out(&dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
@@ -536,11 +536,11 @@ fn config_problem(dir: &Path, remote: &str) -> Option<String> {
     (urls > 1).then(|| format!("The project's \"{remote}\" remote has more than one address, so Fridae won't push it to GitHub."))
 }
 
-fn check_target(dir: &Path, repo: &str, remote: &str) -> Result<(), String> {
+fn check_target(dir: &Path, repo: &str, remote: &str) -> Result {
     check_owner(dir, repo, remote, &user())
 }
 
-fn check_owner(dir: &Path, repo: &str, remote: &str, who: &Value) -> Result<(), String> {
+fn check_owner(dir: &Path, repo: &str, remote: &str, who: &Value) -> Result {
     let login = who.str("login").ok_or("Fridae doesn't know yet which GitHub account is connected. Try again in a moment.")?;
     let owner = repo.split('/').next().unwrap_or("");
     if !owner.eq_ignore_ascii_case(login) {
@@ -549,7 +549,7 @@ fn check_owner(dir: &Path, repo: &str, remote: &str, who: &Value) -> Result<(), 
     if let Some(why) = config_problem(dir, remote) { return Err(why); }
     let (ok, url) = git_out(dir, &["remote", "get-url", "--push", "--all", remote]);
     let want = format!("{}/{repo}", web_base());
-    let lines: Vec<&str> = url.lines().map(str::trim).nonempty().collect();
+    let lines: Vec<&str> = url.lines().trimmed().collect();
     if !ok || lines.len() != 1 || !(lines[0] == want || lines[0] == format!("{want}.git")) {
         bail!("The project's \"{remote}\" remote no longer points at {repo} on GitHub, so Fridae won't push there. Press Put on GitHub to make a new copy, or set the address back.");
     }
@@ -581,7 +581,7 @@ fn push_repo(dir: &Path, sha: &str) -> Option<PushRepo> {
     fs::write(repo.0.join("HEAD"), "ref: refs/heads/main\n").ok()?;
     fs::write(repo.0.join("objects/info/alternates"), format!("{text}\n")).ok()?;
     match fs::symlink_metadata(common.join("shallow")) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(_) => return None,
         Ok(m) => fs::write(repo.0.join("shallow"), shallow_text(&common.join("shallow"), &m)?).ok()?,
     }
@@ -592,14 +592,14 @@ fn shallow_text(path: &Path, meta: &fs::Metadata) -> Option<String> {
     if !meta.file_type().is_file() || meta.len() > SHALLOW_MAX { return None; }
     let mut text = String::new();
     fs::File::open(path).ok()?.take(SHALLOW_MAX + 1).read_to_string(&mut text).ok()?;
-    let ok = text.len() as u64 <= SHALLOW_MAX && text.lines().all(|l| matches!(l.len(), 40 | 64) && l.bytes().all(|b| b.is_ascii_hexdigit()));
+    let ok = text.len() as u64 <= SHALLOW_MAX && text.lines().all(|l| matches!(l.len(), 40 | 64) && l.is_hex());
     ok.then_some(text)
 }
 
 fn push_branch(dir: &Path, repo: &str, remote: &str, branch: &str, token: String) -> (bool, String) {
     let (ok, sha) = git_out(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}^{{commit}}")]);
     let sha = sha.trim().to_string();
-    if !ok || sha.len() < 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !ok || sha.len() < 40 || !sha.is_hex() {
         return (false, "Fridae could not read the branch to send.".to_string());
     }
     let Some(own) = push_repo(dir, &sha) else { return (false, "Fridae could not get the commits ready to send.".to_string()) };
@@ -645,7 +645,7 @@ fn start_linked_job(path: &str, first: &str, work: impl FnOnce() -> (bool, Strin
     });
     if !started { return json!({"ok": false, "busy": true, "text": BUSY, "github": project_info(path)}); }
     let key = path.to_string();
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         let (ok, text, url) = work();
         with(|s| s.jobs.insert(key, Job { state: if ok { "ok" } else { "error" }, at: crate::remote_common::unix_now(), text, url }));
     });
@@ -739,12 +739,12 @@ pub fn push(path: &str) -> Value {
 
 // A new private project may be pinned before its first push. Ask Git for
 // remote heads using the same isolated transport as push, never project config.
-fn pr_base(dir: &Path, repo: &str, branch: &str, base: &str, token: &str) -> Result<String, String> {
+fn pr_base(dir: &Path, repo: &str, branch: &str, base: &str, token: &str) -> Result<String> {
     if !matches!(base, "main" | "master") { return Ok(base.into()); }
     let commit = |name: &str| {
         let (ok, sha) = git_out(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}^{{commit}}")]);
         let sha = sha.trim();
-        (ok && matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| sha.to_string())
+        (ok && matches!(sha.len(), 40 | 64) && sha.is_hex()).then(|| sha.to_string())
     };
     let head = commit(branch).ok_or("Fridae could not read the branch to send.")?;
     let own = push_repo(dir, &head).ok_or("Fridae could not prepare the branch.")?;
@@ -781,7 +781,7 @@ pub fn pull_request(path: &str, branch: &str, base: &str, title: &str, body: &st
     let fail = |text: &str| json!({"ok": false, "text": text});
     if running(path) { return json!({"ok": false, "busy": true, "text": BUSY}); }
     if !known_project(path) { return fail("That folder is not one of your projects."); }
-    if !crate::projects::git_installed() { return fail("Git is not installed. Get it from https://git-scm.com and reopen the app."); }
+    if !projects::git_installed() { return fail("Git is not installed. Get it from https://git-scm.com and reopen the app."); }
     let oauth = read_token();
     let shared = oauth.is_none();
     let Some(token) = oauth.or_else(crate::shared_env::shared_github_token) else { return fail(NOT_CONNECTED) };
@@ -853,7 +853,7 @@ fn open_pull(repo: &str, branch: &str, base: &str, title: &str, body: &str, toke
 
 /// A request's page, only when it is on GitHub's own site (the page is opened for the user).
 fn page_on_github(v: &Value) -> Option<String> {
-    v.str("html_url").filter(|u| u.starts_with(&format!("{}/", web_base()))).map(str::to_string)
+    v.str("html_url").filter(|u| u.starts_with(&format!("{}/", web_base()))).owned()
 }
 
 /// Everything a "Validation Failed" from GitHub says, in lower case: its message and each error's.

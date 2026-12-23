@@ -160,7 +160,7 @@ pub fn map_fridae_category(hermes_category: &str) -> &'static str {
 }
 
 /// Strictly validate a skill folder slug: `[a-z0-9][a-z0-9-]{0,63}`, no path traversal or device names.
-pub fn validate_slug(slug: &str) -> Result<(), String> {
+pub fn validate_slug(slug: &str) -> Result {
     if slug.is_empty() || slug.len() > MAX_SLUG_LEN {
         bail!("Skill slug must be 1 to {MAX_SLUG_LEN} ASCII characters.");
     }
@@ -198,7 +198,7 @@ pub fn slugify(raw: &str) -> Option<String> {
     Some(out)
 }
 
-fn validate_fridae_category(cat: &str) -> Result<(), String> {
+fn validate_fridae_category(cat: &str) -> Result {
     let trimmed = cat.trim();
     if trimmed.is_empty() || trimmed.chars().count() > MAX_CATEGORY_LEN {
         bail!("Knowledge category must be 1 to {MAX_CATEGORY_LEN} characters.");
@@ -243,8 +243,7 @@ fn title_from_slug(slug: &str) -> String {
                 None => String::new(),
             }
         })
-        .collect::<Vec<_>>()
-        .join(" ")
+        .joined(" ")
 }
 
 fn now_unix() -> u64 {
@@ -521,7 +520,7 @@ fn yaml_inline_value(raw: &str) -> String {
         .chars()
         .map(|c| if c == '\n' || c == '\r' || c.is_control() { ' ' } else { c })
         .collect();
-    let collapsed = one_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let collapsed = one_line.split_whitespace().joined(" ");
     let escaped = collapsed.replace('\\', "\\\\").replace('"', "\\\"");
     format!("\"{escaped}\"")
 }
@@ -547,7 +546,7 @@ fn ensure_frontmatter(slug: &str, content: &str, meta: &Value) -> String {
 /// Auto-converts `https://github.com/<owner>/<repo>/blob/<branch>/<path>` (and `/raw/`, `/tree/`)
 /// to raw GitHub URLs. Rejects non-HTTPS schemes, credentials, explicit ports, private/loopback
 /// IPs, localhost, path traversal, and any host outside GitHub.
-pub fn normalize_github_url(raw_url: &str) -> Result<String, String> {
+pub fn normalize_github_url(raw_url: &str) -> Result<String> {
     let (host, path) = validate_github_https_parts(raw_url.trim(), false)?;
     let segs: Vec<&str> = path.split('/').nonempty().collect();
 
@@ -568,7 +567,7 @@ pub fn normalize_github_url(raw_url: &str) -> Result<String, String> {
 }
 
 /// Parse a user-provided GitHub skill spec (`owner/repo[/path]` or GitHub HTTPS URL).
-pub fn parse_github_spec(spec: &str) -> Result<GitHubSkillSpec, String> {
+pub fn parse_github_spec(spec: &str) -> Result<GitHubSkillSpec> {
     let trimmed = spec.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_URL_LEN { bail!("GitHub skill spec cannot be empty."); }
     if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
@@ -625,7 +624,7 @@ fn build_github_spec(
     repo: String,
     branch: Option<String>,
     rel_path: String,
-) -> Result<GitHubSkillSpec, String> {
+) -> Result<GitHubSkillSpec> {
     let segs: Vec<&str> = rel_path.split('/').nonempty().collect();
     let category = infer_hermes_category(&segs);
     let fridae_category = map_fridae_category(&category).to_string();
@@ -663,20 +662,20 @@ fn infer_hermes_category(segs: &[&str]) -> String {
     "community".into()
 }
 
-fn validate_github_segment(seg: &str, label: &str) -> Result<String, String> {
+fn validate_github_segment(seg: &str, label: &str) -> Result<String> {
     if seg.is_empty()
         || seg.len() > 100
         || seg.starts_with('.')
         || seg.ends_with('.')
         || seg.contains("..")
-        || !seg.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        || !seg.is_plain("-_.")
     {
         bail!("Invalid GitHub {label} `{seg}`.");
     }
     Ok(seg.into())
 }
 
-fn validate_path_segment(seg: &str) -> Result<(), String> {
+fn validate_path_segment(seg: &str) -> Result {
     let lower = seg.to_ascii_lowercase();
     if seg.is_empty()
         || matches!(seg, "." | "..")
@@ -690,7 +689,7 @@ fn validate_path_segment(seg: &str) -> Result<(), String> {
 
 /// Strict HTTPS + GitHub host allowlist + anti-SSRF validator.
 /// Returns `(normalized_host, path_without_query_or_fragment)`.
-fn validate_github_https_parts(url: &str, allow_api_and_objects: bool) -> Result<(String, String), String> {
+fn validate_github_https_parts(url: &str, allow_api_and_objects: bool) -> Result<(String, String)> {
     let trimmed = url.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_URL_LEN { bail!("URL is empty or exceeds maximum length."); }
     if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
@@ -750,7 +749,7 @@ fn http_agent() -> ureq::Agent {
     use ureq::tls::{TlsConfig, TlsProvider};
     static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(HTTP_TIMEOUT_SECS)))
+            .timeout_global(Some(secs(HTTP_TIMEOUT_SECS)))
             .http_status_as_error(false)
             .max_redirects(0)
             .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
@@ -761,7 +760,7 @@ fn http_agent() -> ureq::Agent {
 }
 
 /// Bounded HTTPS GET against strictly validated GitHub hosts, manually checking every redirect hop.
-fn fetch_github_bytes(url: &str, accept: &str, max_bytes: usize, allow_api: bool) -> Result<(u16, Vec<u8>), String> {
+fn fetch_github_bytes(url: &str, accept: &str, max_bytes: usize, allow_api: bool) -> Result<(u16, Vec<u8>)> {
     let mut current = url.to_string();
     validate_github_https_parts(&current, allow_api)?;
 
@@ -800,7 +799,7 @@ fn fetch_github_bytes(url: &str, accept: &str, max_bytes: usize, allow_api: bool
     Err("Redirect limit exceeded.".into())
 }
 
-fn fetch_skill_markdown(raw_url: &str) -> Result<(String, String), String> {
+fn fetch_skill_markdown(raw_url: &str) -> Result<(String, String)> {
     let normalized = normalize_github_url(raw_url)?;
     let (status, bytes) = fetch_github_bytes(&normalized, "text/plain, text/markdown;q=0.9, */*;q=0.1", MAX_SKILL_BYTES, false)?;
     if status == 404 {
@@ -860,7 +859,7 @@ pub fn parse_tree_catalog(tree_json: &Value) -> Vec<MarketSkill> {
     out
 }
 
-fn fetch_live_catalog() -> Result<Vec<MarketSkill>, String> {
+fn fetch_live_catalog() -> Result<Vec<MarketSkill>> {
     let url = format!("https://api.github.com/repos/{HERMES_REPO}/git/trees/{HERMES_BRANCH}?recursive=1");
     let (status, bytes) = fetch_github_bytes(&url, "application/vnd.github+json", MAX_TREE_BYTES, true)?;
     if !(200..300).contains(&status) {
@@ -946,7 +945,7 @@ fn is_valid_file(path: &Path) -> bool {
     !is_symlink(path) && path.is_file()
 }
 
-fn ensure_no_symlink_in_chain(paths: &[&Path]) -> Result<(), String> {
+fn ensure_no_symlink_in_chain(paths: &[&Path]) -> Result {
     for p in paths {
         if is_symlink(p) {
             bail!("Refusing to access symlinked path: {}", p.display());
@@ -1006,7 +1005,7 @@ fn findings_to_json(findings: &[Finding]) -> Vec<Value> {
 // ------------------------------------------------------------------ preview, install, uninstall
 
 /// Fetch a remote `SKILL.md` from GitHub, parse its frontmatter, and run Fridae's security scan.
-pub fn preview_skill(raw_url: &str) -> Result<Value, String> {
+pub fn preview_skill(raw_url: &str) -> Result<Value> {
     let (normalized_url, content) = fetch_skill_markdown(raw_url)?;
     let (fm_name, fm_desc, tags) = parse_frontmatter(&content);
     let findings = scan::scan(&content);
@@ -1020,7 +1019,7 @@ pub fn preview_skill(raw_url: &str) -> Result<Value, String> {
     }))
 }
 
-fn check_scan_gate(findings: &[Finding], allow_flagged: bool) -> Result<Option<Value>, String> {
+fn check_scan_gate(findings: &[Finding], allow_flagged: bool) -> Result<Option<Value>> {
     if let Some(severe) = findings.iter().find(|f| f.kind == "secret" || f.kind == "exfil") {
         bail!("Security scan blocked installation ({}): {}", severe.kind, severe.what);
     }
@@ -1042,7 +1041,7 @@ pub fn install_skill_in(
     content: &str,
     meta: Value,
     allow_flagged: bool,
-) -> Result<Value, String> {
+) -> Result<Value> {
     validate_slug(slug)?;
     let category = fridae_category.trim();
     validate_fridae_category(category)?;
@@ -1101,9 +1100,9 @@ fn install_from_github_spec_with_category(
     spec: &str,
     category_override: Option<&str>,
     allow_flagged: bool,
-) -> Result<Value, String> {
+) -> Result<Value> {
     let parsed = parse_github_spec(spec)?;
-    let fridae_category = match category_override.map(str::trim).nonempty() {
+    let fridae_category = match category_override.trimmed() {
         Some(c) => { validate_fridae_category(c)?; c.to_string() }
         None => parsed.fridae_category.clone(),
     };
@@ -1132,7 +1131,7 @@ fn install_from_github_spec_with_category(
 
 /// Safely uninstall a marketplace-installed skill by moving `Knowledge/<Category>/Skills/<slug>`
 /// to `Knowledge/<Category>/Skills/.archive/<slug>`.
-pub fn uninstall_skill_in(know: &Path, slug: &str) -> Result<Value, String> {
+pub fn uninstall_skill_in(know: &Path, slug: &str) -> Result<Value> {
     validate_slug(slug)?;
     let mut match_found: Option<(String, PathBuf, PathBuf)> = None;
     for (cat_name, skills_dir, _) in category_skill_dirs(know, false) {
@@ -1207,7 +1206,7 @@ fn catalog_json_from(
         let tags = prov["tags"]
             .as_array()
             .or_else(|| meta["tags"].as_array())
-            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).take(MAX_TAGS).collect())
+            .map(|a| a.iter().filter_map(Value::as_str).owned().take(MAX_TAGS).collect())
             .unwrap_or_default();
         skills.push(MarketSkill {
             id: opt_str(&meta["id"]).unwrap_or_else(|| format!("github:{repo}/{slug}")),
@@ -1237,7 +1236,7 @@ fn catalog_json_from(
         .collect();
 
     let cat_filter = category.map(str::trim).filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("all")).map(str::to_ascii_lowercase);
-    let query_tokens: Vec<String> = q.map(str::trim).nonempty().map(|s| s.split_whitespace().map(str::to_ascii_lowercase).collect()).unwrap_or_default();
+    let query_tokens: Vec<String> = q.trimmed().map(|s| s.split_whitespace().map(str::to_ascii_lowercase).collect()).unwrap_or_default();
     let filtered: Vec<Value> = skills.iter().filter(|s| {
         if let Some(ref cf) = cat_filter && s.category.to_ascii_lowercase() != *cf && s.fridae_category.to_ascii_lowercase() != *cf { return false; }
         if !query_tokens.is_empty() {
@@ -1304,7 +1303,7 @@ fn resolve_raw_url_from_body(body: &Value) -> Option<String> {
         .or_else(|| opt_str(&body["id"]).and_then(|id| find_catalog_skill_by_id(&id)).map(|s| s.raw_url))
 }
 
-fn handle_install_action(know: &Path, body: &Value, allow_flagged: bool) -> Result<Value, String> {
+fn handle_install_action(know: &Path, body: &Value, allow_flagged: bool) -> Result<Value> {
     let cat_override = opt_str(&body["fridae_category"]);
     if let Some(id) = opt_str(&body["id"])
         && let Some(skill) = find_catalog_skill_by_id(&id)
@@ -1345,7 +1344,7 @@ fn handle_install_action(know: &Path, body: &Value, allow_flagged: bool) -> Resu
     Err("Provide a catalog `id`, a GitHub `raw_url`/`url`, or `slug` + `content`.".into())
 }
 
-fn finalize_install_response(res: Result<Value, String>, attach_agent_id: Option<&str>) -> Value {
+fn finalize_install_response(res: Result<Value>, attach_agent_id: Option<&str>) -> Value {
     let mut val = match res {
         Ok(v) => v,
         Err(e) => return err_json(e),
@@ -1371,7 +1370,7 @@ fn finalize_install_response(res: Result<Value, String>, attach_agent_id: Option
     val
 }
 
-fn attach_skill_to_server_agent(agent_id: &str, slug: &str) -> Result<bool, String> {
+fn attach_skill_to_server_agent(agent_id: &str, slug: &str) -> Result<bool> {
     let agent = crate::server_agents::get(agent_id).ok_or_else(|| format!("Server agent `{agent_id}` not found."))?;
     if agent.skills.iter().any(|s| s == slug) { return Ok(false); }
     let mut skills = agent.skills;

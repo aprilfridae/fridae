@@ -13,11 +13,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const WAIT: Duration = Duration::from_secs(5);
-pub const STALE: Duration = Duration::from_secs(10);
+pub const WAIT: Duration = secs(5);
+pub const STALE: Duration = secs(10);
 /// A held lock whose process cannot be told apart from a new one with the same number is taken over only when it has
 /// not been touched for this long (as in Python).
-const UNREFRESHED: Duration = Duration::from_secs(300);
+const UNREFRESHED: Duration = secs(300);
 
 /// A lock file held until this is dropped.
 pub struct Guard {
@@ -32,8 +32,8 @@ impl Drop for Guard {
 }
 
 /// An error from creating the lock file that means "someone has it (or is letting go of it)": try again.
-fn is_held(kind: std::io::ErrorKind) -> bool {
-    matches!(kind, std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied)
+fn is_held(kind: io::ErrorKind) -> bool {
+    matches!(kind, io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied)
 }
 
 /// Whether process `pid` is running on this computer (0 never is).
@@ -46,7 +46,7 @@ fn pid_alive(pid: u32) -> bool {
         let Ok(p) = i32::try_from(pid) else { return false };
         // SAFETY: signal 0 only asks whether the process is there; nothing is sent
         let sent = unsafe { libc::kill(p, 0) } == 0;
-        sent || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        sent || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
     #[cfg(windows)]
     {
@@ -75,8 +75,8 @@ fn pid_alive(pid: u32) -> bool {
 fn proc_start(pid: u32) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+        let mut info: libc::proc_bsdinfo = unsafe { mem::zeroed() };
+        let size = mem::size_of::<libc::proc_bsdinfo>() as i32;
         // SAFETY: the buffer is a whole proc_bsdinfo of the size given
         let got = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTBSDINFO, 0, &mut info as *mut _ as *mut libc::c_void, size) };
         (got == size && info.pbi_start_tvsec != 0).then(|| format!("{}.{:06}", info.pbi_start_tvsec, info.pbi_start_tvusec))
@@ -107,10 +107,10 @@ fn proc_start(pid: u32) -> Option<String> {
 
 /// What a lock file of this process holds: its pid, a token only it knows and when it started.
 fn lock_text() -> String {
-    let pid = std::process::id();
+    let pid = process::id();
     match proc_start(pid) {
-        Some(start) => format!("{pid} {} start={start}", crate::paths::random_hex(1)),
-        None => format!("{pid} {}", crate::paths::random_hex(1)),
+        Some(start) => format!("{pid} {} start={start}", paths::random_hex(1)),
+        None => format!("{pid} {}", paths::random_hex(1)),
     }
 }
 
@@ -123,7 +123,7 @@ fn read_head(path: &Path) -> Option<String> {
 
 /// Create the lock file `path` exclusively with our words in it; the words (the proof it is ours, for `free`), or
 /// None while someone has it. Any other error is returned.
-pub fn take(path: &Path) -> std::io::Result<Option<String>> {
+pub fn take(path: &Path) -> io::Result<Option<String>> {
     let mine = lock_text();
     match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(mut f) => {
@@ -143,12 +143,12 @@ pub fn free(path: &Path, mine: &str) {
     if !read_head(path).is_some_and(|t| t.trim() == mine) {
         return;
     }
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + secs(2);
     while let Err(e) = fs::remove_file(path) {
-        if !cfg!(windows) || e.kind() != std::io::ErrorKind::PermissionDenied || Instant::now() > deadline {
+        if !cfg!(windows) || e.kind() != io::ErrorKind::PermissionDenied || Instant::now() > deadline {
             return;
         }
-        thread::sleep(Duration::from_millis(5));
+        sleep(millis(5));
     }
 }
 
@@ -181,7 +181,7 @@ thread_local! {
 }
 
 /// A side file left by a waiter that stopped halfway through `break_stale` is cleared after this long (as in Python).
-const BREAKING_LEFT: Duration = Duration::from_secs(10);
+const BREAKING_LEFT: Duration = secs(10);
 
 /// Clear away a stale lock without ever deleting a live one, the way `rbxpaths.break_lock_if` does in Python (the
 /// two take turns on the same side file): waiters take turns on `<lock>.breaking`, so only one looks and removes at
@@ -195,7 +195,7 @@ pub fn break_stale(path: &Path, stale: Duration) -> bool {
     let side = PathBuf::from(side);
     match OpenOptions::new().write(true).create_new(true).open(&side) {
         Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             if fs::metadata(&side).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() > BREAKING_LEFT) {
                 let _ = fs::remove_file(&side);
             }
@@ -224,7 +224,7 @@ pub fn hold(path: PathBuf, wait: Duration, stale: Duration) -> Option<Guard> {
             return None;
         }
         if !cleared {
-            thread::sleep(Duration::from_millis(20));
+            sleep(millis(20));
         }
     }
 }

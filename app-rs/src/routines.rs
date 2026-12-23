@@ -46,7 +46,7 @@ pub const DEFAULT_MAX_RUN_MINUTES: u32 = 15;
 /// Maximum length in characters of a pre-check command.
 const MAX_PRE_CHECK_CHARS: usize = 512;
 /// Hard timeout for a zero-token pre-check command.
-const PRE_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+const PRE_CHECK_TIMEOUT: Duration = secs(30);
 /// Maximum combined stdout/stderr bytes captured from a pre-check command.
 const PRE_CHECK_OUTPUT_CAP: usize = 64 * 1024;
 /// Maximum pre-check output bytes injected into the routine prompt.
@@ -61,11 +61,11 @@ const UPSTREAM_TOTAL_CAP: usize = 12 * 1024;
 const INACTIVITY_TIMEOUT_SECS: f64 = 600.0;
 /// A pipeline stage's `verify_cmd` is typically a project's full test suite, which takes far longer than a pre-check:
 /// it gets up to 30 minutes, never more than what is left of the run's own `max_run_minutes`.
-const STAGE_VERIFY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const STAGE_VERIFY_TIMEOUT: Duration = secs(30 * 60);
 
 fn stage_verify_timeout(max_run: Option<Duration>, run_elapsed: Duration) -> Duration {
     match max_run {
-        Some(cap) => STAGE_VERIFY_TIMEOUT.min(cap.saturating_sub(run_elapsed)).max(Duration::from_secs(60)),
+        Some(cap) => STAGE_VERIFY_TIMEOUT.min(cap.saturating_sub(run_elapsed)).max(secs(60)),
         None => STAGE_VERIFY_TIMEOUT,
     }
 }
@@ -87,7 +87,7 @@ pub enum Schedule {
 }
 
 impl Schedule {
-    pub fn from_json(v: &Value) -> Result<Self, String> {
+    pub fn from_json(v: &Value) -> Result<Self> {
         if let Some(raw) = v.as_str() {
             return parse_schedule_str(raw, paths::now_secs());
         }
@@ -143,7 +143,7 @@ fn de_schedule<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Schedule, D::Er
     Ok(Schedule::from_json(&v).unwrap_or(Schedule::Manual))
 }
 
-fn parse_u8(v: &Value, default: u8, min: u8, max: u8) -> Result<u8, String> {
+fn parse_u8(v: &Value, default: u8, min: u8, max: u8) -> Result<u8> {
     if v.is_null() { return Ok(default); }
     let n = v.as_i64().ok_or("Expected an integer value.")?;
     if n < min as i64 || n > max as i64 {
@@ -353,7 +353,7 @@ pub fn effective_interval_minutes(r: &Routine) -> Option<u32> {
     Some(every_minutes.saturating_mul(mult).min(240u32.max(every_minutes)))
 }
 
-fn next_run_for_routine(r: &Routine, now: f64) -> Result<Option<f64>, String> {
+fn next_run_for_routine(r: &Routine, now: f64) -> Result<Option<f64>> {
     if let Some(mins) = effective_interval_minutes(r) { return Ok(Some(now + mins as f64 * 60.0)); }
     next_run(&r.schedule, now)
 }
@@ -373,7 +373,7 @@ pub struct CronSpec {
     dow_wild: bool,
 }
 
-pub fn parse_cron(expr: &str) -> Result<CronSpec, String> {
+pub fn parse_cron(expr: &str) -> Result<CronSpec> {
     let parts: Vec<&str> = expr.split_whitespace().collect();
     if parts.len() != 5 { bail!("Cron must have 5 fields: minute hour day-of-month month weekday."); }
     let (minutes, _) = parse_field::<60>(parts[0], 0, 59, false)?;
@@ -384,7 +384,7 @@ pub fn parse_cron(expr: &str) -> Result<CronSpec, String> {
     Ok(CronSpec { minutes, hours, dom, months, dow, dom_wild, dow_wild })
 }
 
-fn parse_field<const N: usize>(raw: &str, min: usize, max: usize, wrap_sunday: bool) -> Result<([bool; N], bool), String> {
+fn parse_field<const N: usize>(raw: &str, min: usize, max: usize, wrap_sunday: bool) -> Result<([bool; N], bool)> {
     let mut out = [false; N];
     let parse_num = |s: &str| s.trim().parse::<usize>().map_err(|_| format!("Invalid number `{s}` in `{raw}`."));
     for item in raw.split(',').map(str::trim) {
@@ -446,7 +446,7 @@ struct LocalCal {
 
 #[cfg(unix)]
 fn epoch_to_local(epoch: i64) -> Option<LocalCal> {
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let mut tm: libc::tm = unsafe { mem::zeroed() };
     let t = epoch as libc::time_t;
     let ptr = unsafe { libc::localtime_r(&t, &mut tm) };
     if ptr.is_null() { return None; }
@@ -463,7 +463,7 @@ fn epoch_to_local(epoch: i64) -> Option<LocalCal> {
 
 #[cfg(unix)]
 pub(crate) fn local_to_epoch(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> Option<i64> {
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let mut tm: libc::tm = unsafe { mem::zeroed() };
     tm.tm_year = year - 1900;
     tm.tm_mon = month as i32 - 1;
     tm.tm_mday = day as i32;
@@ -568,7 +568,7 @@ pub(crate) fn local_to_epoch(year: i32, month: u8, day: u8, hour: u8, minute: u8
 fn add_local_days(year: i32, month: u8, day: u8, offset_days: i32) -> Option<(i32, u8, u8, u8)> {
     #[cfg(unix)]
     {
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let mut tm: libc::tm = unsafe { mem::zeroed() };
         tm.tm_year = year - 1900;
         tm.tm_mon = month as i32 - 1;
         tm.tm_mday = day as i32 + offset_days;
@@ -601,7 +601,7 @@ fn cron_day_matches(spec: &CronSpec, day: u8, dow: u8) -> bool {
 }
 
 /// Computes the next run Unix timestamp strictly after `after_epoch`, or `None` for `Manual`.
-pub fn next_run(schedule: &Schedule, after_epoch: f64) -> Result<Option<f64>, String> {
+pub fn next_run(schedule: &Schedule, after_epoch: f64) -> Result<Option<f64>> {
     let after = after_epoch.max(0.0);
     match schedule {
         Schedule::Manual => Ok(None),
@@ -944,7 +944,7 @@ fn cleanup_routine_worktree(routine_id: &str, proj: Option<&str>) {
     }
 }
 
-fn finalize_api_res(res: Result<Value, String>) -> Value {
+fn finalize_api_res(res: Result<Value>) -> Value {
     match res {
         Ok(out) => {
             notify_changed();
@@ -985,7 +985,7 @@ pub fn api_post(body: &Value) -> Value {
             });
         }
         "run_now" => {
-            let extra = body.filled("prompt").map(str::to_string);
+            let extra = body.filled("prompt").owned();
             return trigger_manual_with(body.text("id").trim(), extra);
         }
         "stop" | "cancel" => {
@@ -1071,12 +1071,12 @@ pub fn delete_for_agent(agent_id: &str) -> usize {
     removed
 }
 
-fn find_routine_mut<'a>(list: &'a mut [Routine], body: &Value) -> Result<&'a mut Routine, String> {
+fn find_routine_mut<'a>(list: &'a mut [Routine], body: &Value) -> Result<&'a mut Routine> {
     let id = body.str("id").ok_or("Missing routine id.")?;
     list.iter_mut().find(|r| r.id == id).ok_or_else(|| "Routine not found.".to_string())
 }
 
-fn reset_routine_breaker(r: &mut Routine, now: f64, clear_last_err: bool) -> Result<(), String> {
+fn reset_routine_breaker(r: &mut Routine, now: f64, clear_last_err: bool) -> Result {
     r.circuit_open = false;
     r.consecutive_failures = 0;
     r.backoff_step = 0;
@@ -1089,7 +1089,7 @@ fn reset_routine_breaker(r: &mut Routine, now: f64, clear_last_err: bool) -> Res
     Ok(())
 }
 
-fn mutate_in(list: &mut Vec<Routine>, action: &str, body: &Value, now: f64) -> Result<(), String> {
+fn mutate_in(list: &mut Vec<Routine>, action: &str, body: &Value, now: f64) -> Result {
     match action {
         "create" => {
             list.insert(0, build_routine_from_body(None, list, body, now)?);
@@ -1170,14 +1170,14 @@ fn mutate_in(list: &mut Vec<Routine>, action: &str, body: &Value, now: f64) -> R
     }
 }
 
-fn validate_notepad_entry(key: &str, value: &str) -> Result<(), String> {
+fn validate_notepad_entry(key: &str, value: &str) -> Result {
     if key.is_empty() || key.len() > 80 { bail!("Notepad key must be 1 to 80 characters."); }
     if key.contains(['\n', '\r']) { bail!("Notepad key cannot contain line breaks."); }
     if value.len() > MAX_NOTEPAD_VALUE_BYTES { bail!("Each notepad entry can hold at most 16 KB."); }
     Ok(())
 }
 
-fn parse_notepad(v: &Value, existing: Option<&BTreeMap<String, String>>) -> Result<BTreeMap<String, String>, String> {
+fn parse_notepad(v: &Value, existing: Option<&BTreeMap<String, String>>) -> Result<BTreeMap<String, String>> {
     if v.is_null() { return Ok(existing.cloned().unwrap_or_default()); }
     let obj = v.as_object().ok_or("Notepad must be a key-value object.")?;
     if obj.len() > MAX_NOTEPAD_KEYS {
@@ -1196,7 +1196,7 @@ fn parse_notepad(v: &Value, existing: Option<&BTreeMap<String, String>>) -> Resu
     Ok(map)
 }
 
-fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Value, now: f64) -> Result<Routine, String> {
+fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Value, now: f64) -> Result<Routine> {
     let prev_snap = existing.as_ref().map(|r| {
         (r.enabled, r.schedule.clone(), r.watch_backoff, r.pre_check.clone(), r.pre_check_mode.clone(), r.next_run_at)
     });
@@ -1238,7 +1238,7 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
             r.prompt = format!(
                 "Multi-stage pipeline ({} stages): {}",
                 r.stages.len(),
-                r.stages.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(" -> ")
+                r.stages.iter().map(|s| s.name.as_str()).joined(" -> ")
             );
         } else if r.no_agent {
             r.prompt = format!("Script job: {}", r.pre_check.as_deref().unwrap_or(""));
@@ -1285,7 +1285,7 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
             .map(str::trim)
             .filter(|s| !s.is_empty() && s.len() <= 80 && !s.contains(['\n', '\r']) && seen.insert((*s).to_string()))
             .take(32)
-            .map(str::to_string)
+            .owned()
             .collect();
     }
     set_opt_str(body, "chat_id", &mut r.chat_id);
@@ -1295,7 +1295,7 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
             Some(raw) => {
                 if let Some(found) = crate::server_agents::find_by_name_or_id(&raw) {
                     Some(found.id)
-                } else if raw.len() <= 64 && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+                } else if raw.len() <= 64 && raw.is_plain("_-") {
                     Some(raw)
                 } else {
                     bail!("Invalid target agent id `{raw}`.");
@@ -1362,7 +1362,7 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for x in arr {
-            let Some(raw_ref) = x.as_str().map(str::trim).nonempty() else { continue };
+            let Some(raw_ref) = x.as_str().trimmed() else { continue };
             let resolved = all.iter()
                 .find(|up| up.id == raw_ref || up.name.eq_ignore_ascii_case(raw_ref))
                 .map(|up| up.id.clone())
@@ -1406,7 +1406,7 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
 // ------------------------------------------------------------------ quota hold & prompt assembly
 
 fn project_allowed(path: &str) -> bool {
-    paths::on_local_disk(path) && crate::projects::known(path)
+    paths::on_local_disk(path) && projects::known(path)
 }
 
 fn window_applies(window: &Value, pinned_model: Option<&str>) -> bool {
@@ -1495,10 +1495,10 @@ fn routine_trees_dir() -> PathBuf {
 }
 
 fn safe_routine_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    !id.is_empty() && id.len() <= 32 && id.is_plain("-_")
 }
 
-fn check_tree_path_safe(trees_root: &Path, tree: &Path) -> Result<(), String> {
+fn check_tree_path_safe(trees_root: &Path, tree: &Path) -> Result {
     if fs::symlink_metadata(trees_root).is_ok_and(|md| md.file_type().is_symlink()) {
         bail!("Routine worktrees directory cannot be a symlink.");
     }
@@ -1523,7 +1523,7 @@ fn git_common_dir(dir: &Path) -> Option<PathBuf> {
 /// Creates or reuses an isolated git worktree under `trees_root/<routine_id>` on branch `fridae/routine-<id>`.
 /// Verifies symlink containment and repository ownership; clean worktrees on the routine's branch with no unmerged
 /// commits fast-forward to current project `HEAD`, while dirty or ahead worktrees are preserved.
-pub fn prepare_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Path) -> Result<(PathBuf, String, bool), String> {
+pub fn prepare_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Path) -> Result<(PathBuf, String, bool)> {
     if !safe_routine_id(routine_id) { bail!("Invalid routine identifier for worktree."); }
     if !paths::on_local_disk(&project_dir.shown()) {
         bail!("Routine project folder must be on a local disk.");
@@ -1597,7 +1597,7 @@ pub fn cleanup_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Pa
 fn remove_tree_when_free(tree: &Path) {
     for attempt in 0..6 {
         if !tree.exists() || fs::remove_dir_all(tree).is_ok() { return; }
-        if attempt < 5 { std::thread::sleep(Duration::from_millis(100)); }
+        if attempt < 5 { sleep(millis(100)); }
     }
 }
 
@@ -1668,7 +1668,7 @@ pub fn compose_prompt_with_context(
 ) -> String {
     let mut sections = vec![format!("[Scheduled Routine: {}]", r.name)];
     if !r.skills.is_empty() {
-        let list = r.skills.iter().map(|s| format!("`/{s}`")).collect::<Vec<_>>().join(", ");
+        let list = r.skills.iter().map(|s| format!("`/{s}`")).joined(", ");
         sections.push(format!("Use these skills for this run: {list}."));
     }
     if let Some((branch, preserved)) = worktree_info {
@@ -1801,7 +1801,7 @@ pub fn start_watcher() {
                     agents::BUS.put("routines_changed", json!({}));
                     continue;
                 } else {
-                    let wait = earliest.map_or(Duration::from_secs(60), |ts| Duration::from_secs_f64((ts - now).clamp(1.0, 60.0)));
+                    let wait = earliest.map_or(secs(60), |ts| Duration::from_secs_f64((ts - now).clamp(1.0, 60.0)));
                     let _ = WAKE.wait_timeout(st, wait);
                     continue;
                 }
@@ -1857,13 +1857,13 @@ fn trigger_manual_with(id: &str, extra_prompt: Option<String>) -> Value {
 
 /// Shared HTTP client for monitor URLs: one connection pool and timeout config for every routine fetch.
 static HTTP_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
-    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).build().into()
+    ureq::Agent::config_builder().timeout_global(Some(secs(15))).build().into()
 });
 
-fn run_monitor_url(url: &str) -> Result<(String, String), String> {
+fn run_monitor_url(url: &str) -> Result<(String, String)> {
     let resp = HTTP_AGENT.get(url).header("User-Agent", "Fridae-Cron/3.0").call().context("Monitor fetch failed")?;
     let mut buf = Vec::new();
-    let _ = std::io::Read::take(resp.into_body().into_reader(), 512 * 1024).read_to_end(&mut buf);
+    let _ = io::Read::take(resp.into_body().into_reader(), 512 * 1024).read_to_end(&mut buf);
     let digest = paths::hex(&sha2::Sha256::digest(&buf));
     let excerpt = clamp_chars(&String::from_utf8_lossy(&buf), 2000);
     Ok((digest, excerpt))
@@ -1893,7 +1893,7 @@ fn deliver_outcome(
     if target.eq_ignore_ascii_case("local") {
         return;
     }
-    if let Some(dest_chat) = target.strip_prefix("chat:").map(str::trim).nonempty()
+    if let Some(dest_chat) = target.strip_prefix("chat:").trimmed()
         && let Some(dest) = agents::open_chat(dest_chat)
     {
         let body = format!("[Cronjob: {routine_name} ({status})]\n{}", clamp_chars(text.trim(), 4000));
@@ -2051,7 +2051,7 @@ fn start_routine_turn(
     routine_id: &str,
     chat_id: &str,
     run_id: &str,
-    agent: &std::sync::Arc<agents::Agent>,
+    agent: &Arc<agents::Agent>,
     prompt: &str,
     ask: &agents::Ask,
     pre_check: Option<&PreCheckResult>,
@@ -2069,7 +2069,7 @@ fn wait_routine_owned(routine_id: &str, chat_id: &str, mut pred: impl FnMut() ->
         let seq = *RUN_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
         if pred() { return true; }
         if agents::shutting() || !routine_still_owns_chat(routine_id, chat_id) { return false; }
-        wait_run_tick(seq, Duration::from_millis(250));
+        wait_run_tick(seq, millis(250));
     }
 }
 
@@ -2078,11 +2078,11 @@ impl Drop for RunChat {
     fn drop(&mut self) { agents::remove_agent(&self.0); }
 }
 
-fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
+fn dispatch_routine(id: &str, trigger: &str) -> Result {
     dispatch_routine_with(id, trigger, None)
 }
 
-fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) -> Result<(), String> {
+fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) -> Result {
     let now = paths::now_secs();
     let root = dir();
 
@@ -2157,7 +2157,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
             } else {
                 clamp_chars(pc.output.trim(), 2000)
             };
-            let snippet = clamp_chars(&text.split_whitespace().collect::<Vec<_>>().join(" "), 240);
+            let snippet = clamp_chars(&text.split_whitespace().joined(" "), 240);
             update_routine_and_notify(&root, id, |r| {
                 if r.running_chat_id.as_deref() != Some(&pending_tag) { return false; }
                 r.running_chat_id = None;
@@ -2353,14 +2353,14 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
     let deliver = routine_copy.delivery_target();
     let verify_cwd = chat_project.as_deref().map(PathBuf::from).unwrap_or_else(paths::home_dir);
     let (want_notify, max_run_mins) = (routine_copy.notify, routine_copy.max_run_minutes);
-    let max_run_dur = (max_run_mins > 0).then(|| Duration::from_secs(max_run_mins as u64 * 60));
+    let max_run_dur = (max_run_mins > 0).then(|| secs(max_run_mins as u64 * 60));
     let inactivity_dur = Duration::from_secs_f64(INACTIVITY_TIMEOUT_SECS);
     let run_started = Instant::now();
     thread::spawn(move || {
 
         let _cleanup = run_chat;
-        let clean_snip = |s: &str| clamp_chars(&s.split_whitespace().collect::<Vec<_>>().join(" "), 240);
-        let wait_turn = |a: &std::sync::Arc<agents::Agent>, run_started: Instant| -> (&'static str, String, bool, bool) {
+        let clean_snip = |s: &str| clamp_chars(&s.split_whitespace().joined(" "), 240);
+        let wait_turn = |a: &Arc<agents::Agent>, run_started: Instant| -> (&'static str, String, bool, bool) {
             let (mut last_ev, mut last_seen, mut timed_out, mut budget_hit) = (a.last_activity(), Instant::now(), false, false);
             loop {
                 let seq = *RUN_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -2383,7 +2383,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
                     a.stop_with_helpers();
                     break;
                 }
-                wait_run_tick(seq, Duration::from_secs(1));
+                wait_run_tick(seq, secs(1));
             }
             if budget_hit {
                 let clean_partial = clean_snip(&a.routine_outcome().1);
@@ -2584,7 +2584,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
 /// Routines bound to a specialist `agent_id` never fall back to Director when missing or paused.
 #[cfg(test)]
 fn resolve_routine_target_agent(agent_id: Option<&str>) -> Result<crate::server_agents::ServerAgent, String> {
-    match agent_id.map(str::trim).nonempty() {
+    match agent_id.trimmed() {
         Some(aid) => {
             let ag = crate::server_agents::get(aid)
                 .ok_or_else(|| "Target autonomous agent no longer exists.".to_string())?;

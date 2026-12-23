@@ -319,11 +319,11 @@ fn run_trajectory_sync(ctx: TrajectoryContext, log: Vec<Value>, ai: String, mode
 }
 
 /// Testable core of `run_trajectory_sync` rooted at `know`.
-fn run_trajectory_sync_in(know: &std::path::Path, ctx: TrajectoryContext, log: Vec<Value>, ai: String, model: Option<String>, auto_save: bool, on_notepad: Option<NotepadCallback>) {
+fn run_trajectory_sync_in(know: &Path, ctx: TrajectoryContext, log: Vec<Value>, ai: String, model: Option<String>, auto_save: bool, on_notepad: Option<NotepadCallback>) {
     // Mid-run consolidation only extracts notepad updates; skip the LLM call if nobody is listening.
     if !ctx.verified_passed && on_notepad.is_none() { return; }
-    let fallback_model = model.as_deref().map(str::trim).nonempty().map(str::to_string);
-    let base = if let Some(agent) = crate::agents::get(&ctx.chat_id) {
+    let fallback_model = model.as_deref().trimmed().owned();
+    let base = if let Some(agent) = agents::get(&ctx.chat_id) {
         let mut w = agent.chat_writer();
         if !ai.trim().is_empty() { w.ai = ai; }
         if let Some(m) = fallback_model { w.model = Some(m); }
@@ -370,7 +370,7 @@ pub fn spawn_trajectory_review(ctx: TrajectoryContext, log: Vec<Value>, ai: Stri
     let inserted = lock(&TRAJECTORY_RUNNING).insert(key.clone());
     if !inserted { return; }
     let guard = TrajectoryGuard(key);
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         let _guard = guard;
         run_trajectory_sync(ctx, log, ai, model, auto_save, on_notepad);
     });

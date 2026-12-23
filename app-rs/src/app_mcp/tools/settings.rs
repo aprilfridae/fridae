@@ -31,7 +31,7 @@ pub fn defs() -> Vec<ToolDef> {
 }
 
 fn schema_update() -> Value {
-    let props: Map<String, Value> = SETTABLE
+    let props: Object = SETTABLE
         .iter()
         .map(|&(arg, _, desc, guarded)| {
             let text = format!("{desc}.{}", if guarded { " The user is always asked first." } else { "" });
@@ -42,8 +42,8 @@ fn schema_update() -> Value {
     json!({"type": "object", "properties": props})
 }
 
-fn labels_read(_: &Map<String, Value>) -> (Labels, Summary) { words("Read", "Reading", "Read", "settings", "Read", "setting list", "setting lists") }
-fn labels_update(_: &Map<String, Value>) -> (Labels, Summary) { words("Change", "Changing", "Changed", "settings", "Changed", "setting", "settings") }
+fn labels_read(_: &Object) -> (Labels, Summary) { words("Read", "Reading", "Read", "settings", "Read", "setting list", "setting lists") }
+fn labels_update(_: &Object) -> (Labels, Summary) { words("Change", "Changing", "Changed", "settings", "Changed", "setting", "settings") }
 
 /// Each settable preference as it is now (never a key or a secret).
 fn preferences() -> Value {
@@ -56,9 +56,9 @@ fn preferences() -> Value {
     })
 }
 
-fn read(_call: &Call, _args: &Map<String, Value>) -> Outcome {
-    let labels: Map<String, Value> = SETTABLE.iter().map(|(arg, _, words, _)| (arg.to_string(), json!(words))).collect();
-    Ok(json!({"app": "Fridae", "version": paths::VERSION, "platform": std::env::consts::OS, "preferences": preferences(), "labels": labels, "neverSettable": NEVER_SETTABLE}))
+fn read(_call: &Call, _args: &Object) -> Outcome {
+    let labels: Object = SETTABLE.iter().map(|(arg, _, words, _)| (arg.to_string(), json!(words))).collect();
+    Ok(json!({"app": "Fridae", "version": paths::VERSION, "platform": env::consts::OS, "preferences": preferences(), "labels": labels, "neverSettable": NEVER_SETTABLE}))
 }
 
 /// One change asked for.
@@ -101,11 +101,11 @@ fn card_for(changes: &[Change]) -> CardSpec {
     match changes {
         [Change::Ai(_)] => CardSpec { title: "Change a setting".into(), text: changes[0].line(), allow: "Change it".into() },
         [Change::Switch(_, _, _, on)] => CardSpec { title: "Change a setting".into(), text: changes[0].line(), allow: if *on { "Turn it on" } else { "Turn it off" }.into() },
-        _ => CardSpec { title: "Change settings".into(), text: changes.iter().map(Change::line).collect::<Vec<_>>().join(" "), allow: "Change them".into() },
+        _ => CardSpec { title: "Change settings".into(), text: changes.iter().map(Change::line).joined(" "), allow: "Change them".into() },
     }
 }
 
-fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn update(call: &Call, args: &Object) -> Outcome {
     let mut changes = Vec::new();
     let mut changed: Vec<&'static str> = Vec::new();
     let mut always = false;

@@ -4,6 +4,7 @@
 
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::paths;
 
 /// The run modes an AI keeps to by its own rules (its permission settings and flags), without the app watching.
@@ -107,7 +108,7 @@ pub fn expert_ais() -> Vec<&'static str> {
 
 /// The table for the page (`/api/status` → `ai.caps`), with whether this computer offers each.
 pub fn table() -> Value {
-    let mut out = serde_json::Map::new();
+    let mut out = Map::new();
     for c in TABLE {
         out.insert(
             c.id.into(),

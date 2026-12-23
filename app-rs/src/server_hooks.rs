@@ -97,12 +97,12 @@ const FORBIDDEN_ENV_KEYS: [&str; 14] = [
 ];
 const FORBIDDEN_ENV_PREFIXES: [&str; 4] = ["DYLD_", "FRIDAE_", "OPENCODE_", "RBXKIT_"];
 
-static UNTRUSTED_CLOSE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)</\s*untrusted_data\b").expect("valid static regex"));
-static URI_CRED_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"([A-Za-z][A-Za-z0-9+.-]*://)([^/\s]+)@").expect("valid static regex"));
-static TELEGRAM_TOKEN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[0-9]{5,20}:[A-Za-z0-9_-]{20,128}$").expect("valid static regex"));
+static UNTRUSTED_CLOSE_RE: Pattern =
+    Pattern::new(r"(?i)</\s*untrusted_data\b");
+static URI_CRED_RE: Pattern =
+    Pattern::new(r"([A-Za-z][A-Za-z0-9+.-]*://)([^/\s]+)@");
+static TELEGRAM_TOKEN_RE: Pattern =
+    Pattern::new(r"^[0-9]{5,20}:[A-Za-z0-9_-]{20,128}$");
 
 // ------------------------------------------------------------------ Crypto & Masking Helpers
 
@@ -118,7 +118,7 @@ pub fn verify_hmac_sha256(secret: &str, body: &[u8], sig_header: &str) -> bool {
     let Some(hex_part) = trimmed.strip_prefix("sha256=").or_else(|| trimmed.strip_prefix("SHA256=")) else {
         return false;
     };
-    if hex_part.len() != 64 || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) { return false; }
+    if hex_part.len() != 64 || !hex_part.is_hex() { return false; }
     let expected = rc::hex(&hmac_sha256(secret.as_bytes(), body));
     rc::same(&expected, &hex_part.to_ascii_lowercase())
 }
@@ -177,8 +177,7 @@ fn mask_url_secret(url: &str) -> String {
                     seg.to_string()
                 }
             })
-            .collect::<Vec<_>>()
-            .join("/")
+            .joined("/")
     };
     let query_suffix = if has_query { "?••••" } else { "" };
     format!("{scheme}{safe_authority}{safe_path}{query_suffix}")
@@ -213,7 +212,7 @@ fn is_sensitive_key(key: &str) -> bool {
         .any(|needle| k.contains(needle))
 }
 
-fn mask_string_map(map: &BTreeMap<String, String>) -> Map<String, Value> {
+fn mask_string_map(map: &BTreeMap<String, String>) -> Object {
     map.iter()
         .map(|(k, v)| (k.clone(), json!(if is_sensitive_key(k) { secret_masked(v) } else { v.clone() })))
         .collect()
@@ -246,7 +245,7 @@ fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
 fn is_obfuscated_blocked_ipv4(host: &str) -> bool {
     if let Some(hex) = host.strip_prefix("0x") {
         u32::from_str_radix(hex, 16).is_ok_and(|n| is_blocked_ipv4(Ipv4Addr::from(n)))
-    } else if !host.is_empty() && host.bytes().all(|b| b.is_ascii_digit()) {
+    } else if !host.is_empty() && host.is_digits() {
         host.parse::<u32>().is_ok_and(|n| is_blocked_ipv4(Ipv4Addr::from(n)))
     } else {
         false
@@ -257,7 +256,7 @@ fn is_obfuscated_blocked_ipv4(host: &str) -> bool {
 /// Rejects `file://`, `javascript:`, `ftp://`, `data:`, control characters, whitespace,
 /// userinfo (`@`), and link-local / cloud metadata addresses (`169.254.*`, `fe80:*`, `fd00:ec2::254`).
 /// When `allow_local` is false (webhooks & outbound alerts), also rejects loopback/private/unspecified hosts.
-fn validate_http_url_opts(raw: &str, allow_local: bool) -> Result<String, String> {
+fn validate_http_url_opts(raw: &str, allow_local: bool) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() { bail!("URL cannot be empty."); }
     if trimmed.chars().count() > MAX_URL_CHARS {
@@ -308,19 +307,19 @@ fn validate_http_url_opts(raw: &str, allow_local: bool) -> Result<String, String
     Ok(trimmed.to_string())
 }
 
-pub fn validate_http_url(raw: &str) -> Result<String, String> {
+pub fn validate_http_url(raw: &str) -> Result<String> {
     validate_http_url_opts(raw, false)
 }
 
 /// Validates an HTTP URL for an MCP integration (permits localhost/LAN self-hosted MCP services
 /// while blocking non-HTTP schemes, userinfo, and cloud metadata endpoints).
-pub fn validate_mcp_http_url(raw: &str) -> Result<String, String> {
+pub fn validate_mcp_http_url(raw: &str) -> Result<String> {
     validate_http_url_opts(raw, true)
 }
 
 /// Validates an outbound channel URL, enforcing provider-specific HTTPS + host + path rules
 /// for `discord` and `slack` channels in addition to `validate_http_url`.
-pub fn validate_outbound_url(kind: &str, raw: &str) -> Result<String, String> {
+pub fn validate_outbound_url(kind: &str, raw: &str) -> Result<String> {
     let valid = validate_http_url(raw)?;
     let is_https = valid.to_ascii_lowercase().starts_with("https://");
     let after_scheme = if is_https { &valid[8..] } else { &valid[7..] };
@@ -351,7 +350,7 @@ pub fn validate_outbound_url(kind: &str, raw: &str) -> Result<String, String> {
 }
 
 /// Strictly validates a Telegram Bot API token against `^[0-9]{5,20}:[A-Za-z0-9_-]{20,128}$`.
-pub fn validate_telegram_bot_token(raw: &str) -> Result<String, String> {
+pub fn validate_telegram_bot_token(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if !TELEGRAM_TOKEN_RE.is_match(trimmed) {
         bail!("Invalid Telegram bot token format (expected `<digits>:<token>` without spaces or path characters).");
@@ -361,7 +360,7 @@ pub fn validate_telegram_bot_token(raw: &str) -> Result<String, String> {
 
 /// Validates an MCP server integration key: `[a-z0-9_-]{1,40}` and not colliding with
 /// Fridae's built-in reserved server names (`rbxkit`, `fridae`, `fridae-direct`, `agy_fast`, `studio`, `roblox_studio`).
-pub fn validate_mcp_name(name: &str) -> Result<String, String> {
+pub fn validate_mcp_name(name: &str) -> Result<String> {
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed.len() > 40 {
         bail!("MCP server name must be 1 to 40 characters (`[a-z0-9_-]`).");
@@ -375,7 +374,7 @@ pub fn validate_mcp_name(name: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-fn validate_env_key(key: &str) -> Result<(), String> {
+fn validate_env_key(key: &str) -> Result {
     if key.is_empty() || key.len() > 64 {
         bail!("Environment variable name `{key}` must be 1 to 64 characters.");
     }
@@ -394,7 +393,7 @@ fn validate_env_key(key: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_args_list(v: &Value) -> Result<Vec<String>, String> {
+fn parse_args_list(v: &Value) -> Result<Vec<String>> {
     if v.is_null() { return Ok(Vec::new()); }
     let arr = v.as_array().ok_or("`args` must be an array of strings.")?;
     if arr.len() > MAX_ARGS {
@@ -416,9 +415,9 @@ fn parse_kv_map(
     max_entries: usize,
     max_val_chars: usize,
     item_label: &str,
-    validate_key: impl Fn(&str) -> Result<(), String>,
-    validate_val: impl Fn(&str, &str) -> Result<(), String>,
-) -> Result<BTreeMap<String, String>, String> {
+    validate_key: impl Fn(&str) -> Result,
+    validate_val: impl Fn(&str, &str) -> Result,
+) -> Result<BTreeMap<String, String>> {
     if v.is_null() { return Ok(BTreeMap::new()); }
     let obj = v.as_object().ok_or_else(|| format!("`{field}` must be a JSON object of string key/value pairs."))?;
     if obj.len() > max_entries {
@@ -442,7 +441,7 @@ fn parse_kv_map(
     Ok(out)
 }
 
-fn parse_env_map(v: &Value, existing: Option<&BTreeMap<String, String>>) -> Result<BTreeMap<String, String>, String> {
+fn parse_env_map(v: &Value, existing: Option<&BTreeMap<String, String>>) -> Result<BTreeMap<String, String>> {
     parse_kv_map(
         v,
         existing,
@@ -455,7 +454,7 @@ fn parse_env_map(v: &Value, existing: Option<&BTreeMap<String, String>>) -> Resu
     )
 }
 
-fn parse_headers_map(v: &Value, existing: Option<&BTreeMap<String, String>>) -> Result<BTreeMap<String, String>, String> {
+fn parse_headers_map(v: &Value, existing: Option<&BTreeMap<String, String>>) -> Result<BTreeMap<String, String>> {
     parse_kv_map(
         v,
         existing,
@@ -466,7 +465,7 @@ fn parse_headers_map(v: &Value, existing: Option<&BTreeMap<String, String>>) -> 
         |key| {
             let ok = !key.is_empty()
                 && key.len() <= 128
-                && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+                && key.is_plain("-_.");
             ok.then_some(()).ok_or_else(|| format!("Invalid HTTP header name `{key}`."))
         },
         |key, s| {
@@ -477,7 +476,7 @@ fn parse_headers_map(v: &Value, existing: Option<&BTreeMap<String, String>>) -> 
     )
 }
 
-fn parse_allowed_str(v: &Value, default: &str, allowed: &[&str], err_label: &str) -> Result<String, String> {
+fn parse_allowed_str(v: &Value, default: &str, allowed: &[&str], err_label: &str) -> Result<String> {
     if v.is_null() { return Ok(default.to_string()); }
     let raw = v.as_str().map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
     if raw.is_empty() { return Ok(default.to_string()); }
@@ -488,11 +487,11 @@ fn parse_allowed_str(v: &Value, default: &str, allowed: &[&str], err_label: &str
     }
 }
 
-fn parse_priority(v: &Value, default: &str) -> Result<String, String> {
+fn parse_priority(v: &Value, default: &str) -> Result<String> {
     parse_allowed_str(v, default, &VALID_PRIORITIES, "priority")
 }
 
-fn parse_verify_mode(v: &Value, default: &str) -> Result<String, String> {
+fn parse_verify_mode(v: &Value, default: &str) -> Result<String> {
     parse_allowed_str(v, default, &VALID_VERIFY_MODES, "verify_mode")
 }
 
@@ -500,7 +499,7 @@ fn default_events_vec() -> Vec<String> {
     DEFAULT_OUTBOUND_EVENTS.iter().map(|s| (*s).to_string()).collect()
 }
 
-fn parse_outbound_events(v: &Value) -> Result<Vec<String>, String> {
+fn parse_outbound_events(v: &Value) -> Result<Vec<String>> {
     if v.is_null() { return Ok(default_events_vec()); }
     let arr = v.as_array().ok_or("`events` must be an array of event names.")?;
     let mut seen = HashSet::new();
@@ -619,7 +618,7 @@ impl OutboundChannel {
     }
 
     pub fn effective_telegram_agent_id(&self) -> Option<&str> {
-        if let Some(id) = self.telegram_agent_id.as_deref().map(str::trim).nonempty() {
+        if let Some(id) = self.telegram_agent_id.as_deref().trimmed() {
             Some(id)
         } else if self.agent_ids.len() == 1 {
             let only = self.agent_ids[0].trim();
@@ -671,7 +670,7 @@ impl OutboundChannel {
         c.telegram_agent_id = c.telegram_agent_id.as_deref().map(|s| sanitize_single_line(s, 80)).nonempty();
         c.agent_ids = parse_string_list(&json!(c.agent_ids), MAX_AGENT_IDS, 80);
         c.events = parse_outbound_events(&v["events"]).unwrap_or_else(|_| default_events_vec());
-        c.last_error = c.last_error.as_deref().map(str::trim).nonempty().map(|s| clamp_chars(s, MAX_LAST_ERROR_CHARS));
+        c.last_error = c.last_error.as_deref().trimmed().map(|s| clamp_chars(s, MAX_LAST_ERROR_CHARS));
         Some(c)
     }
 }
@@ -731,7 +730,7 @@ impl McpIntegration {
 }
 
 /// Normalizes a website domain or URL to a clean lowercase host (`instagram.com`, `app.notion.so`, `127.0.0.1`).
-pub fn normalize_cred_domain(raw: &str) -> Result<String, String> {
+pub fn normalize_cred_domain(raw: &str) -> Result<String> {
     let trimmed = raw.trim().to_ascii_lowercase();
     if trimmed.is_empty() { bail!("Domain is required (e.g. instagram.com)."); }
     if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
@@ -806,7 +805,7 @@ pub fn default_store_path() -> PathBuf {
 }
 
 fn load_unique<T>(
-    obj: &Map<String, Value>,
+    obj: &Object,
     key: &str,
     max: usize,
     parse: impl Fn(&Value) -> Option<T>,
@@ -892,12 +891,12 @@ impl HookStore {
         Self { path, inbound, outbound, mcp_servers, site_credentials }
     }
 
-    pub fn save_credentials(&self) -> Result<(), String> {
+    pub fn save_credentials(&self) -> Result {
         write_private_json_700(&self.creds_path(), &CredsFile { version: 1, credentials: &self.site_credentials })
     }
 
     /// Atomically persists the store to `self.path` with `0600` permissions on Unix.
-    pub fn save(&self) -> Result<(), String> {
+    pub fn save(&self) -> Result {
         write_private_json_700(
             &self.path,
             &HooksFile {
@@ -921,7 +920,7 @@ impl HookStore {
         })
     }
 
-    fn save_kind(&self, creds: bool) -> Result<(), String> {
+    fn save_kind(&self, creds: bool) -> Result {
         if creds { self.save_credentials() } else { self.save() }
     }
 
@@ -930,7 +929,7 @@ impl HookStore {
         item: T,
         creds: bool,
         get_list: fn(&mut Self) -> &mut Vec<T>,
-    ) -> Result<(), String> {
+    ) -> Result {
         get_list(self).push(item);
         if let Err(e) = self.save_kind(creds) {
             get_list(self).pop();
@@ -945,8 +944,8 @@ impl HookStore {
         next: T,
         creds: bool,
         get_list: fn(&mut Self) -> &mut Vec<T>,
-    ) -> Result<(), String> {
-        let prev = std::mem::replace(&mut get_list(self)[idx], next);
+    ) -> Result {
+        let prev = mem::replace(&mut get_list(self)[idx], next);
         if let Err(e) = self.save_kind(creds) {
             get_list(self)[idx] = prev;
             return Err(e);
@@ -962,7 +961,7 @@ impl HookStore {
         creds: bool,
         get_list: fn(&mut Self) -> &mut Vec<T>,
         id_of: fn(&T) -> &str,
-    ) -> Result<Value, String> {
+    ) -> Result<Value> {
         let id = opt_str(&body["id"]).ok_or(missing)?;
         let list = get_list(self);
         let idx = list.iter().position(|x| id_of(x) == id).ok_or(not_found)?;
@@ -985,7 +984,7 @@ impl HookStore {
         id_of: fn(&T) -> &str,
         enabled_mut: fn(&mut T) -> &mut bool,
         to_api: fn(&T) -> Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value> {
         let id = opt_str(&body["id"]).ok_or(missing)?;
         let list = get_list(self);
         let idx = list.iter().position(|x| id_of(x) == id).ok_or(not_found)?;
@@ -1034,7 +1033,7 @@ impl HookStore {
         item: T,
         creds: bool,
         get_list: fn(&mut Self) -> &mut Vec<T>,
-    ) -> Result<(), String> {
+    ) -> Result {
         match idx {
             Some(i) => self.replace_and_save(i, item, creds, get_list),
             None => self.push_and_save(item, creds, get_list),
@@ -1051,7 +1050,7 @@ impl HookStore {
         not_found_msg: &str,
         id_of: fn(&T) -> &str,
         make_new: impl FnOnce() -> T,
-    ) -> Result<(Option<usize>, T), String> {
+    ) -> Result<(Option<usize>, T)> {
         if is_create {
             if list.len() >= max { return Err(full_msg); }
             Ok((None, make_new()))
@@ -1067,8 +1066,8 @@ impl HookStore {
         key: &str,
         is_create: bool,
         slot: &mut String,
-        validate: impl FnOnce(&str) -> Result<String, String>,
-    ) -> Result<(), String> {
+        validate: impl FnOnce(&str) -> Result<String>,
+    ) -> Result {
         if let Some(trimmed) = body.str(key).map(str::trim) {
             if is_create { *slot = trimmed.to_string(); }
             else if !trimmed.is_empty() && !looks_masked(trimmed) { *slot = validate(trimmed)?; }
@@ -1076,7 +1075,7 @@ impl HookStore {
         Ok(())
     }
 
-    fn set_name(body: &Value, is_create: bool, dst: &mut String, create_err: &str, empty_err: &str) -> Result<(), String> {
+    fn set_name(body: &Value, is_create: bool, dst: &mut String, create_err: &str, empty_err: &str) -> Result {
         if is_create || body.str("name").is_some() {
             *dst = sanitize_single_line(body.text("name"), MAX_NAME_CHARS);
             if dst.is_empty() { return Err(if is_create { create_err } else { empty_err }.into()); }
@@ -1084,7 +1083,7 @@ impl HookStore {
         Ok(())
     }
 
-    fn upsert_inbound(&mut self, body: &Value, create_now: Option<i64>) -> Result<Value, String> {
+    fn upsert_inbound(&mut self, body: &Value, create_now: Option<i64>) -> Result<Value> {
         let is_create = create_now.is_some();
         let (idx, mut hook) = Self::prepare_upsert(
             &self.inbound, body, is_create, MAX_INBOUND,
@@ -1128,10 +1127,10 @@ impl HookStore {
         Ok(if is_create { json!({"ok": true, "hook": api_val, "secret": secret_plain}) } else { json!({"ok": true, "hook": api_val}) })
     }
 
-    fn rotate_secret(&mut self, body: &Value) -> Result<Value, String> {
+    fn rotate_secret(&mut self, body: &Value) -> Result<Value> {
         let id = opt_str(&body["id"]).ok_or("Missing webhook id.")?;
         let idx = self.inbound.iter().position(|h| h.id == id).ok_or("Inbound webhook not found.")?;
-        let prev = std::mem::replace(&mut self.inbound[idx].secret, rc::random_hex(32));
+        let prev = mem::replace(&mut self.inbound[idx].secret, rc::random_hex(32));
         let secret_plain = self.inbound[idx].secret.clone();
         let api_val = self.inbound[idx].to_api_json(true);
         if let Err(e) = self.save() {
@@ -1141,7 +1140,7 @@ impl HookStore {
         Ok(json!({"ok": true, "hook": api_val, "secret": secret_plain}))
     }
 
-    fn upsert_outbound(&mut self, body: &Value, create_now: Option<i64>) -> Result<Value, String> {
+    fn upsert_outbound(&mut self, body: &Value, create_now: Option<i64>) -> Result<Value> {
         let is_create = create_now.is_some();
         let (idx, mut ch) = Self::prepare_upsert(
             &self.outbound, body, is_create, MAX_OUTBOUND,
@@ -1205,7 +1204,7 @@ impl HookStore {
         Ok(json!({"ok": true, "channel": api_val}))
     }
 
-    fn upsert_mcp(&mut self, body: &Value, create_now: Option<i64>) -> Result<Value, String> {
+    fn upsert_mcp(&mut self, body: &Value, create_now: Option<i64>) -> Result<Value> {
         let is_create = create_now.is_some();
         let (idx, mut srv) = Self::prepare_upsert(
             &self.mcp_servers, body, is_create, MAX_MCP_SERVERS,
@@ -1266,7 +1265,7 @@ impl HookStore {
         Ok(json!({"ok": true, "mcp_server": api_val}))
     }
 
-    fn upsert_cred(&mut self, body: &Value, now: i64, is_create: bool) -> Result<Value, String> {
+    fn upsert_cred(&mut self, body: &Value, now: i64, is_create: bool) -> Result<Value> {
         let (idx, mut cred) = Self::prepare_upsert(
             &self.site_credentials, body, is_create, MAX_SITE_CREDENTIALS,
             format!("Maximum of {MAX_SITE_CREDENTIALS} saved logins reached."),
@@ -1358,7 +1357,7 @@ fn sanitize_event_name(event_header: &str) -> String {
     }
 }
 
-fn first_json_str<'a>(obj: &'a Map<String, Value>, paths: &[(&str, Option<&str>)]) -> Option<&'a str> {
+fn first_json_str<'a>(obj: &'a Object, paths: &[(&str, Option<&str>)]) -> Option<&'a str> {
     paths.iter().find_map(|&(k, sub)| match sub {
         Some(sk) => obj.get(k).and_then(|v| v[sk].as_str()),
         None => obj.str(k),
@@ -1432,7 +1431,7 @@ fn cap_and_frame_untrusted(source: &str, raw_text: &str, max_inner_chars: usize)
         const SUFFIX: &str = "\n...[truncated]";
         let suffix_len = SUFFIX.chars().count();
         if max_inner_chars > suffix_len {
-            format!("{}{SUFFIX}", safe_full.chars().take(max_inner_chars - suffix_len).collect::<String>())
+            format!("{}{SUFFIX}", clamp_chars(&safe_full, max_inner_chars - suffix_len))
         } else {
             safe_full.chars().take(max_inner_chars).collect()
         }
@@ -1662,7 +1661,7 @@ pub fn handle_inbound_webhook(
 // ------------------------------------------------------------------ Dedicated Webhook Rate Limiter
 
 const MAX_WEBHOOK_FAILS: usize = 15;
-static WEBHOOK_RATE: rc::FailLimit = rc::FailLimit::new(Duration::from_secs(300), MAX_WEBHOOK_FAILS, 512);
+static WEBHOOK_RATE: rc::FailLimit = rc::FailLimit::new(secs(300), MAX_WEBHOOK_FAILS, 512);
 
 /// Returns `true` if `peer` is within the dedicated inbound webhook failure rate limit
 /// (15 failures per 5 minutes -> `false` => HTTP 429). Isolated from `web_ui::WebState`.
@@ -1678,12 +1677,12 @@ pub fn clear_webhook_failures(peer: &str) { WEBHOOK_RATE.clear(peer); }
 
 fn http_agent(timeout_secs: u64) -> ureq::Agent {
     use ureq::tls::{TlsConfig, TlsProvider};
-    static AGENTS: LazyLock<Mutex<HashMap<u64, ureq::Agent>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    static AGENTS: LazyLock<Mutex<HashMap<u64, ureq::Agent>>> = LazyLock::new(Default::default);
     let mut map = lock(&AGENTS);
     map.entry(timeout_secs)
         .or_insert_with(|| {
             ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(timeout_secs)))
+                .timeout_global(Some(secs(timeout_secs)))
                 .http_status_as_error(false)
                 .max_redirects(0)
                 .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
@@ -1734,12 +1733,12 @@ fn deliver_outbound(
     task_title: &str,
     detail: &str,
     timestamp: i64,
-) -> Result<(), String> {
+) -> Result {
     let agent = http_agent(OUTBOUND_TIMEOUT_SECS);
     let (headline, text) = format_notification_text(event, agent_id, agent_name, task_title, detail);
 
     let post = |url: &str| agent.post(url).header("User-Agent", "fridae-server-hooks");
-    let post_kind = |kind: &str, payload: Value| -> Result<_, String> {
+    let post_kind = |kind: &str, payload: Value| -> Result<_> {
         Ok(post(&validate_outbound_url(kind, &ch.url)?).send_json(payload))
     };
     let resp = match ch.kind.as_str() {
@@ -1774,7 +1773,7 @@ fn deliver_outbound(
     }
 }
 
-fn record_outbound_results(results: Vec<(String, Result<(), String>)>, ts: i64) {
+fn record_outbound_results(results: Vec<(String, Result)>, ts: i64) {
     let updated = with_store(|s| {
         let mut any = false;
         for (id, res) in results {
@@ -1817,7 +1816,7 @@ pub fn notify_task_event(event: &str, agent_id: &str, agent_name: &str, task_tit
     );
     let _ = thread::Builder::new().name("fridae-hook-notify".into()).spawn(move || {
         let ts = now_unix();
-        let results: Vec<(String, Result<(), String>)> = targets
+        let results: Vec<(String, Result)> = targets
             .iter()
             .map(|ch| (ch.id.clone(), deliver_outbound(ch, &event, &agent_id, &agent_name, &task_title, &detail, ts)))
             .collect();
@@ -1851,7 +1850,7 @@ fn matching_agent_message_channels(channels: &[OutboundChannel], agent_id: &str,
 
 /// Sends a direct message or reminder from a server agent to the user via that agent's bound
 /// Telegram bot (or matching outbound channel).
-pub fn send_agent_message(agent_id: &str, agent_name: &str, title: &str, text: &str) -> Result<usize, String> {
+pub fn send_agent_message(agent_id: &str, agent_name: &str, title: &str, text: &str) -> Result<usize> {
     let clean = text.trim();
     if clean.is_empty() { bail!("Message text cannot be empty."); }
     let targets = with_store(|s| matching_agent_message_channels(&s.outbound, agent_id, agent_name));
@@ -1859,7 +1858,7 @@ pub fn send_agent_message(agent_id: &str, agent_name: &str, title: &str, text: &
 
     let ts = now_unix();
     let mut sent = 0usize;
-    let mut results: Vec<(String, Result<(), String>)> = Vec::with_capacity(targets.len());
+    let mut results: Vec<(String, Result)> = Vec::with_capacity(targets.len());
     for ch in &targets {
         let res = if ch.kind == "telegram" {
             validate_telegram_bot_token(&ch.telegram_bot_token).and_then(|token| {
@@ -1996,7 +1995,7 @@ fn format_telegram_director_reply(status: &str, raw: &str) -> String {
     format_telegram_agent_reply("Director", status, raw)
 }
 
-fn telegram_post(bot_token: &str, method: &str, timeout_secs: u64, payload: Value) -> Result<u16, String> {
+fn telegram_post(bot_token: &str, method: &str, timeout_secs: u64, payload: Value) -> Result<u16> {
     let token = validate_telegram_bot_token(bot_token)?;
     let url = format!("https://api.telegram.org/bot{token}/{method}");
     http_agent(timeout_secs)
@@ -2026,8 +2025,8 @@ fn telegram_send_message(bot_token: &str, chat_id: &str, text: &str) {
     }
 }
 
-fn resolve_telegram_target_agent(target_agent_id: Option<&str>) -> Result<server_agents::ServerAgent, String> {
-    if let Some(aid) = target_agent_id.map(str::trim).nonempty() {
+fn resolve_telegram_target_agent(target_agent_id: Option<&str>) -> Result<server_agents::ServerAgent> {
+    if let Some(aid) = target_agent_id.trimmed() {
         let ag = server_agents::find_by_name_or_id(aid)
             .ok_or_else(|| "The agent assigned to this Telegram bot is no longer available.".to_string())?;
         if ag.paused {
@@ -2055,11 +2054,11 @@ fn wait_with_typing<T>(
             telegram_send_message(bot_token, chat_id, timeout_msg);
             return None;
         }
-        if last_typing.elapsed() >= Duration::from_secs(4) {
+        if last_typing.elapsed() >= secs(4) {
             telegram_send_typing(bot_token, chat_id);
             *last_typing = Instant::now();
         }
-        thread::sleep(Duration::from_millis(sleep_ms));
+        sleep(millis(sleep_ms));
     }
 }
 
@@ -2067,7 +2066,7 @@ fn run_telegram_agent_chat(bot_token: String, chat_id: String, target_agent_id: 
     telegram_send_typing(&bot_token, &chat_id);
     let mut last_typing = Instant::now();
     let started = Instant::now();
-    let max_wait = Duration::from_secs(15 * 60);
+    let max_wait = secs(15 * 60);
     let send = |msg: &str| telegram_send_message(&bot_token, &chat_id, msg);
 
     let ag = match resolve_telegram_target_agent(target_agent_id.as_deref()) {
@@ -2162,7 +2161,7 @@ fn handle_telegram_message(bot_token: &str, chat_id: &str, target_agent_id: Opti
             "Message Fridae here. Use /status to check jobs or /task followed by instructions to queue work."),
         TelegramCommand::Chat { message } => {
             let (tok, cid) = (bot_token.to_string(), chat_id.to_string());
-            let aid = target_agent_id.map(str::trim).nonempty().map(str::to_string);
+            let aid = target_agent_id.trimmed().owned();
             let _ = thread::Builder::new()
                 .name("fridae-telegram-chat".into())
                 .spawn(move || run_telegram_agent_chat(tok, cid, aid, message));
@@ -2220,13 +2219,13 @@ fn load_telegram_offsets(path: &Path) -> HashMap<String, i64> {
     let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(&bytes) else { return HashMap::new() };
     obj.into_iter()
         .filter_map(|(k, v)| {
-            let valid_key = k.len() == 64 && k.bytes().all(|b| b.is_ascii_hexdigit());
+            let valid_key = k.len() == 64 && k.is_hex();
             valid_key.then(|| v.as_i64().filter(|&n| n >= 0).map(|n| (k, n))).flatten()
         })
         .collect()
 }
 
-fn save_telegram_offsets(path: &Path, offsets: &HashMap<String, i64>) -> Result<(), String> {
+fn save_telegram_offsets(path: &Path, offsets: &HashMap<String, i64>) -> Result {
     write_private_json_700(path, offsets)
 }
 
@@ -2251,7 +2250,7 @@ fn poll_telegram_channel(
     let Ok(parsed) = serde_json::from_str::<Value>(&resp.body_mut().read_to_string().unwrap_or_default()) else { return false };
     let Some(updates) = (parsed["ok"].as_bool() == Some(true)).then(|| parsed["result"].as_array()).flatten() else { return false };
     let mut got_updates = false;
-    let target_agent_id = ch.effective_telegram_agent_id().map(str::to_string);
+    let target_agent_id = ch.effective_telegram_agent_id().owned();
     for upd in updates {
         if let Some(uid) = upd["update_id"].as_i64() {
             let next = uid.saturating_add(1);
@@ -2299,7 +2298,7 @@ fn poll_telegram_once(offsets: &mut HashMap<String, i64>, offsets_path: &Path) -
     let offsets_lock = Mutex::new(offsets);
     if active.len() == 1 { return poll_telegram_channel(&active[0], &agent, &offsets_lock, offsets_path); }
 
-    let got_any = std::sync::atomic::AtomicBool::new(false);
+    let got_any = AtomicBool::new(false);
     thread::scope(|s| {
         for ch in &active {
             let ag = agent.clone();
@@ -2307,20 +2306,20 @@ fn poll_telegram_once(offsets: &mut HashMap<String, i64>, offsets_path: &Path) -
             let any_ref = &got_any;
             s.spawn(move || {
                 if poll_telegram_channel(ch, &ag, lock_ref, offsets_path) {
-                    any_ref.store(true, std::sync::atomic::Ordering::Relaxed);
+                    any_ref.store(true, Ordering::Relaxed);
                 }
             });
         }
     });
-    got_any.load(std::sync::atomic::Ordering::Relaxed)
+    got_any.load(Ordering::Relaxed)
 }
 
 fn telegram_poller_loop() {
     let offsets_path = telegram_offsets_path();
     let mut offsets = load_telegram_offsets(&offsets_path);
-    while !crate::agents::shutting() {
+    while !agents::shutting() {
         if !poll_telegram_once(&mut offsets, &offsets_path) {
-            thread::sleep(Duration::from_secs(5));
+            sleep(secs(5));
         }
     }
 }
@@ -2329,7 +2328,7 @@ fn telegram_poller_loop() {
 pub fn start_telegram_poller() {
     if cfg!(test) { return; }
     static STARTED: AtomicBool = AtomicBool::new(false);
-    if STARTED.swap(true, Ordering::SeqCst) { return; }
+    if STARTED.replace(true) { return; }
     let _ = thread::Builder::new()
         .name("fridae-telegram-poller".into())
         .spawn(telegram_poller_loop);
@@ -2349,7 +2348,7 @@ pub fn extra_mcp_servers_from_with_creds(
     servers: &[McpIntegration],
     agent_id: &str,
     creds_file: Option<&Path>,
-) -> Map<String, Value> {
+) -> Object {
     let mut out = Map::new();
     let aid = agent_id.trim();
     for srv in servers {
@@ -2386,13 +2385,13 @@ pub fn extra_mcp_servers_from(servers: &[McpIntegration], agent_id: &str) -> Map
 
 /// Returns enabled MCP server integrations matching `agent_id` (or global `agent_ids.is_empty()`),
 /// formatted for Claude/Gemini/OpenCode MCP configs.
-pub fn extra_mcp_servers_for_agent(agent_id: &str) -> Map<String, Value> {
+pub fn extra_mcp_servers_for_agent(agent_id: &str) -> Object {
     let creds = paths::private_dir().join(CREDENTIALS_FILE);
     with_store(|s| extra_mcp_servers_from_with_creds(&s.mcp_servers, agent_id, Some(&creds)))
 }
 
 fn preset_stdio(id: &str, label: &str, name: &str, command: &str, args: &[&str], env: &[(&str, &str)], description: &str) -> Value {
-    let env_map: Map<String, Value> = env.iter().map(|(k, v)| ((*k).into(), json!(v))).collect();
+    let env_map: Object = env.iter().map(|(k, v)| ((*k).into(), json!(v))).collect();
     json!({
         "id": id, "label": label, "name": name, "transport": "stdio",
         "command": command, "args": args, "env": env_map, "url": "", "headers": {}, "description": description,
@@ -2400,7 +2399,7 @@ fn preset_stdio(id: &str, label: &str, name: &str, command: &str, args: &[&str],
 }
 
 fn preset_http(id: &str, label: &str, name: &str, url: &str, headers: &[(&str, &str)], description: &str) -> Value {
-    let hdr_map: Map<String, Value> = headers.iter().map(|(k, v)| ((*k).into(), json!(v))).collect();
+    let hdr_map: Object = headers.iter().map(|(k, v)| ((*k).into(), json!(v))).collect();
     json!({
         "id": id, "label": label, "name": name, "transport": "http",
         "command": "", "args": [], "env": {}, "url": url, "headers": hdr_map, "description": description,
@@ -2521,11 +2520,11 @@ pub fn test_mcp_integration(id: &str) -> Value {
         });
     }
 
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + secs(12);
     let mut tool_names: Vec<String> = Vec::new();
     let mut got_list = false;
     while Instant::now() < deadline {
-        let rem = deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(500));
+        let rem = deadline.saturating_duration_since(Instant::now()).min(millis(500));
         match rx.recv_timeout(rem) {
             Ok(line) => {
                 if let Ok(val) = serde_json::from_str::<Value>(&line)
@@ -2549,7 +2548,7 @@ pub fn test_mcp_integration(id: &str) -> Value {
         return json!({"ok": true, "tools": count, "tool_names": tool_names, "message": format!("Connected · {count} tools ready")});
     }
     let err_tail = stderr
-        .and_then(|s| std::io::read_to_string(s).ok())
+        .and_then(|s| io::read_to_string(s).ok())
         .map(|s| clamp_chars(s.trim(), 240))
         .nonempty()
         .unwrap_or_else(|| "MCP server did not reply to tools/list within 12s.".to_string());
@@ -2612,7 +2611,7 @@ impl ChatAgentCache {
     }
 }
 
-static CHAT_SERVER_AGENT: LazyLock<Mutex<ChatAgentCache>> = LazyLock::new(|| Mutex::new(ChatAgentCache::default()));
+static CHAT_SERVER_AGENT: LazyLock<Mutex<ChatAgentCache>> = LazyLock::new(Default::default);
 
 /// Associate a running chat ID with its persistent server agent ID so `agents::mcp_servers` merges custom MCPs.
 pub fn register_chat_agent(chat_id: &str, server_agent_id: &str) {
@@ -2622,7 +2621,7 @@ pub fn register_chat_agent(chat_id: &str, server_agent_id: &str) {
 }
 
 /// Lookup custom MCP servers attached to the persistent server agent owning `chat_id`.
-pub fn extra_mcp_servers_for_chat(chat_id: &str) -> Map<String, Value> {
+pub fn extra_mcp_servers_for_chat(chat_id: &str) -> Object {
     if chat_id.is_empty() { return Map::new(); }
     // Drop the cache lock before scanning `server_agents::list()` and populating via `register_chat_agent`;
     // chaining `.or_else(...)` directly onto `.lock()` keeps the MutexGuard alive and self-deadlocks on cache miss.

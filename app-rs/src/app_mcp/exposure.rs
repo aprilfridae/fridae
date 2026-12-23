@@ -63,7 +63,7 @@ fn bytes(v: &Value) -> usize {
 /// stays within `MAX_PROXY_SCHEMA_BYTES` (then name and description only; a first tool too big even so is cut to 200
 /// characters), since its client calls them through `tool_call`; others get names and descriptions.
 pub fn rank(tools: &[Searchable], query: &str, mode: Mode) -> Vec<Value> {
-    let terms: Vec<String> = query.to_lowercase().split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')).nonempty().map(str::to_string).collect();
+    let terms: Vec<String> = query.to_lowercase().split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')).nonempty().owned().collect();
     let mut found: Vec<(&Searchable, u32)> = tools.iter().filter(|t| t.name != TOOL_SEARCH && t.name != TOOL_CALL).map(|t| (t, score(t, &terms))).filter(|(_, s)| *s > 0).collect();
     found.sort_by(|a, b| b.1.cmp(&a.1)); // stable, as JS's sort is
     found.truncate(MAX_RESULTS);
@@ -107,7 +107,7 @@ pub fn search(query: &str, mode: Mode, standing_chat: bool) -> Vec<Value> {
     rank(&tools, query, mode)
 }
 
-fn reads_as_caller(_: &Map<String, Value>) -> Access {
+fn reads_as_caller(_: &Object) -> Access {
     Access::ReadsAsCaller
 }
 
@@ -115,11 +115,11 @@ fn search_schema() -> Value {
     json!({"type": "object", "properties": {"query": {"type": "string", "maxLength": 500}}, "required": ["query"]})
 }
 
-fn search_labels(_: &Map<String, Value>) -> (Labels, Summary) {
+fn search_labels(_: &Object) -> (Labels, Summary) {
     (Labels { action: "Find", running: "Finding", done: "Found", detail: "Fridae tools" }, Summary { verb: "Found", one: "tool search", many: "tool searches" })
 }
 
-fn search_handler(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn search_handler(call: &Call, args: &Object) -> Outcome {
     let query = args.str("query").ok_or_else(|| fail("invalid_request", "query is required."))?;
     if query.chars().count() > 500 {
         return Err(fail("invalid_request", "query must be at most 500 characters."));
@@ -134,12 +134,12 @@ fn call_schema() -> Value {
         "required": ["name"]})
 }
 
-fn call_labels(_: &Map<String, Value>) -> (Labels, Summary) {
+fn call_labels(_: &Object) -> (Labels, Summary) {
     (Labels { action: "Run", running: "Running", done: "Ran", detail: "a Fridae tool" }, Summary { verb: "Ran", one: "tool", many: "tools" })
 }
 
 /// Never reached: `call_tool` hands a `tool_call` to `call` before any handler (its answer is the named tool's own).
-fn call_handler(_: &Call, _: &Map<String, Value>) -> Outcome {
+fn call_handler(_: &Call, _: &Object) -> Outcome {
     Err(fail("orchestration_error", "tool_call runs through the dispatcher."))
 }
 

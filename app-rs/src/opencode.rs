@@ -38,11 +38,11 @@ static PROFILE_MODELS: LazyLock<Mutex<HashMap<String, HashSet<String>>>> = LazyL
 static ACTIVE: Mutex<Option<HashMap<String, Arc<Active>>>> = Mutex::new(None);
 static WATCHING: AtomicBool = AtomicBool::new(false);
 
-const ASK_LIMIT: Duration = Duration::from_secs(90);
-const IDLE: Duration = Duration::from_secs(10 * 60);
+const ASK_LIMIT: Duration = secs(90);
+const IDLE: Duration = secs(10 * 60);
 const STOP_WAIT: Duration = paths::STOP_WAIT;
-const SETUP_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
-const SILENCE: Duration = Duration::from_secs(45);
+const SETUP_WAIT: Duration = secs(if cfg!(test) { 2 } else { 60 });
+const SILENCE: Duration = secs(45);
 const INSTRUCTIONS_KEY: &str = "fridae";
 const DROPPED: [&str; 1] = ["XDG_CONFIG_DIRS"];
 const SECRETS: [&str; 4] = ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD", "OPENCODE_USERNAME", "OPENCODE_SERVER_USERNAME"];
@@ -61,7 +61,7 @@ fn store() -> PathBuf {
     store_at(&paths::home_dir(), env::var_os("XDG_DATA_HOME"))
 }
 
-fn store_at(home: &Path, xdg_data: Option<std::ffi::OsString>) -> PathBuf { app_data_dir(home, xdg_data, "opencode") }
+fn store_at(home: &Path, xdg_data: Option<OsString>) -> PathBuf { app_data_dir(home, xdg_data, "opencode") }
 
 fn users_xdg() -> Vec<(String, String)> {
     let home = paths::home_dir();
@@ -90,7 +90,7 @@ fn shell_wrapper() -> PathBuf {
     let text = format!("#!/bin/sh\n# Fridae: OpenCode's shell, without the app's server password\nunset {}\nexec /bin/sh \"$@\"\n", SECRETS.join(" "));
     if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
         let _ = fs::create_dir_all(path.parent().unwrap());
-        let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), paths::random_hex(1)));
+        let tmp = path.with_extension(format!("{}.{}.tmp", process::id(), paths::random_hex(1)));
         if fs::write(&tmp, &text).is_ok() {
             #[cfg(unix)]
             {
@@ -158,11 +158,11 @@ fn opencode(exe: &Path) -> Command {
 
 /// Queries `opencode models` and `opencode auth list` in the background.
 pub fn load_models() {
-    if LOADING.swap(true, Ordering::SeqCst) {
+    if LOADING.replace(true) {
         return;
     }
     lock(&MODELS).1 = Some(Instant::now());
-    std::thread::spawn(|| {
+    thread::spawn(|| {
         if let Some(exe) = (!cfg!(test)).then(paths::find_opencode).flatten() {
             let run = |args: &[&str]| {
                 let mut cmd = opencode(&exe);
@@ -172,9 +172,9 @@ pub fn load_models() {
             let (auth, ok) = run(&["auth", "list"]);
             if ok {
                 *lock(&SIGNED_IN) = parse_auth_list(&auth);
-                AUTH_KNOWN.store(true, Ordering::SeqCst);
+                AUTH_KNOWN.set(true);
             }
-            AUTH_TRIED.store(true, Ordering::SeqCst);
+            AUTH_TRIED.set(true);
             let list = parse_models(&run(&["models"]).0);
             let mut m = lock(&MODELS);
             if !list.is_empty() {
@@ -189,7 +189,7 @@ pub fn load_models() {
             let mut m = lock(&MODELS);
             m.2 = m.2.saturating_add(1);
         }
-        LOADING.store(false, Ordering::SeqCst);
+        LOADING.set(false);
     });
 }
 
@@ -200,7 +200,7 @@ pub(crate) fn output_within(mut child: Child, limit: Duration) -> Option<(String
     let (done_tx, done) = mpsc::channel::<()>();
     if let Some(mut out) = child.stdout.take() {
         let got = got.clone();
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             let mut buf = [0u8; 8192];
             while let Ok(n) = out.read(&mut buf) {
                 if n == 0 {
@@ -216,7 +216,7 @@ pub(crate) fn output_within(mut child: Child, limit: Duration) -> Option<(String
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) if Instant::now() < end => sleep(millis(100)),
             _ => {
                 paths::end_trees(&[child.id()]);
                 let _ = child.kill();
@@ -225,7 +225,7 @@ pub(crate) fn output_within(mut child: Child, limit: Duration) -> Option<(String
             }
         }
     };
-    let wait = end.saturating_duration_since(Instant::now()).max(Duration::from_secs(1));
+    let wait = end.saturating_duration_since(Instant::now()).max(secs(1));
     if done.recv_timeout(wait).is_err() {
         paths::end_trees(&[child.id()]);
     }
@@ -235,18 +235,18 @@ pub(crate) fn output_within(mut child: Child, limit: Duration) -> Option<(String
 
 fn reload_models() {
     for _ in 0..240 {
-        if !LOADING.load(Ordering::SeqCst) {
+        if !LOADING.get() {
             break;
         }
-        std::thread::sleep(Duration::from_millis(250));
+        sleep(millis(250));
     }
     {
         let mut m = lock(&MODELS);
         m.0.clear();
         m.2 = 0;
     }
-    AUTH_KNOWN.store(false, Ordering::SeqCst);
-    AUTH_TRIED.store(false, Ordering::SeqCst);
+    AUTH_KNOWN.set(false);
+    AUTH_TRIED.set(false);
     load_models();
 }
 
@@ -260,7 +260,7 @@ fn refresh_due_backoff(listed: bool, known: bool, pending: bool, asked_secs_ago:
 pub fn refresh_models() {
     let due = {
         let m = lock(&MODELS);
-        refresh_due_backoff(!m.0.is_empty(), AUTH_KNOWN.load(Ordering::SeqCst), RESTART.load(Ordering::SeqCst), m.1.map(|t| t.elapsed().as_secs()), m.2)
+        refresh_due_backoff(!m.0.is_empty(), AUTH_KNOWN.get(), RESTART.get(), m.1.map(|t| t.elapsed().as_secs()), m.2)
     };
     if due {
         load_models();
@@ -290,7 +290,7 @@ pub fn parse_models(text: &str) -> Vec<(String, String)> {
 pub fn parse_auth_list(text: &str) -> Vec<String> {
     text.lines().map(|l| strip_ansi(l).trim().to_string())
         .filter(|l| l.ends_with("stored") || l.contains("  "))
-        .filter_map(|l| l.split("  ").map(str::trim).find(|s| !s.is_empty()).map(str::to_string))
+        .filter_map(|l| l.split("  ").map(str::trim).find(|s| !s.is_empty()).owned())
         .filter(|n| !n.is_empty() && n != "stored").collect()
 }
 
@@ -340,8 +340,8 @@ fn prices_from_saved(v: &Value) -> Prices {
     let ok = |m: &&str| crate::expert_ai::model_id_ok(m);
     Prices {
         known: true,
-        free: v.items("free").filter_map(Value::as_str).filter(ok).map(str::to_string).collect(),
-        default: v.str("default").filter(ok).map(str::to_string),
+        free: v.items("free").filter_map(Value::as_str).filter(ok).owned().collect(),
+        default: v.str("default").filter(ok).owned(),
     }
 }
 
@@ -384,7 +384,7 @@ impl Have<'_> {
 }
 
 fn saved_pick() -> (Option<String>, bool) {
-    let id = paths::setting(PICK_KEY).as_str().map(str::trim).filter(|m| crate::expert_ai::model_id_ok(m)).map(str::to_string);
+    let id = paths::setting(PICK_KEY).as_str().map(str::trim).filter(|m| crate::expert_ai::model_id_ok(m)).owned();
     (id, paths::setting(PICK_SIGNED_KEY).as_bool().unwrap_or(false))
 }
 
@@ -398,7 +398,7 @@ pub fn default_model() -> Option<String> { with_have(default_of) }
 
 fn default_of(have: &Have) -> Option<String> {
     if have.list.is_empty() {
-        return have.picked.or(have.users).map(str::to_string);
+        return have.picked.or(have.users).owned();
     }
     let plan = have.plan_listed();
     if let Some(p) = have.picked {
@@ -418,7 +418,7 @@ fn default_of(have: &Have) -> Option<String> {
         .or_else(|| own(&|d| have.is_free(d)))
         .or_else(|| ids().find(|id| have.is_free(id) && !id.ends_with("-free")))
         .or_else(|| ids().find(|id| have.is_free(id)))
-        .map(str::to_string)
+        .owned()
 }
 
 fn nearest(have: &Have, asked: &str) -> Option<String> {
@@ -458,11 +458,11 @@ fn pick_to_save(have: &Have, id: &str, known: bool, signed_in: bool) -> Result<(
     Ok((id.to_string(), if known { signed_in } else { have.plan_listed() }))
 }
 
-fn signed_in_now() -> bool { AUTH_KNOWN.load(Ordering::SeqCst) && !signed_in().is_empty() }
+fn signed_in_now() -> bool { AUTH_KNOWN.get() && !signed_in().is_empty() }
 
 /// Persists the user's chosen OpenCode model in guarded settings.
 pub fn remember_pick(id: &str) -> Result<(), &'static str> {
-    let (id, signed_in) = with_have(|h| pick_to_save(h, id.trim(), AUTH_KNOWN.load(Ordering::SeqCst), signed_in_now()))?;
+    let (id, signed_in) = with_have(|h| pick_to_save(h, id.trim(), AUTH_KNOWN.get(), signed_in_now()))?;
     paths::update_config(|cfg| {
         cfg.insert(PICK_KEY.into(), json!(id));
         cfg.insert(PICK_SIGNED_KEY.into(), json!(signed_in));
@@ -483,7 +483,7 @@ fn default_from(answer: &Value) -> Option<String> {
 }
 
 fn note_costs(conn: Conn) {
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         let Ok((200, models)) = call(&conn, "GET", "/api/model", None) else { return };
         let default = call(&conn, "GET", "/api/model/default", None).ok().filter(|(s, _)| *s == 200).and_then(|(_, v)| default_from(&v));
         keep_prices(with_answer(&prices(), free_from(&models), default));
@@ -562,7 +562,7 @@ fn caveat_of(have: &Have, known: bool, pending: bool, asked: Option<&str>, runs:
 }
 
 pub fn caveat(asked: Option<&str>, runs: Option<&str>) -> Option<Caveat> {
-    let (known, pending) = (AUTH_KNOWN.load(Ordering::SeqCst), RESTART.load(Ordering::SeqCst));
+    let (known, pending) = (AUTH_KNOWN.get(), RESTART.get());
     with_have(|h| caveat_of(h, known, pending, asked, runs))
 }
 
@@ -579,12 +579,12 @@ pub fn replaced_pick(runs: Option<&str>) -> Option<String> {
 
 pub fn replaced_said(line: &str) { *lock(&PICK_TOLD) = Some(line.to_string()); }
 fn free_only_of(known: bool, signed_in: &[String]) -> bool { known && signed_in.is_empty() }
-fn free_only() -> bool { free_only_of(AUTH_KNOWN.load(Ordering::SeqCst), &signed_in()) }
+fn free_only() -> bool { free_only_of(AUTH_KNOWN.get(), &signed_in()) }
 
 /// UI snapshot of OpenCode auth, pending restart, saved pick, and login flow state.
 pub fn state() -> Value {
-    let (known, pending) = (AUTH_KNOWN.load(Ordering::SeqCst), RESTART.load(Ordering::SeqCst));
-    json!({"signed_in": signed_in(), "known": known, "checked": AUTH_TRIED.load(Ordering::SeqCst), "pending": pending, "free_only": free_only() && !pending, "pick": saved_pick().0, "login": login_state()})
+    let (known, pending) = (AUTH_KNOWN.get(), RESTART.get());
+    json!({"signed_in": signed_in(), "known": known, "checked": AUTH_TRIED.get(), "pending": pending, "free_only": free_only() && !pending, "pick": saved_pick().0, "login": login_state()})
 }
 
 #[cfg(test)]
@@ -616,7 +616,7 @@ fn as_pattern(path: &Path) -> String {
     #[cfg(windows)]
     let s = {
         let s = s.replace('\\', "/");
-        if let Some(rest) = s.strip_prefix("//?/UNC/") { format!("//{rest}") } else { s.strip_prefix("//?/").map(str::to_string).unwrap_or(s) }
+        if let Some(rest) = s.strip_prefix("//?/UNC/") { format!("//{rest}") } else { s.strip_prefix("//?/").owned().unwrap_or(s) }
     };
     s.chars().map(|c| if matches!(c, '*' | '?') { '?' } else { c }).collect()
 }
@@ -849,7 +849,7 @@ pub fn permissions(full: bool, agent_id: &str, allowed: &[String], folders: &Fol
     if blind() {
         let inside = |p: &str, of: &str| under_key(&p.to_lowercase(), &of.to_lowercase());
         let is_protected = |p: &str| protect.iter().any(|x| !x.contains(['*', '?']) && inside(p, x));
-        let denies: Vec<String> = r.iter().filter(|x| x["action"] == "edit" && x["effect"] == "deny").filter_map(|x| x.str("resource")).filter(|x| x.contains('?')).map(str::to_string).collect();
+        let denies: Vec<String> = r.iter().filter(|x| x["action"] == "edit" && x["effect"] == "deny").filter_map(|x| x.str("resource")).filter(|x| x.contains('?')).owned().collect();
         let mut back: Vec<String> = Vec::new();
         if full {
             for p in protect.iter().filter(|p| p.starts_with('/')) {
@@ -1079,10 +1079,10 @@ fn listening_port(line: &str) -> Option<u16> {
 /// Serializes server startup without holding `SERVERS`, so Stop and status never block on startup.
 static STARTING: Mutex<()> = Mutex::new(());
 
-fn ensure() -> Result<Conn, String> { ensure_for(&store()) }
+fn ensure() -> Result<Conn> { ensure_for(&store()) }
 
-fn ensure_for(dir: &Path) -> Result<Conn, String> {
-    let check = || if crate::agents::shutting() { Some(Err("Fridae is closing.".into())) } else { running_conn(dir).map(Ok) };
+fn ensure_for(dir: &Path) -> Result<Conn> {
+    let check = || if agents::shutting() { Some(Err("Fridae is closing.".into())) } else { running_conn(dir).map(Ok) };
     if let Some(res) = check() {
         return res;
     }
@@ -1092,15 +1092,15 @@ fn ensure_for(dir: &Path) -> Result<Conn, String> {
     }
     let exe = paths::find_opencode().ok_or("OpenCode is not installed.")?;
     let server = start_server_in(&exe, dir)?;
-    if crate::agents::shutting() {
+    if agents::shutting() {
         end_server(server);
         bail!("Fridae is closing.");
     }
     let conn = server.conn();
     lock(&SERVERS).insert(dir.to_path_buf(), server);
     if dir == store() { note_costs(conn.clone()); }
-    if !WATCHING.swap(true, Ordering::SeqCst) {
-        std::thread::spawn(watch_idle);
+    if !WATCHING.replace(true) {
+        thread::spawn(watch_idle);
     }
     Ok(conn)
 }
@@ -1113,7 +1113,7 @@ fn clear_server_caches(port: u16) {
     lock(&MCP_REGISTERED).retain(|(p, _), _| *p != port);
     lock(&SESSION_CONFIGURED).retain(|(p, _), _| *p != port);
 }
-fn hash_map(m: &Map<String, Value>) -> u64 {
+fn hash_map(m: &Object) -> u64 {
     let mut h = DefaultHasher::new();
     for (k, v) in m { k.hash(&mut h); v.to_string().hash(&mut h); }
     h.finish()
@@ -1130,7 +1130,7 @@ pub fn warm() { if paths::find_ai("opencode").is_some() { let _ = ensure(); } }
 /// The normal launch lock coalesces this with a send. No session or prompt is created.
 pub fn warm_on_select(ai: Option<&str>) {
     if !cfg!(test) && ai == Some("opencode") {
-        std::thread::spawn(warm);
+        thread::spawn(warm);
     }
 }
 
@@ -1153,10 +1153,10 @@ pub fn forget_chat(agent_id: &str) {
         return;
     }
     let connections: HashMap<_, _> = lock(&SERVERS).values().map(|s| (s.port, s.conn())).collect();
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         for (port, loc, name) in removals {
             if let Some(conn) = connections.get(&port) {
-                let _ = request(conn, "DELETE", &mcp_url(&name, &loc), None, Duration::from_secs(10));
+                let _ = request(conn, "DELETE", &mcp_url(&name, &loc), None, secs(10));
             }
         }
     });
@@ -1196,19 +1196,19 @@ fn abandon(child: Child, dir: &Path) {
 #[cfg(all(test, windows))]
 fn start_server_at(exe: &Path) -> Result<Server, String> { start_server_in(exe, &store()) }
 
-fn start_server_in(exe: &Path, dir: &Path) -> Result<Server, String> {
+fn start_server_in(exe: &Path, dir: &Path) -> Result<Server> {
     let pw = password().ok_or("Fridae could not make a password for OpenCode's server (the system's random source could not be read), so it did not start it.")?;
     let mut cmd = Command::new(exe);
     cmd.args(["serve", "--hostname", "127.0.0.1", "--port", "0"]);
     profile_env(&mut cmd, dir);
-    cmd.env("OPENCODE_PASSWORD", &pw).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.env("OPENCODE_PASSWORD", &pw).current_dir(dir).captured();
     paths::quiet(&mut cmd);
     paths::own_group(&mut cmd);
     let mut child = paths::end_with_app(&mut cmd).context("Could not start OpenCode")?;
     procs::record("opencode", child.id());
     let (tx, rx) = mpsc::channel::<u16>();
     let stdout = child.stdout.take();
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         let Some(out) = stdout else { return };
         let mut told = false;
         for line in BufReader::new(out).lines().map_while(Result::ok) {
@@ -1221,7 +1221,7 @@ fn start_server_in(exe: &Path, dir: &Path) -> Result<Server, String> {
     let tail: Arc<Mutex<String>> = Arc::default();
     if let Some(err) = child.stderr.take() {
         let tail = tail.clone();
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             for line in BufReader::new(err).lines().map_while(Result::ok) {
                 let mut t = lock(&tail);
                 t.push_str(&line);
@@ -1234,7 +1234,7 @@ fn start_server_in(exe: &Path, dir: &Path) -> Result<Server, String> {
         });
     }
     let auth = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("opencode:{pw}")));
-    let port = match rx.recv_timeout(Duration::from_secs(30)) {
+    let port = match rx.recv_timeout(secs(30)) {
         Ok(p) => p,
         Err(_) => {
             abandon(child, dir);
@@ -1262,7 +1262,7 @@ fn start_server_in(exe: &Path, dir: &Path) -> Result<Server, String> {
 }
 
 fn unauthenticated(port: u16, path: &str) -> Option<u16> {
-    let mut s = connect(&Conn { port, auth: String::new() }, Duration::from_secs(5)).ok()?;
+    let mut s = connect(&Conn { port, auth: String::new() }, secs(5)).ok()?;
     s.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: */*\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
     read_head(&mut BufReader::new(s)).ok().map(|(status, _)| status)
 }
@@ -1279,12 +1279,12 @@ fn active() -> MutexGuard<'static, Option<HashMap<String, Arc<Active>>>> {
 
 fn watch_idle() {
     loop {
-        std::thread::sleep(Duration::from_secs(30));
+        sleep(secs(30));
         if stop_if_idle(IDLE) {
             let a = active();
             let g = lock(&SERVERS);
             if a.as_ref().is_none_or(|a| a.is_empty()) && g.is_empty() {
-                WATCHING.store(false, Ordering::SeqCst);
+                WATCHING.set(false);
                 return;
             }
         }
@@ -1306,19 +1306,19 @@ fn stop_if_idle(idle: Duration) -> bool {
 }
 
 fn restart_if_wanted() {
-    if RESTART.load(Ordering::SeqCst) && stop_if_idle(Duration::ZERO) && RESTART.swap(false, Ordering::SeqCst) {
+    if RESTART.get() && stop_if_idle(Duration::ZERO) && RESTART.replace(false) {
         reload_models();
     }
 }
 
 fn login_ended(ok: bool) {
     if ok {
-        RESTART.store(true, Ordering::SeqCst);
+        RESTART.set(true);
         restart_if_wanted();
     }
 }
 
-fn leave(agent_id: &str, me: &Arc<Active>) -> Option<std::thread::JoinHandle<()>> {
+fn leave(agent_id: &str, me: &Arc<Active>) -> Option<thread::JoinHandle<()>> {
     {
         let mut g = active();
         let a = g.as_mut().unwrap();
@@ -1329,7 +1329,7 @@ fn leave(agent_id: &str, me: &Arc<Active>) -> Option<std::thread::JoinHandle<()>
     if let Some(s) = lock(&SERVERS).get_mut(&me.dir) {
         s.last_used = Instant::now();
     }
-    RESTART.load(Ordering::SeqCst).then(|| std::thread::spawn(restart_if_wanted))
+    RESTART.get().then(|| thread::spawn(restart_if_wanted))
 }
 
 fn stop_server_if(mut pred: impl FnMut(&Server) -> bool) {
@@ -1339,7 +1339,7 @@ fn stop_server_if(mut pred: impl FnMut(&Server) -> bool) {
 
 pub fn forget_profile(dir: &Path) {
     let _one = lock(&STARTING);
-    if let Some(name) = dir.file_name().and_then(|n| n.to_str()) { lock(&PROFILE_MODELS).remove(name); }
+    if let Some(name) = dir.name_text() { lock(&PROFILE_MODELS).remove(name); }
     let taken = lock(&SERVERS).remove(dir);
     if let Some(s) = taken { end_server(s); }
 }
@@ -1376,13 +1376,13 @@ pub fn shut_down() {
 
 // --------------------------------------------------------------------- http
 
-fn call(conn: &Conn, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
+fn call(conn: &Conn, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value)> {
     let mut tries = 0;
     loop {
-        let (status, text) = request(conn, method, path, body, Duration::from_secs(60))?;
+        let (status, text) = request(conn, method, path, body, secs(60))?;
         if status >= 500 && text.to_lowercase().contains("database is locked") && tries < 3 {
             tries += 1;
-            std::thread::sleep(Duration::from_millis(250));
+            sleep(millis(250));
             continue;
         }
         let v = if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text)) };
@@ -1390,11 +1390,11 @@ fn call(conn: &Conn, method: &str, path: &str, body: Option<&Value>) -> Result<(
     }
 }
 
-fn connect(conn: &Conn, read_timeout: Duration) -> Result<TcpStream, String> {
+fn connect(conn: &Conn, read_timeout: Duration) -> Result<TcpStream> {
     let addr = SocketAddr::from(([127, 0, 0, 1], conn.port));
-    let s = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).context("OpenCode's server did not answer")?;
+    let s = TcpStream::connect_timeout(&addr, secs(5)).context("OpenCode's server did not answer")?;
     let _ = s.set_read_timeout(Some(read_timeout));
-    let _ = s.set_write_timeout(Some(Duration::from_secs(10)));
+    let _ = s.set_write_timeout(Some(secs(10)));
     let _ = s.set_nodelay(true);
     Ok(s)
 }
@@ -1410,15 +1410,15 @@ const BODY_CAP: u64 = 256 * 1024 * 1024;
 const HEAD_LINE_CAP: u64 = 64 * 1024;
 const EVENT_CAP: usize = paths::LINE_CAP;
 
-fn capped_line<R: BufRead>(r: &mut R, line: &mut String, cap: u64) -> std::io::Result<usize> {
+fn capped_line<R: BufRead>(r: &mut R, line: &mut String, cap: u64) -> io::Result<usize> {
     let n = r.by_ref().take(cap + 1).read_line(line)?;
     if n as u64 > cap {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "a line from OpenCode's server was too long"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "a line from OpenCode's server was too long"));
     }
     Ok(n)
 }
 
-fn read_head<R: BufRead>(r: &mut R) -> Result<(u16, Vec<(String, String)>), String> {
+fn read_head<R: BufRead>(r: &mut R) -> Result<(u16, Vec<(String, String)>)> {
     let mut line = String::new();
     capped_line(r, &mut line, HEAD_LINE_CAP).str_err()?;
     let status: u16 = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or("OpenCode's server sent no answer.")?;
@@ -1449,7 +1449,7 @@ struct Chunked<R: BufRead> {
 }
 
 impl<R: BufRead> Read for Chunked<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.done || buf.is_empty() {
             return Ok(0);
         }
@@ -1463,7 +1463,7 @@ impl<R: BufRead> Read for Chunked<R> {
                 }
             }
             let hex = size.trim().split(';').next().unwrap_or("");
-            self.left = usize::from_str_radix(hex, 16).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "bad chunk"))?;
+            self.left = usize::from_str_radix(hex, 16).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk"))?;
             if self.left == 0 {
                 self.done = true;
                 return Ok(0);
@@ -1479,7 +1479,7 @@ impl<R: BufRead> Read for Chunked<R> {
     }
 }
 
-fn request(conn: &Conn, method: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<(u16, String), String> {
+fn request(conn: &Conn, method: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<(u16, String)> {
     let mut s = connect(conn, timeout)?;
     let body = body.map(|b| b.to_string()).unwrap_or_default();
     s.write_all(head(conn, method, path, "application/json", &body).as_bytes()).str_err()?;
@@ -1504,8 +1504,8 @@ struct Events {
 }
 
 impl Events {
-    fn open(conn: &Conn) -> Result<Events, String> {
-        let mut s = connect(conn, Duration::from_secs(5))?;
+    fn open(conn: &Conn) -> Result<Events> {
+        let mut s = connect(conn, secs(5))?;
         s.write_all(head(conn, "GET", "/api/event", "text/event-stream", "").as_bytes()).str_err()?;
         let mut r = BufReader::new(s.try_clone().str_err()?);
         let (status, headers) = read_head(&mut r)?;
@@ -1517,14 +1517,14 @@ impl Events {
         Ok(Events { r: BufReader::new(body) })
     }
 
-    fn next(&mut self) -> Result<Option<Value>, String> {
+    fn next(&mut self) -> Result<Option<Value>> {
         let (mut data, mut line) = (String::new(), String::new());
         loop {
             line.clear();
             match capped_line(&mut self.r, &mut line, EVENT_CAP as u64) {
-                Ok(0) => return Ok(parse_json(&std::mem::take(&mut data))),
+                Ok(0) => return Ok(parse_json(&mem::take(&mut data))),
                 Ok(_) => {}
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => bail!("silent"),
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => bail!("silent"),
                 Err(e) => return Err(e.to_string()),
             }
             let l = line.trim_end_matches(['\r', '\n']);
@@ -1564,7 +1564,7 @@ fn mcp_url(name: &str, location: &str) -> String {
     format!("/api/experimental/mcp/{}{q}", quote(name))
 }
 fn session_url(session: &str, suffix: &str) -> String { format!("/api/session/{}{suffix}", quote(session)) }
-fn interrupt_session(conn: &Conn, session: &str) { let _ = request(conn, "POST", &session_url(session, "/interrupt"), None, Duration::from_secs(5)); }
+fn interrupt_session(conn: &Conn, session: &str) { let _ = request(conn, "POST", &session_url(session, "/interrupt"), None, secs(5)); }
 fn said(v: &Value) -> String { clamp_chars(v.str("message").or(v["error"].str("message")).or(v.as_str()).unwrap_or(""), 300) }
 
 // -------------------------------------------------------------------- turns
@@ -1617,7 +1617,7 @@ pub fn export_session(session: &str) -> Option<Value> {
 }
 
 /// Imports an exported OpenCode session payload into the local server.
-pub fn import_session(body: &Value) -> Result<(u16, Value), String> {
+pub fn import_session(body: &Value) -> Result<(u16, Value)> {
     let conn = ensure()?;
     call(&conn, "POST", "/api/experimental/session/import", Some(body))
 }
@@ -1641,7 +1641,7 @@ pub fn steer_ready(agent_id: &str) -> bool {
 }
 
 fn takes_steer(me: &Active) -> bool {
-    me.prompted.load(Ordering::SeqCst) && !me.done.load(Ordering::SeqCst) && !me.cancelled.load(Ordering::SeqCst) && !me.killed.load(Ordering::SeqCst) && lock(&me.session).is_some()
+    me.prompted.get() && !me.done.get() && !me.cancelled.get() && !me.killed.get() && lock(&me.session).is_some()
 }
 
 /// Hands `text` to the running turn to be read before its next model call (OpenCode's "steer" delivery, which
@@ -1656,12 +1656,12 @@ pub fn steer(agent_id: &str, text: &str) -> bool {
     }
     let took = matches!(request(&conn, "POST", &session_url(&session, "/prompt"), Some(&json!({"text": text, "delivery": "steer"})), STEER_WAIT), Ok((s, _)) if s < 300);
     if took {
-        me.steered.store(true, Ordering::SeqCst);
+        me.steered.set(true);
     }
     took
 }
 
-const STEER_WAIT: Duration = Duration::from_secs(8);
+const STEER_WAIT: Duration = secs(8);
 
 /// The steering messages waiting in the session's inbox: `(inbox id, text)`, oldest first.
 fn steers_waiting(conn: &Conn, session: &str) -> Vec<(String, String)> {
@@ -1731,15 +1731,15 @@ pub fn run_for(spec: &Spec, account_dir: Option<&Path>, mut put: impl FnMut(Out)
     let me = Arc::new(Active { dir, ..Active::default() });
     active().as_mut().unwrap().insert(spec.agent_id.clone(), me.clone());
     let mut ended = run_with(spec, &me, &mut put);
-    me.done.store(true, Ordering::SeqCst);
-    if me.steered.load(Ordering::SeqCst) {
+    me.done.set(true);
+    if me.steered.get() {
         ended.left = steer_left(&me);
     }
     if let Some(m) = lock(&ONCE).as_mut() {
         m.remove(&spec.agent_id);
     }
     leave(&spec.agent_id, &me);
-    Ended { killed: me.killed.load(Ordering::SeqCst), ..ended }
+    Ended { killed: me.killed.get(), ..ended }
 }
 
 fn fail(err: impl Into<String>) -> Ended { Ended { err: err.into(), ..Ended::default() } }
@@ -1751,7 +1751,7 @@ fn turn_on(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) -> 
     turn_steps(conn, spec, me, put)
 }
 
-fn call_ok(conn: &Conn, method: &str, path: &str, body: Option<&Value>, ok: impl FnOnce(u16) -> bool, label: &str) -> Result<Value, String> {
+fn call_ok(conn: &Conn, method: &str, path: &str, body: Option<&Value>, ok: impl FnOnce(u16) -> bool, label: &str) -> Result<Value> {
     match call(conn, method, path, body) {
         Ok((s, v)) if ok(s) => Ok(v),
         Ok((s, v)) => Err(format!("{label} ({s}): {}", said(&v))),
@@ -1759,7 +1759,7 @@ fn call_ok(conn: &Conn, method: &str, path: &str, body: Option<&Value>, ok: impl
     }
 }
 
-fn put_session_cfg(conn: &Conn, session: &str, path: &str, body: &Value, label: &str) -> Result<(), String> {
+fn put_session_cfg(conn: &Conn, session: &str, path: &str, body: &Value, label: &str) -> Result {
     call_ok(conn, "PUT", path, Some(body), |s| s < 300, label).map(|_| ()).map_err(|e| {
         lock(&SESSION_CONFIGURED).remove(&(conn.port, session.to_string()));
         e
@@ -1783,10 +1783,10 @@ fn sync_mcp_servers(conn: &Conn, spec: &Spec, put: &mut impl FnMut(Out)) {
         let put_list = mine.iter().filter(|(n, cfg)| prev.and_then(|m| m.get(n)) != Some(cfg)).map(|(n, c)| (n, c)).collect();
         (del, put_list)
     };
-    let put_outcomes: Vec<(&String, &Value, bool)> = std::thread::scope(|scope| {
+    let put_outcomes: Vec<(&String, &Value, bool)> = thread::scope(|scope| {
         for name in &to_delete {
             let loc_q = &loc_q;
-            scope.spawn(move || { let _ = request(conn, "DELETE", &format!("/api/experimental/mcp/{}{loc_q}", quote(name)), None, Duration::from_secs(10)); });
+            scope.spawn(move || { let _ = request(conn, "DELETE", &format!("/api/experimental/mcp/{}{loc_q}", quote(name)), None, secs(10)); });
         }
         let handles: Vec<_> = to_put.iter().map(|&(name, cfg)| {
             let loc_q = &loc_q;
@@ -1817,7 +1817,7 @@ fn sync_mcp_servers(conn: &Conn, spec: &Spec, put: &mut impl FnMut(Out)) {
 
 fn kill_tampered(conn: &Conn, me: &Active, put: &mut impl FnMut(Out)) {
     put(Out::Error(RULES_CHANGED.into()));
-    me.killed.store(true, Ordering::SeqCst);
+    me.killed.set(true);
     stop_server_of(&conn.auth);
 }
 
@@ -1828,7 +1828,7 @@ fn turn_steps(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) 
     }
 }
 
-fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) -> Result<Ended, String> {
+fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) -> Result<Ended> {
     let conn = conn.clone();
     let folders = Folders { location: &spec.location, project: spec.project.as_deref(), kit: &paths::PATHS.kit, reads: vec![paths::work("attachments"), paths::work("chat-images")] };
     let mut rules = permissions(spec.full, &spec.agent_id, &paths::allowed_commands(), &folders, &protected(&paths::home_dir()));
@@ -1879,7 +1879,7 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
         put_session_cfg(&conn, &session, &format!("/api/experimental/session/{}/instructions/entries/{INSTRUCTIONS_KEY}", quote(&session)), &json!({"value": spec.instructions}), "OpenCode did not take the app's instructions")?;
     }
     lock(&SESSION_CONFIGURED).insert((conn.port, session.clone()), (spec.model.clone(), env_hash, instr_hash));
-    if me.cancelled.load(Ordering::SeqCst) {
+    if me.cancelled.get() {
         return Ok(Ended::default());
     }
     put(Out::Starting("connecting"));
@@ -1901,8 +1901,8 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
         }
         Err(e) => return Err(e),
     }
-    me.prompted.store(true, Ordering::SeqCst);
-    if me.cancelled.load(Ordering::SeqCst) {
+    me.prompted.set(true);
+    if me.cancelled.get() {
         interrupt_session(&conn, &session);
     }
     let mut turn = Turn::new(&spec.agent_id, &spec.servers, spec.model.clone());
@@ -1915,7 +1915,7 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
         let next = queued.pop_front().map(|e| Ok(Some(e))).unwrap_or_else(|| events.next());
         let e = match next {
             Ok(Some(e)) => e,
-            Ok(None) | Err(_) if me.killed.load(Ordering::SeqCst) => break Ended::default(),
+            Ok(None) | Err(_) if me.killed.get() => break Ended::default(),
             Ok(None) | Err(_) => match reconnect(&conn, &session) {
                 Some((ev, true)) => {
                     events = ev;
@@ -1965,7 +1965,7 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
             }
         }
         if step.ended {
-            if e["type"] == "session.execution.succeeded" && me.steered.swap(false, Ordering::SeqCst) && steer_pending(&conn, &session) {
+            if e["type"] == "session.execution.succeeded" && me.steered.replace(false) && steer_pending(&conn, &session) {
                 progress = Instant::now(); // the steering message is read as the next piece of this same turn
                 continue;
             }
@@ -1975,7 +1975,7 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
     for o in turn.finish() {
         put(o);
     }
-    if !me.killed.load(Ordering::SeqCst) && !rules_intact(&conn, &session, &rules) {
+    if !me.killed.get() && !rules_intact(&conn, &session, &rules) {
         kill_tampered(&conn, me, put);
         return Ok(Ended { killed: true, ..ended });
     }
@@ -1996,7 +1996,7 @@ fn pending_asks(conn: &Conn, session: &str) -> Option<Vec<Value>> {
 
 fn reconnect(conn: &Conn, session: &str) -> Option<(Events, bool)> {
     for wait in [250u64, 1000, 3000] {
-        std::thread::sleep(Duration::from_millis(wait));
+        sleep(millis(wait));
         if let Ok(ev) = Events::open(conn)
             && let Some(active) = active_sessions(conn)
         {
@@ -2007,7 +2007,7 @@ fn reconnect(conn: &Conn, session: &str) -> Option<(Events, bool)> {
 }
 
 fn active_sessions(conn: &Conn) -> Option<Value> {
-    let (status, text) = request(conn, "GET", "/api/session/active", None, Duration::from_secs(3)).ok()?;
+    let (status, text) = request(conn, "GET", "/api/session/active", None, secs(3)).ok()?;
     (status == 200).then(|| parse_json(&text).map(|v| v["data"].clone())).flatten()
 }
 
@@ -2018,10 +2018,10 @@ fn give_up(conn: &Conn, session: &str, me: &Active, why: &str) -> Ended {
         match active_sessions(conn) {
             Some(a) if a.get(session).is_none() => return fail(why),
             None => break,
-            _ => std::thread::sleep(Duration::from_millis(250)),
+            _ => sleep(millis(250)),
         }
     }
-    me.killed.store(true, Ordering::SeqCst);
+    me.killed.set(true);
     stop_server_of(&conn.auth);
     fail(why)
 }
@@ -2032,7 +2032,7 @@ fn rules_match(shown: &Value, written: &[Value]) -> bool {
         && list.iter().zip(written).all(|(a, b)| a["action"] == b["action"] && a["resource"] == b["resource"] && a["effect"] == b["effect"])
 }
 
-fn shell_environment() -> Map<String, Value> {
+fn shell_environment() -> Object {
     let mut out = Map::new();
     for (k, v) in env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))) {
         if !k.starts_with("OPENCODE_") && !SECRETS.contains(&k.as_str()) && !paths::env_dropped(&k, "opencode") && !paths::shell_injected(&k) {
@@ -2059,7 +2059,7 @@ pub const WRITERS: [&str; 3] = ["opencode-go/deepseek-v4.1-flash", "opencode-go/
 const WRITER_PLAN: &str = "opencode-go/";
 const WRITER_FAMILIES: [(&str, bool); 3] = [("deepseek", true), ("glm", true), ("glm", false)];
 const WRITER_TITLE: &str = "Fridae: summary";
-const WRITER_LEFT: Duration = Duration::from_secs(10 * 60);
+const WRITER_LEFT: Duration = secs(10 * 60);
 
 static WRITING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static WRITER_SETUP: Mutex<()> = Mutex::new(());
@@ -2172,7 +2172,7 @@ fn write_only_on(conn: &Conn, model: &str, prompt: &str, cancel: &AtomicBool, fo
     };
     lock(&WRITING).push(session.clone());
     let out = written_in(conn, &session, &rules, model, prompt, cancel);
-    let _ = request(conn, "DELETE", &session_url(&session, ""), None, Duration::from_secs(10));
+    let _ = request(conn, "DELETE", &session_url(&session, ""), None, secs(10));
     lock(&WRITING).retain(|s| s != &session);
     out
 }
@@ -2181,7 +2181,7 @@ fn written_in(conn: &Conn, session: &str, rules: &[Value], model: &str, prompt: 
     if !rules_intact(conn, session, rules) {
         bail!("OpenCode did not take the writer's rules, so nothing was sent to it.");
     }
-    if cancel.load(Ordering::SeqCst) {
+    if cancel.get() {
         bail!("It was not started in time.");
     }
     let mut events = Events::open(conn).map_err(servers)?;
@@ -2197,7 +2197,7 @@ fn written_in(conn: &Conn, session: &str, rules: &[Value], model: &str, prompt: 
         Err(err)
     };
     loop {
-        if cancel.load(Ordering::SeqCst) {
+        if cancel.get() {
             return stop_err("It took too long.".into());
         }
         let Ok(Some(e)) = events.next() else {
@@ -2254,7 +2254,7 @@ fn sweep_writers(conn: &Conn, folder: &Path, now: f64) {
         let here = s["location"].str("directory").is_some_and(|d| same_folder(Path::new(d), folder));
         let old = s["time"]["created"].as_f64().is_some_and(|ms| now - ms / 1000.0 > WRITER_LEFT.as_secs_f64());
         if here && old && s["title"] == WRITER_TITLE && !at_work.iter().any(|w| w == id) {
-            let _ = request(conn, "DELETE", &session_url(id, ""), None, Duration::from_secs(10));
+            let _ = request(conn, "DELETE", &session_url(id, ""), None, secs(10));
         }
     }
 }
@@ -2271,25 +2271,25 @@ pub fn stop(agent_id: &str, saved: Option<String>) {
         }
         return;
     };
-    me.cancelled.store(true, Ordering::SeqCst);
+    me.cancelled.set(true);
     let session = lock(&me.session).clone();
     if let (Some(s), Some(conn)) = (session, current(&me.dir)) {
-        std::thread::spawn(move || interrupt_session(&conn, &s));
+        thread::spawn(move || interrupt_session(&conn, &s));
     }
     let setup_until = Instant::now() + SETUP_WAIT;
     let mut until: Option<Instant> = None;
-    while !me.done.load(Ordering::SeqCst) {
+    while !me.done.get() {
         let now = Instant::now();
         match until {
-            None if me.prompted.load(Ordering::SeqCst) => until = Some(now + STOP_WAIT),
+            None if me.prompted.get() => until = Some(now + STOP_WAIT),
             None if now >= setup_until => break,
             Some(u) if now >= u => break,
             _ => {}
         }
-        std::thread::sleep(Duration::from_millis(100));
+        sleep(millis(100));
     }
-    if !me.done.load(Ordering::SeqCst) && me.prompted.load(Ordering::SeqCst) && until.is_some_and(|u| Instant::now() >= u) {
-        me.killed.store(true, Ordering::SeqCst);
+    if !me.done.get() && me.prompted.get() && until.is_some_and(|u| Instant::now() >= u) {
+        me.killed.set(true);
         let auth = lock(&me.server).clone();
         if let Some(auth) = auth {
             stop_server_of(&auth);
@@ -2661,7 +2661,7 @@ impl Turn {
                     self.last_step = None;
                     ("done", None)
                 } else {
-                    ("failed", d["error"].str("message").or(d.str("error")).map(str::trim).nonempty().map(str::to_string))
+                    ("failed", d["error"].str("message").or(d.str("error")).trimmed().owned())
                 };
                 step.outs.push(Out::Compaction { state, error });
                 if self.compact_only {
@@ -2670,7 +2670,7 @@ impl Turn {
                 }
             }
             "permission.asked" => {
-                let mut resources: Vec<String> = d.items("resources").filter_map(Value::as_str).map(str::to_string).collect();
+                let mut resources: Vec<String> = d.items("resources").filter_map(Value::as_str).owned().collect();
                 let src_id = d["source"].str("id");
                 if d["action"] == "shell"
                     && let Some(c) = src_id.and_then(|id| self.commands.get(id))
@@ -2697,7 +2697,7 @@ impl Turn {
 
     /// Emits final usage, context meter, and `Out::Finished` when the turn completed.
     pub fn finish(&mut self) -> Vec<Out> {
-        let mut usage = std::mem::take(&mut self.usage);
+        let mut usage = mem::take(&mut self.usage);
         if self.cost > 0.0 {
             usage.cost = Some(self.cost);
         }
@@ -2706,7 +2706,7 @@ impl Turn {
         if let Some(used) = self.last_step.take().filter(|n| *n > 0) {
             out.push(Out::Context { used, max: None });
         }
-        if std::mem::take(&mut self.answered) {
+        if mem::take(&mut self.answered) {
             out.push(Out::Finished);
         }
         out
@@ -2718,7 +2718,7 @@ fn picture(c: &Value) -> Option<String> {
         let (head, data) = uri.split_once(',')?;
         return (head.starts_with("data:image/") && head.ends_with(";base64") && !data.is_empty()).then(|| data.to_string());
     }
-    (c["type"] == "image").then(|| c.str("data").nonempty().map(str::to_string)).flatten()
+    (c["type"] == "image").then(|| c.str("data").nonempty().owned()).flatten()
 }
 
 // A provider can refuse a prompt before it emits an SSE event. Preserve the
@@ -2798,7 +2798,7 @@ pub(crate) fn strip_ansi(s: &str) -> String {
 /// Extracts device sign-in URL and code from one `opencode auth login` stdout line.
 pub fn login_line(line: &str) -> (Option<String>, Option<String>) {
     let line = strip_ansi(line);
-    let url = line.split_whitespace().find(|w| w.starts_with("https://opencode.ai/")).map(str::to_string);
+    let url = line.split_whitespace().find(|w| w.starts_with("https://opencode.ai/")).owned();
     let code = line.split_once("Enter code:").map(|(_, c)| c.trim().to_string()).filter(|c| !c.is_empty() && !c.contains(char::is_whitespace));
     (url, code)
 }
@@ -2828,7 +2828,7 @@ pub fn login_start() -> Value {
             return login_state();
         }
         let mut cmd = opencode(&exe);
-        cmd.args(["auth", "login", "opencode", "--method", "device"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.args(["auth", "login", "opencode", "--method", "device"]).captured();
         paths::own_group(&mut cmd);
         let child = match paths::end_with_app(&mut cmd) {
             Ok(c) => c,
@@ -2844,7 +2844,7 @@ pub fn login_start() -> Value {
         child.stderr.take().map(|p| Box::new(p) as _),
     ];
     for pipe in pipes.into_iter().flatten() {
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
                 let mut l = lock(&LOGIN);
                 if l.pid != Some(pid) { break; }
@@ -2852,14 +2852,14 @@ pub fn login_start() -> Value {
             }
         });
     }
-    std::thread::spawn(move || {
-        let until = Instant::now() + Duration::from_secs(600);
+    thread::spawn(move || {
+        let until = Instant::now() + secs(600);
         // A standalone helper may inherit stdout. Wait for the actual login
         // process, not EOF from every descendant.
         let (ok, message) = loop {
             match child.try_wait() {
                 Ok(Some(s)) => break (s.success(), "OpenCode did not confirm the sign-in."),
-                Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
+                Ok(None) if Instant::now() < until => sleep(millis(100)),
                 _ => {
                     paths::end_trees(&[pid]);
                     let _ = child.wait();
@@ -2871,7 +2871,7 @@ pub fn login_start() -> Value {
         if finish_device(&mut lock(&LOGIN), pid, ok, message.to_string()) { login_ended(ok); }
     });
     for _ in 0..40 {
-        std::thread::sleep(Duration::from_millis(250));
+        sleep(millis(250));
         let ready = { let l = lock(&LOGIN); !l.url.is_empty() || l.state != "waiting" };
         if ready {
             break;
@@ -2890,7 +2890,7 @@ pub fn login_open() -> bool {
 pub fn login_cancel() {
     let pid = {
         let mut l = lock(&LOGIN);
-        std::mem::take(&mut *l).pid
+        mem::take(&mut *l).pid
     };
     if let Some(pid) = pid {
         paths::end_trees(&[pid]);

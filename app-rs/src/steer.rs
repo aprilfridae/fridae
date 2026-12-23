@@ -43,7 +43,7 @@ pub fn steer_now(agent_id: &str, text: &str, ask: &Ask) -> bool {
 pub fn steer_left(agent: &Agent) {
     let kept: Vec<(String, Ask)> = {
         let mut all = lock(&STEERED);
-        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *all).into_iter().partition(|(id, _, _)| *id == agent.id);
+        let (mine, rest): (Vec<_>, Vec<_>) = mem::take(&mut *all).into_iter().partition(|(id, _, _)| *id == agent.id);
         *all = rest;
         mine.into_iter().map(|(_, t, a)| (t, a)).collect()
     };
@@ -56,7 +56,7 @@ pub fn steer_left(agent: &Agent) {
 
 /// An agent id as the app makes them: letters, digits, '-' and '_' only (it names a file).
 fn plain(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    !id.is_empty() && id.len() <= 80 && id.is_plain("-_")
 }
 
 
@@ -110,9 +110,9 @@ pub fn unseen_text(agent: &str) -> String {
 pub fn hook_main(args: &[String]) -> i32 {
     // what the AI sends on stdin is not needed, but is read so it never finds the pipe closed
     let mut sink = Vec::new();
-    let _ = std::io::stdin().take(1 << 20).read_to_end(&mut sink);
+    let _ = io::stdin().take(1 << 20).read_to_end(&mut sink);
     let ai = args.first().map(String::as_str).unwrap_or("");
-    let agent = hook_chat(std::env::var("RBXKIT_AGENT_ID").ok(), args.get(1).map(String::as_str).unwrap_or(""));
+    let agent = hook_chat(env::var("RBXKIT_AGENT_ID").ok(), args.get(1).map(String::as_str).unwrap_or(""));
     let text = if plain(&agent) { unseen_text(&agent) } else { String::new() };
     println!("{}", hook_output(ai, &text));
     0
@@ -142,7 +142,7 @@ pub fn hook_command(ai: &str, agent: &str) -> Option<String> {
     if !plain(agent) {
         return None;
     }
-    let exe = crate::paths::current_exe()?.display().to_string();
+    let exe = paths::current_exe()?.display().to_string();
     let exe = if ai == "claude" { exe.replace('\\', "/") } else { exe };
     quoted_hook(&exe, ai, agent)
 }

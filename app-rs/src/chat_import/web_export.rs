@@ -38,7 +38,7 @@ impl<'de> Visitor<'de> for Each<'_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        let mut one = serde_json::Map::new();
+        let mut one = Map::new();
         while let Some(k) = map.next_key::<String>()? {
             if k == "conversations" {
                 map.next_value_seed(Each(&mut *self.0))?;
@@ -53,7 +53,7 @@ impl<'de> Visitor<'de> for Each<'_> {
     }
 }
 
-fn conversations(reader: impl Read, take: Take<'_>) -> Result<(), String> {
+fn conversations(reader: impl Read, take: Take<'_>) -> Result {
     let mut d = serde_json::Deserializer::from_reader(BufReader::with_capacity(1 << 16, reader));
     Each(take).deserialize(&mut d).context("That file isn't a chat export fridae can read")
 }
@@ -90,7 +90,7 @@ impl Pictures {
 
 /// Goes through the chats in an export, one in memory at a time, until `take` returns false. `take` gets what the chat
 /// is, and a way to read what was said in it. That also saves its pictures, so it is only for a chat to keep.
-pub fn each(path: &Path, take: &mut dyn FnMut(Found, &mut dyn FnMut() -> Vec<Value>) -> bool) -> Result<(), String> {
+pub fn each(path: &Path, take: &mut dyn FnMut(Found, &mut dyn FnMut() -> Vec<Value>) -> bool) -> Result {
     let mut pictures = Pictures::of(path);
     let going = Cell::new(true);
     let mut one = |v: Value| {
@@ -120,7 +120,7 @@ pub fn each(path: &Path, take: &mut dyn FnMut(Found, &mut dyn FnMut() -> Vec<Val
     Ok(())
 }
 
-pub fn list(path: &Path) -> Result<Vec<Found>, String> {
+pub fn list(path: &Path) -> Result<Vec<Found>> {
     let mut out = Vec::new();
     each(path, &mut |found, _| {
         out.push(found);
@@ -147,16 +147,16 @@ fn plain(text: &str) -> String {
     MARKS.replace_all(text, "").trim().to_string()
 }
 
-fn way(mapping: &serde_json::Map<String, Value>, from: Option<&str>) -> Vec<String> {
+fn way(mapping: &Object, from: Option<&str>) -> Vec<String> {
     let newest = || mapping.iter().filter(|(_, n)| n["children"].as_array().is_none_or(Vec::is_empty)).max_by(|a, b| time_of(&a.1["message"]["create_time"]).unwrap_or(0.0).total_cmp(&time_of(&b.1["message"]["create_time"]).unwrap_or(0.0))).map(|(k, _)| k.clone());
-    let mut at = from.filter(|f| mapping.contains_key(*f)).map(str::to_string).or_else(newest);
+    let mut at = from.filter(|f| mapping.contains_key(*f)).owned().or_else(newest);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     while let Some(id) = at {
         if !seen.insert(id.clone()) {
             break;
         }
-        at = mapping.get(&id).and_then(|n| n.str("parent")).map(str::to_string);
+        at = mapping.get(&id).and_then(|n| n.str("parent")).owned();
         out.push(id);
     }
     out.reverse();
@@ -176,7 +176,7 @@ fn chatgpt(v: &Value, whole: bool, pictures: &mut Pictures) -> Option<Thread> {
         let parts = content["parts"].as_array();
         let kind = content.text("content_type");
         let text = match parts {
-            Some(p) => p.iter().filter_map(|p| p.as_str().or(p.str("text"))).collect::<Vec<_>>().join("\n\n"),
+            Some(p) => p.iter().filter_map(|p| p.as_str().or(p.str("text"))).joined("\n\n"),
             None => content.text("text").to_string(),
         };
         let text = plain(&text);
@@ -239,7 +239,7 @@ fn claude(v: &Value, whole: bool) -> Option<Thread> {
     for (_, m) in all.iter().enumerate().filter(|(i, _)| on_way.contains(i)) {
         let blocks = m["content"].as_array().nonempty();
         let mut text = match blocks {
-            Some(c) => c.iter().filter(|b| b["type"] == "text").filter_map(|b| b.str("text")).collect::<Vec<_>>().join("\n\n"),
+            Some(c) => c.iter().filter(|b| b["type"] == "text").filter_map(|b| b.str("text")).joined("\n\n"),
             None => m.text("text").to_string(),
         };
         if m["sender"] == "human" {

@@ -25,8 +25,8 @@ const READERS: &[&str] = &["read_file"];
 const OWN_FOLDER_ONLY: &[&str] = &["generate_image"];
 const STOPPED_THERE: &str = "Gemini stopped there.";
 const TOOLBOX_TIMEOUT_SECONDS: u64 = 3900;
-const COMMANDS_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3000 });
-const RESUME_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 150 } else { 1000 });
+const COMMANDS_WAIT: Duration = millis(if cfg!(test) { 300 } else { 3000 });
+const RESUME_AGAIN: Duration = millis(if cfg!(test) { 150 } else { 1000 });
 const GEMINI_RENEWED: &str = "Gemini could not find this chat's earlier conversation, so it started a new one, which was handed the chat so far as text (the user's messages and Gemini's replies, without tool steps).";
 const LOST_CONVERSATION: &str = "Gemini could not find this chat's earlier conversation, so it started a new one and does not remember the chat so far. Tell it again what matters.";
 const CURSOR_RENEWED: &str = "Cursor could not find this chat's earlier conversation, so it started a new one, which was handed the chat so far as text (the user's messages and Cursor's replies, without tool steps).";
@@ -231,7 +231,7 @@ fn once_card(agent_id: &str, text: &str, reason: &str) -> Out {
 
 fn lookup_text(tool: &Value) -> String {
     let raw = &tool["rawInput"];
-    let what = ["Url", "url", "query", "Query"].iter().find_map(|k| raw[*k].as_str()).map(str::to_string).unwrap_or_else(|| raw.to_string());
+    let what = ["Url", "url", "query", "Query"].iter().find_map(|k| raw[*k].as_str()).owned().unwrap_or_else(|| raw.to_string());
     format!("web lookup: {}", clamp_chars(&what, 250))
 }
 
@@ -267,7 +267,7 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) ->
     let reads = !writes && (matches!(kind, "read" | "search") || READERS.contains(&name));
     let named = named_paths(tool, rules.full.then(|| rules.writes.first().map(PathBuf::as_path)).flatten());
     let scratch = rules.agent_dir.join("brain").join(session);
-    let own_scratch = |p: &Path| !session.is_empty() && session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && inside(p, &scratch);
+    let own_scratch = |p: &Path| !session.is_empty() && session.is_plain("-") && inside(p, &scratch);
     let own = |p: &Path| !own_scratch(p) && never_written(p, rules, true);
     let secret = |p: &Path| {
         let lp = low(p);
@@ -348,7 +348,7 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) ->
 }
 
 fn answer(options: &Value, allow: bool) -> Value {
-    let pick = |kind: &str| options.as_array().into_iter().flatten().find(|o| o["kind"] == kind).and_then(|o| o.str("optionId")).map(str::to_string);
+    let pick = |kind: &str| options.as_array().into_iter().flatten().find(|o| o["kind"] == kind).and_then(|o| o.str("optionId")).owned();
     match if allow { pick("allow_once") } else { None }.or_else(|| pick("reject_once")) {
         Some(id) => json!({"outcome": {"outcome": "selected", "optionId": id}}),
         None => cancelled(),
@@ -424,13 +424,13 @@ impl Turn {
     }
 
     fn new_pictures(&mut self) -> Vec<String> {
-        let Some(text) = self.pictures.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) else { return Vec::new() };
+        let Some(text) = self.pictures.as_ref().and_then(|p| fs::read_to_string(p).ok()) else { return Vec::new() };
         let lines: Vec<&str> = text.lines().collect();
         let fresh = lines.get(self.pictures_seen..).unwrap_or(&[]);
         self.pictures_seen = lines.len();
         let named: Vec<String> = fresh.iter().filter_map(|l| parse_json(l))
             .flat_map(|v| v["images"].as_array().cloned().unwrap_or_default())
-            .filter_map(|p| p.as_str().map(str::to_string)).collect();
+            .filter_map(|p| p.as_str().owned()).collect();
         antigravity::pictures_in(&named.join("\n"))
     }
 
@@ -453,8 +453,8 @@ impl Turn {
     }
 
     fn flush_text(&mut self, out: &mut Vec<Out>) {
-        let text = std::mem::take(&mut self.text);
-        let flushed_before = std::mem::replace(&mut self.lead_flushed, false);
+        let text = mem::take(&mut self.text);
+        let flushed_before = mem::replace(&mut self.lead_flushed, false);
         if text.trim().is_empty() { return; }
         if self.agent == Agent::Agy
             && let Some(quota) = antigravity::quota_in_text(&text)
@@ -484,7 +484,7 @@ impl Turn {
                 }
             }
             "agent_thought_chunk" => {
-                let first = !std::mem::replace(&mut self.thought, true);
+                let first = !mem::replace(&mut self.thought, true);
                 let piece = u["content"].str("text").or_else(|| u.str("content")).nonempty();
                 if self.agent == Agent::Cursor {
                     self.flush(&mut out);
@@ -593,7 +593,7 @@ impl Turn {
         let id = tool.text("toolCallId");
         let kind = tool.str("kind").or(self.kinds.get(id).map(String::as_str)).unwrap_or("");
         if kind == "execute" && !self.full {
-            let titled = tool.str("title").map(str::trim).and_then(|t| t.strip_prefix('`')).and_then(|t| t.strip_suffix('`')).map(str::to_string);
+            let titled = tool.str("title").map(str::trim).and_then(|t| t.strip_prefix('`')).and_then(|t| t.strip_suffix('`')).owned();
             let command = self.commands.get(id).cloned().or(titled).unwrap_or_default();
             let missing: Vec<String> = tool.items("content")
                 .filter_map(|c| c["content"].str("text")?.trim().strip_prefix("Not in allowlist:"))
@@ -616,7 +616,7 @@ impl Turn {
         self.flush(&mut out);
         let cursor = self.agent == Agent::Cursor;
         let label = if cursor { "Cursor" } else { "Gemini" };
-        if cursor && !self.blocked.is_empty() { out.push(Out::Blocked(std::mem::take(&mut self.blocked))); }
+        if cursor && !self.blocked.is_empty() { out.push(Out::Blocked(mem::take(&mut self.blocked))); }
         if let Some(e) = answer.get("error") {
             let said = said_in(e);
             let msg = if signed_out(e) {
@@ -665,7 +665,7 @@ fn tool_detail(raw: &Value, title: Option<&str>, skip: &str) -> Option<Value> {
 }
 
 fn compaction_error(e: &Value) -> Option<String> {
-    e.as_str().or(e.str("message")).map(str::trim).nonempty().map(str::to_string)
+    e.as_str().or(e.str("message")).trimmed().owned()
 }
 
 fn command_names(u: &Value) -> Vec<String> {
@@ -738,7 +738,7 @@ pub fn servers_param(servers: &Value, toolbox: Option<&crate::app_mcp::Wire>, ht
                 .collect();
             return Some(json!({"type": "http", "name": name, "url": url, "headers": headers}));
         }
-        let env: Vec<Value> = s["env"].as_object().into_iter().flatten().map(|(k, v)| json!({"name": k, "value": v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())})).collect();
+        let env: Vec<Value> = s["env"].as_object().into_iter().flatten().map(|(k, v)| json!({"name": k, "value": v.as_str().owned().unwrap_or_else(|| v.to_string())})).collect();
         Some(json!({"name": name, "command": s["command"], "args": s["args"].as_array().cloned().unwrap_or_default(), "env": env, "timeoutSeconds": 900}))
     }).collect();
     if let Some(w) = toolbox { list.push(toolbox_server(w, http_ok)); }
@@ -798,7 +798,7 @@ pub fn initialize_standby(live: &Arc<Live>) -> bool {
     let rx = live.lines();
     let id = live.next_request();
     if live.write(&rpc_req(id, "initialize", hello_params())).is_err() { return false; }
-    let until = Instant::now() + Duration::from_secs(15);
+    let until = Instant::now() + secs(15);
     while let Some(left) = until.checked_duration_since(Instant::now()) {
         let Ok(line) = rx.recv_timeout(left) else { return false };
         let Some(m) = parse_rpc(line) else { continue };
@@ -855,11 +855,11 @@ impl Client<'_> {
     fn call(&mut self, rx: &mpsc::Receiver<Line>, method: &str, params: Value) -> Result<Value, CallError> {
         let id = self.live.next_request();
         if !self.send(&rpc_req(id, method, params)) { return Err(CallError::Closed); }
-        let deadline = Instant::now() + Duration::from_secs(90);
+        let deadline = Instant::now() + secs(90);
         let mut saw_replay = false;
         loop {
             let Some(left) = deadline.checked_duration_since(Instant::now()) else { return Err(CallError::Closed) };
-            let wait = if method == "session/load" && saw_replay { left.min(Duration::from_secs(2)) } else { left };
+            let wait = if method == "session/load" && saw_replay { left.min(secs(2)) } else { left };
             let line = match rx.recv_timeout(wait) {
                 Ok(l) => l,
                 Err(mpsc::RecvTimeoutError::Timeout) if method == "session/load" && saw_replay => return Ok(json!({})),
@@ -952,7 +952,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                         return gone(&mut c, unfit);
                     }
                     *lock(slot) = Some(val.clone());
-                    if config_id == "model" { *lock(&s.reported_model) = reported_model(&settled).map(str::to_string); }
+                    if config_id == "model" { *lock(&s.reported_model) = reported_model(&settled).owned(); }
                     need_mode_check = true;
                 }
             }
@@ -979,7 +979,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                 Some(id) => {
                     let mut tried = c.call(&rx, if cursor { "session/load" } else { "session/resume" }, place(Some(id)));
                     if !cursor && matches!(&tried, Err(CallError::Rpc(e)) if !signed_out(e)) {
-                        std::thread::sleep(RESUME_AGAIN);
+                        sleep(RESUME_AGAIN);
                         tried = c.call(&rx, "session/resume", place(Some(id)));
                     }
                     match tried {
@@ -999,11 +999,11 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                 r["sessionId"] = json!(id);
             }
             let (id, mut settled, init_model, init_thought) = match opened {
-                Ok(r) => match r.str("sessionId").nonempty().map(str::to_string) {
+                Ok(r) => match r.str("sessionId").nonempty().owned() {
                     Some(id) => {
                         c.host.heard();
-                        let init_model = reported_model(&r).map(str::to_string);
-                        let init_thought = config_value_in(&r["configOptions"], "thought_level").map(str::to_string);
+                        let init_model = reported_model(&r).owned();
+                        let init_thought = config_value_in(&r["configOptions"], "thought_level").owned();
                         (id, r, init_model, init_thought)
                     }
                     None => return gone(&mut c, false),

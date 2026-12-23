@@ -20,8 +20,8 @@ use serde_json::{Value, json};
 // ------------------------------------------------------------------ command receipt idempotency
 
 const MAX_RECEIPTS: usize = 1024;
-const RECEIPT_TTL: Duration = Duration::from_secs(1800);
-const INFLIGHT_WAIT: Duration = Duration::from_secs(30);
+const RECEIPT_TTL: Duration = secs(1800);
+const INFLIGHT_WAIT: Duration = secs(30);
 const MAX_RECEIPT_ID_LEN: usize = 128;
 
 #[derive(Clone)]
@@ -71,7 +71,7 @@ impl CommandReceipts {
     where
         F: FnOnce() -> Value,
     {
-        let Some(raw) = client_request_id.map(str::trim).nonempty() else {
+        let Some(raw) = client_request_id.trimmed() else {
             return f();
         };
         if raw.len() > MAX_RECEIPT_ID_LEN {
@@ -256,7 +256,7 @@ impl EffectLane {
     pub fn await_pending(&self, chat_id: &str) {
         let mut map = lock(&self.lanes);
         while map.get(chat_id).is_some_and(|l| l.pending > 0 || l.active) {
-            map = self.cond.wait(map).unwrap_or_else(|e| e.into_inner());
+            map = self.cond.wait_on(map);
         }
     }
 
@@ -264,7 +264,7 @@ impl EffectLane {
     pub fn await_all_pending(&self) {
         let mut map = lock(&self.lanes);
         while map.values().any(|l| l.pending > 0 || l.active) {
-            map = self.cond.wait(map).unwrap_or_else(|e| e.into_inner());
+            map = self.cond.wait_on(map);
         }
     }
 }

@@ -48,7 +48,7 @@ pub const SUPPORTED: bool = cfg!(any(windows, unix));
 /// Where remote control's own files are (`dir`), without making the folder: every AI's rules keep it from them
 /// (`paths::app_protected`, `paths::app_secrets`).
 pub fn folder() -> PathBuf {
-    crate::paths::private_dir().join("remote")
+    paths::private_dir().join("remote")
 }
 
 /// Answers leave as soon as they are written. Without this a small one waited some 40 ms for the other side's
@@ -86,7 +86,7 @@ pub fn dir() -> PathBuf {
 /// private to the user already): written beside and renamed over, so a crash mid-write never leaves half a file.
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = private_tmp(path, bytes)?;
-    let done = crate::paths::rename_over(&tmp, path);
+    let done = paths::rename_over(&tmp, path);
     if done.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -199,14 +199,14 @@ pub fn identity() -> Value { identity_at(&dir()) }
 fn identity_at(d: &Path) -> Value {
     let path = d.join("identity.json");
     let saved: Value = store_util::read_json_or_default(&path);
-    let id = saved.str("id").filter(|s| s.len() == 32).map(str::to_string).unwrap_or_else(|| {
+    let id = saved.str("id").filter(|s| s.len() == 32).owned().unwrap_or_else(|| {
         let id = random_hex(16);
         let mine = json!({"id": id}).to_string();
         // made once: when another thread made it first, its id is the one
         match write_private_new(&path, mine.as_bytes()) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 let theirs: Value = store_util::read_json_or_default(&path);
-                theirs.str("id").filter(|s| s.len() == 32).map(str::to_string).unwrap_or_else(|| {
+                theirs.str("id").filter(|s| s.len() == 32).owned().unwrap_or_else(|| {
                     // what is there is not a whole identity (left by an older copy): replaced
                     let _ = write_private(&path, mine.as_bytes());
                     id
@@ -236,19 +236,19 @@ fn set_name_at(d: &Path, name: &str) {
 /// (`scutil --get ComputerName`); elsewhere its host name without a domain. (HOSTNAME is a shell's variable, not
 /// exported to a program started by systemd, Docker or a Mac's Finder, so it is only the last resort.) Read once.
 pub fn computer_name() -> String {
-    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {
         let tidy = |s: String| -> Option<String> { Some(s.trim().to_string()).filter(|s| !s.is_empty() && s != "localhost") };
         #[cfg(target_os = "macos")]
-        let own = crate::paths::Start::run_output(std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"])).ok().filter(|o| o.status.success()).and_then(|o| tidy(String::from_utf8_lossy(&o.stdout).into_owned()));
+        let own = paths::Start::run_output(Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"])).ok().filter(|o| o.status.success()).and_then(|o| tidy(String::from_utf8_lossy(&o.stdout).into_owned()));
         #[cfg(not(target_os = "macos"))]
         let own: Option<String> = None;
-        std::env::var("COMPUTERNAME")
+        env::var("COMPUTERNAME")
             .ok()
             .and_then(tidy)
             .or(own)
             .or_else(|| host_name().and_then(|h| tidy(short_host(&h))))
-            .or_else(|| std::env::var("HOSTNAME").ok().and_then(tidy))
+            .or_else(|| env::var("HOSTNAME").ok().and_then(tidy))
             .unwrap_or_else(|| "This computer".into())
     })
     .clone()
@@ -277,7 +277,7 @@ fn host_name() -> Option<String> {
 
 pub(crate) fn unix_now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 /// Validates a device or machine identifier: 1..=64 ASCII alphanumerics, `-`, or `_`.
-pub(crate) fn id_ok(id: &str) -> bool { (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') }
+pub(crate) fn id_ok(id: &str) -> bool { (1..=64).contains(&id.len()) && id.is_plain("-_") }
 /// Strips control characters, trims, clamps to `max` chars, and substitutes `fallback` when empty.
 pub(crate) fn clean_text(raw: &str, max: usize, fallback: &str) -> String { let n = store_util::sanitize_single_line(raw, max); if n.is_empty() { fallback.into() } else { n } }
 /// Formats an IP address plainly, unwrapping IPv4-mapped IPv6 addresses to IPv4.
@@ -344,7 +344,7 @@ pub(crate) fn wants_close(headers: &[(String, String)]) -> bool { headers.iter()
 pub(crate) fn no_response_body(method: &str, status: u16) -> bool { method == "HEAD" || status == 204 || status == 304 || (100..200).contains(&status) }
 
 /// Private 0600 file-based request/response IPC used by `--pair` and `--web-url`.
-pub(crate) fn ipc_ask(lock_dir: &Path, dir: &Path, req_file: &str, ans_file: &str, wait: Duration) -> Result<Value, String> {
+pub(crate) fn ipc_ask(lock_dir: &Path, dir: &Path, req_file: &str, ans_file: &str, wait: Duration) -> Result<Value> {
     if !crate::headless::Lock::held(lock_dir) {
         return Err(crate::headless::NOT_RUNNING.into());
     }
@@ -364,14 +364,14 @@ pub(crate) fn ipc_ask(lock_dir: &Path, dir: &Path, req_file: &str, ans_file: &st
                 None => Ok(v),
             };
         }
-        thread::sleep(Duration::from_millis(100));
+        sleep(millis(100));
     }
     let _ = fs::remove_file(&req_path);
     Err(crate::headless::NOT_RUNNING.into())
 }
 
 /// Running copy's side of `ipc_ask`: answers a waiting nonce request in `dir`.
-pub(crate) fn ipc_answer(dir: &Path, req_file: &str, ans_file: &str, describe: impl FnOnce() -> Result<Value, String>) -> bool {
+pub(crate) fn ipc_answer(dir: &Path, req_file: &str, ans_file: &str, describe: impl FnOnce() -> Result<Value>) -> bool {
     let req_path = dir.join(req_file);
     let Ok(raw) = fs::read_to_string(&req_path) else { return false };
     let _ = fs::remove_file(&req_path);

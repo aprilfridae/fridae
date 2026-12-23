@@ -19,7 +19,7 @@ fn existing_chats() -> usize {
     saved + agents::agents().iter().filter(|a| a.has_messages()).count()
 }
 
-pub(crate) fn open_in(cfg: &serde_json::Map<String, Value>) -> bool {
+pub(crate) fn open_in(cfg: &Object) -> bool {
     if !cfg!(test) && DONE.load(Ordering::Relaxed) {
         return false;
     }
@@ -45,7 +45,7 @@ pub(crate) fn open_in(cfg: &serde_json::Map<String, Value>) -> bool {
 #[cfg(test)]
 pub fn open() -> bool { open_in(&paths::load_config_arc()) }
 
-fn finish_in(cfg: &mut serde_json::Map<String, Value>) {
+fn finish_in(cfg: &mut Object) {
     cfg.insert(KEY.into(), json!("done"));
     cfg.entry(paths::AUTONOMOUS_AGENTS_KEY).or_insert(json!(false));
 }

@@ -18,12 +18,12 @@ use crate::{
 };
 
 pub const AIS: [&str; 4] = ["claude", "cursor", "gemini", "chatgpt"];
-const AGAIN_SIGNED_IN: Duration = Duration::from_secs(30 * 60);
-const AGAIN_OTHERWISE: Duration = Duration::from_secs(5 * 60);
-const LOGIN_WAIT: Duration = Duration::from_secs(10 * 60);
-pub const CHECK_WAIT: Duration = Duration::from_secs(30);
-const SAME_CLICK: Duration = Duration::from_secs(3);
-const LINK_WAIT: Duration = Duration::from_secs(8);
+const AGAIN_SIGNED_IN: Duration = secs(30 * 60);
+const AGAIN_OTHERWISE: Duration = secs(5 * 60);
+const LOGIN_WAIT: Duration = secs(10 * 60);
+pub const CHECK_WAIT: Duration = secs(30);
+const SAME_CLICK: Duration = secs(3);
+const LINK_WAIT: Duration = secs(8);
 pub const PASTE_MOST: usize = 4096;
 const CLAUDE_KEY_METHODS: [&str; 4] = ["api_key", "oauth_token", "api_key_helper", "third_party"];
 const CLAUDE_SIGNED_OUT: &str = "Claude is not signed in. Sign in, then send your message again.";
@@ -31,11 +31,11 @@ const AGY_METHOD: &str = "oauth-personal";
 const SIGN_IN_HOSTS: [&str; 7] = ["claude.ai", "claude.com", "anthropic.com", "cursor.com", "accounts.google.com", "auth.openai.com", "opencode.ai"];
 
 pub fn extra(id: &str) -> Option<(&str, &str)> {
-    id.split_once(':').filter(|(ai, name)| crate::accounts::name_ok(ai, name))
+    id.split_once(':').filter(|(ai, name)| accounts::name_ok(ai, name))
 }
 
 fn ids() -> Vec<&'static str> {
-    AIS.into_iter().chain(crate::accounts::ids().iter().filter_map(|id| valid(id))).collect()
+    AIS.into_iter().chain(accounts::ids().iter().filter_map(|id| valid(id))).collect()
 }
 
 fn valid(id: &str) -> Option<&'static str> {
@@ -44,7 +44,7 @@ fn valid(id: &str) -> Option<&'static str> {
     static KEPT: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     let mut kept = lock(&KEPT);
     if let Some(have) = kept.iter().find(|k| **k == id) { return Some(have); }
-    if !crate::accounts::ids().iter().any(|a| a == id) { return None; }
+    if !accounts::ids().iter().any(|a| a == id) { return None; }
     let new: &'static str = Box::leak(id.to_string().into_boxed_str());
     kept.push(new);
     Some(new)
@@ -54,7 +54,7 @@ pub fn tool(id: &str) -> &str { id.split_once(':').map_or(id, |(ai, _)| ai) }
 
 fn name(id: &str) -> String {
     match extra(id) {
-        Some((ai, account)) => match crate::accounts::position(ai, account) {
+        Some((ai, account)) => match accounts::position(ai, account) {
             Some(n) => format!("{} account {n}", crate::expert_ai::ai_name(ai)),
             None => format!("That {} account", crate::expert_ai::ai_name(ai)),
         },
@@ -113,7 +113,7 @@ fn with<R>(ai: &str, f: impl FnOnce(&mut Entry) -> R) -> Option<R> {
 
 pub fn offered(id: &str) -> bool {
     if let Some((ai, name)) = extra(id) {
-        return crate::accounts::offered(ai) && crate::accounts::folder_of(ai, name).is_some();
+        return accounts::offered(ai) && accounts::folder_of(ai, name).is_some();
     }
     AIS.contains(&id)
 }
@@ -148,7 +148,7 @@ pub fn same_as_first(id: &str) -> bool {
     };
     let mine = identity(id);
     if mine.0.is_none() && mine.1.is_none() { return false; }
-    let earlier: Vec<String> = crate::accounts::list(ai).into_iter().take_while(|n| n != name).map(|n| crate::accounts::id_of(ai, &n)).collect();
+    let earlier: Vec<String> = accounts::list(ai).into_iter().take_while(|n| n != name).map(|n| accounts::id_of(ai, &n)).collect();
     same(&identity(ai), &mine) || earlier.iter().any(|e| same(&identity(e), &mine))
 }
 
@@ -305,9 +305,9 @@ fn parse_codex_auth_json(v: &Value) -> CodexAuthMeta {
     meta
 }
 
-fn read_codex_auth_meta(dir: &std::path::Path) -> CodexAuthMeta {
+fn read_codex_auth_meta(dir: &Path) -> CodexAuthMeta {
     let file = dir.join("auth.json");
-    let Ok(bytes) = std::fs::read(&file) else { return CodexAuthMeta::default() };
+    let Ok(bytes) = fs::read(&file) else { return CodexAuthMeta::default() };
     serde_json::from_slice::<Value>(&bytes).map(|v| parse_codex_auth_json(&v)).unwrap_or_default()
 }
 
@@ -381,14 +381,14 @@ pub fn check(ai: &str, now: bool) {
         go
     });
     if go != Some(true) { return; }
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         let mut forced = now;
         loop {
             let mut answer = ask(ai);
             // Give a freshly completed login one chance to finish writing its credentials.
             let confirming = |e: &mut Entry| e.login.state == "done" && !e.again && e.known == Known::Unknown;
             if forced && !answer.verify && !matches!(answer.known, Known::In(_)) && with(ai, confirming) == Some(true) {
-                std::thread::sleep(Duration::from_millis(800));
+                sleep(millis(800));
                 if with(ai, confirming) == Some(true) { answer = ask(ai); }
             }
             #[cfg(not(test))]
@@ -413,12 +413,12 @@ fn take_answer_with(e: &mut Entry, answer: Answer, forced: bool) -> bool {
         e.again = false;
         return false;
     }
-    if std::mem::take(&mut e.again) {
+    if mem::take(&mut e.again) {
         e.asked = Some(Instant::now());
         return true;
     }
     if !forced && matches!(e.known, Known::In(_)) && matches!(answer.known, Known::Unknown) && !answer.verify {
-        e.asked = Instant::now().checked_sub(AGAIN_SIGNED_IN.saturating_sub(Duration::from_secs(30)));
+        e.asked = Instant::now().checked_sub(AGAIN_SIGNED_IN.saturating_sub(secs(30)));
         e.asking = false;
         return false;
     }
@@ -492,7 +492,7 @@ pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &
     procs::record(what, pid);
     lock(&RUNNING).push(pid);
     if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
-        std::thread::spawn(move || { let _ = Write::write_all(&mut pipe, text.as_bytes()); });
+        thread::spawn(move || { let _ = Write::write_all(&mut pipe, text.as_bytes()); });
     }
     // Browser helpers can keep the CLI's output handles open after it exits.
     // Keep bytes as they arrive so finishing a probe never depends on a helper exiting.
@@ -500,7 +500,7 @@ pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let got = bytes.clone();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             if let Some(mut p) = pipe {
                 let mut chunk = [0u8; 8192];
                 while let Ok(n) = p.read(&mut chunk) {
@@ -521,13 +521,13 @@ pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
-            Ok(None) if Instant::now() < until && !stop() => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) if Instant::now() < until && !stop() => sleep(millis(50)),
             _ => { paths::end_trees(&[pid]); let _ = child.wait(); break None; }
         }
     };
     procs::forget(pid);
     lock(&RUNNING).retain(|p| *p != pid);
-    let drain = until.min(Instant::now() + Duration::from_millis(300));
+    let drain = until.min(Instant::now() + millis(300));
     status.map(|s| (out(drain), err(drain), s.success()))
 }
 
@@ -572,8 +572,8 @@ fn ask(ai: &str) -> Answer {
         }
         let codex_meta = if tool(ai) == "chatgpt" {
             let dir = match extra(ai) {
-                Some((_, n)) => crate::accounts::folder_of("chatgpt", n),
-                None => Some(crate::accounts::users_codex()),
+                Some((_, n)) => accounts::folder_of("chatgpt", n),
+                None => Some(accounts::users_codex()),
             };
             dir.as_deref().map(read_codex_auth_meta).unwrap_or_default()
         } else {
@@ -616,7 +616,7 @@ fn tool_env(cmd: &mut Command, id: &str) -> bool {
     }
     if id == "gemini" && let Some(h) = antigravity::home_override() { cmd.env("HOME", h); }
     match extra(id) {
-        Some((ai, name)) => crate::accounts::env_of(cmd, ai, Some(name)),
+        Some((ai, name)) => accounts::env_of(cmd, ai, Some(name)),
         None => AIS.contains(&id),
     }
 }
@@ -677,14 +677,14 @@ fn acp_initialize() -> String {
 #[derive(Debug, PartialEq)]
 enum Acp {
     Authenticate(String),
-    Ended(Result<(), String>),
+    Ended(Result),
     Other,
 }
 
 fn acp_line(line: &str) -> Acp {
     let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { return Acp::Other };
     if !v["method"].is_null() { return Acp::Other; }
-    let failed = |v: &Value| v["error"]["data"].str("message").or(v["error"].str("message")).unwrap_or("agy gave no reason").chars().take(200).collect::<String>();
+    let failed = |v: &Value| clamp_chars(&v["error"]["data"].str("message").or(v["error"].str("message")).unwrap_or("agy gave no reason"), 200);
     match v["id"].as_i64() {
         Some(1) if v["error"].is_object() => Acp::Ended(Err(failed(&v))),
         Some(1) => {
@@ -714,9 +714,9 @@ fn pastes(ai: &str) -> bool { matches!(tool(ai), "claude" | "gemini") }
 /// which opens Google OAuth directly instead of `agy acp`'s embedded `http://127.0.0.1:<port>/onboarding` Hub SPA.
 /// Cached per `(exe_path, mtime)` on definitive probe outcomes so transient timeouts don't poison the cache.
 #[cfg_attr(all(test, not(unix)), allow(dead_code))]
-fn agy_supports_login_for(exe: &std::path::Path) -> bool {
-    static CACHE: Mutex<Option<(std::path::PathBuf, Option<std::time::SystemTime>, bool)>> = Mutex::new(None);
-    let mtime = std::fs::metadata(exe).and_then(|m| m.modified()).ok();
+fn agy_supports_login_for(exe: &Path) -> bool {
+    static CACHE: Mutex<Option<(PathBuf, Option<SystemTime>, bool)>> = Mutex::new(None);
+    let mtime = fs::metadata(exe).and_then(|m| m.modified()).ok();
     {
         let g = lock(&CACHE);
         if let Some((p, mt, ok)) = g.as_ref()
@@ -729,7 +729,7 @@ fn agy_supports_login_for(exe: &std::path::Path) -> bool {
     let mut cmd = Command::new(exe);
     cmd.args(["login", "--help"]);
     paths::child_env(&mut cmd, "gemini");
-    match run_limited(cmd, Duration::from_secs(5)) {
+    match run_limited(cmd, secs(5)) {
         Some((out, err, success)) => {
             let ok = success && (out.contains("--no-browser") || err.contains("--no-browser"));
             *lock(&CACHE) = Some((exe.to_path_buf(), mtime, ok));
@@ -772,53 +772,53 @@ const STAND_IN_SCRIPT: &str = "#!/bin/sh\n# Fridae: a sign-in's page opens on th
 #[cfg(unix)]
 fn no_browser(cmd: &mut Command) {
     let Some(dir) = stand_in_dir(&paths::work("no-browser")) else { return };
-    let path = cmd.get_envs().find(|(k, _)| *k == "PATH").and_then(|(_, v)| v.map(|v| v.to_os_string())).or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+    let path = cmd.get_envs().find(|(k, _)| *k == "PATH").and_then(|(_, v)| v.map(|v| v.to_os_string())).or_else(|| env::var_os("PATH")).unwrap_or_default();
     let mut all = vec![dir.clone()];
-    all.extend(std::env::split_paths(&path));
-    if let Ok(joined) = std::env::join_paths(all) { cmd.env("PATH", joined); }
+    all.extend(env::split_paths(&path));
+    if let Ok(joined) = env::join_paths(all) { cmd.env("PATH", joined); }
     cmd.env("BROWSER", dir.join("browser")).env("NO_OPEN_BROWSER", "1");
 }
 #[cfg(not(unix))]
 fn no_browser(_cmd: &mut Command) {}
 
 #[cfg(unix)]
-fn stand_in_dir(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+fn stand_in_dir(dir: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
-    if std::fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir()) { let _ = std::fs::remove_file(dir); }
-    let _ = std::fs::create_dir_all(dir);
-    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) { return None; }
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+    if fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir()) { let _ = fs::remove_file(dir); }
+    let _ = fs::create_dir_all(dir);
+    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) { return None; }
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    for entry in fs::read_dir(dir).ok()?.flatten() {
         let name = entry.file_name();
         if STAND_INS.iter().any(|s| name == *s) { continue; }
         let p = entry.path();
-        let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+        let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
     }
     STAND_INS.iter().all(|name| put_stand_in(&dir.join(name))).then(|| dir.to_path_buf())
 }
 
 #[cfg(unix)]
-fn put_stand_in(file: &std::path::Path) -> bool {
+fn put_stand_in(file: &Path) -> bool {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let ours = |file: &std::path::Path| {
-        std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o777 == 0o755)
-            && std::fs::read_to_string(file).is_ok_and(|t| t == STAND_IN_SCRIPT)
+    let ours = |file: &Path| {
+        fs::symlink_metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o777 == 0o755)
+            && fs::read_to_string(file).is_ok_and(|t| t == STAND_IN_SCRIPT)
     };
     if ours(file) { return true; }
     let tmp = file.with_file_name(format!(".{}.{}.tmp", file.file_name().unwrap_or_default().to_string_lossy(), paths::random_hex(1)));
-    let made = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&tmp).and_then(|mut f| {
+    let made = fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&tmp).and_then(|mut f| {
         Write::write_all(&mut f, STAND_IN_SCRIPT.as_bytes())?;
-        f.set_permissions(std::fs::Permissions::from_mode(0o755))
+        f.set_permissions(fs::Permissions::from_mode(0o755))
     });
-    if made.is_err() || std::fs::rename(&tmp, file).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    if made.is_err() || fs::rename(&tmp, file).is_err() {
+        let _ = fs::remove_file(&tmp);
         return false;
     }
     ours(file)
 }
 
 #[allow(dead_code)]
-fn ai_tool_command(ai: &str, args: &[&str], env_err: &str) -> Result<Command, String> {
+fn ai_tool_command(ai: &str, args: &[&str], env_err: &str) -> Result<Command> {
     let exe = paths::find_ai(tool(ai)).ok_or_else(|| format!("{} is not installed.", crate::expert_ai::ai_name(tool(ai))))?;
     let mut cmd = Command::new(exe);
     cmd.args(args);
@@ -826,7 +826,7 @@ fn ai_tool_command(ai: &str, args: &[&str], env_err: &str) -> Result<Command, St
     Ok(cmd)
 }
 
-fn login_command(ai: &str, link: bool, agy_login: bool) -> Result<Command, String> {
+fn login_command(ai: &str, link: bool, agy_login: bool) -> Result<Command> {
     #[cfg(test)]
     return match STAND_IN.lock().unwrap().as_ref().and_then(|s| s.login.clone()) {
         Some(script) => {
@@ -860,7 +860,7 @@ pub fn open_link(url: &str) -> bool { sign_in_link(url) && paths::open_that(url)
 fn link_line(ai: &str, line: &str) -> (Option<String>, Option<String>) {
     if tool(ai) == "opencode" { return crate::opencode::login_line(line); }
     let line = crate::opencode::strip_ansi(line);
-    let url = line.split_whitespace().map(|w| w.trim_end_matches(['.', ',', ')', '"', '\''])).find(|w| sign_in_link(w)).map(str::to_string);
+    let url = line.split_whitespace().map(|w| w.trim_end_matches(['.', ',', ')', '"', '\''])).find(|w| sign_in_link(w)).owned();
     let word = line.trim();
     let code_like = (7..=24).contains(&word.len()) && word.contains('-') && !word.starts_with('-') && !word.ends_with('-')
         && word.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-');
@@ -914,9 +914,9 @@ fn confirm_line(ai: &str, known: &Known) -> String {
 }
 
 pub fn add_account(ai: &str, elsewhere: bool) -> Value {
-    match crate::accounts::add(ai) {
+    match accounts::add(ai) {
         Ok(name) => {
-            let id = crate::accounts::id_of(ai, &name);
+            let id = accounts::id_of(ai, &name);
             let mut answer = login_start(&id, false, elsewhere);
             answer["id"] = json!(id);
             answer
@@ -968,7 +968,7 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
     let pid = child.id();
     let (said_tx, said_rx) = std::sync::mpsc::channel::<String>();
     if let Some(err) = child.stderr.take() {
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             let mut last = String::new();
             for line in BufReader::new(err).lines().map_while(Result::ok) {
                 if capture_url { note_link(ai, pid, &line); }
@@ -977,15 +977,15 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
             let _ = said_tx.send(last);
         });
     }
-    std::thread::spawn(move || {
-        std::thread::sleep(LOGIN_WAIT);
+    thread::spawn(move || {
+        sleep(LOGIN_WAIT);
         if with(ai, |e| e.login.pid == Some(pid) && e.login.state == "waiting") == Some(true) { login_cancel(ai); }
     });
     let (mut stdin, mut stdout) = (child.stdin.take(), child.stdout.take());
     // Only the Gemini ACP exchange requires stdin and stdout to drive completion.
     let (out_tx, out_rx) = std::sync::mpsc::channel();
     if !acp && let Some(pipe) = stdout.take() {
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             let mut last = String::new();
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
                 if capture_url { note_link(ai, pid, &line); }
@@ -994,7 +994,7 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
             let _ = out_tx.send(last);
         });
     }
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         let mut answered = None;
         if acp && let Some(input) = stdin.as_mut() { let _ = writeln!(input, "{}", acp_initialize()); let _ = input.flush(); }
         for line in stdout.map(BufReader::new).into_iter().flat_map(|r| r.lines()).map_while(Result::ok) {
@@ -1008,8 +1008,8 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
         if acp { paths::end_trees(&[pid]); }
         let exited = child.wait().is_ok_and(|s| s.success());
         procs::forget(pid);
-        let last = if acp { String::new() } else { out_rx.recv_timeout(Duration::from_millis(300)).unwrap_or_default() };
-        let on_err = said_rx.recv_timeout(Duration::from_millis(500)).unwrap_or_default();
+        let last = if acp { String::new() } else { out_rx.recv_timeout(millis(300)).unwrap_or_default() };
+        let on_err = said_rx.recv_timeout(millis(500)).unwrap_or_default();
         let (ok, why) = match (acp, answered) {
             (true, Some(Ok(()))) => (true, String::new()),
             (true, Some(Err(why))) => (false, why),
@@ -1032,7 +1032,7 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
         });
         if mine == Some(true) {
             if ok && let Some(("opencode", name)) = extra(ai)
-                && let Some(dir) = crate::accounts::folder_of("opencode", name) {
+                && let Some(dir) = accounts::folder_of("opencode", name) {
                 crate::opencode::forget_profile(&dir);
             }
             check(ai, true);
@@ -1047,7 +1047,7 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
         while Instant::now() < until
             && with(ai, |e| e.login.pid == Some(pid) && e.login.state == "waiting" && (e.login.url.is_empty() || (wants_code && e.login.code.is_empty()))) == Some(true)
         {
-            std::thread::sleep(Duration::from_millis(50));
+            sleep(millis(50));
         }
     }
     login_state(ai)
@@ -1081,7 +1081,7 @@ fn logout_args(ai: &str) -> Option<&'static [&'static str]> {
 
 fn signs_out(ai: &str) -> bool { logout_args(ai).is_some() }
 
-fn logout_command(ai: &str, args: &[&str]) -> Result<Command, String> {
+fn logout_command(ai: &str, args: &[&str]) -> Result<Command> {
     #[cfg(test)]
     return match STAND_IN.lock().unwrap().as_ref().and_then(|s| s.logout.clone()) {
         Some(script) => {
@@ -1213,22 +1213,22 @@ pub fn state() -> Value {
         "chatgpt" => has_env_key[3],
         _ => !env_on && !paths::env_keys_present(t).is_empty(),
     };
-    let all_accounts = crate::accounts::all_lists();
-    let extra_ids: Vec<(usize, String, &'static str)> = crate::accounts::AIS
+    let all_accounts = accounts::all_lists();
+    let extra_ids: Vec<(usize, String, &'static str)> = accounts::AIS
         .iter()
         .enumerate()
         .flat_map(|(ai_idx, ai)| {
             all_accounts[ai_idx].iter().filter_map(move |name| {
-                let id_str = crate::accounts::id_of(ai, name);
+                let id_str = accounts::id_of(ai, name);
                 valid(&id_str).map(|k| (ai_idx, name.clone(), k))
             })
         })
         .collect();
-    let ai_offered: [bool; 5] = std::array::from_fn(|i| crate::accounts::offered(crate::accounts::AIS[i]));
+    let ai_offered: [bool; 5] = std::array::from_fn(|i| accounts::offered(accounts::AIS[i]));
 
     let mut g = lock(&STATE);
     let map = g.get_or_insert_with(HashMap::new);
-    let mut out = serde_json::Map::with_capacity(AIS.len() + extra_ids.len());
+    let mut out = Map::with_capacity(AIS.len() + extra_ids.len());
 
     for ai in AIS {
         let e = map.entry(ai).or_default();
@@ -1238,7 +1238,7 @@ pub fn state() -> Value {
     }
 
     for (ai_idx, name, key) in extra_ids {
-        let ai = crate::accounts::AIS[ai_idx];
+        let ai = accounts::AIS[ai_idx];
         let is_offered = ai_offered[ai_idx];
         let mut v = {
             let e = map.entry(key).or_default();
@@ -1256,7 +1256,7 @@ pub fn state() -> Value {
                     .iter()
                     .take_while(|n| n.as_str() != name.as_str())
                     .any(|prev| {
-                        let pid = crate::accounts::id_of(ai, prev);
+                        let pid = accounts::id_of(ai, prev);
                         map.get(pid.as_str()).is_some_and(|pe| same_identity(&entry_identity(pe), &mine))
                     })
         };

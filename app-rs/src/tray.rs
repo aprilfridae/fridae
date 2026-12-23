@@ -634,7 +634,7 @@ mod imp {
         if p.is_null() {
             None
         } else {
-            Some(unsafe { std::mem::transmute_copy(&p) })
+            Some(unsafe { mem::transmute_copy(&p) })
         }
     }
 
@@ -745,7 +745,7 @@ mod imp {
     }
 
     fn ensure_icon_files() -> Option<(CString, CString)> {
-        let dir = crate::paths::private_dir().join("tray-icon");
+        let dir = paths::private_dir().join("tray-icon");
         let _ = fs::create_dir_all(&dir);
         let file = dir.join("fridae-tray.png");
         let need_write = fs::metadata(&file).map(|m| m.len() != ICON_PNG.len() as u64).unwrap_or(true);
@@ -806,7 +806,7 @@ mod imp {
             }
 
             // Without AppIndicator (X11 fallback only; pure Wayland lacks GtkStatusIcon embedding).
-            if std::env::var_os("DISPLAY").nonempty().is_some() {
+            if env::var_os("DISPLAY").nonempty().is_some() {
                 let icon = (gtk.status_new_file)(file_c.as_ptr());
                 if !icon.is_null() {
                     (gtk.status_set_title)(icon, c"fridae".as_ptr());

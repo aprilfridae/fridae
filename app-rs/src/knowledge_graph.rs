@@ -154,7 +154,7 @@ fn found(sources: &[Source]) -> Vec<Found> {
 
 fn category_order(notes: &[Found]) -> Vec<String> {
     let table: Vec<String> = read_json(PATHS.kit.join("vault").join("Fridae").join("Data").join("categories.json"))
-        .and_then(|v| v["categories"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect::<Vec<_>>()))
+        .and_then(|v| v["categories"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().owned()).collect::<Vec<_>>()))
         .nonempty()
         .unwrap_or_else(|| CATEGORY_ORDER.iter().map(|c| (*c).into()).collect());
     let mut have = Vec::new();
@@ -242,7 +242,7 @@ fn build(sources: &[Source], notes: &[Found]) -> (Value, HashMap<String, Value>)
     for (i, n) in notes.iter().enumerate() {
         if !fs::metadata(&n.path).is_ok_and(|m| m.len() <= NOTE_CAP) { continue; }
         let Ok(text) = fs::read_to_string(&n.path) else { continue };
-        let mut mine = serde_json::Map::new();
+        let mut mine = Map::new();
         for inner in links_in(&text) {
             let Some(key) = link_key(&inner) else { continue };
             let Some(j) = resolve(&key, i, notes, &by_name) else { continue };
@@ -302,12 +302,12 @@ fn append_unified_memory(value: &mut Value, mem: &[crate::memory::MemoryEntry]) 
     if mem.is_empty() { return; }
     let Some(obj) = value.as_object_mut() else { return };
     let (Some(mut notes_vec), Some(cats_arr)) = (obj.get("notes").and_then(Value::as_array).cloned(), obj.get("categories").and_then(Value::as_array).cloned()) else { return };
-    let mut cats_vec: Vec<String> = cats_arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    let mut cats_vec: Vec<String> = cats_arr.iter().filter_map(|v| v.as_str().owned()).collect();
     let mut next_id = notes_vec.len();
     let mut sorted = mem.to_vec();
     sorted.sort_by(|a, b| b.hlc_ms.cmp(&a.hlc_ms).then_with(|| a.id.cmp(&b.id)));
     for e in sorted.into_iter().take(200) {
-        let proj = e.project.as_deref().and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()));
+        let proj = e.project.as_deref().and_then(|p| Path::new(p).name_text());
         let section = match e.kind {
             crate::memory::MemoryKind::About => "What everyone knows",
             crate::memory::MemoryKind::Rule => proj.unwrap_or("Global rules"),
@@ -346,7 +346,7 @@ pub fn graph() -> Value {
 }
 
 /// Validate and canonicalize a `.md` note path within `sources`, rejecting `..`, network paths, and symlink escapes.
-pub fn note_path(path: &str, sources: &[Source]) -> Result<PathBuf, String> {
+pub fn note_path(path: &str, sources: &[Source]) -> Result<PathBuf> {
     let given = Path::new(path);
     if path.is_empty() || path.starts_with("\\\\") || path.starts_with("//") || !given.is_absolute()
         || given.components().any(|c| matches!(c, Component::ParentDir))
@@ -397,7 +397,7 @@ pub fn plain(p: &Path) -> PathBuf {
 /// POST /api/knowledge-open {path}: open a validated note in the system Markdown handler.
 pub fn open(path: &str) -> Value {
     match note_path(path, &sources()) {
-        Ok(real) => match crate::paths::open_that(plain(&real)) {
+        Ok(real) => match paths::open_that(plain(&real)) {
             Ok(()) => json!({"ok": true}),
             Err(_) => err_json("Nothing on this computer opens Markdown files."),
         },

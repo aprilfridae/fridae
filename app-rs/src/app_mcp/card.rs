@@ -52,14 +52,14 @@ impl Answer {
 }
 
 /// How often a waiting card looks for its answer.
-pub const POLL: Duration = Duration::from_millis(500);
+pub const POLL: Duration = millis(500);
 /// How long a card waits (client tool timeouts are 65 minutes, so this always ends first).
-pub const WAIT: Duration = Duration::from_secs(600);
+pub const WAIT: Duration = secs(600);
 /// Gemini's agy cuts any tool call at 3 minutes, so its cards close a little before.
-pub const WAIT_GEMINI: Duration = Duration::from_secs(170);
+pub const WAIT_GEMINI: Duration = secs(170);
 
 fn poll() -> Duration {
-    if cfg!(test) { Duration::from_millis(20) } else { POLL }
+    if cfg!(test) { millis(20) } else { POLL }
 }
 
 /// How long a card for a chat on `ai` waits. Tests: 2 s, and 600 ms for Gemini.
@@ -67,8 +67,8 @@ pub fn wait_for(ai: &str) -> Duration {
     match (cfg!(test), ai == "gemini") {
         (false, false) => WAIT,
         (false, true) => WAIT_GEMINI,
-        (true, false) => Duration::from_secs(2),
-        (true, true) => Duration::from_millis(600),
+        (true, false) => secs(2),
+        (true, true) => millis(600),
     }
 }
 
@@ -89,7 +89,7 @@ pub fn ask(agent: &Arc<agents::Agent>, ai: &str, spec: CardSpec, cancelled: &Ato
     let answer = loop {
         // the run ended or restarted (another turn began, perhaps within one poll): the card was for that run, so it
         // closes, and this is looked at before the answer, so a press on a stale card never counts
-        if cancelled.load(Ordering::SeqCst) || !agent.is_working() || agent.is_closed() || turn_of(agent) != turn {
+        if cancelled.get() || !agent.is_working() || agent.is_closed() || turn_of(agent) != turn {
             break Answer::Cancelled;
         }
         match pending(|p| p.get(&card).and_then(|(_, a)| *a)) {
@@ -100,7 +100,7 @@ pub fn ask(agent: &Arc<agents::Agent>, ai: &str, spec: CardSpec, cancelled: &Ato
         if started.elapsed() >= wait {
             break Answer::TimedOut;
         }
-        std::thread::sleep(poll());
+        sleep(poll());
     };
     pending(|p| p.remove(&card));
     agent.put("appcard_done", json!({"card": card, "title": spec.title, "outcome": answer.outcome()}));

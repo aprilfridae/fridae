@@ -1,5 +1,6 @@
 //! A swarm belongs to the calling lead. Worker chats retain their own Git checkout for review.
 use super::{chat_chip, chats, cut, max_len, starts_threads, text, words};
+use crate::prelude::*;
 use crate::agents::{self, Agent, Ask, Sender};
 use crate::app_mcp::{
     Call, Failure, Hints, Outcome, ToolDef, access, fail, obj_schema, prop_enum, prop_int,
@@ -14,7 +15,7 @@ use std::{
 };
 
 const MAX: usize = 8;
-type Args = Map<String, Value>;
+type Args = Object;
 
 pub(super) fn definition() -> ToolDef {
     tool_def(
@@ -141,7 +142,7 @@ fn run(call: &Call, args: &Args) -> Outcome {
             }
         }
     }
-    let timeout = Duration::from_millis(
+    let timeout = millis(
         chats::wait_ms(args.get("timeoutMs").and_then(Value::as_i64)).min(60000),
     );
     if action == "wait" {
@@ -156,7 +157,7 @@ fn run(call: &Call, args: &Args) -> Outcome {
             if left.is_zero() || !workers.iter().any(|w| w.worker_pending()) {
                 break;
             }
-            std::thread::sleep(left.min(Duration::from_millis(100)));
+            sleep(left.min(millis(100)));
         }
     }
     Ok(report(call, id, &workers, action == "wait"))
@@ -272,7 +273,7 @@ fn start(call: &Call, lead: &Agent, args: &Args) -> Outcome {
     };
     let local = own
         .as_ref()
-        .is_some_and(|p| crate::projects::same(p, &project));
+        .is_some_and(|p| projects::same(p, &project));
     let folder = if local {
         lead.work_folder()
             .ok_or_else(|| invalid("No project checkout."))?

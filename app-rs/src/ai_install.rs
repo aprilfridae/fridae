@@ -44,7 +44,7 @@ const SITES: [(&str, &str); 5] = [
     ("opencode", "https://opencode.ai/docs"),
 ];
 /// The longest one installer may take before it is stopped.
-const LONGEST: Duration = Duration::from_secs(10 * 60);
+const LONGEST: Duration = secs(10 * 60);
 
 /// The program and arguments that install `ai` here, if its maker gives an installer for this system.
 pub fn installer(ai: &str, windows: bool) -> Option<(String, Vec<String>)> {
@@ -70,7 +70,7 @@ struct Jobs {
 
 static JOBS: Mutex<Jobs> = Mutex::new(Jobs { waiting: VecDeque::new(), now: None, done: BTreeMap::new() });
 
-fn jobs() -> std::sync::MutexGuard<'static, Jobs> {
+fn jobs() -> MutexGuard<'static, Jobs> {
     lock(&JOBS)
 }
 
@@ -104,12 +104,12 @@ fn name(ai: &str) -> &'static str {
 /// Settings' Install, beside each AI that is not installed: queues it and starts the installers one at a time.
 pub fn start(ask: &[String]) -> Value {
     #[cfg(unix)]
-    if paths::which("curl").is_none() && !std::path::Path::new("/usr/bin/curl").exists() {
+    if paths::which("curl").is_none() && !Path::new("/usr/bin/curl").exists() {
         return err_json("The installers need curl, which this computer doesn't have. Install curl, then try again.");
     }
     let (run, not) = plan(ask, |a| paths::find_ai(a).is_some(), cfg!(windows), SETUP_IDS);
     if let Some(first) = queue(&JOBS, &run) {
-        std::thread::spawn(move || work(&JOBS, first, |ai| install(ai, LONGEST)));
+        thread::spawn(move || work(&JOBS, first, |ai| install(ai, LONGEST)));
     }
     json!({"ok": true, "started": run, "not_here": not, "install": state()})
 }
@@ -150,7 +150,7 @@ fn work(jobs: &Mutex<Jobs>, first: String, run: impl Fn(&str) -> (bool, String))
 pub fn state() -> Value {
     let j = jobs();
     let can: Vec<&str> = SETUP_IDS.iter().copied().filter(|a| installer(a, cfg!(windows)).is_some()).collect();
-    let done: serde_json::Map<String, Value> = j.done.iter().map(|(a, (ok, note))| (a.clone(), json!({"ok": ok, "note": note}))).collect();
+    let done: Object = j.done.iter().map(|(a, (ok, note))| (a.clone(), json!({"ok": ok, "note": note}))).collect();
     json!({"can": can, "now": j.now, "waiting": j.waiting, "done": done})
 }
 
@@ -181,7 +181,7 @@ fn install(ai: &str, limit: Duration) -> (bool, String) {
 /// ("timed out" when it was stopped). The two are read apart: read into one, which came last was down to which reader
 /// ran first, and a busy computer showed an "Installing..." where the error was.
 fn run_for(mut cmd: Command, limit: Duration) -> (Option<ExitStatus>, String) {
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.captured();
     paths::quiet(&mut cmd);
     paths::own_group(&mut cmd);
     let Ok(mut child) = cmd.start() else { return (None, String::new()) };
@@ -192,7 +192,7 @@ fn run_for(mut cmd: Command, limit: Duration) -> (Option<ExitStatus>, String) {
         .into_iter()
         .flatten()
         .map(|(mut r, out)| {
-            std::thread::spawn(move || {
+            thread::spawn(move || {
                 let mut buf = [0u8; 4096];
                 while let Ok(n) = r.read(&mut buf) {
                     if n == 0 {
@@ -215,7 +215,7 @@ fn run_for(mut cmd: Command, limit: Duration) -> (Option<ExitStatus>, String) {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
             // (the app closing ends it too, with all it started)
-            Ok(None) if began.elapsed() < limit && !crate::agents::shutting() => std::thread::sleep(Duration::from_millis(200)),
+            Ok(None) if began.elapsed() < limit && !agents::shutting() => sleep(millis(200)),
             _ => {
                 paths::end_trees(&[child.id()]);
                 let _ = child.wait();
@@ -225,9 +225,9 @@ fn run_for(mut cmd: Command, limit: Duration) -> (Option<ExitStatus>, String) {
     };
     crate::procs::forget(child.id());
     // A helper started by the installer can inherit its pipes and outlive the installer.
-    let drain = Instant::now() + Duration::from_millis(400);
+    let drain = Instant::now() + millis(400);
     while readers.iter().any(|r| !r.is_finished()) && Instant::now() < drain {
-        std::thread::sleep(Duration::from_millis(10));
+        sleep(millis(10));
     }
     if status.is_none() {
         return (None, "timed out".into());

@@ -74,7 +74,7 @@ pub fn ask_models_of(account: Option<&str>) -> Option<(String, String, bool, Opt
     cmd.arg("models");
     paths::child_env(&mut cmd, "gemini");
     if account.is_some() {
-        if !crate::accounts::env_of(&mut cmd, "gemini", account) {
+        if !accounts::env_of(&mut cmd, "gemini", account) {
             return None;
         }
     } else if let Some(h) = home_override() {
@@ -171,7 +171,7 @@ fn who_in(home: &Path, this_run: &[String]) -> Option<String> {
 }
 
 fn run_logs(home: &Path, began: SystemTime) -> Vec<String> {
-    let mut found = cli_logs(home, Some(began - Duration::from_secs(2)));
+    let mut found = cli_logs(home, Some(began - secs(2)));
     found.sort();
     found.into_iter().filter_map(|(_, p)| fs::read_to_string(p).ok()).collect()
 }
@@ -206,7 +206,7 @@ pub fn dir_override() -> Option<PathBuf> {
     debug_path("FRIDAE_AGY_DIR")
 }
 
-pub fn shell_override() -> Option<std::ffi::OsString> {
+pub fn shell_override() -> Option<OsString> {
     debug_env("FRIDAE_AGY_SHELL")
 }
 
@@ -227,15 +227,15 @@ pub fn knows(id: &str) -> bool {
 }
 
 fn start_account() -> Option<String> {
-    let list = crate::accounts::list("gemini");
-    let n = crate::accounts::pick(&crate::accounts::slots("gemini", &list, paths::now_secs()));
+    let list = accounts::list("gemini");
+    let n = accounts::pick(&accounts::slots("gemini", &list, paths::now_secs()));
     (n >= 2).then(|| list.get(n as usize - 2).cloned()).flatten()
 }
 
 /// Model lists keyed by account slot (`"1"`, `"2"`, ...), plus the starting account's list in one lock pass.
 pub fn models_and_places() -> (Vec<(String, String)>, Value) {
-    let list = crate::accounts::list("gemini");
-    let n = crate::accounts::pick(&crate::accounts::slots("gemini", &list, paths::now_secs()));
+    let list = accounts::list("gemini");
+    let n = accounts::pick(&accounts::slots("gemini", &list, paths::now_secs()));
     let start = (n >= 2).then(|| list.get(n as usize - 2).map(String::as_str)).flatten();
     with_lists(|lists| {
         let primary_menu = menu_list(lists, start);
@@ -342,7 +342,7 @@ pub fn escape_slash_tokens(raw: &str) -> String {
             let tok = &rest[..end];
             let is_slash_cmd = tok
                 .strip_prefix('/')
-                .is_some_and(|cmd| !cmd.is_empty() && cmd.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+                .is_some_and(|cmd| !cmd.is_empty() && cmd.is_plain("-_"));
             if is_slash_cmd {
                 out.push('`');
                 out.push_str(tok);
@@ -451,7 +451,7 @@ pub fn hook_in_place(workspace: &Path) -> bool {
     let prefix = &ours[..ours.len() - 1];
     let cfg = read_json(&path).unwrap_or_default();
     cfg[HOOK_NAME].items("PreInvocation").filter_map(|h| h.str("command"))
-        .any(|c| c.strip_prefix(prefix).is_some_and(|id| !id.is_empty() && id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')))
+        .any(|c| c.strip_prefix(prefix).is_some_and(|id| !id.is_empty() && id.is_plain("-_")))
 }
 
 /// Extracts per-chat `rbxkit` and `agy_fast` env vars for the `agy` process environment.
@@ -669,7 +669,7 @@ pub fn data_dir() -> PathBuf {
 
 /// Antigravity's conversation directory (`<data>/brain/<conversation>`) for validated plain ids.
 pub fn conversation_dir(data: &Path, conversation: &str) -> Option<PathBuf> {
-    let plain = !conversation.is_empty() && conversation.len() <= 80 && conversation.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let plain = !conversation.is_empty() && conversation.len() <= 80 && conversation.is_plain("-");
     plain.then(|| data.join("brain").join(conversation))
 }
 
@@ -690,7 +690,7 @@ impl Generated {
     }
 
     fn images(dir: &Path) -> Vec<PathBuf> {
-        let is_picture = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| PICTURE_ENDINGS.iter().any(|e| n.to_lowercase().ends_with(e)));
+        let is_picture = |p: &PathBuf| p.name_text().is_some_and(|n| PICTURE_ENDINGS.iter().any(|e| n.to_lowercase().ends_with(e)));
         let plain = |p: &PathBuf| p.symlink_metadata().is_ok_and(|m| m.file_type().is_file() && m.len() <= PICTURE_CAP);
         let mut found: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_picture(p) && plain(p)).collect();
         found.sort();
@@ -767,7 +767,7 @@ impl Turn {
         if let Some(id) = e.str("conversation_id").or(step.str("conversation_id")).or(e["result"].str("conversation_id")).nonempty() {
             out.push(Out::Conversation(id.to_string()));
             if let Some(dir) = conversation_dir(&self.data.clone().unwrap_or_else(data_dir), id) {
-                if !std::mem::replace(&mut self.helpers, true) {
+                if !mem::replace(&mut self.helpers, true) {
                     out.push(Out::Helpers(dir.clone(), self.began.unwrap_or_else(SystemTime::now)));
                 }
                 self.made.watch(dir);
@@ -867,7 +867,7 @@ impl Turn {
                     let why = r["error"].str("message").or(r.str("error")).nonempty();
                     match why.filter(|w| quota_reached(w)) {
                         Some(quota) => out.push(Out::Failed(quota.to_string())),
-                        None => out.push(Out::Error(why.map(str::to_string).unwrap_or_else(|| format!("Gemini stopped: {}.", status.to_lowercase())))),
+                        None => out.push(Out::Error(why.owned().unwrap_or_else(|| format!("Gemini stopped: {}.", status.to_lowercase())))),
                     }
                 }
                 out.push(Out::Finished);
@@ -907,7 +907,7 @@ pub fn quota_in_text(text: &str) -> Option<String> {
         return None;
     }
     let whole = text.trim();
-    for line in whole.lines().map(str::trim).nonempty() {
+    for line in whole.lines().trimmed() {
         let had_warn = line.starts_with('⚠') || line.starts_with("Error:") || line.starts_with("Warning:");
         let clean = strip_level_prefix(line.trim_start_matches(|c: char| matches!(c, '⚠' | '\u{fe0f}') || c.is_whitespace()).trim()).trim();
         let low = clean.to_ascii_lowercase();

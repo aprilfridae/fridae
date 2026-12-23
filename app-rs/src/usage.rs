@@ -127,7 +127,7 @@ fn session_cost_step(session: &str, total: f64) -> f64 {
     cost_delta(previous, total)
 }
 
-fn file() -> std::path::PathBuf { paths::work("usage.jsonl") }
+fn file() -> PathBuf { paths::work("usage.jsonl") }
 
 #[allow(clippy::too_many_arguments)]
 fn line_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option<&str>, turn: &Turn, session: Option<&str>, tag: Option<&str>, t: f64) -> Value {
@@ -148,7 +148,7 @@ pub fn record(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option
 }
 
 fn meta_sig(m: &fs::Metadata) -> (SystemTime, u64) { (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()) }
-fn file_sig(path: &std::path::Path) -> Option<(SystemTime, u64)> { fs::metadata(path).ok().map(|m| meta_sig(&m)) }
+fn file_sig(path: &Path) -> Option<(SystemTime, u64)> { fs::metadata(path).ok().map(|m| meta_sig(&m)) }
 
 /// Record a turn with an optional tag (e.g. `Some("reviewer")` for the learning reviewer).
 pub fn record_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option<&str>, turn: &Turn, session: Option<&str>, tag: Option<&str>) {
@@ -220,23 +220,23 @@ fn is_reviewer(v: &Value) -> bool { v["tag"] == "reviewer" }
 /// Summed learning-reviewer turns in `lines` (overall and `by_ai`).
 pub fn reviewer_stats(lines: &[Value]) -> Value {
     let mut all = Totals::default();
-    let mut by_ai: std::collections::BTreeMap<String, Totals> = Default::default();
+    let mut by_ai: BTreeMap<String, Totals> = Default::default();
     for v in lines.iter().filter(|v| is_reviewer(v)) {
         all.add_value(v);
         by_ai.entry(v.text("ai").to_string()).or_default().add_value(v);
     }
     let new = |t: &Totals| t.input + t.output + t.cache_write;
-    let by: serde_json::Map<String, Value> = by_ai.iter().map(|(ai, t)| (ai.clone(), json!({"reviews": t.turns, "total": t.json()["total"], "new_tokens": new(t)}))).collect();
+    let by: Object = by_ai.iter().map(|(ai, t)| (ai.clone(), json!({"reviews": t.turns, "total": t.json()["total"], "new_tokens": new(t)}))).collect();
     let mut out = all.json();
     (out["reviews"], out["new_tokens"], out["by_ai"]) = (json!(all.turns), json!(new(&all)), Value::Object(by));
     out
 }
 
 /// Summary of what Fridae learned from `know/.fridae-learning/ledger.jsonl` and reviewer turns since `since`.
-pub fn learning_summary_in(lines: &[Value], know: &std::path::Path, since: f64) -> Value {
+pub fn learning_summary_in(lines: &[Value], know: &Path, since: f64) -> Value {
     let text = fs::read_to_string(know.join(".fridae-learning").join("ledger.jsonl")).unwrap_or_default();
     let entries: Vec<Value> = text.lines().filter_map(|l| parse_json(l)).collect();
-    let undone: std::collections::HashSet<&str> = entries.iter().filter_map(|v| v.str("undoes")).collect();
+    let undone: HashSet<&str> = entries.iter().filter_map(|v| v.str("undoes")).collect();
     let (mut notes, mut rules, mut skills, mut profile) = (0u64, 0u64, 0u64, 0u64);
     let mut events = Vec::new();
     for v in &entries {

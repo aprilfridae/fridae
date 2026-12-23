@@ -142,7 +142,7 @@ fn new_id() -> String {
 
 /// An id that is safe as a file or folder name: letters, digits, '-' and '_'.
 fn plain(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 100 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    !s.is_empty() && s.len() <= 100 && s.is_plain("-_")
 }
 
 /// A relative path that stays inside the folder it is joined to, on every system.
@@ -172,7 +172,7 @@ pub fn export(ai: &str, session: &str, account: Option<&str>) -> Option<Native> 
 
 /// The conversation put in the AI's store on this computer, for the account the chat's message runs on (`account`,
 /// None: the user's own) and the folder its AI works in (`folder`). The id to resume, or why it could not be.
-pub fn install(n: &Native, account: Option<&str>, folder: &Path) -> Result<String, String> {
+pub fn install(n: &Native, account: Option<&str>, folder: &Path) -> Result<String> {
     let at = folder.shown();
     match n.ai.as_str() {
         "claude" => claude_install(&claude_config(account, true).ok_or("That Claude account isn't set up here.")?, n, folder),
@@ -193,7 +193,7 @@ enum Fit {
     Same,
 }
 
-fn fits(dest: &Path, data: &[u8]) -> Result<Fit, String> {
+fn fits(dest: &Path, data: &[u8]) -> Result<Fit> {
     match fs::symlink_metadata(dest) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Fit::New),
         Ok(m) if m.is_file() && m.len() == data.len() as u64 && fs::read(dest).is_ok_and(|have| have == data) => Ok(Fit::Same),
@@ -203,7 +203,7 @@ fn fits(dest: &Path, data: &[u8]) -> Result<Fit, String> {
 
 /// The files written where they go, in their order: all of them looked at first, so none is written when one of
 /// them is there already and differs. A file that is there and the same is left as it is.
-fn add_all(list: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
+fn add_all(list: &[(PathBuf, Vec<u8>)]) -> Result {
     let fit: Vec<Fit> = list.iter().map(|(dest, data)| fits(dest, data)).collect::<Result<_, _>>()?;
     for ((dest, data), fit) in list.iter().zip(fit) {
         if fit == Fit::New {
@@ -216,11 +216,11 @@ fn add_all(list: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
 /// One new file: written beside it first, then linked into place, which fails rather than replace a file that
 /// appeared meanwhile. (Where hard links are not to be had, it is made with "create new", which never replaces one
 /// either.) Only the user can read it, as the AIs keep their conversations.
-fn add(dest: &Path, data: &[u8]) -> Result<(), String> {
+fn add(dest: &Path, data: &[u8]) -> Result {
     let dir = dest.parent().ok_or("No folder for a file.")?;
     let name = dest.file_name().ok_or("No name for a file.")?.to_string_lossy().to_string();
     fs::create_dir_all(dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
-    let tmp = dir.join(format!(".{name}.fridae-carry-{}-{}", std::process::id(), paths::random_hex(1)));
+    let tmp = dir.join(format!(".{name}.fridae-carry-{}-{}", process::id(), paths::random_hex(1)));
     let written = create_new(&tmp, data);
     let placed = written.and_then(|()| match fs::hard_link(&tmp, dest) {
         Ok(()) => Ok(()),
@@ -296,8 +296,8 @@ fn newest(list: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
 /// does), or the user's own.
 pub(crate) fn claude_config(account: Option<&str>, prepare: bool) -> Option<PathBuf> {
     match account {
-        Some(name) if prepare => crate::accounts::prepare_of("claude", name),
-        Some(name) => crate::accounts::folder_of("claude", name),
+        Some(name) if prepare => accounts::prepare_of("claude", name),
+        Some(name) => accounts::folder_of("claude", name),
         None => Some(own_claude()),
     }
 }
@@ -306,12 +306,12 @@ pub(crate) fn claude_config(account: Option<&str>, prepare: bool) -> Option<Path
 /// the app's own changes HOME, which moves `~/.claude` unless `CLAUDE_CONFIG_DIR` says otherwise).
 fn own_claude() -> PathBuf {
     #[cfg(not(test))]
-    if std::env::var_os("CLAUDE_CONFIG_DIR").is_none_or(|v| v.is_empty())
-        && let Some(home) = crate::agents::claude_home()
+    if env::var_os("CLAUDE_CONFIG_DIR").is_none_or(|v| v.is_empty())
+        && let Some(home) = agents::claude_home()
     {
         return home.join(".claude");
     }
-    crate::accounts::users_claude()
+    accounts::users_claude()
 }
 
 /// The folder Claude Code keeps a working folder's conversations in, under `<config>/projects`: the folder's path
@@ -349,7 +349,7 @@ pub fn claude_cwd(folder: &Path) -> String {
     let real = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()).shown();
     match real.strip_prefix(r"\\?\UNC\") {
         Some(rest) => format!(r"\\{rest}"),
-        None => real.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(real),
+        None => real.strip_prefix(r"\\?\").owned().unwrap_or(real),
     }
 }
 
@@ -386,7 +386,7 @@ fn claude_export(config: &Path, session: &str) -> Option<Vec<File>> {
 
 /// The conversation put where Claude Code finds it for `folder`: its project folder there. The transcript goes last,
 /// so the conversation is only there once all of it is.
-fn claude_install(config: &Path, n: &Native, folder: &Path) -> Result<String, String> {
+fn claude_install(config: &Path, n: &Native, folder: &Path) -> Result<String> {
     let main = format!("{}.jsonl", n.session);
     let side = format!("{}/", n.session);
     if !n.files.iter().any(|f| f.path == main) || n.files.iter().any(|f| f.path != main && !f.path.starts_with(&side)) {
@@ -406,14 +406,14 @@ fn codex_home() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("codex-home");
     #[allow(unreachable_code)]
-    std::env::var_os("CODEX_HOME").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"))
+    env::var_os("CODEX_HOME").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"))
 }
 
 /// The Codex home folder of an account: an added one's (made ready when `prepare`), or the user's own.
 fn codex_config(account: Option<&str>, prepare: bool) -> Option<PathBuf> {
     match account {
-        Some(name) if prepare => crate::accounts::prepare_of("chatgpt", name),
-        Some(name) => crate::accounts::folder_of("chatgpt", name),
+        Some(name) if prepare => accounts::prepare_of("chatgpt", name),
+        Some(name) => accounts::folder_of("chatgpt", name),
         None => Some(codex_home()),
     }
 }
@@ -461,7 +461,7 @@ fn codex_export(home: &Path, session: &str) -> Option<Vec<File>> {
     if !head["payload"]["history_base"].is_null() {
         return None;
     }
-    let rel = found.strip_prefix(home).ok()?.components().map(|c| c.as_os_str().shown()).collect::<Vec<_>>().join("/");
+    let rel = found.strip_prefix(home).ok()?.components().map(|c| c.as_os_str().shown()).joined("/");
     Some(vec![File { path: rel, data }])
 }
 
@@ -474,7 +474,7 @@ fn codex_head(data: &[u8], session: &str) -> Option<Value> {
 
 /// The conversation put in Codex's folder here, its first line saying the folder it works in now. One Codex already
 /// has (by any file name) is resumed only when it is this very copy.
-fn codex_install(home: &Path, n: &Native, cwd: &str) -> Result<String, String> {
+fn codex_install(home: &Path, n: &Native, cwd: &str) -> Result<String> {
     let [f] = n.files.as_slice() else { bail!("A Codex conversation is one file.") };
     let name = f.path.rsplit('/').next().unwrap_or("");
     if !f.path.starts_with("sessions/") || !name.starts_with("rollout-") || !name.ends_with(&format!("-{}.jsonl", n.session)) {
@@ -562,7 +562,7 @@ fn cursor_export(config: &Path, session: &str) -> Option<Vec<File>> {
 /// The conversation put in the app's Cursor store, for the workspace the chat's Cursor works in here: a process per
 /// message finds its chats by the MD5 of that folder's path (measured: `~/.cursor/chats/<md5("/Users/…")>`). Its
 /// `meta.json` says that folder too.
-fn cursor_install(config: &Path, n: &Native, workspace: &str) -> Result<String, String> {
+fn cursor_install(config: &Path, n: &Native, workspace: &str) -> Result<String> {
     let kind = n.files.first().and_then(|f| f.path.split_once('/')).map(|(k, _)| k).unwrap_or("");
     let base = match kind {
         "chat" => config.join("chats").join(md5_hex(workspace.as_bytes())).join(&n.session),
@@ -651,7 +651,7 @@ fn opencode_export(session: &str) -> Option<Vec<File>> {
     }
 }
 
-fn opencode_install(n: &Native, folder: &Path) -> Result<String, String> {
+fn opencode_install(n: &Native, folder: &Path) -> Result<String> {
     #[cfg(test)]
     {
         let _ = (n, folder);
@@ -662,11 +662,11 @@ fn opencode_install(n: &Native, folder: &Path) -> Result<String, String> {
 }
 
 /// How a conversation is handed to OpenCode's server: its status and answer (`opencode::import_session`).
-type Import<'a> = dyn Fn(&Value) -> Result<(u16, Value), String> + 'a;
+type Import<'a> = dyn Fn(&Value) -> Result<(u16, Value)> + 'a;
 
 /// The conversation imported into OpenCode for `folder` (`import`: the server's answer, `saved`: its export of a
 /// conversation it has). One OpenCode already has (it answers 409) is resumed only when its messages are these.
-fn opencode_install_with(n: &Native, folder: &Path, import: &Import<'_>, saved: &dyn Fn(&str) -> Option<Value>) -> Result<String, String> {
+fn opencode_install_with(n: &Native, folder: &Path, import: &Import<'_>, saved: &dyn Fn(&str) -> Option<Value>) -> Result<String> {
     let wrong = || "That isn't an OpenCode conversation.".to_string();
     let [f] = n.files.as_slice() else { return Err(wrong()) };
     let mut body: Value = serde_json::from_slice(&f.data).map_err(|_| wrong())?;
@@ -680,7 +680,7 @@ fn opencode_install_with(n: &Native, folder: &Path, import: &Import<'_>, saved: 
             Some(have) if have["messages"] == body["messages"] => Ok(n.session.clone()),
             _ => Err("OpenCode has another copy of this conversation here, so it was left as it is.".into()),
         },
-        (code, v) => Err(format!("OpenCode didn't take the conversation ({code}: {}).", v.to_string().chars().take(200).collect::<String>())),
+        (code, v) => Err(format!("OpenCode didn't take the conversation ({code}: {}).", clamp_chars(&v.to_string(), 200))),
     }
 }
 

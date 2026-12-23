@@ -36,8 +36,8 @@ pub struct PutBack {
 pub trait StudioLink {
     fn connected(&self) -> bool;
     fn current(&self) -> bool;
-    fn has_pin(&self, at: f64) -> Result<Value, String>;
-    fn save_scripts(&self, folder: &Path) -> Result<(), String>;
+    fn has_pin(&self, at: f64) -> Result<Value>;
+    fn save_scripts(&self, folder: &Path) -> Result;
     fn revert(&self, at: f64, exact: bool) -> Value;
 }
 
@@ -47,9 +47,9 @@ pub struct Live;
 impl StudioLink for Live {
     fn connected(&self) -> bool { plugin::connected() }
     fn current(&self) -> bool { plugin::running_current() }
-    fn has_pin(&self, at: f64) -> Result<Value, String> { plugin::has_pin(at) }
+    fn has_pin(&self, at: f64) -> Result<Value> { plugin::has_pin(at) }
     fn revert(&self, at: f64, exact: bool) -> Value { plugin::revert_within(at, 600, exact) }
-    fn save_scripts(&self, folder: &Path) -> Result<(), String> {
+    fn save_scripts(&self, folder: &Path) -> Result {
         let data = plugin::sources()?;
         let file = paths::work("tmp").join(format!("before-undo-{}.json", paths::random_hex(1)));
         fs::create_dir_all(file.parent().unwrap_or(Path::new("."))).str_err()?;
@@ -77,7 +77,7 @@ pub(crate) fn studio_outcome(r: &Value) -> StudioOutcome {
     else { StudioOutcome::Restored }
 }
 
-fn pin_check(at: f64, link: &dyn StudioLink) -> Result<(), String> {
+fn pin_check(at: f64, link: &dyn StudioLink) -> Result {
     match link.has_pin(at) {
         Ok(a) => pin_missing(at, &a).map_or(Ok(()), |why| Err(why.into())),
         Err(e) => Err(format!("Studio could not say whether it still has the scripts from then ({e}), so nothing was undone")),
@@ -155,7 +155,7 @@ pub(crate) fn ensure_gitignore(project: &Path) {
     let file = project.join(".fridae").join(".gitignore");
     let have = match fs::read_to_string(&file) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(_) => return,
     };
     let lines: Vec<_> = have.lines().map(str::trim).collect();

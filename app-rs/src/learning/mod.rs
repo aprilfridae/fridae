@@ -27,7 +27,7 @@ pub(crate) fn char_len(s: &str) -> usize { s.chars().count() }
 pub(crate) fn cut_end(s: &str, max_chars: usize) -> String {
     if char_len(s) <= max_chars { s.to_string() }
     else if max_chars == 0 { String::new() }
-    else { format!("{}…", s.chars().take(max_chars.saturating_sub(1)).collect::<String>()) }
+    else { format!("{}…", clamp_chars(&s, max_chars.saturating_sub(1))) }
 }
 
 pub(crate) fn cut_middle(s: &str, max_chars: usize, min_cut: usize, mark: &str) -> String {
@@ -61,7 +61,7 @@ pub(crate) fn finish_prompt(mut out: String, tail: &str, cap: usize) -> String {
 
 pub(crate) fn is_safe_dotted_id(id: &str, max_chars: usize) -> bool {
     !id.is_empty() && char_len(id) <= max_chars && !id.starts_with('.') && !id.contains("..")
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && id.is_plain("_-.")
 }
 
 pub(crate) fn parse_json_object(raw_json: &str, allow_fallback: bool, matches: impl Fn(&Value) -> bool) -> Option<Value> {
@@ -78,7 +78,7 @@ pub(crate) fn parse_json_object(raw_json: &str, allow_fallback: bool, matches: i
 
 pub(crate) fn read_tail_text(path: &Path, max_bytes: u64) -> Option<(String, bool)> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
+    let mut f = fs::File::open(path).ok()?;
     let from = f.metadata().map(|m| m.len()).unwrap_or(0).saturating_sub(max_bytes);
     f.seek(SeekFrom::Start(from)).ok()?;
     let mut buf = Vec::new();
@@ -118,7 +118,7 @@ pub fn decide(log: &[Value], since: usize, asked: bool) -> Option<review::Why> {
 pub fn claim(chat: &str) -> bool { lock(&RUNNING).insert(chat.to_string()) }
 pub fn release(chat: &str) { lock(&RUNNING).remove(chat); }
 
-fn ledger(know: &Path) -> std::path::PathBuf { know.join(".fridae-learning").join("ledger.jsonl") }
+fn ledger(know: &Path) -> PathBuf { know.join(".fridae-learning").join("ledger.jsonl") }
 
 fn ledger_tail(know: &Path) -> Vec<Value> {
     let Some((text, skipped)) = read_tail_text(&ledger(know), 512 * 1024) else { return Vec::new() };
@@ -144,7 +144,7 @@ pub fn skills_made_since(know: &Path, chat: &str, t: f64) -> Vec<Value> {
         .collect()
 }
 
-fn knowledge() -> std::path::PathBuf { crate::categories::knowledge(&paths::PATHS.home) }
+fn knowledge() -> PathBuf { crate::categories::knowledge(&paths::PATHS.home) }
 
 fn since_for(chat: &str, log: &[Value], know: &Path) -> usize {
     let mut resets = lock(&RESETS);
@@ -187,7 +187,7 @@ fn start(agent: &Arc<Agent>, why: review::Why) -> bool {
     if !claim(&agent.id) { return false; }
     let guard = ClaimGuard(agent.id.clone());
     #[cfg(not(test))]
-    std::thread::spawn(move || { let _guard = guard; let _ = review::run(&_guard.0, why); });
+    thread::spawn(move || { let _guard = guard; let _ = review::run(&_guard.0, why); });
     #[cfg(test)]
     { let _ = why; drop(guard); }
     true
@@ -210,7 +210,7 @@ pub fn ask_now(agent: &Arc<Agent>) -> Value {
 }
 
 /// Validate and format a `/learn <folder or URL>` prompt.
-pub fn source_message(source: &str) -> Result<String, String> {
+pub fn source_message(source: &str) -> Result<String> {
     let s = source.trim();
     if s.is_empty() || s.chars().count() > 2000 || s.contains('\0') {
         bail!("Give a folder or a link after /learn.");

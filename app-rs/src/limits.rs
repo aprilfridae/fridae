@@ -21,9 +21,9 @@ use crate::paths;
 static LOCK: Mutex<()> = Mutex::new(());
 
 pub const OWN: &str = "own";
-pub const EVERY: Duration = Duration::from_secs(300);
-pub const RETRY: Duration = Duration::from_secs(30);
-const PROBE_WAIT: Duration = Duration::from_secs(45);
+pub const EVERY: Duration = secs(300);
+pub const RETRY: Duration = secs(30);
+const PROBE_WAIT: Duration = secs(45);
 const VERIFY: &str = "Google wants this Gemini account verified before it can be used.";
 
 const HOUR: f64 = 3600.0;
@@ -235,7 +235,7 @@ pub enum Said {
     Event(Value),
 }
 
-pub fn apply(store: &mut Map<String, Value>, ai: &str, account: &str, said: Said, now: f64) {
+pub fn apply(store: &mut Object, ai: &str, account: &str, said: Said, now: f64) {
     let k = key(ai, account);
     let entry = || json!({"ai": ai, "account": account, "checked": 0, "windows": []});
     match said {
@@ -259,8 +259,8 @@ pub fn apply(store: &mut Map<String, Value>, ai: &str, account: &str, said: Said
     }
 }
 
-static STORE_CACHE: Mutex<Option<(PathBuf, crate::store_util::FileSig, Arc<Map<String, Value>>)>> = Mutex::new(None);
-static EMPTY_STORE: std::sync::LazyLock<Arc<Map<String, Value>>> = std::sync::LazyLock::new(|| Arc::new(Map::new()));
+static STORE_CACHE: Mutex<Option<(PathBuf, crate::store_util::FileSig, Arc<Object>)>> = Mutex::new(None);
+static EMPTY_STORE: LazyLock<Arc<Object>> = LazyLock::new(|| Arc::new(Map::new()));
 static WATCH_WAKE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 static WATCH_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WATCH_FORCE: AtomicBool = AtomicBool::new(false);
@@ -269,15 +269,15 @@ static LAST_PROBE: Mutex<Option<Instant>> = Mutex::new(None);
 
 pub fn wake_watch() {
     let _g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-    WATCH_ACTIVE.store(true, Ordering::SeqCst);
-    WATCH_FORCE.store(true, Ordering::SeqCst);
+    WATCH_ACTIVE.set(true);
+    WATCH_FORCE.set(true);
     WATCH_WAKE.1.notify_all();
 }
 
 pub fn note_activity() {
     let _g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-    WATCH_ACTIVE.store(true, Ordering::SeqCst);
-    if WATCH_PARKED.load(Ordering::SeqCst) { WATCH_WAKE.1.notify_all(); }
+    WATCH_ACTIVE.set(true);
+    if WATCH_PARKED.get() { WATCH_WAKE.1.notify_all(); }
 }
 
 pub fn stale(max_age: Duration) -> bool {
@@ -306,7 +306,7 @@ pub fn window_applies(window: &Value, pinned_model: Option<&str>) -> bool {
     if matches!(id, "five_hour" | "seven_day" | "monthly" | "session" | "primary" | "secondary") || !id.contains('_') {
         return true;
     }
-    let Some(pm) = pinned_model.map(str::trim).nonempty() else { return false };
+    let Some(pm) = pinned_model.trimmed() else { return false };
     if let Some((_, model)) = id.split_once("_model_") {
         return model.eq_ignore_ascii_case(pm);
     }
@@ -328,7 +328,7 @@ fn applies_to(ai: &str, w: &Value, model: Option<&str>) -> bool {
     window_applies(w, model)
 }
 
-pub fn account_spent_in(store: &Map<String, Value>, ai: &str, account: &str, model: Option<&str>, now: f64) -> bool {
+pub fn account_spent_in(store: &Object, ai: &str, account: &str, model: Option<&str>, now: f64) -> bool {
     store.get(&key(ai, account)).and_then(|e| e["windows"].as_array()).is_some_and(|ws| {
         ws.iter().any(|w| applies_to(ai, w, model) && is_spent(w) && active_window(w, now))
     })
@@ -338,7 +338,7 @@ pub fn account_spent(ai: &str, account: Option<&str>, model: Option<&str>, now: 
     account_spent_in(&read_arc(), ai, account.unwrap_or(OWN), model, now)
 }
 
-pub fn max_used_in(store: &Map<String, Value>, ai: &str, account: &str, model: Option<&str>, now: f64) -> Option<f64> {
+pub fn max_used_in(store: &Object, ai: &str, account: &str, model: Option<&str>, now: f64) -> Option<f64> {
     store.get(&key(ai, account))?.get("windows")?.as_array()?.iter()
         .filter(|w| applies_to(ai, w, model) && active_window(w, now))
         .filter_map(|w| w["used"].as_f64())
@@ -383,7 +383,7 @@ pub fn mark_exhausted(ai: &str, account: Option<&str>, model: Option<&str>, rese
     });
 }
 
-pub fn gemini_spent_in(store: &Map<String, Value>, account: &str, now: f64) -> bool {
+pub fn gemini_spent_in(store: &Object, account: &str, now: f64) -> bool {
     account_spent_in(store, "gemini", account, None, now)
 }
 
@@ -397,7 +397,7 @@ pub fn recently_reset_at(ai: &str, account: Option<&str>, now: f64) -> f64 {
         .fold(0.0, f64::max)
 }
 
-fn read_arc() -> Arc<Map<String, Value>> {
+fn read_arc() -> Arc<Object> {
     let path = file();
     let sig = crate::store_util::FileSig::of(&path);
     if !sig.exists {
@@ -411,7 +411,7 @@ fn read_arc() -> Arc<Map<String, Value>> {
         }
     }
     let map = Arc::new(
-        std::fs::read(&path).ok()
+        fs::read(&path).ok()
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .and_then(|v| v["accounts"].as_object().cloned())
             .unwrap_or_default(),
@@ -420,17 +420,17 @@ fn read_arc() -> Arc<Map<String, Value>> {
     map
 }
 
-fn read() -> Map<String, Value> {
+fn read() -> Object {
     (*read_arc()).clone()
 }
 
-fn write(store: &Map<String, Value>) {
+fn write(store: &Object) {
     let path = file();
     let _ = crate::store_util::atomic_write_json_fast(&path, &json!({"accounts": store}), false);
     *lock(&STORE_CACHE) = Some((path.clone(), crate::store_util::FileSig::of(&path), Arc::new(store.clone())));
 }
 
-fn mutate_store<R>(f: impl FnOnce(&mut Map<String, Value>) -> (bool, R)) -> R {
+fn mutate_store<R>(f: impl FnOnce(&mut Object) -> (bool, R)) -> R {
     let _guard = lock(&LOCK);
     let mut store = read();
     let (dirty, out) = f(&mut store);
@@ -442,7 +442,7 @@ pub fn note(ai: &str, account: &str, said: Said) {
     let now = paths::now_secs();
     let acct_opt = (account != OWN).then_some(account);
     let acc_ai = accounts_ai(ai);
-    let was_used_up = crate::accounts::used_until_of(acc_ai, acct_opt, now).is_some();
+    let was_used_up = accounts::used_until_of(acc_ai, acct_opt, now).is_some();
     let (had_exhausted, now_clear, gemini_flipped) = mutate_store(|store| {
         let k = key(ai, account);
         let had = store.get(&k).and_then(|e| e["windows"].as_array()).is_some_and(|ws| ws.iter().any(is_spent));
@@ -455,12 +455,12 @@ pub fn note(ai: &str, account: &str, said: Said) {
         (true, (had, clear, flipped))
     });
     if (was_used_up || had_exhausted) && now_clear {
-        crate::accounts::mark_reset_of(acc_ai, acct_opt, now);
+        accounts::mark_reset_of(acc_ai, acct_opt, now);
     }
     #[cfg(not(test))]
     if gemini_flipped {
-        let id = acct_opt.map_or_else(|| "gemini".to_string(), |name| crate::accounts::id_of("gemini", name));
-        std::thread::spawn(move || crate::signin::check(&id, true));
+        let id = acct_opt.map_or_else(|| "gemini".to_string(), |name| accounts::id_of("gemini", name));
+        thread::spawn(move || crate::signin::check(&id, true));
     }
     #[cfg(test)]
     let _ = gemini_flipped;
@@ -476,7 +476,7 @@ pub fn near(ai: &str, account: &str, share: f64, now: f64) -> Option<String> {
     near_in(&read_arc(), ai, account, share, now)
 }
 
-pub fn near_in(store: &Map<String, Value>, ai: &str, account: &str, share: f64, now: f64) -> Option<String> {
+pub fn near_in(store: &Object, ai: &str, account: &str, share: f64, now: f64) -> Option<String> {
     store.get(&key(ai, account))?.get("windows")?.as_array()?.iter()
         .find(|w| w["used"].as_f64().is_some_and(|u| u >= share) && active_window(w, now))
         .map(|w| format!("{}@{}", w.str("id").unwrap_or("limit"), w.float("resets")))
@@ -485,8 +485,8 @@ pub fn near_in(store: &Map<String, Value>, ai: &str, account: &str, share: f64, 
 fn place(ai: &str, account: &str) -> Option<(String, u8)> {
     let name = match ai { "claude" => "Claude", "gemini" => "Gemini", "codex" => "ChatGPT", "cursor" => "Cursor", "opencode" => "OpenCode", _ => return None };
     let acc_ai = accounts_ai(ai);
-    let n = if account == OWN { 1 } else { crate::accounts::position(acc_ai, account)? };
-    let id = if account == OWN { acc_ai.to_string() } else { crate::accounts::id_of(acc_ai, account) };
+    let n = if account == OWN { 1 } else { accounts::position(acc_ai, account)? };
+    let id = if account == OWN { acc_ai.to_string() } else { accounts::id_of(acc_ai, account) };
     Some((named(name, crate::signin::who(&id).as_deref(), n), n))
 }
 
@@ -494,7 +494,7 @@ fn named(name: &str, who: Option<&str>, n: u8) -> String {
     match who { Some(w) => format!("{name} · {w}"), None => format!("{name} · Account {n}") }
 }
 
-pub fn shape(store: &Map<String, Value>, now: f64, place: &dyn Fn(&str, &str) -> Option<(String, u8)>) -> Value {
+pub fn shape(store: &Object, now: f64, place: &dyn Fn(&str, &str) -> Option<(String, u8)>) -> Value {
     let mut rows: Vec<(u8, u8, Value)> = Vec::new();
     for e in store.values() {
         let (Some(ai), Some(account)) = (e.str("ai"), e.str("account")) else { continue };
@@ -531,16 +531,16 @@ pub(crate) fn ask(mut cmd: Command, input: &[String], wanted: &dyn Fn(&Value) ->
     let err_text = Arc::new(Mutex::new(String::new()));
     if let Some(mut err) = child.stderr.take() {
         let keep = err_text.clone();
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             let mut all = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut err, 64 * 1024), &mut all);
+            let _ = io::Read::read_to_end(&mut io::Read::take(&mut err, 64 * 1024), &mut all);
             *lock(&keep) = String::from_utf8_lossy(&all).to_string();
-            let _ = std::io::copy(&mut err, &mut std::io::sink());
+            let _ = io::copy(&mut err, &mut io::sink());
         });
     }
     let (tx, rx) = mpsc::channel::<String>();
     if let Some(out) = child.stdout.take() {
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 if tx.send(line).is_err() { break; }
             }
@@ -548,23 +548,23 @@ pub(crate) fn ask(mut cmd: Command, input: &[String], wanted: &dyn Fn(&Value) ->
     }
     let until = Instant::now() + limit;
     let answer = loop {
-        if crate::agents::shutting() { break Err(String::new()); }
+        if agents::shutting() { break Err(String::new()); }
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() { break Err(format!("{what} did not answer in time.")); }
-        match rx.recv_timeout(left.min(Duration::from_millis(200))) {
+        match rx.recv_timeout(left.min(millis(200))) {
             Ok(line) => if let Ok(v) = serde_json::from_str::<Value>(&line) && wanted(&v) { break Ok(v); }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break Err(format!("{what} ended without answering.")),
         }
     };
     drop(stdin);
-    let closed = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < closed && matches!(child.try_wait(), Ok(None)) { std::thread::sleep(Duration::from_millis(50)); }
+    let closed = Instant::now() + secs(3);
+    while Instant::now() < closed && matches!(child.try_wait(), Ok(None)) { sleep(millis(50)); }
     if matches!(child.try_wait(), Ok(None)) { paths::end_trees(&[pid]); }
     let _ = child.wait();
     crate::procs::forget(pid);
-    let read_by = Instant::now() + Duration::from_millis(500);
-    while Instant::now() < read_by && Arc::strong_count(&err_text) > 1 { std::thread::sleep(Duration::from_millis(20)); }
+    let read_by = Instant::now() + millis(500);
+    while Instant::now() < read_by && Arc::strong_count(&err_text) > 1 { sleep(millis(20)); }
     let err = lock(&err_text).clone();
     answer.map_err(|why| (why, err))
 }
@@ -577,7 +577,7 @@ fn probe_command(exe: PathBuf, args: &[&str], ai: &str) -> Command {
     let mut cmd = Command::new(exe);
     cmd.args(args);
     let dir = paths::work("probe");
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
     cmd.current_dir(dir);
     paths::child_env(&mut cmd, ai);
     cmd
@@ -586,7 +586,7 @@ fn probe_command(exe: PathBuf, args: &[&str], ai: &str) -> Command {
 // Forced refreshes and retries for other providers also pass through this gate.
 // None reserves an account in flight. Never hold the mutex while running the CLI.
 #[derive(Default)]
-struct ClaudeGate(Mutex<std::collections::HashMap<String, Option<Instant>>>);
+struct ClaudeGate(Mutex<HashMap<String, Option<Instant>>>);
 
 impl ClaudeGate {
     fn run(&self, account: &str, now: impl Fn() -> Instant, probe: impl FnOnce() -> Option<Said>) -> Option<Said> {
@@ -599,7 +599,7 @@ impl ClaudeGate {
 
         let result = probe();
         let delay = match result {
-            Some(Said::Failed(_) | Said::None) => Duration::from_secs(30 * 60),
+            Some(Said::Failed(_) | Said::None) => secs(30 * 60),
             _ => EVERY,
         };
         self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(account.to_owned(), Some(now() + delay));
@@ -608,7 +608,7 @@ impl ClaudeGate {
 }
 
 pub fn probe_claude(account: Option<&str>) -> Option<Said> {
-    static GATE: std::sync::LazyLock<ClaudeGate> = std::sync::LazyLock::new(ClaudeGate::default);
+    static GATE: LazyLock<ClaudeGate> = LazyLock::new(ClaudeGate::default);
     GATE.run(account.nonempty().unwrap_or(OWN), Instant::now, || read_claude_usage(account))
 }
 
@@ -619,8 +619,8 @@ fn read_claude_usage(account: Option<&str>) -> Option<Said> {
           "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#, "--settings", r#"{"disableAllHooks":true}"#],
         "claude",
     );
-    if let Some(h) = crate::agents::claude_home() { cmd.env("HOME", h); }
-    if !crate::accounts::env_of(&mut cmd, "claude", account) { return None; }
+    if let Some(h) = agents::claude_home() { cmd.env("HOME", h); }
+    if !accounts::env_of(&mut cmd, "claude", account) { return None; }
     let wanted = |v: &Value| v["type"] == "control_response" && v["response"]["request_id"] == "fridae_usage";
     Some(match ask(cmd, &[usage_request()], &wanted, PROBE_WAIT, "Claude Code") {
         Ok(v) if v["response"]["subtype"] == "success" => claude_usage_windows(&v["response"]["response"]).map_or(Said::None, Said::Probed),
@@ -631,7 +631,7 @@ fn read_claude_usage(account: Option<&str>) -> Option<Said> {
 
 pub(crate) fn codex_account_request(account: Option<&str>, method: &str, params: Value, wait: Duration) -> Option<Result<Value, (String, String)>> {
     let mut cmd = probe_command(paths::find_codex()?, &["app-server"], "chatgpt");
-    if !crate::accounts::env_of(&mut cmd, "chatgpt", account) { return None; }
+    if !accounts::env_of(&mut cmd, "chatgpt", account) { return None; }
     let input = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "fridae_studios", "title": "Fridae", "version": env!("CARGO_PKG_VERSION")}, "capabilities": {"experimentalApi": false}}}).to_string(),
         json!({"jsonrpc": "2.0", "method": "initialized"}).to_string(),
@@ -652,7 +652,7 @@ pub fn probe_codex(account: Option<&str>) -> Option<Said> {
 pub fn probe_gemini(account: Option<&str>) -> Option<Said> {
     let mut cmd = probe_command(paths::find_antigravity()?, &["-p", "/usage", "--output-format", "stream-json"], "gemini");
     if account.is_some() {
-        if !crate::accounts::env_of(&mut cmd, "gemini", account) { return None; }
+        if !accounts::env_of(&mut cmd, "gemini", account) { return None; }
     } else if let Some(h) = crate::antigravity::home_override() {
         cmd.env("HOME", h);
     }
@@ -661,7 +661,7 @@ pub fn probe_gemini(account: Option<&str>) -> Option<Said> {
         .and_then(|(_, v)| v.map(PathBuf::from))
         .unwrap_or_else(paths::home_dir);
     let began = SystemTime::now();
-    let answer = ask(cmd, &[], &|v| v["event"] == "command_result" || v["event"] == "result", Duration::from_secs(30), "Gemini");
+    let answer = ask(cmd, &[], &|v| v["event"] == "command_result" || v["event"] == "result", secs(30), "Gemini");
     if matches!(&answer, Ok(v) if v["event"] == "command_result") {
         return answer.ok().map(|v| Said::Probed(gemini_windows(&v)));
     }
@@ -684,7 +684,7 @@ pub fn probe_all() -> bool {
     let mut ok = true;
     let mut keep = |ai: &str, account: &str, said: Option<Said>| {
         let Some(said) = said else { return };
-        if crate::agents::shutting() { return; }
+        if agents::shutting() { return; }
         if let Said::Failed(why) = &said {
             if why.is_empty() { return; }
             ok = false;
@@ -692,12 +692,12 @@ pub fn probe_all() -> bool {
         note(ai, account, said);
     };
     let mut probe_multi = |ai: &str, probe: fn(Option<&str>) -> Option<Said>| -> bool {
-        if crate::agents::shutting() { return false; }
+        if agents::shutting() { return false; }
         let acc_ai = accounts_ai(ai);
         keep(ai, OWN, probe(None));
-        for name in crate::accounts::list(acc_ai) {
-            if crate::agents::shutting() { return false; }
-            if crate::accounts::signed_out_of(acc_ai, &name) {
+        for name in accounts::list(acc_ai) {
+            if agents::shutting() { return false; }
+            if accounts::signed_out_of(acc_ai, &name) {
                 note(ai, &name, Said::None);
             } else {
                 keep(ai, &name, probe(Some(&name)));
@@ -717,11 +717,11 @@ pub fn forget(ai: &str, account: &str) {
 fn any_exhausted() -> bool {
     let now = paths::now_secs();
     let mut active = HashSet::new();
-    for ai in crate::accounts::AIS {
+    for ai in accounts::AIS {
         active.insert(key(ai, OWN));
-        if crate::accounts::used_until_of(ai, None, now).is_some() { return true; }
-        for name in crate::accounts::list(ai) {
-            if crate::accounts::used_until_of(ai, Some(&name), now).is_some() { return true; }
+        if accounts::used_until_of(ai, None, now).is_some() { return true; }
+        for name in accounts::list(ai) {
+            if accounts::used_until_of(ai, Some(&name), now).is_some() { return true; }
             active.insert(key(ai, &name));
         }
     }
@@ -732,21 +732,21 @@ fn any_exhausted() -> bool {
 pub fn watch() {
     {
         let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-        if !WATCH_ACTIVE.swap(false, Ordering::SeqCst)
-            && !WATCH_FORCE.load(Ordering::SeqCst)
-            && !crate::agents::shutting()
+        if !WATCH_ACTIVE.replace(false)
+            && !WATCH_FORCE.get()
+            && !agents::shutting()
         {
-            drop(WATCH_WAKE.1.wait_timeout(g, Duration::from_secs(12)));
+            drop(WATCH_WAKE.1.wait_timeout(g, secs(12)));
         }
     }
     let (mut fails, mut wait) = (0u32, EVERY);
-    while !crate::agents::shutting() {
-        let forced = WATCH_FORCE.swap(false, Ordering::SeqCst);
+    while !agents::shutting() {
+        let forced = WATCH_FORCE.replace(false);
         if !forced && let Some(sleep_for) = probe_remaining(wait) {
             if !sleep_for.is_zero() {
                 let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-                if !WATCH_FORCE.load(Ordering::SeqCst)
-                    && !crate::agents::shutting()
+                if !WATCH_FORCE.get()
+                    && !agents::shutting()
                 {
                     drop(WATCH_WAKE.1.wait_timeout(g, sleep_for));
                 }
@@ -755,21 +755,21 @@ pub fn watch() {
         }
         wait = if probe_all() { fails = 0; EVERY } else { fails += 1; RETRY.saturating_mul(1 << (fails - 1).min(6)).min(EVERY) };
         let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-        let active = WATCH_ACTIVE.swap(false, Ordering::SeqCst)
-            || crate::agents::agents().iter().any(|a| a.busy()) || any_exhausted() || fails > 0;
+        let active = WATCH_ACTIVE.replace(false)
+            || agents::agents().iter().any(|a| a.busy()) || any_exhausted() || fails > 0;
         if active {
-            if !wait.is_zero() && !WATCH_FORCE.load(Ordering::SeqCst) && !crate::agents::shutting() {
+            if !wait.is_zero() && !WATCH_FORCE.get() && !agents::shutting() {
                 drop(WATCH_WAKE.1.wait_timeout(g, wait));
             }
         } else {
-            WATCH_PARKED.store(true, Ordering::SeqCst);
-            if !WATCH_ACTIVE.load(Ordering::SeqCst)
-                && !WATCH_FORCE.load(Ordering::SeqCst)
-                && !crate::agents::shutting()
+            WATCH_PARKED.set(true);
+            if !WATCH_ACTIVE.get()
+                && !WATCH_FORCE.get()
+                && !agents::shutting()
             {
                 drop(WATCH_WAKE.1.wait(g));
             }
-            WATCH_PARKED.store(false, Ordering::SeqCst);
+            WATCH_PARKED.set(false);
         }
     }
 }

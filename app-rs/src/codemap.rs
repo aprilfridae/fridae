@@ -23,11 +23,11 @@ use std::{
 };
 
 /// A project built this recently is not built again for a turn's end (a chat that answers quickly, many chats at once).
-const AGAIN_AFTER: Duration = Duration::from_secs(60);
+const AGAIN_AFTER: Duration = secs(60);
 /// Overview asks for a fresh map when the one it has is older than this.
 const STALE_SECS: u64 = 10 * 60;
 /// A build that takes longer is ended (a huge folder picked as a project); the map then says so.
-const LIMIT: Duration = Duration::from_secs(5 * 60);
+const LIMIT: Duration = secs(5 * 60);
 /// ... and Overview tries such a folder again only this long after (a chat's turns still bring it up to date).
 const RETRY_TIMED_OUT_SECS: u64 = 6 * 60 * 60;
 
@@ -99,7 +99,7 @@ impl Plan {
             return false;
         }
         self.queue.push(project.to_string());
-        !std::mem::replace(&mut self.worker, true)
+        !mem::replace(&mut self.worker, true)
     }
 
     /// The next project to build, marking it running; None when nothing is waiting (the worker then stops).
@@ -129,11 +129,11 @@ impl Plan {
     }
 }
 
-static PLAN: LazyLock<Mutex<Plan>> = LazyLock::new(|| Mutex::new(Plan::default()));
+static PLAN: LazyLock<Mutex<Plan>> = LazyLock::new(Default::default);
 
 /// Bring a project's map up to date in the background. `soon`: skip it when it was built moments ago.
 pub fn refresh(project: &str, soon: bool) {
-    if !mappable(project) || crate::agents::shutting() {
+    if !mappable(project) || agents::shutting() {
         return;
     }
     let start = lock(&PLAN).ask(project.trim(), soon, Instant::now());
@@ -159,11 +159,11 @@ pub fn after_turn(project: Option<&str>) {
 fn work() {
     loop {
         let Some(project) = lock(&PLAN).next() else { return };
-        if !crate::agents::shutting() {
+        if !agents::shutting() {
             build(&project);
         }
         lock(&PLAN).done(&project, Instant::now());
-        crate::agents::BUS.put("codemap", json!({"project": project}));
+        agents::BUS.put("codemap", json!({"project": project}));
     }
 }
 
@@ -176,7 +176,7 @@ fn build(project: &str) {
     c.env("PYTHONHASHSEED", "0");
     paths::own_group(&mut c);
     paths::low_priority(&mut c);
-    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c.silent();
     let Ok(mut child) = c.start() else { return };
     let pid = child.id();
     crate::procs::record("codemap", pid); // ended at the next start if the app stops meanwhile
@@ -184,15 +184,15 @@ fn build(project: &str) {
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < until && !crate::agents::shutting() => thread::sleep(Duration::from_millis(200)),
+            Ok(None) if Instant::now() < until && !agents::shutting() => sleep(millis(200)),
             _ => {
                 paths::end_trees(&[pid]);
                 let _ = child.wait();
                 // only a build that really ran out of time is marked so (and left for hours); one ended because the
                 // app is closing is simply built again next time
                 if Instant::now() >= until {
-                    let _ = std::fs::create_dir_all(&out);
-                    let _ = std::fs::write(out.join("state.json"), timed_out_state(project).to_string());
+                    let _ = fs::create_dir_all(&out);
+                    let _ = fs::write(out.join("state.json"), timed_out_state(project).to_string());
                 }
                 break;
             }
@@ -208,7 +208,7 @@ fn timed_out_state(project: &str) -> Value {
 }
 
 fn read(path: &Path) -> Value {
-    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
+    fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
 }
 
 /// What Overview draws for a project: `{state, building, files, links}`. Asks for a build when there is no map yet or
@@ -270,7 +270,7 @@ pub fn files(project: &str, most: usize) -> Vec<String> {
     for _ in 0..=LIST_DEPTH {
         let mut next = Vec::new();
         for (dir, rel) in level {
-            let Ok(read) = std::fs::read_dir(&dir) else { continue };
+            let Ok(read) = fs::read_dir(&dir) else { continue };
             let mut entries: Vec<_> = read.flatten().collect();
             entries.sort_by_key(|e| e.file_name());
             for e in entries {

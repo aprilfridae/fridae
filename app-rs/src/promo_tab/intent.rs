@@ -65,9 +65,9 @@ impl Access {
 }
 
 /// Format the composer's selected Shorts voice and style guide for a chat turn.
-pub(crate) fn turn_picks(voice: Option<&str>, guide_id: Option<&str>, guide: Option<&serde_json::Value>) -> Option<String> {
-    let v = voice.map(str::trim).nonempty();
-    let g = guide_id.map(str::trim).nonempty();
+pub(crate) fn turn_picks(voice: Option<&str>, guide_id: Option<&str>, guide: Option<&Value>) -> Option<String> {
+    let v = voice.trimmed();
+    let g = guide_id.trimmed();
     if v.is_none() && g.is_none() && guide_id.is_none() {
         return None;
     }
@@ -90,7 +90,7 @@ pub(crate) fn turn_picks(voice: Option<&str>, guide_id: Option<&str>, guide: Opt
             if let Some(rules) = obj["rules"].as_object() {
                 let items: Vec<String> = ["hook", "pacing", "captions", "voice", "audio"]
                     .iter()
-                    .filter_map(|&k| rules.get(k).and_then(|val| val.as_str()).map(str::trim).nonempty().map(|s| format!("{k}: {s}")))
+                    .filter_map(|&k| rules.get(k).and_then(|val| val.as_str()).trimmed().map(|s| format!("{k}: {s}")))
                     .collect();
                 if !items.is_empty() {
                     line.push_str(&format!(" [{}]", items.join("; ")));

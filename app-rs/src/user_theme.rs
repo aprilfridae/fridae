@@ -223,7 +223,7 @@ pub fn load_prefs_in(dir: &Path) -> Prefs {
     p
 }
 
-fn write_prefs_in(dir: &Path, prefs: &Prefs) -> Result<(), String> {
+fn write_prefs_in(dir: &Path, prefs: &Prefs) -> Result {
     let body = json!({
         "transparent": prefs.transparent,
         "frameless_linux": prefs.frameless_linux,
@@ -260,8 +260,7 @@ fn title_case(slug: &str) -> String {
                 None => String::new(),
             }
         })
-        .collect::<Vec<_>>()
-        .join(" ")
+        .joined(" ")
 }
 
 fn parse_header_name(css: &str) -> Option<String> {
@@ -293,7 +292,7 @@ pub fn list_themes_in(dir: &Path) -> Vec<UserThemeEntry> {
     let mut out = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("css"))
+        if path.ending().is_some_and(|e| e.eq_ignore_ascii_case("css"))
             && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
         {
             let slug = sanitize_slug(stem);
@@ -337,7 +336,7 @@ pub fn compose_css_in(dir: &Path, active_slug: &str) -> (String, String, bool, b
 
 /// Create `config_dir()`, `themes/`, and starter `theme.css` / `custom.css` without overwriting existing files
 /// (including dangling dotfiles symlinks).
-pub fn init_templates_in(dir: &Path) -> Result<bool, String> {
+pub fn init_templates_in(dir: &Path) -> Result<bool> {
     fs::create_dir_all(dir.join("themes")).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     let mut created = false;
     let theme_path = dir.join("theme.css");
@@ -390,7 +389,7 @@ pub fn emit_reload() {
     BUS.put("user_css", snapshot());
 }
 
-fn apply_set_in(dir: &Path, body: &Value) -> Result<Prefs, String> {
+fn apply_set_in(dir: &Path, body: &Value) -> Result<Prefs> {
     let _guard = lock(&SAVE_LOCK);
     let mut prefs = load_file_prefs_in(dir);
     if let Some(a) = body.str("active") {
@@ -463,7 +462,7 @@ fn dir_fingerprint(dir: &Path) -> Vec<(String, u128, u64)> {
             .flatten()
             .filter_map(|e| {
                 let p = e.path();
-                if p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("css")) {
+                if p.ending().is_some_and(|x| x.eq_ignore_ascii_case("css")) {
                     let (mt, len) = file_sig(&p);
                     Some((format!("themes/{}", e.file_name().to_string_lossy()), mt, len))
                 } else {
@@ -486,7 +485,7 @@ extern "C" fn on_sigusr2(_sig: libc::c_int) {
 pub fn start_watcher() {
     #[cfg(unix)]
     unsafe {
-        let mut sa: libc::sigaction = std::mem::zeroed();
+        let mut sa: libc::sigaction = mem::zeroed();
         sa.sa_sigaction = on_sigusr2 as *const () as libc::sighandler_t;
         sa.sa_flags = libc::SA_RESTART;
         libc::sigemptyset(&mut sa.sa_mask);
@@ -497,7 +496,7 @@ pub fn start_watcher() {
         let mut last = dir_fingerprint(&dir);
         let mut notify: Option<crate::store_util::DirNotify> = None;
         let mut themes_watched = false;
-        while !crate::agents::shutting() {
+        while !agents::shutting() {
             if notify.is_none() && dir.is_dir() {
                 notify = crate::store_util::DirNotify::new().filter(|n| n.add_dir(&dir));
                 themes_watched = false;
@@ -506,13 +505,13 @@ pub fn start_watcher() {
                 themes_watched = n.add_dir(&dir.join("themes"));
             }
             let woke = match &notify {
-                Some(n) => n.wait(Duration::from_secs(3)),
+                Some(n) => n.wait(secs(3)),
                 None => {
-                    thread::sleep(Duration::from_secs(if dir.is_dir() { 2 } else { 5 }));
+                    sleep(secs(if dir.is_dir() { 2 } else { 5 }));
                     true
                 }
             };
-            if crate::agents::shutting() {
+            if agents::shutting() {
                 break;
             }
             let forced = FORCE_RELOAD.swap(false, Ordering::Relaxed);

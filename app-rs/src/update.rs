@@ -36,7 +36,7 @@ use sha2::{Digest, Sha256};
 use crate::paths::{self, EXE_NAME, FORMER_REPO, OLD_EXE_NAME, PATHS, UPDATE_PUBKEY, UPDATE_REPO, VERSION};
 
 /// The program in an unpacked update: `Fridae.exe`, `Fridae`, `Fridae.app/Contents/MacOS/Fridae`, or pre-rename names.
-fn program_in(folder: &std::path::Path) -> Option<PathBuf> {
+fn program_in(folder: &Path) -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         let app_exe = folder.join("Fridae.app").join("Contents").join("MacOS").join(EXE_NAME);
         if app_exe.is_file() {
@@ -74,15 +74,15 @@ pub fn mac_app_bundle() -> Option<PathBuf> {
     }
     let exe = paths::current_exe()?;
     let macos = exe.parent()?;
-    if macos.file_name().and_then(|n| n.to_str()) != Some("MacOS") {
+    if macos.name_text() != Some("MacOS") {
         return None;
     }
     let contents = macos.parent()?;
-    if contents.file_name().and_then(|n| n.to_str()) != Some("Contents") {
+    if contents.name_text() != Some("Contents") {
         return None;
     }
     let app = contents.parent()?;
-    app.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("app")).then(|| app.to_path_buf())
+    app.ending().is_some_and(|e| e.eq_ignore_ascii_case("app")).then(|| app.to_path_buf())
 }
 
 /// Where an update waited before: in the data folder, which the AIs' tools can reach. Never read, only removed.
@@ -93,7 +93,7 @@ fn old_stage() -> PathBuf {
 /// The system's own tar (never one found on PATH, which an AI's folder could come first on).
 const TAR: [&str; 2] = ["/usr/bin/tar", "/bin/tar"];
 
-fn write_ready(payload: Value) -> Result<(), String> {
+fn write_ready(payload: Value) -> Result {
     fs::write(stage().join("ready.json"), payload.to_string()).str_err()
 }
 
@@ -157,7 +157,7 @@ const MOST_DOWNLOAD: u64 = 4 << 30;
 /// Whether a release says what its file must be: a SHA-256 and a size (no more than `MOST_DOWNLOAD`). One that does
 /// not is never downloaded.
 fn has_checksum(sha: &str, size: u64) -> bool {
-    sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()) && size > 0 && size <= MOST_DOWNLOAD
+    sha.len() == 64 && sha.is_hex() && size > 0 && size <= MOST_DOWNLOAD
 }
 
 /// Whether a download is the file the release named: as many bytes as it said, and its SHA-256.
@@ -200,7 +200,7 @@ pub enum Build {
 
 /// The AppImage this copy runs from (its runtime sets `$APPIMAGE`).
 fn appimage() -> Option<PathBuf> {
-    std::env::var_os("APPIMAGE").nonempty().map(PathBuf::from).filter(|p| p.is_file())
+    env::var_os("APPIMAGE").nonempty().map(PathBuf::from).filter(|p| p.is_file())
 }
 
 pub fn this_build() -> Build {
@@ -266,12 +266,12 @@ pub fn pick_asset<'a>(assets: &'a [Value], build: Build, arch: &str) -> Option<&
 fn http(seconds: u64) -> ureq::Agent {
     use std::{collections::HashMap, sync::{LazyLock, Mutex}};
     use ureq::tls::{TlsConfig, TlsProvider};
-    static AGENTS: LazyLock<Mutex<HashMap<u64, ureq::Agent>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    static AGENTS: LazyLock<Mutex<HashMap<u64, ureq::Agent>>> = LazyLock::new(Default::default);
     let mut map = lock(&AGENTS);
     map.entry(seconds)
         .or_insert_with(|| {
             ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(seconds)))
+                .timeout_global(Some(secs(seconds)))
                 .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
                 .build()
                 .into()
@@ -304,7 +304,7 @@ fn safe_release_name(name: &str) -> bool {
         && name.len() <= 128
         && !name.starts_with('.')
         && !name.contains("..")
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        && name.is_plain(".-_")
         && (lower.ends_with(".zip") || lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".appimage") || lower.ends_with(".dmg"))
 }
 
@@ -312,12 +312,12 @@ fn safe_release_name(name: &str) -> bool {
 /// Every paired machine on the `dev` channel asks for the manifest once a minute, and the archives run to
 /// gigabytes, so each file is hashed once per change rather than once per request. A stale entry could only make a
 /// client's own checksum check fail; it can never vouch for different bytes, because any write moves ctime.
-static DEV_DIGESTS: Mutex<Option<std::collections::HashMap<PathBuf, (String, String)>>> = Mutex::new(None);
+static DEV_DIGESTS: Mutex<Option<HashMap<PathBuf, (String, String)>>> = Mutex::new(None);
 #[cfg(test)]
 static DEV_HASHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn file_stamp(meta: &fs::Metadata) -> String {
-    let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -360,7 +360,7 @@ pub fn dev_releases_manifest() -> Value {
     let mut assets = Vec::new();
     for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
         let p = entry.path();
-        let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+        let Some(name) = entry.file_name().to_str().owned() else { continue };
         if !safe_release_name(&name) {
             continue;
         }
@@ -425,7 +425,7 @@ fn installed_dev_sha() -> String {
 
 fn staged_sha() -> Option<String> {
     let info = ready_in(&stage(), appimage().as_deref())?;
-    info.str("sha256").filter(|s| s.len() == 64).map(str::to_string)
+    info.str("sha256").filter(|s| s.len() == 64).owned()
 }
 
 /// Whether the staged update should be applied on startup (newer semver on `stable`, or new asset SHA-256 on `dev`).
@@ -449,7 +449,7 @@ fn check_lan_dev() -> Option<Found> {
         "/api/dev-releases/manifest",
         &[],
         b"",
-        Duration::from_secs(10),
+        secs(10),
     );
     if a.status != 200 {
         return None;
@@ -461,7 +461,7 @@ fn check_lan_dev() -> Option<Found> {
         return None;
     }
     let assets = rel["assets"].as_array()?;
-    let asset = pick_asset(assets, this_build(), std::env::consts::ARCH)?;
+    let asset = pick_asset(assets, this_build(), env::consts::ARCH)?;
     let name = asset.str("name")?.to_string();
     if !safe_release_name(&name) {
         return None;
@@ -500,7 +500,7 @@ pub const UNAVAILABLE: &str = "unavailable";
 
 /// Latest published release (or rolling `dev` release from paired LAN server / GitHub `tags/dev`).
 /// Returns `Ok(None)` when a background `dev` poll skips GitHub due to cooldown (preserving existing state).
-fn check(force_github: bool) -> Result<Option<Found>, String> {
+fn check(force_github: bool) -> Result<Option<Found>> {
     let is_dev = channel() == "dev";
     if is_dev && let Some(found) = check_lan_dev() {
         return Ok(Some(found));
@@ -510,10 +510,10 @@ fn check(force_github: bool) -> Result<Option<Found>, String> {
     }
     if is_dev {
         let mut last = lock(&LAST_GH_DEV_CHECK);
-        if !force_github && last.is_some_and(|t| t.elapsed() < Duration::from_secs(5 * 60)) {
+        if !force_github && last.is_some_and(|t| t.elapsed() < secs(5 * 60)) {
             return Ok(None);
         }
-        *last = Some(std::time::Instant::now());
+        *last = Some(Instant::now());
     }
     let endpoint = if is_dev {
         format!("https://api.github.com/repos/{UPDATE_REPO}/releases/tags/dev")
@@ -528,7 +528,7 @@ fn check(force_github: bool) -> Result<Option<Found>, String> {
         .str_err()?;
     let rel: Value = serde_json::from_str(&resp.body_mut().read_to_string().str_err()?).str_err()?;
     let pages = repo_pages();
-    let mut found = release_of(&rel, this_build(), std::env::consts::ARCH, &pages.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut found = release_of(&rel, this_build(), env::consts::ARCH, &pages.iter().map(String::as_str).collect::<Vec<_>>());
     if is_dev && let Found::Release(ref mut r) = found {
         r.is_dev = true;
         if r.sha256.len() >= 8 {
@@ -574,7 +574,7 @@ fn release_of(rel: &Value, build: Build, arch: &str, ours: &[&str]) -> Found {
         .find(|a| a.str("name").is_some_and(|n| n.eq_ignore_ascii_case(&sig_name)))
         .and_then(|a| a.str("browser_download_url"))
         .filter(|u| is_ours(u, ours))
-        .map(str::to_string);
+        .owned();
     Found::Release(Release {
         version,
         url,
@@ -635,7 +635,7 @@ fn archive_of(name: &str) -> Option<Archive> {
 }
 
 /// Download and unpack a release next to the work folder.
-fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
+fn download(info: &Release, progress: impl Fn(f64)) -> Result {
     let fail = |msg: &str| {
         clear_stage();
         Err(msg.to_string())
@@ -670,7 +670,7 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
             &info.url,
             &[],
             b"",
-            Duration::from_secs(600),
+            secs(600),
         );
         if a.status != 200 {
             return fail(&format!("Paired server returned HTTP {} for the update.", a.status));
@@ -686,7 +686,7 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
     let mut sha = Sha256::new();
     let mut buf = vec![0u8; 1 << 18];
     let mut done = 0u64;
-    let mut copy_from = |src: &mut dyn Read| -> Result<(), String> {
+    let mut copy_from = |src: &mut dyn Read| -> Result {
         let mut reader = src.take(total.saturating_add(1));
         loop {
             let n = reader.read(&mut buf).str_err()?;
@@ -767,7 +767,7 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
             fs::create_dir_all(parent).str_err()?;
         }
         let mut f = fs::File::create(&target).str_err()?;
-        std::io::copy(&mut entry, &mut f).str_err()?;
+        io::copy(&mut entry, &mut f).str_err()?;
     }
     drop(zip);
     let _ = fs::remove_file(&zpath);
@@ -775,7 +775,7 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
 }
 
 /// An unpacked release: the folder holding its program (the top or the one folder inside) is noted as ready.
-fn finish_folder(info: &Release, out: &Path) -> Result<(), String> {
+fn finish_folder(info: &Release, out: &Path) -> Result {
     let mut folder = out.to_path_buf();
     if program_in(&folder).is_none() {
         let inner = fs::read_dir(out).into_iter().flatten().flatten().map(|e| e.path()).find(|p| program_in(p).is_some());
@@ -812,14 +812,14 @@ pub fn apply(relaunch: bool) -> bool {
         PATHS.install.clone()
     };
     let mut cmd = Command::new(program);
-    cmd.arg("--apply-update").arg(std::process::id().to_string()).arg(&target).arg(version);
+    cmd.arg("--apply-update").arg(process::id().to_string()).arg(&target).arg(version);
     if relaunch {
         cmd.arg("relaunch");
     }
     if sha.len() == 64 {
         cmd.arg("--installed-marker").arg(installed_marker()).arg(sha);
     }
-    cmd.current_dir(folder).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.current_dir(folder).silent();
     cmd.start().is_ok()
 }
 
@@ -835,8 +835,8 @@ fn apply_appimage(new: &Path, sha: &str, relaunch: bool) -> bool {
     }
     let _ = fs::remove_dir_all(stage());
     if relaunch {
-        let (program, args) = relaunch_after_exit(std::process::id(), &running);
-        let _ = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).start();
+        let (program, args) = relaunch_after_exit(process::id(), &running);
+        let _ = Command::new(program).args(args).silent().start();
     }
     true
 }
@@ -857,7 +857,7 @@ pub fn clear_stage_later() {
             if !stage().exists() {
                 return;
             }
-            thread::sleep(Duration::from_secs(1));
+            sleep(secs(1));
         }
     });
 }
@@ -866,7 +866,7 @@ pub fn clear_stage_later() {
 static STATE: Mutex<Option<Value>> = Mutex::new(None);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static APPLYING: AtomicBool = AtomicBool::new(false);
-static LAST_GH_DEV_CHECK: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static LAST_GH_DEV_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn with_state<T>(f: impl FnOnce(&mut Value) -> T) -> T {
     let mut guard = STATE.lock().unwrap();
@@ -911,14 +911,14 @@ pub fn run(download_too: Option<bool>) {
 }
 
 fn run_with(download_too: Option<bool>, force_github: bool) {
-    if BUSY.swap(true, Ordering::SeqCst) {
+    if BUSY.replace(true) {
         return;
     }
     let _lowers = paths::Lowers(&BUSY);
     let prev_status = state().str("status").unwrap_or("idle").to_string();
     set("status", json!("checking"));
     set("error", json!(""));
-    let outcome: Result<&str, String> = (|| {
+    let outcome: Result<&str> = (|| {
         let Some(found) = check(force_github)? else {
             return Ok("keep");
         };
@@ -976,7 +976,7 @@ fn run_with(download_too: Option<bool>, force_github: bool) {
         Ok(status) => set("status", json!(status)),
         Err(e) => {
             set("status", json!("error"));
-            set("error", json!(e.chars().take(200).collect::<String>()));
+            set("error", json!(clamp_chars(&e, 200)));
         }
     }
 }
@@ -994,21 +994,21 @@ fn auto_apply_dev_when_idle() {
     if !paths::packaged() || !installs_itself(this_build()) || !auto() || channel() != "dev" || !ready() {
         return;
     }
-    if APPLYING.swap(true, Ordering::SeqCst) {
+    if APPLYING.replace(true) {
         return;
     }
     thread::spawn(|| {
         let _lowers = paths::Lowers(&APPLYING);
-        while crate::agents::agents().iter().any(|a| a.busy()) {
-            thread::sleep(Duration::from_secs(5));
+        while agents::agents().iter().any(|a| a.busy()) {
+            sleep(secs(5));
             if !ready() || !auto() || channel() != "dev" {
                 return;
             }
         }
         let ver = state().str("latest").unwrap_or("dev").to_string();
-        crate::agents::BUS.put("update_restarting", json!({"version": ver}));
-        thread::sleep(Duration::from_secs(2));
-        if !ready() || !auto() || channel() != "dev" || crate::agents::agents().iter().any(|a| a.busy()) {
+        agents::BUS.put("update_restarting", json!({"version": ver}));
+        sleep(secs(2));
+        if !ready() || !auto() || channel() != "dev" || agents::agents().iter().any(|a| a.busy()) {
             return;
         }
         crate::server::restart_into_update();
@@ -1024,8 +1024,8 @@ pub fn run_forever() {
         if ready() && auto() && channel() == "dev" {
             auto_apply_dev_when_idle();
         }
-        let wait = if channel() == "dev" { Duration::from_secs(60) } else { Duration::from_secs(6 * 3600) };
-        thread::sleep(wait);
+        let wait = if channel() == "dev" { secs(60) } else { secs(6 * 3600) };
+        sleep(wait);
     }
 }
 

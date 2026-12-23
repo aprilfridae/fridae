@@ -54,7 +54,7 @@ impl Mirror {
 
     /// Its work is over: its chat goes. Returns whether it was open.
     pub(crate) fn close(&mut self) -> bool {
-        let working = std::mem::take(&mut self.working);
+        let working = mem::take(&mut self.working);
         let Some(chat) = self.chat.take() else { return false };
         if working { chat.mirror_working(false); }
         agents::purge_helper(&chat.id);
@@ -116,7 +116,7 @@ pub(crate) fn watch(what: String, chat: &Arc<Agent>, poll: Duration, quiet_limit
             if quiet >= quiet_limit || agents::get(&chat.id).is_none() || agents::shutting() {
                 break;
             }
-            thread::sleep(poll);
+            sleep(poll);
         }
         for m in mirrors.values_mut() { m.close(); }
     });

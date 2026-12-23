@@ -36,7 +36,7 @@ pub const HELPER_IDLE_TTL_SECS: f64 = 15.0 * 60.0;
 pub const HELPER_DONE_SETTLE_SECS: f64 = 5.0;
 const STALLED: &str = "\u{0}stalled";
 const POLLED: &str = "\u{0}polled";
-const LEADER_GRACE: Duration = Duration::from_secs(5);
+const LEADER_GRACE: Duration = secs(5);
 pub const MODELS: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// All reasoning effort levels recognized across providers (Codex 6.2+ adds `ultra`, 6.3 adds `persistent`).
@@ -272,7 +272,7 @@ fn merged_from(parts: &[&Ask]) -> Sender {
 fn merged_typed(parts: &[(&str, &Ask)]) -> Option<String> {
     let you = |a: &Ask| sender_for(a) == Sender::You;
     let mixed = parts.iter().any(|(_, a)| you(a)) && (parts.iter().any(|(_, a)| !you(a)) || parts.iter().any(|(_, a)| a.typed.is_some()));
-    mixed.then(|| parts.iter().filter(|(_, a)| you(a)).map(|(t, a)| a.typed.clone().unwrap_or_else(|| t.to_string())).collect::<Vec<_>>().join("\n\n"))
+    mixed.then(|| parts.iter().filter(|(_, a)| you(a)).map(|(t, a)| a.typed.clone().unwrap_or_else(|| t.to_string())).joined("\n\n"))
 }
 
 fn change_note(line: &str) -> Option<(&str, &str)> {
@@ -317,7 +317,7 @@ fn cancel_ahead_in(st: &mut State, bump_gen: bool) {
         st.ahead_gen += 1;
     }
     if let Some(c) = st.ahead_cancel.take() {
-        c.store(true, Ordering::SeqCst);
+        c.set(true);
     }
 }
 
@@ -336,7 +336,7 @@ fn spawn_close(live: Option<Arc<Live>>) {
 }
 
 fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
-    if auto && std::mem::take(&mut st.halted) {
+    if auto && mem::take(&mut st.halted) {
         return None;
     }
     st.halted = false;
@@ -374,7 +374,7 @@ fn take_held(st: &mut State) -> Vec<(String, String, Ask)> {
     if working(st) {
         return Vec::new();
     }
-    let held = std::mem::take(&mut st.queue);
+    let held = mem::take(&mut st.queue);
     if !held.is_empty() {
         claim(st);
     }
@@ -694,7 +694,7 @@ fn limit_in_error_output(kind: &str, t: &mut TurnEnd, err: &str) {
     let quota = match kind {
         "gemini" => antigravity::quota_line(err),
         "cursor" => cursor::quota_line(err),
-        "claude" | "chatgpt" => err.lines().rev().find(|s| account_limit_of(kind, s)).map(str::to_string),
+        "claude" | "chatgpt" => err.lines().rev().find(|s| account_limit_of(kind, s)).owned(),
         _ => None,
     };
     if let Some(line) = quota {
@@ -729,11 +729,11 @@ pub fn account_removed(ai: &str, name: &str) {
     }
     let until = Instant::now() + REMOVE_WAIT;
     while stopped.iter().any(|a| a.lock().phase == TurnPhase::Running) && Instant::now() < until {
-        thread::sleep(Duration::from_millis(50));
+        sleep(millis(50));
     }
 }
 
-const REMOVE_WAIT: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(8) };
+const REMOVE_WAIT: Duration = if cfg!(test) { millis(300) } else { secs(8) };
 
 fn account_for_spent(was: u8, here: Option<u8>, signed_out: bool, cur_spent: bool, has_conversation: bool, slots: &[bool], reset_to: Option<u8>, pinned: bool, best: u8) -> u8 {
     if !pinned && let Some(to) = reset_to && slots.get(to as usize - 1).copied().unwrap_or(false) {
@@ -749,7 +749,7 @@ fn account_for_spent(was: u8, here: Option<u8>, signed_out: bool, cur_spent: boo
         (1, _) => 1,
         _ if has_conversation && cur_spent => fallback(1),
         _ if has_conversation => 1,
-        _ => if usable(best) { best } else { crate::accounts::pick(slots) },
+        _ => if usable(best) { best } else { accounts::pick(slots) },
     }
 }
 
@@ -762,11 +762,11 @@ static ALIVE_FOR_TEST: Mutex<Vec<Arc<Agent>>> = Mutex::new(Vec::new());
 
 /// The gate a chat's turn of `kind` goes through: Gemini, once an added Google account exists on this computer.
 #[cfg_attr(not(test), allow(unused_variables))]
-fn turn_gate(chat: &str, kind: &str) -> Option<&'static crate::accounts::TurnGate> {
+fn turn_gate(chat: &str, kind: &str) -> Option<&'static accounts::TurnGate> {
     #[cfg(test)]
     return GATE_FOR_TEST.lock().unwrap().iter().find(|(c, _)| c == chat).map(|(_, g)| *g).filter(|_| kind == "gemini");
     #[cfg(not(test))]
-    (kind == "gemini" && crate::accounts::any("gemini")).then_some(&crate::accounts::GEMINI_GATE)
+    (kind == "gemini" && accounts::any("gemini")).then_some(&accounts::GEMINI_GATE)
 }
 
 /// Whether a chat is still running a turn (a gate hold of a chat that is not is stale).
@@ -782,7 +782,7 @@ fn turn_alive(id: &str) -> bool {
 }
 
 fn account_pick_place(ai: &str, pick: &str) -> u8 {
-    if pick.is_empty() { 1 } else { crate::accounts::position(ai, pick).unwrap_or(0) }
+    if pick.is_empty() { 1 } else { accounts::position(ai, pick).unwrap_or(0) }
 }
 
 fn takes_night_checkpoint(ask: &Ask, auto: bool, resumed: bool) -> bool {
@@ -791,7 +791,7 @@ fn takes_night_checkpoint(ask: &Ask, auto: bool, resumed: bool) -> bool {
 
 fn studio_tool(name: &str) -> bool { name.to_ascii_lowercase().contains("roblox_studio") }
 
-static FRIENDLY: LazyLock<Map<String, Value>> = LazyLock::new(|| serde_json::from_str(include_str!("../text/friendly.json")).unwrap_or_default());
+static FRIENDLY: LazyLock<Object> = LazyLock::new(|| serde_json::from_str(include_str!("../text/friendly.json")).unwrap_or_default());
 static GEMINI_PHRASE: Pattern = Pattern::new(r"(?is)\bgemini\b.*\b(textur\w*|images?|sprites?|decals?)\b|\b(textur\w*|images?|sprites?|decals?)\b.*\bgemini\b");
 static TEXTURE_COMMAND: Pattern = Pattern::new(r"(?is)^/(texture|surface|particle|decal)\b[:\s]*(.*)$");
 static WORDS: Pattern = Pattern::new(r"[A-Za-z0-9]+");
@@ -880,7 +880,7 @@ struct State {
     keychain_warned: Option<String>,
     roll_hold: bool,
     /// This turn's hold on the Gemini account gate (`accounts::GEMINI_GATE`), released when the turn's AI process ends.
-    gate: Option<crate::accounts::GateHold>,
+    gate: Option<accounts::GateHold>,
     #[cfg(test)]
     accounts_for_test: Option<crate::accounts::StandIn>,
     resend_due: bool,
@@ -986,7 +986,7 @@ impl Org {
             unread: d["unread"] == true,
             snooze_until: d["snooze_until"].as_f64().filter(|t| t.is_finite() && *t > 0.0).unwrap_or(0.0),
             group: d.str("group").map(group_name),
-            root: d.str("root").nonempty().map(str::to_string),
+            root: d.str("root").nonempty().owned(),
         }
     }
 
@@ -1061,7 +1061,7 @@ struct DeltaBuf {
 
 impl DeltaBuf {
     fn window(&self) -> Duration {
-        self.window.unwrap_or(Duration::from_millis(DELTA_COALESCE_MS))
+        self.window.unwrap_or(millis(DELTA_COALESCE_MS))
     }
 
     fn due(&self) -> bool {
@@ -1080,12 +1080,12 @@ static DELTA_FLUSHER: LazyLock<Arc<(Mutex<HashSet<String>>, Condvar)>> = LazyLoc
         let mut g = lock(mutex);
         loop {
             while g.is_empty() && !shutting() {
-                g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                g = cv.wait_on(g);
             }
             if shutting() {
                 break;
             }
-            let (mut ng, _) = cv.wait_timeout(g, Duration::from_millis(DELTA_COALESCE_MS)).unwrap_or_else(|e| e.into_inner());
+            let (mut ng, _) = cv.wait_timeout(g, millis(DELTA_COALESCE_MS)).unwrap_or_else(|e| e.into_inner());
             let ids: Vec<String> = ng.drain().collect();
             drop(ng);
             for id in ids {
@@ -1137,7 +1137,7 @@ thread_local! {
 
 fn set_shutting(on: bool) {
     #[cfg(not(test))]
-    SHUTTING.store(on, Ordering::SeqCst);
+    SHUTTING.set(on);
     #[cfg(test)]
     SHUTTING.with(|s| s.set(on));
     if on {
@@ -1151,7 +1151,7 @@ fn set_shutting(on: bool) {
 
 pub(crate) fn shutting() -> bool {
     #[cfg(not(test))]
-    return SHUTTING.load(Ordering::SeqCst);
+    return SHUTTING.get();
     #[cfg(test)]
     SHUTTING.with(|s| s.get())
 }
@@ -1176,7 +1176,7 @@ pub fn busy_and_slots() -> (bool, usize) {
     (busy, slots)
 }
 
-pub fn watch_nap() -> Duration { Duration::from_millis(if any_busy() { 700 } else { 5000 }) }
+pub fn watch_nap() -> Duration { millis(if any_busy() { 700 } else { 5000 }) }
 
 pub fn agents() -> Vec<Arc<Agent>> { AGENTS.lock().unwrap().clone() }
 
@@ -1244,11 +1244,11 @@ pub(crate) fn open_tree_snapshots() -> Vec<OpenTreeSnapshot> {
 /// the bus and saved. Returns the work result and how many open chats were cleared.
 pub(crate) fn with_idle_open_trees<T>(
     path: &str,
-    work: impl FnOnce() -> Result<T, String>,
-) -> Result<(T, usize), String> {
+    work: impl FnOnce() -> Result<T>,
+) -> Result<(T, usize)> {
     let want = crate::chat_tree::canon(Path::new(path));
     let all: Vec<_> = agents().into_iter().filter(|a| a.tree().is_some_and(|t| crate::chat_tree::canon(Path::new(&t.path)) == want)).collect();
-    let mut locked: Vec<(Arc<Agent>, std::sync::MutexGuard<'_, State>)> = Vec::new();
+    let mut locked: Vec<(Arc<Agent>, MutexGuard<'_, State>)> = Vec::new();
     for a in &all {
         let st = a.st.try_lock().map_err(|_| "Chat state changing")?;
         let matches = st.tree.as_ref().is_some_and(|t| crate::chat_tree::canon(Path::new(&t.path)) == want);
@@ -1309,7 +1309,7 @@ fn claude_suggestion(line: &[u8]) -> Option<String> {
     if e["type"] != "prompt_suggestion" || !e["parent_tool_use_id"].is_null() {
         return None;
     }
-    e.str("suggestion").map(str::trim).filter(|s| !s.is_empty() && !s.starts_with("Delegated task")).map(str::to_string)
+    e.str("suggestion").map(str::trim).filter(|s| !s.is_empty() && !s.starts_with("Delegated task")).owned()
 }
 
 /// Whether this Claude Code knows `--prompt-suggestions` (asked once per program: an older one refuses the flag).
@@ -1321,7 +1321,7 @@ fn claude_suggests(exe: &Path) -> bool {
     *lock_or_recover(&KNOWN).entry(exe.to_path_buf()).or_insert_with(|| {
         let mut cmd = Command::new(exe);
         cmd.arg("--help");
-        crate::live::run_captured(&mut cmd, Duration::from_secs(8), false).is_some_and(|(out, _)| out.contains("--prompt-suggestions"))
+        crate::live::run_captured(&mut cmd, secs(8), false).is_some_and(|(out, _)| out.contains("--prompt-suggestions"))
     })
 }
 
@@ -1346,7 +1346,7 @@ fn step_detail(input: &Value) -> Option<String> {
     ];
     let text = KEYS.iter().find_map(|k| match &input[*k] {
         Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
-        Value::Array(words) if !words.is_empty() && words.iter().all(Value::is_string) => Some(words.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
+        Value::Array(words) if !words.is_empty() && words.iter().all(Value::is_string) => Some(words.iter().filter_map(Value::as_str).joined(" ")),
         _ => None,
     })?;
     Some(clip_start(&crate::compact::mask(&text), STEP_DETAIL_MOST))
@@ -1355,7 +1355,7 @@ fn step_detail(input: &Value) -> Option<String> {
 pub fn step_event(name: &str, input: &Value, studio: bool, call: Option<&str>) -> Option<Value> {
     let known = FRIENDLY.iter().filter(|(k, _)| name == k.as_str() || name.ends_with(&format!("_{k}"))).max_by_key(|(k, _)| k.len());
     let label = match known {
-        Some((_, v)) => v.as_str().map(str::to_string),
+        Some((_, v)) => v.as_str().owned(),
         None => Some(name.replace('_', " ")),
     };
     let label = label.nonempty().or_else(|| studio.then(|| name.replace('_', " ")))?;
@@ -1379,7 +1379,7 @@ pub fn step_out_event(call: &str, content: &Value, error: bool) -> Option<Value>
 fn output_tail(content: &Value) -> Option<String> {
     let text = match content {
         Value::String(s) => s.clone(),
-        Value::Array(parts) => parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p.str("text")).collect::<Vec<_>>().join("\n"),
+        Value::Array(parts) => parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p.str("text")).joined("\n"),
         _ => return None,
     };
     let text = text.trim_end();
@@ -1437,7 +1437,7 @@ fn chat_markdown(name: &str, ai: &str, project: Option<&str>, log: &[Value], whe
                     md.say(&who, &format!("*({n} {})*", if n == 1 { "picture" } else { "pictures" }));
                 }
             }
-            "error" if !text.is_empty() => md.say(&who, &crate::compact::mask(text).lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")),
+            "error" if !text.is_empty() => md.say(&who, &crate::compact::mask(text).lines().map(|l| format!("> {l}")).joined("\n")),
             _ => {}
         }
     }
@@ -1795,7 +1795,7 @@ const SUMMARY_ROOM: usize = 3_000;
 const _: () = assert!(crate::compact::SUMMARY_MAX + 300 <= SUMMARY_ROOM);
 
 /// How long a chat is idle after a reply, with nothing waiting, before its summary is written ahead.
-const AHEAD_IDLE: Duration = Duration::from_secs(60);
+const AHEAD_IDLE: Duration = secs(60);
 /// The most tries one usage window gets at a summary written ahead.
 const AHEAD_TRIES: u8 = 3;
 
@@ -1971,7 +1971,7 @@ impl Writer {
     }
 
     fn can(&self) -> bool {
-        !self.ai.is_empty() && crate::accounts::used_until_of(&self.ai, self.account_name.as_deref(), paths::now_secs()).is_none()
+        !self.ai.is_empty() && accounts::used_until_of(&self.ai, self.account_name.as_deref(), paths::now_secs()).is_none()
     }
 
     pub(crate) fn runs_without_tools(&self) -> bool { ai_id(&self.ai) != "chatgpt" }
@@ -2005,7 +2005,7 @@ fn claude_near(event: &Value) -> Option<String> {
 
 const BTW_CAP: usize = 60_000;
 #[cfg(not(test))]
-const BTW_LIMIT: Duration = Duration::from_secs(120);
+const BTW_LIMIT: Duration = secs(120);
 const BTW_AT_ONCE: usize = 3;
 static BTW_RUNNING: AtomicUsize = AtomicUsize::new(0);
 const BTW_ONE_AT_A_TIME: &str = "This chat is still answering your last side question. Ask again once it has.";
@@ -2041,8 +2041,7 @@ fn btw_prompt_with_quote(question: &str, quote: Option<&str>, chat: Option<&str>
         })
         .unwrap_or_default();
     let quote = quote
-        .map(str::trim)
-        .nonempty()
+        .trimmed()
         .map(|q| {
             let safe = antigravity::escape_slash_tokens(q);
             format!("The user selected this passage from the conversation to ask about:\n<<<quoted\n{safe}\nquoted>>>\n\n")
@@ -2100,7 +2099,7 @@ pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, canc
     let (name, model) = (w.account_name.as_deref(), w.model.as_deref());
     if w.ai == "opencode" {
         let profile = match name {
-            Some(n) => Some(crate::accounts::ready_of("opencode", n).ok_or("The account's folder is not there.")?),
+            Some(n) => Some(accounts::ready_of("opencode", n).ok_or("The account's folder is not there.")?),
             None => None,
         };
         // (Fridae's own OpenCode server, as the chat's turns run on; a chat on OpenCode's default: its plan's first model)
@@ -2139,7 +2138,7 @@ pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, canc
         }
         "cursor" => {
             let profile = match name {
-                Some(n) => Some(crate::accounts::ready_of("cursor", n).ok_or("The account's folder is not there.")?),
+                Some(n) => Some(accounts::ready_of("cursor", n).ok_or("The account's folder is not there.")?),
                 None => None,
             };
             let (cmd, aside) = cursor::aside_command_for(&exe, &folder, model, profile.as_deref());
@@ -2151,7 +2150,7 @@ pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, canc
         // Summaries are never asked of it: `Writer::runs_without_tools`)
         "chatgpt" => {
             let mut cmd = codex::aside_command(&exe, &folder, fork, model);
-            if !crate::accounts::env_of(&mut cmd, &w.ai, name) {
+            if !accounts::env_of(&mut cmd, &w.ai, name) {
                 bail!("The account's folder is not there.");
             }
             return crate::compact::own_writes(cmd, text.to_string(), limit, cancel, &codex::aside_reply);
@@ -2159,7 +2158,7 @@ pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, canc
         _ => bail!("This AI cannot be run without its tools."),
     };
     cmd.current_dir(&folder);
-    if ai_id(&w.ai) != "cursor" && !crate::accounts::env_of(&mut cmd, &w.ai, name) {
+    if ai_id(&w.ai) != "cursor" && !accounts::env_of(&mut cmd, &w.ai, name) {
         bail!("The account's folder is not there.");
     }
     let ai = w.ai.clone();
@@ -2199,21 +2198,21 @@ fn within<T>(limit: Duration, cancel: &AtomicBool, run: impl FnOnce(&AtomicBool)
     let until = Instant::now() + limit;
     thread::scope(|sc| {
         sc.spawn(|| {
-            while !done.load(Ordering::SeqCst) {
-                if cancel.load(Ordering::SeqCst) || shutting() || Instant::now() >= until {
-                    gave_up.store(true, Ordering::SeqCst);
+            while !done.get() {
+                if cancel.get() || shutting() || Instant::now() >= until {
+                    gave_up.set(true);
                     return;
                 }
-                thread::sleep(Duration::from_millis(50));
+                sleep(millis(50));
             }
         });
         let out = run(&gave_up);
-        done.store(true, Ordering::SeqCst);
+        done.set(true);
         out
     })
 }
 
-fn printed_reply(kind: &str, printed: &str) -> Result<(String, usage::Turn), String> {
+fn printed_reply(kind: &str, printed: &str) -> Result<(String, usage::Turn)> {
     let mut parser = OtherParser::new(kind, None);
     let (mut text, mut used, mut failed) = (Vec::new(), usage::Turn::default(), None);
     for line in printed.lines() {
@@ -2347,7 +2346,7 @@ fn retire(st: &mut State, live: &Arc<Live>) {
     st.retiring.push(live.clone());
 }
 
-const RETIRE_WAIT: Duration = Duration::from_secs(12);
+const RETIRE_WAIT: Duration = secs(12);
 const LIVE_FAILS: u32 = 2;
 
 /// Shared child process setup (timeout, quiet, own process group, sanitized env).
@@ -2360,7 +2359,7 @@ fn configure_child_cmd(cmd: &mut Command, kind: &str) {
 
 fn sanitize_gemini_shell(cmd: &mut Command) {
     cmd.env("SHELL", antigravity::shell_override().unwrap_or_else(|| "/bin/sh".into()));
-    for (k, _) in std::env::vars_os() {
+    for (k, _) in env::vars_os() {
         if k.to_str().is_some_and(paths::shell_injected) {
             cmd.env_remove(k);
         }
@@ -2459,7 +2458,7 @@ fn claude_transcript_valid(config_dir: Option<&Path>, session_id: &str) -> bool 
     false
 }
 
-fn ai_of(st: &State) -> String { st.ai.as_deref().map(str::to_string).unwrap_or_else(paths::default_ai) }
+fn ai_of(st: &State) -> String { st.ai.as_deref().owned().unwrap_or_else(paths::default_ai) }
 
 fn try_steer_claude_live(st: &State, text: &str) -> bool {
     let ai = ai_of(st);
@@ -2470,7 +2469,7 @@ fn try_steer_claude_live(st: &State, text: &str) -> bool {
 }
 
 fn try_steer_codex_live(st: &State, text: &str) -> bool {
-    let ai = st.ai.as_deref().map(str::to_string).unwrap_or_else(paths::default_ai);
+    let ai = st.ai.as_deref().owned().unwrap_or_else(paths::default_ai);
     if ai != "chatgpt" || st.phase != TurnPhase::Running || st.compact_turn.is_some() {
         return false;
     }
@@ -2553,8 +2552,8 @@ impl ClaudeLaunch {
             config_dir: s.config_dir.map(Path::to_path_buf),
             mcp_key: None,
             auto_compact: None,
-            model: s.model.map(str::to_string),
-            effort: s.effort.map(str::to_string),
+            model: s.model.owned(),
+            effort: s.effort.owned(),
         }
     }
 
@@ -2585,14 +2584,14 @@ impl ClaudeLaunch {
         cmd.current_dir(&self.cwd);
         configure_child_cmd(&mut cmd, "claude");
         // The CLI's ten retries can hide a refused connection for several minutes.
-        if std::env::var_os("CLAUDE_CODE_MAX_RETRIES").is_none() {
+        if env::var_os("CLAUDE_CODE_MAX_RETRIES").is_none() {
             cmd.env("CLAUDE_CODE_MAX_RETRIES", "3");
         }
         if let Some(h) = claude_home() {
             cmd.env("HOME", h);
         }
         if let Some(dir) = &self.config_dir {
-            crate::accounts::point(&mut cmd, dir);
+            accounts::point(&mut cmd, dir);
         }
         if let Some(k) = &self.mcp_key {
             cmd.env("FRIDAE_MCP_KEY", k);
@@ -2628,7 +2627,7 @@ impl ClaudeLaunch {
 trait Kept: Clone + Send + 'static {
     fn ai(&self) -> &'static str;
     fn key(&self) -> String;
-    fn start(&self, session: Option<&str>, key: String) -> std::io::Result<Arc<Live>>;
+    fn start(&self, session: Option<&str>, key: String) -> io::Result<Arc<Live>>;
     fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String);
     fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(Instant, bool, bool)>, first: bool) -> TurnEnd;
     fn alone(&self) -> bool { false }
@@ -2649,7 +2648,7 @@ struct Woken(ClaudeLaunch);
 impl Kept for Woken {
     fn ai(&self) -> &'static str { "claude" }
     fn key(&self) -> String { self.0.key() }
-    fn start(&self, session: Option<&str>, key: String) -> std::io::Result<Arc<Live>> { Kept::start(&self.0, session, key) }
+    fn start(&self, session: Option<&str>, key: String) -> io::Result<Arc<Live>> { Kept::start(&self.0, session, key) }
     fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String) { Kept::per_turn(&self.0, session, text) }
 
     fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, _text: &str, last: &Mutex<(Instant, bool, bool)>, _first: bool) -> TurnEnd {
@@ -2669,7 +2668,7 @@ impl Kept for ClaudeLaunch {
     fn wakes(&self) -> Option<Woken> { Some(Woken(self.clone())) }
     fn key(&self) -> String { ClaudeLaunch::key(self) }
 
-    fn start(&self, session: Option<&str>, key: String) -> std::io::Result<Arc<Live>> {
+    fn start(&self, session: Option<&str>, key: String) -> io::Result<Arc<Live>> {
         let live = Live::start(self.command(true, session), key)?;
         live.set_state(Arc::new(ClaudeLiveState { model: Mutex::new(self.model.clone()), effort: Mutex::new(self.effort.clone()) }));
         Ok(live)
@@ -2747,11 +2746,11 @@ impl Kept for CodexLaunch {
     fn ai(&self) -> &'static str { "chatgpt" }
     fn key(&self) -> String { CodexLaunch::key(self) }
 
-    fn start(&self, _session: Option<&str>, key: String) -> std::io::Result<Arc<Live>> {
+    fn start(&self, _session: Option<&str>, key: String) -> io::Result<Arc<Live>> {
         let mut cmd = codex::app_server_command(&self.exe, &self.workspace, &self.servers, self.full, self.toolbox.as_ref());
         configure_child_cmd(&mut cmd, "chatgpt");
         if let Some(dir) = &self.codex_home {
-            crate::accounts::codex_home(&mut cmd, dir);
+            accounts::codex_home(&mut cmd, dir);
         }
         let live = Live::start_as(cmd, key, "chatgpt", crate::codex_live::stray)?;
         live.set_state(Arc::new(crate::codex_live::CodexState::default()));
@@ -2772,7 +2771,7 @@ impl Kept for CodexLaunch {
         );
         configure_child_cmd(&mut cmd, "chatgpt");
         if let Some(dir) = &self.codex_home {
-            crate::accounts::codex_home(&mut cmd, dir);
+            accounts::codex_home(&mut cmd, dir);
         }
         (cmd, text.to_string())
     }
@@ -2842,7 +2841,7 @@ struct GeminiSettings<'a> {
     pictures: Option<&'a Path>,
     jobs: Option<&'a Path>,
     allowed: &'a [String],
-    guarded: &'a Map<String, Value>,
+    guarded: &'a Object,
     keys_on: bool,
     home: &'a Path,
     data_dir: Option<&'a Path>,
@@ -2882,8 +2881,8 @@ impl GeminiLaunch {
             agent: crate::acp::Agent::Agy,
             cwd: s.workspace.to_path_buf(),
             servers,
-            model: s.model.map(str::to_string),
-            effort: s.effort.map(str::to_string),
+            model: s.model.owned(),
+            effort: s.effort.owned(),
             rules,
             pictures: s.pictures.map(Path::to_path_buf),
             toolbox: None,
@@ -2922,7 +2921,7 @@ impl GeminiLaunch {
 
     fn homes(&self, cmd: &mut Command) {
         if let Some(h) = &self.home {
-            crate::accounts::home(cmd, h);
+            accounts::home(cmd, h);
         } else if let Some(h) = &self.own_home {
             cmd.env("HOME", h);
         }
@@ -2947,9 +2946,9 @@ struct WarmAcp {
     made: Instant,
 }
 
-static WARM_ACP: LazyLock<Mutex<Vec<WarmAcp>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+static WARM_ACP: LazyLock<Mutex<Vec<WarmAcp>>> = LazyLock::new(Default::default);
 const WARM_ACP_CAP: usize = 3;
-const WARM_ACP_TTL: Duration = Duration::from_secs(10 * 60);
+const WARM_ACP_TTL: Duration = secs(10 * 60);
 
 #[cfg(not(test))]
 fn prune_warm_acp(pool: &mut Vec<WarmAcp>) -> Vec<Arc<Live>> {
@@ -2979,14 +2978,14 @@ pub fn warm_gemini_standby() {
             return;
         }
         let Some(exe) = paths::find_ai("gemini") else { return };
-        let list = crate::accounts::list("gemini");
+        let list = accounts::list("gemini");
         let now = paths::now_secs();
-        let slots = crate::accounts::slots_for("gemini", &list, None, now);
-        let n = crate::accounts::pick_best("gemini", &list, &slots, None, now);
+        let slots = accounts::slots_for("gemini", &list, None, now);
+        let n = accounts::pick_best("gemini", &list, &slots, None, now);
         let home = (n >= 2)
             .then(|| list.get(n as usize - 2))
             .flatten()
-            .and_then(|name| crate::accounts::ready_of_until("gemini", name, &shutting));
+            .and_then(|name| accounts::ready_of_until("gemini", name, &shutting));
         if n >= 2 && home.is_none() {
             return;
         }
@@ -3010,7 +3009,7 @@ pub fn warm_gemini_standby() {
         configure_child_cmd(&mut cmd, "gemini");
         sanitize_gemini_shell(&mut cmd);
         if let Some(h) = &home {
-            crate::accounts::home(&mut cmd, h);
+            accounts::home(&mut cmd, h);
         }
         let Ok(live) = Live::start_as(cmd, String::new(), "gemini", crate::acp::stray) else { return };
         if shutting() || !crate::acp::initialize_standby(&live) || shutting() {
@@ -3041,12 +3040,12 @@ impl crate::acp::Host for AcpHost<'_> {
         if let Some((owner, pid)) = self.renote.take() {
             crate::procs::record(owner, pid);
         }
-        self.tp.heard.store(true, Ordering::SeqCst);
+        self.tp.heard.set(true);
         self.tp.notify();
     }
     fn taken(&mut self) { self.tp.taken(); }
     fn activity(&mut self, long_tool: bool, tool_open: bool) {
-        self.tp.tool_open.store(tool_open, Ordering::SeqCst);
+        self.tp.tool_open.set(tool_open);
         *lock(&self.last) = (Instant::now(), long_tool, tool_open);
     }
     fn began(&mut self) { self.t.began = true; }
@@ -3059,7 +3058,7 @@ impl Kept for GeminiLaunch {
     fn ai(&self) -> &'static str { "gemini" }
     fn key(&self) -> String { GeminiLaunch::key(self) }
 
-    fn start(&self, _session: Option<&str>, key: String) -> std::io::Result<Arc<Live>> {
+    fn start(&self, _session: Option<&str>, key: String) -> io::Result<Arc<Live>> {
         #[cfg(not(test))]
         if self.first.is_empty()
             && self.data_dir.is_none()
@@ -3174,7 +3173,7 @@ struct CursorSettings<'a> {
     jobs: Option<&'a Path>,
     rules: &'a Value,
     folders: (PathBuf, PathBuf, PathBuf),
-    guarded: &'a Map<String, Value>,
+    guarded: &'a Object,
     keys_on: bool,
     prompt: &'a str,
     body: &'a str,
@@ -3194,7 +3193,7 @@ impl CursorLaunch {
             agent: crate::acp::Agent::Cursor,
             cwd: s.workspace.to_path_buf(),
             servers: handed,
-            model: kept_model.map(str::to_string),
+            model: kept_model.owned(),
             effort: None,
             rules,
             pictures: s.pictures.map(Path::to_path_buf),
@@ -3205,10 +3204,10 @@ impl CursorLaunch {
             first: Vec::new(),
             workspace: s.workspace.to_path_buf(),
             kit: s.kit.to_path_buf(),
-            project: s.project.nonempty().map(str::to_string),
+            project: s.project.nonempty().owned(),
             servers,
             jobs: s.jobs.map(Path::to_path_buf),
-            model: s.model.map(str::to_string),
+            model: s.model.owned(),
             full: s.full,
             spec,
             kept_model: kept_model.is_some(),
@@ -3259,7 +3258,7 @@ impl Kept for CursorLaunch {
     fn ai(&self) -> &'static str { "cursor" }
     fn key(&self) -> String { CursorLaunch::key(self) }
 
-    fn start(&self, _session: Option<&str>, key: String) -> std::io::Result<Arc<Live>> {
+    fn start(&self, _session: Option<&str>, key: String) -> io::Result<Arc<Live>> {
         let live = Live::start_as(self.command(), key, "cursor", crate::acp::stray)?;
         live.ends_by_signal();
         Ok(live)
@@ -3362,7 +3361,7 @@ fn switch_var(name: &str) -> Option<String> {
     if let Some(v) = SWITCH_FOR_TEST.with(|m| m.borrow().get(name).cloned()) {
         return Some(v);
     }
-    std::env::var(name).ok()
+    env::var(name).ok()
 }
 
 fn per_turn_forced(ai: &str) -> bool {
@@ -3381,7 +3380,7 @@ fn kept_wanted_with(ai: &str, switch: Option<&str>) -> bool {
 
 #[cfg(debug_assertions)]
 pub(crate) fn claude_home() -> Option<PathBuf> {
-    std::env::var_os("FRIDAE_CLAUDE_HOME").nonempty().map(PathBuf::from)
+    env::var_os("FRIDAE_CLAUDE_HOME").nonempty().map(PathBuf::from)
 }
 
 #[cfg(not(debug_assertions))]
@@ -3395,7 +3394,7 @@ pub(crate) fn keep_lives() {
     ONCE.call_once(|| {
         thread::spawn(|| {
             loop {
-                thread::sleep(Duration::from_secs(15));
+                sleep(secs(15));
                 if shutting() {
                     return;
                 }
@@ -3442,10 +3441,10 @@ fn close_idle_lives(chats: Vec<Arc<Agent>>, idle: Duration, keep: usize) -> usiz
 }
 
 fn join_kind_text(slice: &[Value], kind: &str) -> String {
-    slice.iter().filter(|e| e["kind"] == kind).filter_map(|e| e.str("text")).collect::<Vec<_>>().join("\n\n")
+    slice.iter().filter(|e| e["kind"] == kind).filter_map(|e| e.str("text")).joined("\n\n")
 }
 
-fn locate_rewind_at(st: &State, n: usize, text: &str) -> Result<usize, String> {
+fn locate_rewind_at(st: &State, n: usize, text: &str) -> Result<usize> {
     if not_free(st) {
         bail!("Wait until it finishes (or stop it), then try again.");
     }
@@ -3457,7 +3456,7 @@ fn locate_rewind_at(st: &State, n: usize, text: &str) -> Result<usize, String> {
 fn mark_tp_done(tp: &TurnProc) {
     {
         let _gate = lock_or_recover(&tp.reaped);
-        tp.done.store(true, Ordering::SeqCst);
+        tp.done.set(true);
     }
     tp.notify();
 }
@@ -3501,7 +3500,7 @@ fn merge_held_ask(held: &[(String, String, Ask)], tail: Option<(&str, &Ask)>) ->
     let pairs: Vec<(&str, &Ask)> = held.iter().map(|(_, t, a)| (t.as_str(), a)).chain(tail).collect();
     let asks: Vec<&Ask> = pairs.iter().map(|(_, a)| *a).collect();
     let typed = merged_typed(&pairs);
-    let text = pairs.iter().map(|(t, _)| *t).collect::<Vec<_>>().join("\n\n");
+    let text = pairs.iter().map(|(t, _)| *t).joined("\n\n");
     let from = merged_from(&asks);
     let base = tail.map(|(_, a)| a.clone()).unwrap_or_else(|| held.last().unwrap().2.clone());
     let attachments = asks.iter().flat_map(|a| a.attachments.iter().cloned()).collect();
@@ -3580,7 +3579,7 @@ impl Agent {
     }
     pub fn agent_owner(&self) -> Option<String> { self.lock().agent_owner.clone() }
     pub fn set_agent_owner(&self, owner: Option<&str>) {
-        let clean = owner.map(str::trim).nonempty().map(str::to_string);
+        let clean = owner.trimmed().owned();
         self.lock().agent_owner = clean.clone();
         BUS.put("agent_owner", json!({"agent": self.id, "agent_owner": clean}));
     }
@@ -3908,7 +3907,7 @@ impl Agent {
         self.put("tree", state);
     }
 
-    pub fn want_workspace(&self,on:bool, choice: Option<&str>) -> Result<(),String>{
+    pub fn want_workspace(&self,on:bool, choice: Option<&str>) -> Result{
         let mut selected=None;
         const LATE: &str = "A chat's folder is chosen before its first message.";
         let project = {
@@ -3923,7 +3922,7 @@ impl Agent {
         };
         if on {
             let Some(p) = &project else { bail!("Only a chat in a project can have a worktree.") };
-            let method=choice.map(str::to_owned).unwrap_or_else(crate::extensions::method);
+            let method=choice.owned().unwrap_or_else(crate::extensions::method);
             selected=Some(crate::jj::choose(Path::new(p),&method)?.to_string());
         }
         {
@@ -3990,8 +3989,8 @@ impl Agent {
 
     /// Move only an idle existing chat. Recheck after Git finishes so a concurrent send,
     /// chat close or project change cannot silently move a running conversation.
-    fn move_to_tree(&self) -> Result<(), String> {
-        let eligible = |st: &State| -> Result<(), String> {
+    fn move_to_tree(&self) -> Result {
+        let eligible = |st: &State| -> Result {
             if is_helper(st) { bail!("A helper stays with its lead."); }
             if st.closed || st.purged || st.tree.is_some() || st.tree_wanted {
                 bail!("This chat is no longer in the project folder.");
@@ -4130,7 +4129,7 @@ impl Agent {
         r
     }
 
-    pub fn move_to_project(&self, to: &str) -> Result<bool, String> {
+    pub fn move_to_project(&self, to: &str) -> Result<bool> {
         let to = to.trim();
         if !to.is_empty() && !projects::known(to) {
             bail!("That project isn't in Fridae.");
@@ -4224,7 +4223,7 @@ impl Agent {
         }
     }
 
-    pub fn rewind(&self, n: usize, text: &str) -> Result<(), String> {
+    pub fn rewind(&self, n: usize, text: &str) -> Result {
         crate::orchestrator::EFFECTS.await_pending(&self.id);
         let (kept, left) = {
             let mut st = self.lock();
@@ -4235,7 +4234,7 @@ impl Agent {
         Ok(())
     }
 
-    pub fn rewind_and_send(self: &Arc<Self>, n: usize, was: &str, new_text: &str, ask: &Ask) -> Result<(), String> {
+    pub fn rewind_and_send(self: &Arc<Self>, n: usize, was: &str, new_text: &str, ask: &Ask) -> Result {
         if let Some(why) = self.refuses_messages() {
             return Err(why.to_string());
         }
@@ -4263,7 +4262,7 @@ impl Agent {
         spawn_close(left);
     }
 
-    pub fn fork(&self, upto: usize) -> Result<Arc<Agent>, String> {
+    pub fn fork(&self, upto: usize) -> Result<Arc<Agent>> {
         crate::orchestrator::EFFECTS.await_pending(&self.id);
         let (name, ai, model, project, kept, org, tree) = {
             let st = self.lock();
@@ -4326,7 +4325,7 @@ impl Agent {
         Ok(chat)
     }
 
-    pub fn export_markdown(&self, dir: &Path) -> Result<PathBuf, String> {
+    pub fn export_markdown(&self, dir: &Path) -> Result<PathBuf> {
         let (name, ai, project, log) = {
             let st = self.lock();
             (st.name.clone(), st.ai.clone().unwrap_or_else(paths::default_ai), st.project.clone(), st.log.range(0..st.log.len()))
@@ -4351,7 +4350,7 @@ impl Agent {
                     f.write_all(text.as_bytes()).context("Could not write the file")?;
                     return Ok(file);
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 10_000 => n += 1,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 10_000 => n += 1,
                 Err(e) => bail!("Could not write the file: {e}"),
             }
         }
@@ -4408,7 +4407,7 @@ impl Agent {
         st.model.clone().or_else(|| st.last_ask.model.clone())
     }
 
-    pub fn switch_ai(&self, kind: &str) -> Result<bool, String> {
+    pub fn switch_ai(&self, kind: &str) -> Result<bool> {
         if !paths::AIS.contains(&kind) {
             bail!("That AI is not one the app knows.");
         }
@@ -4471,7 +4470,7 @@ impl Agent {
     pub fn set_pick(&self, model: Option<&str>, effort: Option<&str>) {
         let mut st = self.lock();
         let ai = st.ai.clone().unwrap_or_else(paths::default_ai);
-        let model = model.nonempty().map(str::to_string);
+        let model = model.nonempty().owned();
         let effort = normalize_effort(&ai, model.as_deref(), effort);
         st.last_ask.model = model.clone();
         st.last_ask.effort = effort.clone();
@@ -4502,18 +4501,18 @@ impl Agent {
         if choice.is_empty() { st.account <= 1 } else { st.account_name.as_deref() == Some(choice) }
     }
 
-    pub fn pick_account(&self, choice: &str) -> Result<u8, String> {
+    pub fn pick_account(&self, choice: &str) -> Result<u8> {
         let kind = self.ai();
-        if !crate::accounts::AIS.contains(&kind.as_str()) {
+        if !accounts::AIS.contains(&kind.as_str()) {
             bail!("{} has only the one account here.", ai_label(&kind));
         }
         let place = if choice.is_empty() {
             1
         } else {
-            let Some(place) = crate::accounts::position(&kind, choice) else {
+            let Some(place) = accounts::position(&kind, choice) else {
                 bail!("That account is not set up any more. Settings, Connections lists the ones you have.");
             };
-            if !crate::accounts::ready(&kind, choice) {
+            if !accounts::ready(&kind, choice) {
                 bail!("{} account {place} is not signed in. Sign it in under Settings, Connections, then pick it.", ai_label(&kind));
             }
             place
@@ -4595,7 +4594,7 @@ impl Agent {
             BUS.put_id(kind, Value::Object(shown))
         } else {
             // Ephemeral kinds are not written to the log, so hand the one copy to the bus without cloning.
-            let mut shown = std::mem::take(&mut ev);
+            let mut shown = mem::take(&mut ev);
             shown.set("agent", json!(self.id));
             BUS.put_id(kind, Value::Object(shown))
         };
@@ -4689,7 +4688,7 @@ impl Agent {
                 return;
             }
             db.last_flush = Some(Instant::now());
-            (std::mem::take(&mut db.text), std::mem::take(&mut db.thinking))
+            (mem::take(&mut db.text), mem::take(&mut db.thinking))
         };
         let max_bus = self.emit_delta("thinking_delta", thinking).max(self.emit_delta("text_delta", text));
         if max_bus > 0 {
@@ -4778,7 +4777,7 @@ impl Agent {
     }
 
     fn flush_thinking(&self) {
-        let th = std::mem::take(&mut self.lock().turn_thinking);
+        let th = mem::take(&mut self.lock().turn_thinking);
         let trimmed = th.trim_end();
         if !trimmed.trim().is_empty() {
             self.lock().turn_thinking_flushed = Some(trimmed.to_string());
@@ -4791,12 +4790,12 @@ impl Agent {
     fn watch_claude_helpers(self: &Arc<Self>, session: Option<&str>) {
         let (session, account) = {
             let st = self.lock();
-            (session.map(str::to_string).or_else(|| st.session.clone()), st.account_name.clone())
+            (session.owned().or_else(|| st.session.clone()), st.account_name.clone())
         };
         if let Some(session) = session.nonempty()
             && let Some(config) = crate::carry::claude_config(account.as_deref(), false)
         {
-            crate::claude_helpers::watch(self, config, &session, std::time::SystemTime::now());
+            crate::claude_helpers::watch(self, config, &session, SystemTime::now());
         }
     }
 
@@ -4928,7 +4927,7 @@ impl Agent {
     }
 
     pub fn rename(&self, name: &str) -> bool {
-        let name = clamp_chars(&name.split_whitespace().collect::<Vec<_>>().join(" "), 60);
+        let name = clamp_chars(&name.split_whitespace().joined(" "), 60);
         if name.is_empty() {
             return false;
         }
@@ -4970,7 +4969,7 @@ impl Agent {
         Ok(())
     }
 
-    pub(crate) fn start_ask(self: &Arc<Self>, text: &str, ask: &Ask) -> Result<(), String> {
+    pub(crate) fn start_ask(self: &Arc<Self>, text: &str, ask: &Ask) -> Result {
         let fold = sender_for(ask) == Sender::You && ask.compact.is_none() && ask.resend.is_none() && !ask.shown;
         match self.accept_ask(text, ask, || {
             if fold {
@@ -4986,7 +4985,7 @@ impl Agent {
         }
     }
 
-    fn accept_ask(self: &Arc<Self>, text: &str, ask: &Ask, on_accept: impl FnOnce()) -> Result<Option<(String, Ask)>, String> {
+    fn accept_ask(self: &Arc<Self>, text: &str, ask: &Ask, on_accept: impl FnOnce()) -> Result<Option<(String, Ask)>> {
         if let Some(why) = self.refuses_messages() {
             return Err(why.to_string());
         }
@@ -5021,7 +5020,7 @@ impl Agent {
                 st.moving = false;
                 st.move_id = None;
                 claim(&mut st);
-                Outcome::Claimed(std::mem::take(&mut st.queue))
+                Outcome::Claimed(mem::take(&mut st.queue))
             }
         };
         let held = match outcome {
@@ -5123,7 +5122,7 @@ impl Agent {
                 let started = Instant::now();
                 match own_writes_within(&writer, fork.as_deref(), &prompt, &cancel, BTW_LIMIT) {
                     // a ChatGPT thread that cannot be forked (gone, or another account's): asked again with the chat as text
-                    Err(_) if fork.is_some() && ai_id(&writer.ai) == "chatgpt" && !cancel.load(Ordering::SeqCst) && started.elapsed() < BTW_LIMIT / 2 => {
+                    Err(_) if fork.is_some() && ai_id(&writer.ai) == "chatgpt" && !cancel.get() && started.elapsed() < BTW_LIMIT / 2 => {
                         own_writes_within(&writer, None, &btw_prompt_with_quote(&question, quote.as_deref(), Some(chat.as_str()), &steps, busy), &cancel, BTW_LIMIT - started.elapsed())
                     }
                     got => got,
@@ -5517,7 +5516,7 @@ impl Agent {
                     lines.push(format!("Free local preview id for Studio: `{p}`"));
                 }
                 if let Some(problems) = r["check"]["problems"].as_array().nonempty() {
-                    lines.push(format!("Check found: {}", problems.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")));
+                    lines.push(format!("Check found: {}", problems.iter().filter_map(Value::as_str).joined("; ")));
                 }
                 lines.push("It is not uploaded. Tell me what to use it for and I will take it from here.".into());
                 self.put("text", json!({"text": lines.join("\n\n")}));
@@ -5529,7 +5528,7 @@ impl Agent {
             }
             Err(e) => {
                 let short = e.split("\n\nPROMPT:").next().unwrap_or("").trim().to_string();
-                let stopped = std::mem::take(&mut self.lock().stopped);
+                let stopped = mem::take(&mut self.lock().stopped);
                 self.put_error(if stopped { "Stopped.".to_string() } else { short });
             }
         }
@@ -5550,10 +5549,10 @@ impl Agent {
     fn resolve_turn_model(&self, _ask: &Ask, asked: Option<&str>, helper: bool, _has_project: bool, _resend: bool, compacting: bool) -> (Option<String>, Option<ModelLine>) {
         let model: Option<String> = match self.ai().as_str() {
             "claude" => Some(asked.filter(|m| claude_live::knows(m)).unwrap_or("opus").to_string()),
-            "gemini" => asked.filter(|m| antigravity::knows(m)).map(str::to_string).or_else(antigravity::default_model),
+            "gemini" => asked.filter(|m| antigravity::knows(m)).owned().or_else(antigravity::default_model),
             "cursor" => cursor::pick_model(asked),
             "opencode" => opencode::pick_model(asked),
-            _ => asked.filter(|m| codex::models().iter().any(|(id, _)| id == m)).map(str::to_string).or_else(codex::default_model),
+            _ => asked.filter(|m| codex::models().iter().any(|(id, _)| id == m)).owned().or_else(codex::default_model),
         };
         let lead_swap: Option<crate::expert_ai::Swap> = None;
         let model_note = if compacting {
@@ -5609,7 +5608,7 @@ impl Agent {
             Some(_) => prompt += WORKER_PROMPT,
             None => {}
         }
-        if let Some(t) = expert_text.map(str::trim).nonempty() {
+        if let Some(t) = expert_text.trimmed() {
             prompt += &format!("\n\n{t}");
         }
         prompt += &team_prompt(self, roblox);
@@ -5744,7 +5743,7 @@ impl Agent {
             BUS.put("mode", json!({"gemini": true}));
         }
         if !resend && !silent && compacting.is_none() {
-            self.name_from(text.split_whitespace().collect::<Vec<_>>().join(" "));
+            self.name_from(text.split_whitespace().joined(" "));
         }
         {
             let mut st = self.lock();
@@ -5809,7 +5808,7 @@ impl Agent {
         }
         if !infos.is_empty() && !resend {
             text += &format!("\n\n[The user attached {} file(s). Read each one with the Read tool before answering:\n", infos.len());
-            text += &infos.iter().map(|i| format!("- {}  ({})", i.read, i.note)).collect::<Vec<_>>().join("\n");
+            text += &infos.iter().map(|i| format!("- {}  ({})", i.read, i.note)).joined("\n");
             text += "]";
         }
         match kickoff.filter(|_| !resend) {
@@ -5849,7 +5848,7 @@ impl Agent {
             let studio = plugin::connected() && roblox_for(&self.id, project.as_deref());
             self.put("night", json!({"start": start, "commit": commit, "project": here, "studio": studio}));
         }
-        let notes = if resend || compacting.is_some() { Vec::new() } else { std::mem::take(&mut self.lock().notes) };
+        let notes = if resend || compacting.is_some() { Vec::new() } else { mem::take(&mut self.lock().notes) };
         if !notes.is_empty() {
             text += &format!("\n\n[{}]", notes.join("\n"));
         }
@@ -5935,7 +5934,7 @@ impl Agent {
             return self.stopped_before_start();
         };
         let stop = || self.stop_requested();
-        let second_dir = account_name.as_deref().and_then(|name| crate::accounts::ready_of_until(&kind, name, &stop));
+        let second_dir = account_name.as_deref().and_then(|name| accounts::ready_of_until(&kind, name, &stop));
         if account_name.is_some() && second_dir.is_none() && stop() {
             return self.stopped_before_start();
         }
@@ -6058,7 +6057,7 @@ impl Agent {
                 project: project.map(PathBuf::from),
                 servers,
                 session,
-                model: model.map(str::to_string),
+                model: model.owned(),
                 full: ask.full,
                 instructions: if toolbox.is_some() { format!("{prompt}{}", crate::app_mcp::instructions::system_text()) } else { prompt },
                 text,
@@ -6082,7 +6081,7 @@ impl Agent {
                 }
                 if second_dir.is_some() {
                     for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
-                        if let Some(v) = std::env::var(k).ok().nonempty() {
+                        if let Some(v) = env::var(k).ok().nonempty() {
                             servers["rbxkit"]["env"][k] = json!(v);
                         }
                     }
@@ -6117,8 +6116,8 @@ impl Agent {
                     exe,
                     workspace,
                     servers,
-                    model: model.map(str::to_string),
-                    effort: effort.map(str::to_string),
+                    model: model.owned(),
+                    effort: effort.owned(),
                     full: ask.full,
                     toolbox,
                     images,
@@ -6232,7 +6231,7 @@ impl Agent {
             if Instant::now() >= until {
                 return;
             }
-            thread::sleep(Duration::from_millis(20));
+            sleep(millis(20));
         }
     }
 
@@ -6419,12 +6418,12 @@ impl Agent {
     }
 
     fn settle_turn_error(&self, kind: &str, tp: &TurnProc, err: String) -> String {
-        if tp.killed.load(Ordering::SeqCst) {
+        if tp.killed.get() {
             self.put_error(paths::killed_message(ai_label(kind)));
         }
-        if tp.stalled.load(Ordering::SeqCst) {
+        if tp.stalled.get() {
             STALLED.to_string()
-        } else if tp.overpolled.load(Ordering::SeqCst) {
+        } else if tp.overpolled.get() {
             POLLED.to_string()
         } else {
             err
@@ -6453,7 +6452,7 @@ impl Agent {
         let mut t = launch.turn(self, &live, &tp, text, &last, first);
         let wakes = launch.wakes().filter(|_| {
             let st = self.lock();
-            t.background_left && !t.ended && !t.result_error && !is_helper(&st) && !st.closed && !shutting() && !tp.killed.load(Ordering::SeqCst) && !tp.discard.load(Ordering::SeqCst)
+            t.background_left && !t.ended && !t.result_error && !is_helper(&st) && !st.closed && !shutting() && !tp.killed.get() && !tp.discard.get()
         });
         if wakes.is_some() {
             live.expect_adoption();
@@ -6469,10 +6468,10 @@ impl Agent {
         if !t.ended {
             live.touch();
             self.check_settings();
-            let killed = tp.killed.load(Ordering::SeqCst);
+            let killed = tp.killed.get();
             let drop_it = {
                 let mut st = self.lock();
-                let drop_it = is_helper(&st) || shutting() || st.closed || killed || (t.background_left && wakes.is_none()) || tp.discard.load(Ordering::SeqCst);
+                let drop_it = is_helper(&st) || shutting() || st.closed || killed || (t.background_left && wakes.is_none()) || tp.discard.get();
                 if drop_it && mine(&st) {
                     st.live = None;
                 }
@@ -6513,11 +6512,11 @@ impl Agent {
         } else {
             paths::end_trees(&groups);
         }
-        let err = live.err_text(paths::STOP_GRACE + Duration::from_secs(2));
+        let err = live.err_text(paths::STOP_GRACE + secs(2));
         tp.reaping();
         let status = live.reap();
         self.check_settings();
-        let (killed, stalled, silent) = (tp.killed.load(Ordering::SeqCst), tp.stalled.load(Ordering::SeqCst), tp.silent.load(Ordering::SeqCst));
+        let (killed, stalled, silent) = (tp.killed.get(), tp.stalled.get(), tp.silent.get());
         if silent {
             self.lock().live_fails = LIVE_FAILS;
         }
@@ -6547,9 +6546,9 @@ impl Agent {
     }
 
     fn woke(self: &Arc<Self>, live: Arc<Live>, launch: Woken) {
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = Instant::now() + secs(30);
         while self.lock().phase == TurnPhase::Ending && Instant::now() < until {
-            thread::sleep(Duration::from_millis(50));
+            sleep(millis(50));
         }
         let tp = TurnProc::on(&live);
         let taken = {
@@ -6642,14 +6641,14 @@ impl Agent {
         t.result_error = true;
         t.result_said = true;
         t.result_text = msg.to_string();
-        if account_limit_of(kind, msg) && crate::accounts::any(kind) {
+        if account_limit_of(kind, msg) && accounts::any(kind) {
             t.held_back = true;
         } else {
             self.put_failure(kind, msg);
         }
     }
 
-    fn read(self: &Arc<Self>, mut child: std::process::Child, kind: &str, tp: Arc<TurnProc>, started: f64) {
+    fn read(self: &Arc<Self>, mut child: Child, kind: &str, tp: Arc<TurnProc>, started: f64) {
         let stderr = child.stderr.take();
         let err_tail = Arc::new(Mutex::new(VecDeque::new()));
         let err_reader = {
@@ -6669,7 +6668,7 @@ impl Agent {
         if kind == "chatgpt" {
             let (session, codex_dir) = {
                 let st = self.lock();
-                (st.session.clone(), st.account_name.as_deref().and_then(|n| crate::accounts::folder_of("chatgpt", n)))
+                (st.session.clone(), st.account_name.as_deref().and_then(|n| accounts::folder_of("chatgpt", n)))
             };
             if let Some(model) = session.as_deref().and_then(|id| codex::model_used(id, started, None, codex_dir.as_deref())) {
                 self.put("model", json!({"name": model, "reported": true}));
@@ -6678,7 +6677,7 @@ impl Agent {
         self.finish_turn(child, kind, tp, t, err_reader, err_tail);
     }
 
-    fn consume(self: &Arc<Self>, out: impl std::io::Read, kind: &str, last: &Mutex<(Instant, bool, bool)>, on_first: impl FnMut()) -> TurnEnd {
+    fn consume(self: &Arc<Self>, out: impl io::Read, kind: &str, last: &Mutex<(Instant, bool, bool)>, on_first: impl FnMut()) -> TurnEnd {
         self.consume_lines(&mut paths::CappedLines::new(BufReader::new(out), paths::LINE_CAP), kind, last, on_first, None)
     }
 
@@ -6686,10 +6685,10 @@ impl Agent {
         #[cfg(test)]
         self.accounts_here();
         let mut t = TurnEnd::default();
-        let mut mine = live.as_ref().is_none_or(|l| l.first || !l.marks.load(Ordering::SeqCst));
+        let mut mine = live.as_ref().is_none_or(|l| l.first || !l.marks.get());
         t.ended = live.is_some();
         let gemini_data = (kind == "gemini")
-            .then(|| self.lock().account_name.clone().and_then(|n| crate::accounts::folder_of("gemini", &n)).map(|h| h.join(".gemini").join("antigravity-cli")))
+            .then(|| self.lock().account_name.clone().and_then(|n| accounts::folder_of("gemini", &n)).map(|h| h.join(".gemini").join("antigravity-cli")))
             .flatten();
         let mut other = (kind != "claude").then(|| OtherParser::new(kind, gemini_data));
         let mut first = true;
@@ -6698,7 +6697,7 @@ impl Agent {
         let mut claude_open = HashSet::new();
         let mut claude_model: Option<String> = None;
         for raw in lines {
-            if std::mem::take(&mut first) {
+            if mem::take(&mut first) {
                 on_first();
                 if self.lock().start_phase == Some("resume") {
                     self.starting(Some("start"));
@@ -6723,13 +6722,13 @@ impl Agent {
             if let Some(l) = &live {
                 let ek = e.text("type");
                 if ek == "command_lifecycle" {
-                    l.marks.store(true, Ordering::SeqCst);
+                    l.marks.set(true);
                 }
                 let named = e["command_uuid"] == l.message
                     || (e["isReplay"] == true && e["uuid"] == l.message)
                     || e["user_message_uuids"].as_array().is_some_and(|ids| ids.iter().any(|id| id == l.message));
                 if named {
-                    l.tp.heard.store(true, Ordering::SeqCst);
+                    l.tp.heard.set(true);
                     l.tp.notify();
                 }
                 if named && !(ek == "command_lifecycle" && e["state"] != "started") {
@@ -6739,7 +6738,7 @@ impl Agent {
                     l.tp.taken();
                 }
                 if ek == "control_response" && e["response"]["response"]["still_queued"].as_array().is_some_and(|q| !q.is_empty()) {
-                    l.tp.requeued.store(true, Ordering::SeqCst);
+                    l.tp.requeued.set(true);
                     l.tp.notify();
                 }
                 if matches!(ek, "command_lifecycle" | "control_response" | "control_request") || e["isReplay"] == true {
@@ -6757,7 +6756,7 @@ impl Agent {
             }
             claude_open_tools(&e, &mut claude_open);
             if let Some(l) = &live {
-                l.tp.tool_open.store(!claude_open.is_empty(), Ordering::SeqCst);
+                l.tp.tool_open.set(!claude_open.is_empty());
             }
             *lock(&last) = (Instant::now(), claude_starts_long_tool(&e), !claude_open.is_empty());
             if let Some(s) = e.str("session_id").nonempty() {
@@ -6821,7 +6820,7 @@ impl Agent {
                 }
                 "conversation_reset" => self.set_context(|c| c.used = Some(0)),
                 "assistant" if e.get("local_command_source").is_some() && self.lock().compact_turn.is_some() => {
-                    let said = e["message"].items("content").filter_map(|b| b.str("text")).collect::<Vec<_>>().join(" ");
+                    let said = e["message"].items("content").filter_map(|b| b.str("text")).joined(" ");
                     let said = said.trim();
                     if !said.is_empty() {
                         self.lock().compact_echo = Some(said.to_string());
@@ -6934,7 +6933,7 @@ impl Agent {
                         let mut st = self.lock();
                         st.near_window = Some((w, st.account.max(1), st.account_name.clone()));
                     }
-                    t.limit_reset = crate::accounts::event_reset(&e).or(t.limit_reset);
+                    t.limit_reset = accounts::event_reset(&e).or(t.limit_reset);
                 }
                 "result" => {
                     t.got_result = true;
@@ -6968,13 +6967,13 @@ impl Agent {
         t
     }
 
-    fn finish_turn(self: &Arc<Self>, mut child: std::process::Child, kind: &str, tp: Arc<TurnProc>, t: TurnEnd, err_reader: thread::JoinHandle<()>, err_tail: Arc<Mutex<VecDeque<u8>>>) {
+    fn finish_turn(self: &Arc<Self>, mut child: Child, kind: &str, tp: Arc<TurnProc>, t: TurnEnd, err_reader: thread::JoinHandle<()>, err_tail: Arc<Mutex<VecDeque<u8>>>) {
         mark_tp_done(&tp);
         paths::leader_exited(child.id(), LEADER_GRACE);
         paths::end_group_soon(child.id());
-        let until = Instant::now() + paths::STOP_GRACE + Duration::from_secs(2);
+        let until = Instant::now() + paths::STOP_GRACE + secs(2);
         while !err_reader.is_finished() && Instant::now() < until {
-            thread::sleep(Duration::from_millis(50));
+            sleep(millis(50));
         }
         let err = paths::tail_text(&err_tail);
         tp.reaping();
@@ -7001,13 +7000,13 @@ impl Agent {
             st.gate = None;
             st.turned = true;
             st.last_used = paths::now_secs();
-            let stopped = std::mem::take(&mut st.stopped);
+            let stopped = mem::take(&mut st.stopped);
             if let Some((kind, t)) = roll
                 && !stopped
                 && !shutting()
                 && t.result_error
                 && account_limit_of(kind, &t.result_text)
-                && crate::accounts::AIS.contains(&kind)
+                && accounts::AIS.contains(&kind)
             {
                 st.phase = TurnPhase::Preparing;
                 st.roll_hold = true;
@@ -7159,13 +7158,13 @@ impl Agent {
     }
 
     fn turn_account_for(&self, kind: &str, model: Option<&str>) -> (u8, Option<String>) {
-        if !crate::accounts::AIS.contains(&kind) {
+        if !accounts::AIS.contains(&kind) {
             return (1, None);
         }
-        let list = crate::accounts::list(kind);
+        let list = accounts::list(kind);
         let now = paths::now_secs();
-        let slots = crate::accounts::slots_for(kind, &list, model, now);
-        let mut best = crate::accounts::pick_best(kind, &list, &slots, model, now);
+        let slots = accounts::slots_for(kind, &list, model, now);
+        let mut best = accounts::pick_best(kind, &list, &slots, model, now);
         // A chat free to choose joins the account already running, rather than waiting for it (a Gemini Lead's
         // own Gemini helpers would otherwise wait on the Lead's turn).
         if let Some(running) = turn_gate(&self.id, kind).and_then(|g| g.running()) {
@@ -7182,14 +7181,14 @@ impl Agent {
                 (None, 2..) => ((was as usize - 2) < list.len()).then_some(was),
                 _ => None,
             };
-            let signed_out = here.is_some_and(|n| crate::accounts::signed_out_of(kind, &list[n as usize - 2]));
+            let signed_out = here.is_some_and(|n| accounts::signed_out_of(kind, &list[n as usize - 2]));
             let pick = st.account_pick.take();
             let picked = pick
                 .as_deref()
                 .filter(|name| !st.tried.iter().any(|t| t == name))
                 .and_then(|name| match name {
                     "" => Some(1),
-                    name => list.iter().position(|n| n == name).map(account_place).filter(|_| crate::accounts::ready(kind, name)),
+                    name => list.iter().position(|n| n == name).map(account_place).filter(|_| accounts::ready(kind, name)),
                 });
             let cur = match (was, here) {
                 (2.., Some(n)) => n,
@@ -7197,9 +7196,9 @@ impl Agent {
                 _ => u8::from(st.session.is_some()),
             };
             let cur_name = (cur >= 2).then(|| list.get(cur as usize - 2).map(String::as_str)).flatten();
-            let cur_spent = picked.is_none() && cur > 0 && crate::accounts::probed_spent(kind, cur_name, model, now);
+            let cur_spent = picked.is_none() && cur > 0 && accounts::probed_spent(kind, cur_name, model, now);
             let reset_to = (cur > 0 && picked.is_none() && !st.account_pinned)
-                .then(|| crate::accounts::freshly_reset(kind, &list, &slots, st.account_at, cur, &st.tried))
+                .then(|| accounts::freshly_reset(kind, &list, &slots, st.account_at, cur, &st.tried))
                 .flatten();
             let account = picked.unwrap_or_else(|| account_for_spent(was, here, signed_out, cur_spent, st.session.is_some(), &slots, reset_to, st.account_pinned, best));
             let reset_switched = picked.is_none() && reset_to == Some(account) && account != was;
@@ -7293,7 +7292,7 @@ impl Agent {
         };
         let (me, kind) = (self.clone(), kind.to_string());
         thread::spawn(move || {
-            thread::sleep(wait);
+            sleep(wait);
             if !shutting() && me.lock().ahead_gen == round {
                 me.write_ahead(&kind);
             }
@@ -7337,7 +7336,7 @@ impl Agent {
         let me = self.clone();
         crate::learning::flush_before_compaction(self);
         thread::spawn(move || {
-            let gone = || cancel.load(Ordering::SeqCst) || shutting() || {
+            let gone = || cancel.get() || shutting() || {
                 let st = me.lock();
                 st.closed || st.moving
             };
@@ -7349,7 +7348,7 @@ impl Agent {
                     st.ahead_cancel = None;
                 }
                 let Some(s) = out.summary else { return };
-                if out.stopped || cancel.load(Ordering::SeqCst) || st.closed || st.moving || working(&st) || st.log.len() < upto || st.log[upto..].iter().any(is_user) {
+                if out.stopped || cancel.get() || st.closed || st.moving || working(&st) || st.log.len() < upto || st.log[upto..].iter().any(is_user) {
                     return;
                 }
                 st.handover_summary = Some(Stored { text: s.text.clone(), upto, window, ai: writer.ai.clone() });
@@ -7376,7 +7375,7 @@ impl Agent {
         self.carry_in(kind, account.1.as_deref());
         if matches!(kind, "cursor" | "opencode") {
             let session = self.lock().session.clone();
-            let dir = account.1.as_deref().and_then(|n| crate::accounts::folder_of(kind, n));
+            let dir = account.1.as_deref().and_then(|n| accounts::folder_of(kind, n));
             let saved = session.as_deref().is_none_or(|s| conversation_saved(kind, s, dir.as_deref()));
             stale_chat(&mut self.lock(), ai_label(kind), |_| saved);
         }
@@ -7408,7 +7407,7 @@ impl Agent {
         let stop = || self.stop_requested();
         let mut waiting = || self.put("tool", json!({"label": GATE_WAIT, "app": true}));
         let Some(token) = gate.claim(&id, &key, &alive, &stop, &mut waiting) else { return false };
-        self.lock().gate = Some(crate::accounts::GateHold::new(gate, token, &key));
+        self.lock().gate = Some(accounts::GateHold::new(gate, token, &key));
         true
     }
 
@@ -7473,7 +7472,7 @@ impl Agent {
     fn keep_held(&self, held: Vec<(String, String, Ask)>) {
         let became_idle = {
             let mut st = self.lock();
-            let later = std::mem::take(&mut st.queue);
+            let later = mem::take(&mut st.queue);
             st.queue = held;
             st.queue.extend(later);
             if st.phase == TurnPhase::Preparing {
@@ -7498,7 +7497,7 @@ impl Agent {
 
     /// Roll over to another signed-in account after hitting a usage limit and resend the last message once.
     fn roll_over(self: &Arc<Self>, kind: &str, said: &str, event_reset: Option<f64>, held: bool) -> bool {
-        if !crate::accounts::AIS.contains(&kind) {
+        if !accounts::AIS.contains(&kind) {
             return false;
         }
         let now = paths::now_secs();
@@ -7507,15 +7506,15 @@ impl Agent {
             let m = st.sent.as_ref().and_then(|(_, _, ask)| ask.model.clone()).or_else(|| st.model.clone());
             (st.account_name.clone(), m)
         };
-        let (until, told) = crate::accounts::back_at(said, event_reset, now, crate::accounts::day_secs(now));
-        crate::accounts::mark_used_for(kind, from_name.as_deref(), model.as_deref(), until);
-        let list = crate::accounts::list(kind);
+        let (until, told) = accounts::back_at(said, event_reset, now, accounts::day_secs(now));
+        accounts::mark_used_for(kind, from_name.as_deref(), model.as_deref(), until);
+        let list = accounts::list(kind);
         let at = |name: &str| list.iter().position(|n| n == name).map(account_place);
         let from = match &from_name {
             Some(name) => at(name),
             None => Some(1),
         };
-        let slots = crate::accounts::slots_for(kind, &list, model.as_deref(), now);
+        let slots = accounts::slots_for(kind, &list, model.as_deref(), now);
         let (to, ask) = {
             let mut st = self.lock();
             if !held && working(&st) {
@@ -7528,7 +7527,7 @@ impl Agent {
                 return false;
             }
             let tried: Vec<u8> = st.tried.iter().filter_map(|name| if name.is_empty() { Some(1) } else { at(name) }).collect();
-            let Some(to) = crate::accounts::next_best(kind, &list, &slots, model.as_deref(), now, from.unwrap_or(0), &tried) else { return false };
+            let Some(to) = accounts::next_best(kind, &list, &slots, model.as_deref(), now, from.unwrap_or(0), &tried) else { return false };
             let upto = st.log.last_user();
             let no_session = st.session.is_none();
             handover_before_last_user(&mut st, ai_label(kind), true, no_session);
@@ -7551,7 +7550,7 @@ impl Agent {
             (to, Ask { resend: Some((raw, body)), ..ask })
         };
         self.put("account", json!({"account": to}));
-        let wait_text = told.then(|| crate::accounts::in_words(until, now));
+        let wait_text = told.then(|| accounts::in_words(until, now));
         self.put("rollover", json!({"text": rollover_line(kind, from, to, wait_text.as_deref()), "from": from.unwrap_or(0), "to": to}));
         #[cfg(test)]
         self.lock().resent_for_test.push(ask);
@@ -7566,12 +7565,12 @@ impl Agent {
     fn resend(self: &Arc<Self>, ask: &Ask) {
         #[cfg(test)]
         self.accounts_here();
-        if !std::mem::take(&mut self.lock().halted) {
+        if !mem::take(&mut self.lock().halted) {
             self.send("", ask);
         }
         let never = {
             let mut st = self.lock();
-            let never = std::mem::take(&mut st.resend_due);
+            let never = mem::take(&mut st.resend_due);
             if never {
                 st.phase = TurnPhase::Ending;
             }
@@ -7584,7 +7583,7 @@ impl Agent {
 
     fn sign_in_id(&self, kind: &str) -> String {
         match self.lock().account_name.clone() {
-            Some(name) if crate::accounts::AIS.contains(&kind) => crate::accounts::id_of(kind, &name),
+            Some(name) if accounts::AIS.contains(&kind) => accounts::id_of(kind, &name),
             _ => kind.to_string(),
         }
     }
@@ -7602,7 +7601,7 @@ impl Agent {
 
     /// Warn once and retire the kept process if an added Gemini account's keychain changed externally.
     fn keychain_warning(self: &Arc<Self>, kind: &str, name: &str) -> bool {
-        if !crate::accounts::keychain_changed(kind, name) {
+        if !accounts::keychain_changed(kind, name) {
             return false;
         }
         let (said, live) = {
@@ -7613,7 +7612,7 @@ impl Agent {
         };
         spawn_close(live);
         if !said {
-            let which = crate::accounts::position(kind, name)
+            let which = accounts::position(kind, name)
                 .map(|n| format!("{} account {n}", ai_label(kind)))
                 .unwrap_or_else(|| format!("an added {} account", ai_label(kind)));
             self.put_error(keychain_line(&which));
@@ -7633,7 +7632,7 @@ impl Agent {
             }
         }
         self.drop_jobs(Some(&crate::jobs::file(&self.id)), false);
-        let held = std::mem::take(&mut self.lock().roll_hold);
+        let held = mem::take(&mut self.lock().roll_hold);
         if !stopped && result_error && account_limit_of(kind, &result_text) && self.roll_over(kind, &result_text, limit_reset, held) {
             crate::limits::wake_watch();
             return;
@@ -7673,7 +7672,7 @@ impl Agent {
             self.put_error("Stopped.");
         } else if let Some(why) = match kind {
             "gemini" => antigravity::explain(err, got_result),
-            "chatgpt" => codex::explain(err).filter(|_| !got_result).map(str::to_string),
+            "chatgpt" => codex::explain(err).filter(|_| !got_result).owned(),
             "cursor" => cursor::explain(err, got_result),
             "opencode" => opencode::explain(err, got_result),
             _ => None,
@@ -7744,7 +7743,7 @@ impl Agent {
         let said = last_line.to_uppercase();
         let moving = self.lock().moving;
         if moving && !held.is_empty() {
-            self.keep_held(std::mem::take(&mut held));
+            self.keep_held(mem::take(&mut held));
         }
         let mut night_over: Option<&str> = None;
         let carry_on: Option<(Ask, &str)> = {
@@ -7847,7 +7846,7 @@ impl Agent {
 
     fn stop_turn(&self) -> Option<Arc<TurnProc>> {
         if let Some(c) = &self.lock_unpoisoned().btw {
-            c.store(true, Ordering::SeqCst);
+            c.set(true);
         }
         let dropped = {
             let mut st = self.lock();
@@ -7926,7 +7925,7 @@ fn tail_chars(s: &str, max: usize) -> String {
 
 fn spawn_after(ms: u64, f: impl FnOnce() + Send + 'static) {
     thread::spawn(move || {
-        thread::sleep(Duration::from_millis(ms));
+        sleep(millis(ms));
         f();
     });
 }
@@ -7943,7 +7942,7 @@ fn capitalize(w: &str) -> String {
 pub fn pretty_model(model_id: &str) -> String {
     let (mut words, mut nums) = (Vec::new(), Vec::new());
     for part in model_id.split('[').next().unwrap_or("").split('-') {
-        let digits = !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+        let digits = !part.is_empty() && part.is_digits();
         if digits && part.len() < 4 {
             nums.push(part.to_string());
         } else if !digits && !part.is_empty() {
@@ -7972,7 +7971,7 @@ pub fn new_agent(ai: Option<&str>) -> Option<Arc<Agent>> {
         agent
     };
     let ai = ai.filter(|a| paths::AIS.contains(a));
-    agent.lock().ai = ai.map(str::to_string);
+    agent.lock().ai = ai.owned();
     agent.put("agent_new", json!({"name": agent.name(), "ai": ai}));
     crate::skills::warm(None);
     opencode::warm_on_select(ai);
@@ -8053,8 +8052,8 @@ fn spawn_in(team_id: Option<&str>, role: Option<&str>, name: &str, project: Opti
         {
             let mut st = agent.lock();
             st.named = true;
-            st.role = role.map(str::to_string);
-            st.team = team_id.map(str::to_string);
+            st.role = role.owned();
+            st.team = team_id.owned();
             // Install the worker's own checkout before publishing the agent, even to other threads.
             st.tree = owned;
             if let Some(x) = &expert {
@@ -8064,7 +8063,7 @@ fn spawn_in(team_id: Option<&str>, role: Option<&str>, name: &str, project: Opti
             st.ai = Some(ai.unwrap_or_else(paths::default_ai));
             st.model = model;
             st.project = project;
-            st.parent = parent.map(str::to_string);
+            st.parent = parent.owned();
         }
         all.push(agent.clone());
         agent
@@ -8121,13 +8120,13 @@ pub fn keep_awake() {
                     unsafe { SetThreadExecutionState(if now { CONTINUOUS | SYSTEM_REQUIRED } else { CONTINUOUS }) };
                     was = now;
                 }
-                thread::sleep(Duration::from_secs(20));
+                sleep(secs(20));
             }
         });
     }
     #[cfg(all(unix, feature = "window"))]
     thread::spawn(|| {
-        let mut held: Option<std::process::Child> = None;
+        let mut held: Option<Child> = None;
         let mut failures = 0;
         while !shutting() {
             let now = agents().iter().any(|a| a.overnight());
@@ -8136,9 +8135,9 @@ pub fn keep_awake() {
                 if held.take().is_some() {
                     failures += 1;
                 }
-                held = paths::awake_command(std::process::id(), cfg!(target_os = "macos"), |p| Path::new(p).is_file()).and_then(|(program, args)| {
+                held = paths::awake_command(process::id(), cfg!(target_os = "macos"), |p| Path::new(p).is_file()).and_then(|(program, args)| {
                     let mut c = Command::new(program);
-                    c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+                    c.args(args).silent();
                     paths::own_group(&mut c);
                     c.start().ok()
                 });
@@ -8149,7 +8148,7 @@ pub fn keep_awake() {
                 }
                 failures = 0;
             }
-            thread::sleep(Duration::from_secs(20));
+            sleep(secs(20));
         }
     });
 }
@@ -8266,7 +8265,7 @@ fn update_open_or_saved(chat_id: &str, key: &str, value: Value, on_open: impl Fn
 
 /// Updates `agent_owner` on an open or saved chat so server-agent spawned chats stay grouped under their agent.
 pub fn set_chat_agent_owner(chat_id: &str, owner: Option<&str>) -> bool {
-    let clean = owner.map(str::trim).nonempty().map(str::to_string);
+    let clean = owner.trimmed().owned();
     let val = clean.as_deref().map_or(Value::Null, |v| json!(v));
     update_open_or_saved(chat_id, "agent_owner", val, |a| a.set_agent_owner(clean.as_deref()))
 }
@@ -8332,7 +8331,7 @@ pub fn org(saved: &[Value]) -> Value {
 }
 
 /// Move a chat to another project (`to` empty removes it from any project).
-pub fn move_chat_project(chat_id: &str, to: &str) -> Result<bool, String> {
+pub fn move_chat_project(chat_id: &str, to: &str) -> Result<bool> {
     let chat_id = paths::base_name(chat_id);
     if is_protected_standing_chat(&chat_id) {
         bail!("Director's standing chat cannot be moved to a project.");
@@ -8392,7 +8391,7 @@ pub fn saved_chat_meta(chat_id: &str) -> Option<(String, bool, f64)> {
 }
 
 /// Archive a finished chat, closing it if open and hiding it from the main list.
-pub fn archive_chat(chat_id: &str) -> Result<(), String> {
+pub fn archive_chat(chat_id: &str) -> Result {
     let chat_id = paths::base_name(chat_id);
     if is_protected_standing_chat(&chat_id) {
         bail!("Director's permanent conversation cannot be archived. Use Clear conversation to reset it.");
@@ -8682,7 +8681,7 @@ fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<Arc<A
         st.carry = CarryWaiting::read(&d["carry"]);
         st.carry_fallback = d.str("carry_fallback").map(|h| (Some(h.to_string()), None));
         st.account_name = s_opt(&d, "account_name");
-        st.account = d["account"].as_u64().filter(|a| *a <= crate::accounts::MOST as u64 + 1).unwrap_or(0) as u8;
+        st.account = d["account"].as_u64().filter(|a| *a <= accounts::MOST as u64 + 1).unwrap_or(0) as u8;
         st.account_at = d["account_at"]
             .as_f64()
             .filter(|t| *t > 0.0)
@@ -8691,7 +8690,7 @@ fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<Arc<A
         st.account_pick = s_opt(&d, "account_pick");
         st.pinned = b_or(&d, "pinned");
         st.persistent = b_or(&d, "persistent");
-        st.agent_owner = d.filled("agent_owner").map(str::to_string);
+        st.agent_owner = d.filled("agent_owner").owned();
         st.org = Org::read(&d);
         st.tree = crate::chat_tree::ChatTree::read(&d["tree"]);
         st.tree_borrowed = st.tree.is_some() && b_or(&d, "tree_borrowed");
@@ -8799,7 +8798,7 @@ fn cannot_move(agent: &Agent) -> Option<&'static str> {
 const MOVE_LEASE: f64 = 300.0;
 
 /// Hold or release a chat while it is being moved to another computer.
-pub fn hold_for_move(id: &str, on: bool, mv: &str, workspace: bool) -> Result<Option<String>, String> {
+pub fn hold_for_move(id: &str, on: bool, mv: &str, workspace: bool) -> Result<Option<String>> {
     let agent = get(&paths::base_name(id)).ok_or("That chat is gone.")?;
     if on && let Some(why) = cannot_move(&agent) {
         return Err(why.into());
@@ -8812,7 +8811,7 @@ pub fn hold_for_move(id: &str, on: bool, mv: &str, workspace: bool) -> Result<Op
             return Err(if on { "This chat is already moving." } else { "This chat is moving with another window." }.into());
         }
         if on && (st.tree.is_some() || st.tree_wanted) {
-            if !workspace || mv.is_empty() || !mv.bytes().all(|c| c.is_ascii_hexdigit()) {
+            if !workspace || mv.is_empty() || !mv.is_hex() {
                 bail!("Refresh this window to move the chat with its workspace.");
             }
             // Older coordinators already forward the source path unchanged on list and read.
@@ -8838,7 +8837,7 @@ pub fn hold_for_move(id: &str, on: bool, mv: &str, workspace: bool) -> Result<Op
 
 /// Resolve an opaque copy source only during this particular chat's live move.
 /// Never take a filesystem path from the caller or fall back to the main checkout.
-pub(crate) fn moving_workspace(key: &str) -> Result<(String, PathBuf), String> {
+pub(crate) fn moving_workspace(key: &str) -> Result<(String, PathBuf)> {
     let expired = "This workspace is no longer being moved.";
     let (mv, id) = key.split_once(':').ok_or(expired)?;
     let agent = get(id).ok_or(expired)?;
@@ -8872,7 +8871,7 @@ pub fn move_check(ai: &str) -> Value {
 }
 
 /// Export an idle chat (events, handover, queued user messages, native session, files) for `move_in`.
-pub fn move_out(id: &str, mv: &str) -> Result<Value, String> {
+pub fn move_out(id: &str, mv: &str) -> Result<Value> {
     let agent = get(&paths::base_name(id)).ok_or("That chat is gone.")?;
     if let Some(why) = cannot_move(&agent) {
         return Err(why.into());
@@ -9006,7 +9005,7 @@ fn point_to_renamed(e: &mut Value, renamed: &HashMap<(String, String), String>) 
 
 const MOVE_MOST: usize = 60_000_000;
 
-fn this_move(st: &State, mv: &str) -> Result<(), String> {
+fn this_move(st: &State, mv: &str) -> Result {
     if mv.is_empty() || (st.move_id.as_deref() == Some(mv) && st.moving) {
         Ok(())
     } else {
@@ -9033,14 +9032,14 @@ fn moved_queue(queued: &Value, same_ai: bool) -> (String, Ask) {
     let list: Vec<&Value> = queued.as_array().map(|l| l.iter().collect()).unwrap_or_default();
     let texts: Vec<String> = list.iter().map(|q| q.as_str().or(q.str("text")).unwrap_or("").trim().to_string()).nonempty().collect();
     let any = |k: &str| list.iter().any(|q| q[k] == true);
-    let last = |k: &str| list.iter().rev().find_map(|q| q.str(k).nonempty().map(String::from));
+    let last = |k: &str| list.iter().rev().find_map(|q| q.str(k).nonempty().owned());
     let ask = Ask {
         model: last("model").filter(|_| same_ai),
         effort: last("effort").filter(|_| same_ai),
         full: true,
         autopilot: any("autopilot"),
         overnight: any("overnight"),
-        attachments: list.iter().flat_map(|q| q.items("attachments")).filter_map(Value::as_str).map(String::from).collect(),
+        attachments: list.iter().flat_map(|q| q.items("attachments")).filter_map(Value::as_str).owned().collect(),
         ..Ask::default()
     };
     (texts.join("\n\n"), ask)
@@ -9084,7 +9083,7 @@ fn moved_id(given: &str) -> String {
 }
 
 /// Import a chat moved from another computer (`move_out`), opening it and queuing any pending messages.
-pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Result<String, String> {
+pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Result<String> {
     if !mv.is_empty()
         && let Some((_, id)) = MOVED_IN.lock().unwrap().iter().find(|(m, _)| m == mv)
         && chat_exists(id)
@@ -9162,7 +9161,7 @@ pub struct ImportedChat {
     pub session: Option<(String, String)>,
 }
 
-pub fn import_chat(chat: ImportedChat) -> Result<(), String> {
+pub fn import_chat(chat: ImportedChat) -> Result {
     let ai = if paths::find_ai(&chat.ai).is_some() { chat.ai.clone() } else { paths::default_ai() };
     let (session, source) = chat.session.unwrap_or_default();
     let mut st = State { log: chat.events.into(), ..State::default() };
@@ -9200,7 +9199,7 @@ fn detach_chat_record<T, E>(open: Option<&Arc<Agent>>, id: &str, save_on_close: 
 }
 
 /// Close a moved chat here and park its saved record in `'moved'` state.
-pub fn moved_away(id: &str, mv: &str) -> Result<(), String> {
+pub fn moved_away(id: &str, mv: &str) -> Result {
     let id = paths::base_name(id);
     let open = get(&id);
     if let Some(agent) = &open {
@@ -9244,7 +9243,7 @@ pub fn delete_chat(chat_id: &str) -> bool {
         let id = chat_id.clone();
         let release = move || {
             if !cfg!(test) {
-                thread::sleep(Duration::from_secs(2)); // the chat's AI, stopped, lets go of the folder first
+                sleep(secs(2)); // the chat's AI, stopped, lets go of the folder first
             }
             if chat_exists(&id) || get(&id).is_some() {
                 return; // put back meanwhile: it goes on in its folder
@@ -9282,8 +9281,8 @@ pub fn restore_chat(chat_id: &str) -> bool {
 }
 
 /// Delete a project after ensuring none of its open chats are busy, then close its idle chats.
-pub fn delete_project(path: &str, trash: bool) -> Result<(), String> {
-    let in_it = |a: &Arc<Agent>| a.project().is_some_and(|p| crate::projects::same(&p, path));
+pub fn delete_project(path: &str, trash: bool) -> Result {
+    let in_it = |a: &Arc<Agent>| a.project().is_some_and(|p| projects::same(&p, path));
     if agents().iter().any(|a| a.busy() && in_it(a)) {
         bail!("A chat is working in this project. Stop it first.");
     }
@@ -9295,7 +9294,7 @@ pub fn delete_project(path: &str, trash: bool) -> Result<(), String> {
             eprintln!("[chat_tree] a worktree of the deleted project stays: {e}");
         }
     }
-    crate::projects::delete(path, trash)?;
+    projects::delete(path, trash)?;
     for a in agents().into_iter().filter(in_it) {
         if !a.busy() {
             remove_agent(&a.id);
@@ -9512,9 +9511,9 @@ pub fn shut_down() {
     crate::app_mcp::keys::global().revoke_all();
     opencode::shut_down();
     crate::signin::shut_down();
-    let until = Instant::now() + Duration::from_secs(3);
+    let until = Instant::now() + secs(3);
     while all.iter().any(|a| a.lock().phase == TurnPhase::Running) && Instant::now() < until {
-        thread::sleep(Duration::from_millis(50));
+        sleep(millis(50));
     }
     crate::orchestrator::EFFECTS.await_all_pending();
     for a in agents() {
@@ -9542,7 +9541,7 @@ fn format_comma(n: usize) -> String {
 }
 
 fn strip_and_cap_md(raw: &str, cap: usize, file: &str) -> (String, usize) {
-    let t = raw.lines().filter(|l| !l.trim_start().starts_with("# ")).collect::<Vec<_>>().join("\n").trim().to_string();
+    let t = raw.lines().filter(|l| !l.trim_start().starts_with("# ")).joined("\n").trim().to_string();
     let n = t.chars().count();
     if n <= cap {
         return (t, n);
@@ -9615,7 +9614,7 @@ fn team_prompt(me: &Agent, roblox: bool) -> String {
     )
 }
 
-fn no_studio() -> bool { std::env::var_os("FRIDAE_NO_STUDIO").is_some_and(|v| !v.is_empty()) }
+fn no_studio() -> bool { env::var_os("FRIDAE_NO_STUDIO").is_some_and(|v| !v.is_empty()) }
 
 fn roblox_for(agent_id: &str, project: Option<&str>) -> bool {
     let _ = agent_id;
@@ -9630,11 +9629,11 @@ fn mcp_servers(agent_id: &str, agent_name: &str, project: Option<&str>, role: Op
     #[allow(unused_mut)]
     let mut servers = mcp_servers_with(agent_id, agent_name, project, role, no_studio(), roblox_for(agent_id, project));
     #[cfg(debug_assertions)]
-    if let Some(script) = std::env::var_os("FRIDAE_STUDIO_STANDIN").nonempty() {
+    if let Some(script) = env::var_os("FRIDAE_STUDIO_STANDIN").nonempty() {
         servers["Roblox_Studio"] = json!({"type": "stdio", "command": "/usr/bin/python3", "args": [script.to_string_lossy()]});
     }
     #[cfg(debug_assertions)]
-    if std::env::var("FRIDAE_TEST_TOOLS").is_ok_and(|v| v == "1") {
+    if env::var("FRIDAE_TEST_TOOLS").is_ok_and(|v| v == "1") {
         servers["rbxkit"]["env"]["RBXKIT_TEST_TOOLS"] = json!("1");
     }
     if let Some(obj) = servers.as_object_mut() {
@@ -9645,21 +9644,21 @@ fn mcp_servers(agent_id: &str, agent_name: &str, project: Option<&str>, role: Op
     servers
 }
 
-fn sha256_json_obj(map: serde_json::Map<String, Value>) -> String {
+fn sha256_json_obj(map: Object) -> String {
     use sha2::{Digest, Sha256};
     paths::hex(&Sha256::digest(Value::Object(map).to_string().as_bytes()))
 }
 
-pub(crate) fn guarded_print(guarded: &serde_json::Map<String, Value>) -> String {
+pub(crate) fn guarded_print(guarded: &Object) -> String {
     let mut g = guarded.clone();
-    for k in [opencode::PICK_KEY, opencode::PICK_SIGNED_KEY, crate::accounts::SETTING] {
+    for k in [opencode::PICK_KEY, opencode::PICK_SIGNED_KEY, accounts::SETTING] {
         g.remove(k);
     }
     sha256_json_obj(g)
 }
 
-pub(crate) fn gemini_env_print(guarded: &serde_json::Map<String, Value>) -> String {
-    let mut g = serde_json::Map::new();
+pub(crate) fn gemini_env_print(guarded: &Object) -> String {
+    let mut g = Map::new();
     for k in ["use_env_keys", "gemini_use_api", "gemini_key"] {
         if let Some(v) = guarded.get(k) {
             g.insert(k.to_string(), v.clone());
@@ -9696,7 +9695,7 @@ fn mcp_servers_with(agent_id: &str, agent_name: &str, project: Option<&str>, rol
     // Tool processes (not the AI's own shell) still need the user's Gemini/ElevenLabs keys for media generation.
     // Pass them explicitly through the rbxkit MCP env while child_env_with keeps provider keys out of AI process environments.
     for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY", "ELEVENLABS_API_KEY"] {
-        if let Some(v) = std::env::var(k).ok().nonempty() {
+        if let Some(v) = env::var(k).ok().nonempty() {
             servers["rbxkit"]["env"][k] = json!(v);
         }
     }
@@ -9782,7 +9781,7 @@ pub fn run_setup() {
         }
         Err(e) => format!("Could not run the setup check: {e}"),
     };
-    let mut lines: Vec<String> = text.lines().filter(|l| !l.starts_with("In Claude")).map(str::to_string).collect();
+    let mut lines: Vec<String> = text.lines().filter(|l| !l.starts_with("In Claude")).owned().collect();
     let row = |found: Option<PathBuf>, name: &str, missing: &str| {
         format!("  [{}] {:<18} {}", if found.is_some() { "ok" } else { "!!" }, name, found.map(|p| p.shown()).unwrap_or_else(|| missing.to_string()))
     };

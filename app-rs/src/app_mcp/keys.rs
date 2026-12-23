@@ -65,7 +65,7 @@ impl Refusal {
 }
 
 /// A key unused this long is refused until its chat's next turn touches it.
-pub const IDLE: Duration = Duration::from_secs(24 * 3600);
+pub const IDLE: Duration = secs(24 * 3600);
 
 struct Record {
     scope: Scope,
@@ -81,7 +81,7 @@ struct Inner {
     live: HashMap<String, (Scope, String)>,
     /// Raw keys revoked lately (memory only, the newest `RETIRED` of them): a kept AI process holds its key until it
     /// is replaced, and anything it prints is still redacted.
-    retired: std::collections::VecDeque<String>,
+    retired: VecDeque<String>,
 }
 
 /// How many revoked keys are still redacted.
@@ -104,7 +104,7 @@ impl std::fmt::Debug for Registry {
 
 /// SHA-256 hex of a raw key: the only form of it the registry and the HTTP sessions keep.
 pub fn hash(raw: &str) -> String {
-    crate::paths::hex(&Sha256::digest(raw.as_bytes()))
+    paths::hex(&Sha256::digest(raw.as_bytes()))
 }
 
 fn real_clock() -> (Instant, SystemTime) {
@@ -124,7 +124,7 @@ impl Registry {
         Registry { clock, inner: Mutex::new(Inner::default()) }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
         lock(&self.inner)
     }
 
@@ -203,7 +203,7 @@ impl Registry {
     }
 
     /// Every string in `v` redacted in place (see `redact`); true when anything changed.
-    pub fn redact_value(&self, v: &mut serde_json::Value) -> bool {
+    pub fn redact_value(&self, v: &mut Value) -> bool {
         let raws = self.raws();
         !raws.is_empty() && redact_value_with(&raws, v)
     }
@@ -244,7 +244,7 @@ fn redact_with(raws: &[String], text: &str) -> Option<String> {
     out
 }
 
-fn redact_value_with(raws: &[String], v: &mut serde_json::Value) -> bool {
+fn redact_value_with(raws: &[String], v: &mut Value) -> bool {
     use serde_json::Value;
     match v {
         Value::String(s) => match redact_with(raws, s) {

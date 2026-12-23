@@ -65,8 +65,7 @@ fn resolve_current_exe(raw: PathBuf, startup: Option<&Path>) -> PathBuf {
         return raw;
     }
     if let Some(stripped) = raw
-        .file_name()
-        .and_then(|n| n.to_str())
+        .name_text()
         .and_then(|n| n.strip_suffix(" (deleted)"))
         .nonempty()
         .map(|n| raw.with_file_name(n))
@@ -273,15 +272,15 @@ pub fn low_priority(c: &mut Command) {
 pub fn end_group_soon(group: u32) {
     #[cfg(unix)]
     {
-        if group <= 1 || group == std::process::id() {
+        if group <= 1 || group == process::id() {
             return;
         }
         signal_group(group, "-TERM");
         if !group_has_members(group) {
             return;
         }
-        std::thread::spawn(move || {
-            std::thread::sleep(STOP_GRACE);
+        thread::spawn(move || {
+            sleep(STOP_GRACE);
             if group_has_members(group) {
                 signal_group(group, "-KILL");
             }
@@ -313,7 +312,7 @@ fn poll_until(limit: Duration, step: Duration, mut done: impl FnMut() -> bool) -
     loop {
         if done() { return true; }
         if Instant::now() >= until { return false; }
-        std::thread::sleep(step);
+        sleep(step);
     }
 }
 
@@ -321,9 +320,9 @@ fn poll_until(limit: Duration, step: Duration, mut done: impl FnMut() -> bool) -
 pub fn leader_exited(pid: u32, limit: Duration) -> bool {
     #[cfg(unix)]
     {
-        poll_until(limit, Duration::from_millis(50), || {
+        poll_until(limit, millis(50), || {
             // SAFETY: `siginfo_t` is POD and zeroed before `waitid` fills `si_pid`.
-            let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let mut si: libc::siginfo_t = unsafe { mem::zeroed() };
             let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut si, libc::WEXITED | libc::WNOWAIT | libc::WNOHANG) };
             if rc == 0 {
                 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
@@ -333,9 +332,9 @@ pub fn leader_exited(pid: u32, limit: Duration) -> bool {
                 let exited = unsafe { si.si_pid() } != 0;
                 return exited;
             }
-            std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
+            io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
                 && unsafe { libc::kill(pid as libc::pid_t, 0) } != 0
-                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
         })
     }
     #[cfg(windows)]
@@ -362,7 +361,7 @@ pub fn leader_exited(pid: u32, limit: Duration) -> bool {
 }
 
 /// Stall timeout with no output (longer than the 15-minute `MCP_TOOL_TIMEOUT`).
-pub const STALL: Duration = Duration::from_secs(20 * 60);
+pub const STALL: Duration = secs(20 * 60);
 
 pub fn stall_message() -> String {
     format!("Nothing came from the AI for {} minutes, so Fridae ended this turn. Send your message again to carry on.", STALL.as_secs() / 60)
@@ -375,14 +374,14 @@ pub fn waits_long(tool: &str) -> bool {
 }
 
 /// Stall timeout while a tool call is open (e.g. long builds or test runs).
-pub const STALL_WORKING: Duration = Duration::from_secs(60 * 60);
+pub const STALL_WORKING: Duration = secs(60 * 60);
 
 pub fn stalled(quiet: Duration, waiting_long: bool, tool_open: bool) -> bool {
     !waiting_long && quiet >= if tool_open { STALL_WORKING } else { STALL }
 }
 
 /// Limit on consecutive `rbx_job` polling with no other tool between (2× 15-minute `JOB_LIFE`).
-pub const JOB_POLL_LIMIT: Duration = Duration::from_secs(30 * 60);
+pub const JOB_POLL_LIMIT: Duration = secs(30 * 60);
 
 pub fn polled_too_long(waiting_since: Option<Instant>) -> bool {
     waiting_since.is_some_and(|t| t.elapsed() >= JOB_POLL_LIMIT)
@@ -397,10 +396,10 @@ pub fn polled_message() -> String {
 }
 
 /// SIGTERM-to-SIGKILL grace period for stopped agents (Unix).
-pub const STOP_GRACE: Duration = Duration::from_millis(2000);
+pub const STOP_GRACE: Duration = millis(2000);
 
 /// How long Stop waits for a turn to exit before killing its processes.
-pub const STOP_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
+pub const STOP_WAIT: Duration = secs(if cfg!(test) { 2 } else { 15 });
 
 pub fn killed_message(ai: &str) -> String {
     format!("{ai} did not stop within {} seconds of Stop, so Fridae ended it.", STOP_WAIT.as_secs())
@@ -410,7 +409,7 @@ pub fn killed_message(ai: &str) -> String {
 pub fn signal_group(group: u32, sig: &str) -> bool {
     #[cfg(unix)]
     {
-        if group <= 1 || group == std::process::id() {
+        if group <= 1 || group == process::id() {
             return false;
         }
         // Linux counts unreaped zombies in kill(-pgid, 0); check /proc excluding Z/X states.
@@ -445,7 +444,7 @@ pub fn drain_tail(r: impl std::io::Read, cap: usize) -> String {
     tail_text(&kept)
 }
 
-pub fn drain_tail_into(mut r: impl std::io::Read, cap: usize, kept: &Mutex<std::collections::VecDeque<u8>>) {
+pub fn drain_tail_into(mut r: impl io::Read, cap: usize, kept: &Mutex<VecDeque<u8>>) {
     let mut buf = [0u8; 8192];
     loop {
         match r.read(&mut buf) {
@@ -456,13 +455,13 @@ pub fn drain_tail_into(mut r: impl std::io::Read, cap: usize, kept: &Mutex<std::
                 let over = k.len().saturating_sub(cap);
                 k.drain(..over);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
     }
 }
 
-pub fn tail_text(kept: &Mutex<std::collections::VecDeque<u8>>) -> String {
+pub fn tail_text(kept: &Mutex<VecDeque<u8>>) -> String {
     let bytes: Vec<u8> = lock(kept).iter().copied().collect();
     String::from_utf8_lossy(&bytes).trim().to_string()
 }
@@ -475,32 +474,32 @@ fn spawn_lock() -> MutexGuard<'static, ()> {
 
 /// The only sanctioned way to start processes (`clippy.toml` forbids bare `Command::{spawn,output,status}`).
 pub trait Start {
-    fn start(&mut self) -> std::io::Result<std::process::Child>;
-    fn run_output(&mut self) -> std::io::Result<std::process::Output>;
-    fn run_status(&mut self) -> std::io::Result<std::process::ExitStatus>;
+    fn start(&mut self) -> io::Result<Child>;
+    fn run_output(&mut self) -> io::Result<process::Output>;
+    fn run_status(&mut self) -> io::Result<process::ExitStatus>;
 }
 
 impl Start for Command {
     #[allow(clippy::disallowed_methods)]
-    fn start(&mut self) -> std::io::Result<std::process::Child> {
+    fn start(&mut self) -> io::Result<Child> {
         let _one_at_a_time = spawn_lock();
         self.spawn()
     }
 
-    fn run_output(&mut self) -> std::io::Result<std::process::Output> {
+    fn run_output(&mut self) -> io::Result<process::Output> {
         use std::process::Stdio;
-        self.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        self.captured();
         self.start()?.wait_with_output()
     }
 
-    fn run_status(&mut self) -> std::io::Result<std::process::ExitStatus> {
+    fn run_status(&mut self) -> io::Result<process::ExitStatus> {
         self.start()?.wait()
     }
 }
 
 /// Build OS opener commands for `what`. On macOS, pass clean `http://` / `https://` URLs straight to
 /// `/usr/bin/open <url>` without `--` (URLs never start with `-`), avoiding macOS `open --` quirks on URLs.
-fn opener_commands(what: &std::ffi::OsStr) -> Vec<Command> {
+fn opener_commands(what: &OsStr) -> Vec<Command> {
     #[cfg(target_os = "macos")]
     if what.to_str().is_some_and(|s| s.starts_with("https://") || s.starts_with("http://")) {
         let mut cmd = Command::new("/usr/bin/open");
@@ -511,12 +510,12 @@ fn opener_commands(what: &std::ffi::OsStr) -> Vec<Command> {
 }
 
 /// Open a file, folder, or URL with the OS opener (via `Start`).
-pub fn open_that(what: impl AsRef<std::ffi::OsStr>) -> std::io::Result<()> {
-    let mut last = std::io::Error::other("nothing on this system opens it");
+pub fn open_that(what: impl AsRef<OsStr>) -> io::Result<()> {
+    let mut last = io::Error::other("nothing on this system opens it");
     for mut cmd in opener_commands(what.as_ref()) {
-        match cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).run_status() {
+        match cmd.silent().run_status() {
             Ok(s) if s.success() => return Ok(()),
-            Ok(s) => last = std::io::Error::other(format!("the opener ended with {s}")),
+            Ok(s) => last = io::Error::other(format!("the opener ended with {s}")),
             Err(e) => last = e,
         }
     }
@@ -527,25 +526,25 @@ pub fn open_that(what: impl AsRef<std::ffi::OsStr>) -> std::io::Result<()> {
 pub const LINE_CAP: usize = 64 * 1024 * 1024;
 
 /// Line iterator capping each line at `cap` bytes (oversized lines drain and yield `Some(None)`).
-pub struct CappedLines<R: std::io::BufRead> {
+pub struct CappedLines<R: io::BufRead> {
     r: R,
     cap: usize,
 }
 
-impl<R: std::io::BufRead> CappedLines<R> {
+impl<R: io::BufRead> CappedLines<R> {
     pub fn new(r: R, cap: usize) -> Self {
         CappedLines { r, cap }
     }
 }
 
-impl<R: std::io::BufRead> Iterator for CappedLines<R> {
+impl<R: io::BufRead> Iterator for CappedLines<R> {
     type Item = Option<Vec<u8>>;
     fn next(&mut self) -> Option<Self::Item> {
         let (mut line, mut over, mut any) = (Vec::new(), false, false);
         loop {
             let buf = match self.r.fill_buf() {
                 Ok(b) => b,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => return None,
             };
             if buf.is_empty() {
@@ -732,12 +731,12 @@ pub fn quiet_gemini_updater(home: &Path) {
 
 /// End each process group (Unix) or process tree (`taskkill /T /F` on Windows), skipping pids 0, 1, and self.
 pub fn end_trees(pids: &[u32]) {
-    let me = std::process::id();
+    let me = process::id();
     let targets: Vec<u32> = pids.iter().copied().filter(|&p| p > 1 && p != me).collect();
     #[cfg(windows)]
     for pid in targets {
         let mut kill = Command::new("taskkill");
-        kill.args(["/T", "/F", "/PID", &pid.to_string()]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        kill.args(["/T", "/F", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null());
         quiet(&mut kill);
         let _ = kill.run_status();
     }
@@ -747,7 +746,7 @@ pub fn end_trees(pids: &[u32]) {
             signal_group(g, "-TERM");
         }
         let mut left = targets;
-        poll_until(STOP_GRACE, Duration::from_millis(100), || {
+        poll_until(STOP_GRACE, millis(100), || {
             left.retain(|&g| signal_group(g, "-0"));
             left.is_empty()
         });
@@ -805,7 +804,7 @@ pub fn app_protected() -> Vec<(PathBuf, bool)> {
         push(w.join(d), true);
     }
     for d in [
-        crate::accounts::base(),
+        accounts::base(),
         crate::github::folder(),
         crate::compact::folder(),
         crate::rag::dir(),
@@ -852,7 +851,7 @@ pub fn app_secrets() -> Vec<PathBuf> {
     for name in ["shorts-login.json", "elevencreative.json", "shorts-audio.json"] {
         push(private_dir().join(name));
     }
-    for p in crate::accounts::sign_in_files().into_iter().chain(crate::opencode::sign_in_files()) {
+    for p in accounts::sign_in_files().into_iter().chain(crate::opencode::sign_in_files()) {
         push(p);
     }
     out
@@ -881,18 +880,18 @@ pub const ASK_ME_NEVER_UNDER: &[&str] = &[".git"];
 struct ConfigCacheEntry {
     path: PathBuf,
     sig: crate::store_util::FileSig,
-    map: Arc<Map<String, Value>>,
+    map: Arc<Object>,
     from_own_write: bool,
 }
 
 static CONFIG_LOCK: Mutex<()> = Mutex::new(());
 static CONFIG_CACHE: RwLock<Option<ConfigCacheEntry>> = RwLock::new(None);
 
-pub(crate) fn load_config_arc() -> Arc<Map<String, Value>> {
+pub(crate) fn load_config_arc() -> Arc<Object> {
     let path = config_file_ref();
     let sig = crate::store_util::FileSig::of(path);
     {
-        let g = CONFIG_CACHE.read().unwrap_or_else(|e| e.into_inner());
+        let g = read_lock(&CONFIG_CACHE);
         if let Some(c) = g.as_ref()
             && c.path.as_path() == path
             && c.sig == sig
@@ -902,7 +901,7 @@ pub(crate) fn load_config_arc() -> Arc<Map<String, Value>> {
         }
     }
     let map = Arc::new(if sig.exists { load_config_at(path) } else { Map::new() });
-    *CONFIG_CACHE.write().unwrap_or_else(|e| e.into_inner()) = Some(ConfigCacheEntry {
+    *write_lock(&CONFIG_CACHE) = Some(ConfigCacheEntry {
         path: path.to_path_buf(),
         sig,
         map: Arc::clone(&map),
@@ -911,7 +910,7 @@ pub(crate) fn load_config_arc() -> Arc<Map<String, Value>> {
     map
 }
 
-pub(crate) fn cfg_bool_in(cfg: &Map<String, Value>, key: &str, default: bool) -> bool {
+pub(crate) fn cfg_bool_in(cfg: &Object, key: &str, default: bool) -> bool {
     cfg.get(key).and_then(Value::as_bool).unwrap_or(default)
 }
 
@@ -921,7 +920,7 @@ pub fn load_config() -> Map<String, Value> {
 }
 
 /// Atomically read, mutate, and write back settings under the process + cross-window locks.
-pub fn update_config<R>(change: impl FnOnce(&mut Map<String, Value>) -> R) -> R {
+pub fn update_config<R>(change: impl FnOnce(&mut Object) -> R) -> R {
     with_guard(|g, st| update_in(g, st, change))
 }
 
@@ -933,7 +932,7 @@ pub const GUARDED: &[&str] = &[
     "allowed_commands", "use_env_keys", "gemini_use_api", "gemini_key", "gemini_images",
     "projects", "plugin_token", "expert_ai", "lead_picks_ai",
     "rag_mode", crate::opencode::PICK_KEY,
-    crate::opencode::PICK_SIGNED_KEY, crate::accounts::SETTING, "remote_listen",
+    crate::opencode::PICK_SIGNED_KEY, accounts::SETTING, "remote_listen",
     "learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge",
 ];
 
@@ -981,7 +980,7 @@ fn file_stamp(p: &Path) -> FileStamp {
 
 #[derive(Default)]
 pub struct Guard {
-    known: Map<String, Value>,
+    known: Object,
     version: u64,
     at_start: Option<StartNote>,
     last_meta: Option<(FileStamp, FileStamp)>,
@@ -990,8 +989,8 @@ pub struct Guard {
 #[derive(Clone)]
 struct StartNote {
     changes: Vec<(String, String)>,
-    file: Map<String, Value>,
-    kept: Map<String, Value>,
+    file: Object,
+    kept: Object,
     unreadable: bool,
 }
 
@@ -1032,8 +1031,8 @@ fn guard_dir() -> PathBuf {
     )
 }
 
-fn private_dir_for(home: &Path, os: &str, appdata: Option<std::ffi::OsString>, xdg_config: Option<std::ffi::OsString>) -> PathBuf {
-    let set = |v: Option<std::ffi::OsString>| v.nonempty().map(PathBuf::from);
+fn private_dir_for(home: &Path, os: &str, appdata: Option<OsString>, xdg_config: Option<OsString>) -> PathBuf {
+    let set = |v: Option<OsString>| v.nonempty().map(PathBuf::from);
     match os {
         "macos" => home.join("Library").join("Application Support").join(DATA_DIR),
         "windows" => set(appdata).unwrap_or_else(|| home.join("AppData").join("Roaming")).join(DATA_DIR),
@@ -1056,11 +1055,11 @@ pub fn guard_copy() -> PathBuf {
     guard_copy_for(&PATHS.home)
 }
 
-fn guarded_of(cfg: &Map<String, Value>) -> Map<String, Value> {
+fn guarded_of(cfg: &Object) -> Object {
     GUARDED.iter().filter_map(|k| cfg.get(*k).map(|v| (k.to_string(), v.clone()))).collect()
 }
 
-fn load_config_at(path: &Path) -> Map<String, Value> {
+fn load_config_at(path: &Path) -> Object {
     fs::read(path)
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
@@ -1075,7 +1074,7 @@ fn unreadable(path: &Path) -> bool {
     fs::read_to_string(path).is_ok_and(|t| !parse_json(&t).is_some_and(|v| v.is_object()))
 }
 
-fn read_copy(st: &Store) -> Option<(u64, Map<String, Value>)> {
+fn read_copy(st: &Store) -> Option<(u64, Object)> {
     let v: Value = parse_json(&fs::read_to_string(&st.copy).ok()?)?;
     if v.str("home") != Some(real_home(&st.home).as_str()) {
         return None;
@@ -1083,7 +1082,7 @@ fn read_copy(st: &Store) -> Option<(u64, Map<String, Value>)> {
     Some((v.uint("version"), guarded_of(v["settings"].as_object()?)))
 }
 
-fn write_copy(st: &Store, version: u64, settings: &Map<String, Value>) {
+fn write_copy(st: &Store, version: u64, settings: &Object) {
     let mut v = Map::new();
     v.set("home", Value::from(real_home(&st.home)));
     v.set("version", Value::from(version));
@@ -1096,7 +1095,7 @@ fn write_copy(st: &Store, version: u64, settings: &Map<String, Value>) {
     }
 }
 
-fn apply_guarded_keys(dst: &mut Map<String, Value>, src: &Map<String, Value>) {
+fn apply_guarded_keys(dst: &mut Object, src: &Object) {
     for k in GUARDED {
         match src.get(*k) {
             Some(v) => dst.insert(k.to_string(), v.clone()),
@@ -1105,7 +1104,7 @@ fn apply_guarded_keys(dst: &mut Map<String, Value>, src: &Map<String, Value>) {
     }
 }
 
-fn write_with(st: &Store, known: &Map<String, Value>) {
+fn write_with(st: &Store, known: &Object) {
     keep_unreadable(&st.config);
     let mut cfg = load_config_at(&st.config);
     apply_guarded_keys(&mut cfg, known);
@@ -1147,7 +1146,7 @@ fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
             v,
             &mut dropped,
             |e| e.as_str().is_some_and(|n| program_name(n).as_deref() == Some(n)),
-            |e| e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string()),
+            |e| e.as_str().owned().unwrap_or_else(|| e.to_string()),
         ),
         "projects" => filter_arr(
             v,
@@ -1163,7 +1162,7 @@ fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
         "learning_save" => v.as_str().filter(|m| matches!(*m, "now" | "ask")).map(Value::from),
         "learning_models" => v.as_object().filter(|m| m.iter().all(|(ai, model)| matches!(ai.as_str(), "claude" | "gemini" | "cursor" | "opencode" | "chatgpt") && model.as_str().is_some_and(|m| m.is_empty() || crate::expert_ai::model_id_ok(m)))).map(|_| v.clone()),
         "expert_ai" => v.as_object().map(|_| v.clone()),
-        "second_accounts" => crate::accounts::checked_setting(v),
+        "second_accounts" => accounts::checked_setting(v),
         _ => None,
     };
     if out.is_none() {
@@ -1172,7 +1171,7 @@ fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
     (out, dropped)
 }
 
-fn checked_all(m: &Map<String, Value>) -> (Map<String, Value>, Vec<String>) {
+fn checked_all(m: &Object) -> (Object, Vec<String>) {
     let (mut out, mut dropped) = (Map::new(), Vec::new());
     for (k, v) in m {
         let (c, d) = checked(k, v);
@@ -1281,7 +1280,7 @@ fn start_in(st: &Store) -> Guard {
     let mut at_start = None;
     if !changes.is_empty() {
         write_with(st, &copy);
-        let named: Map<String, Value> = file.iter().filter(|(k, _)| changes.iter().any(|(c, _)| c == *k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let named: Object = file.iter().filter(|(k, _)| changes.iter().any(|(c, _)| c == *k)).map(|(k, v)| (k.clone(), v.clone())).collect();
         let (file_ok, dropped) = checked_all(&named);
         if !dropped.is_empty() {
             changes.push(("".into(), format!("not taken even from the file, as Setup would not accept them: {}", dropped.join(", "))));
@@ -1291,7 +1290,7 @@ fn start_in(st: &Store) -> Guard {
     Guard { known: copy, version, at_start, last_meta: Some((file_stamp(&st.config), file_stamp(&st.copy))) }
 }
 
-fn update_in<R>(g: &mut Guard, st: &Store, change: impl FnOnce(&mut Map<String, Value>) -> R) -> R {
+fn update_in<R>(g: &mut Guard, st: &Store, change: impl FnOnce(&mut Object) -> R) -> R {
     keep_unreadable(&st.config);
     sync_from_copy(g, st);
     let mut cfg = load_config_at(&st.config);
@@ -1339,7 +1338,7 @@ fn ensure_guard() {
     }
 }
 
-fn known() -> Map<String, Value> {
+fn known() -> Object {
     ensure_guard();
     lock(&GUARD).as_ref().map(|g| g.known.clone()).unwrap_or_default()
 }
@@ -1365,7 +1364,7 @@ pub fn start_settings() {
 
 /// Cross-process lock file beside the guard copy.
 fn copy_lock(copy: &Path) -> Option<crate::fridae_lock::Guard> {
-    crate::fridae_lock::hold(copy.with_extension("lock"), Duration::from_secs(3), crate::fridae_lock::STALE)
+    crate::fridae_lock::hold(copy.with_extension("lock"), secs(3), crate::fridae_lock::STALE)
 }
 
 pub(crate) fn setting_with<R>(key: &str, f: impl FnOnce(Option<&Value>) -> R) -> R {
@@ -1413,12 +1412,12 @@ pub(crate) fn status_guarded() -> StatusGuarded {
     let gemini_images = get_bool("gemini_images", true);
     let env_keys = get_bool("use_env_keys", false);
     let commands = known.and_then(|m| m.get("allowed_commands")).and_then(Value::as_array).into_iter().flatten()
-        .filter_map(Value::as_str).filter(|n| program_name(n).as_deref() == Some(*n)).map(str::to_string).collect();
+        .filter_map(Value::as_str).filter(|n| program_name(n).as_deref() == Some(*n)).owned().collect();
     let put_back = start_note_json(g.as_ref().and_then(|x| x.at_start.as_ref()));
     StatusGuarded { gemini, gemini_api, gemini_images, env_keys, commands, put_back }
 }
 
-pub fn guarded_settings() -> Map<String, Value> {
+pub fn guarded_settings() -> Object {
     known()
 }
 
@@ -1445,7 +1444,7 @@ fn answer_in(g: &mut Guard, st: &Store, take_file: bool) -> bool {
     true
 }
 
-fn take_file_values(cfg: &mut Map<String, Value>, note: &StartNote, known_now: &Map<String, Value>) {
+fn take_file_values(cfg: &mut Object, note: &StartNote, known_now: &Object) {
     for (k, _) in note.changes.iter().filter(|(k, _)| GUARDED.contains(&k.as_str())) {
         if known_now.get(k) != note.kept.get(k) {
             continue;
@@ -1543,7 +1542,7 @@ pub fn resolve_symlink_target(path: &Path) -> PathBuf {
 }
 
 /// Atomically rename `tmp` over `target`, retrying up to 20x on transient Windows sharing/AV locks.
-pub fn rename_over(tmp: &Path, target: &Path) -> std::io::Result<()> {
+pub fn rename_over(tmp: &Path, target: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -1558,7 +1557,7 @@ pub fn rename_over(tmp: &Path, target: &Path) -> std::io::Result<()> {
                     if sig(target) != initial {
                         return Err(e);
                     }
-                    std::thread::sleep(Duration::from_millis(100));
+                    sleep(millis(100));
                 }
                 Err(e) => return Err(e),
             }
@@ -1569,16 +1568,16 @@ pub fn rename_over(tmp: &Path, target: &Path) -> std::io::Result<()> {
     fs::rename(tmp, target)
 }
 
-fn write_atomic_inner<F>(path: &Path, private: bool, follow_symlink: bool, durable: bool, write_fn: F) -> std::io::Result<()>
+fn write_atomic_inner<F>(path: &Path, private: bool, follow_symlink: bool, durable: bool, write_fn: F) -> io::Result<()>
 where
-    F: FnOnce(&mut fs::File) -> std::io::Result<()>,
+    F: FnOnce(&mut fs::File) -> io::Result<()>,
 {
     let target = if follow_symlink { resolve_symlink_target(path) } else { path.to_path_buf() };
-    let dir = target.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent"))?;
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = target.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let base = target.file_name().map(|s| s.shown()).unwrap_or_else(|| "file".into());
-    let tmp = dir.join(format!(".{base}.{}-{}-{n}.tmp", std::process::id(), stamp()));
+    let tmp = dir.join(format!(".{base}.{}-{}-{n}.tmp", process::id(), stamp()));
     let mut open = fs::OpenOptions::new();
     open.write(true).create_new(true);
     #[cfg(unix)]
@@ -1586,7 +1585,7 @@ where
         std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
     }
     let opened = match open.open(&tmp) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
             fs::create_dir_all(dir)?;
             #[cfg(unix)]
             if private {
@@ -1612,34 +1611,34 @@ where
 }
 
 /// Crash-safe atomic write via unique sibling temp file + `sync_all()` + `rename_over`.
-pub fn write_atomic_with<F>(path: &Path, private: bool, follow_symlink: bool, write_fn: F) -> std::io::Result<()>
+pub fn write_atomic_with<F>(path: &Path, private: bool, follow_symlink: bool, write_fn: F) -> io::Result<()>
 where
-    F: FnOnce(&mut fs::File) -> std::io::Result<()>,
+    F: FnOnce(&mut fs::File) -> io::Result<()>,
 {
     write_atomic_inner(path, private, follow_symlink, true, write_fn)
 }
 
 /// Atomic temp+rename write without blocking `sync_all()` (for high-frequency metadata/queue stores).
-pub(crate) fn write_atomic_fast_with<F>(path: &Path, private: bool, follow_symlink: bool, write_fn: F) -> std::io::Result<()>
+pub(crate) fn write_atomic_fast_with<F>(path: &Path, private: bool, follow_symlink: bool, write_fn: F) -> io::Result<()>
 where
-    F: FnOnce(&mut fs::File) -> std::io::Result<()>,
+    F: FnOnce(&mut fs::File) -> io::Result<()>,
 {
     write_atomic_inner(path, private, follow_symlink, false, write_fn)
 }
 
 /// Atomic temp+rename write of raw bytes without blocking `sync_all()`.
-pub(crate) fn write_atomic_fast_bytes(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
+pub(crate) fn write_atomic_fast_bytes(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     use std::io::Write;
     write_atomic_inner(path, private, false, false, |f| f.write_all(bytes))
 }
 
 /// Crash-safe atomic write of `bytes` to `path`.
-pub fn write_atomic_file(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
+pub fn write_atomic_file(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     use std::io::Write;
     write_atomic_with(path, private, false, |f| f.write_all(bytes))
 }
 
-fn write_config(path: &Path, cfg: &Map<String, Value>) {
+fn write_config(path: &Path, cfg: &Object) {
     use std::io::Write;
     let is_main = path == config_file_ref();
     if let Ok(text) = serde_json::to_string_pretty(cfg)
@@ -1652,18 +1651,18 @@ fn write_config(path: &Path, cfg: &Map<String, Value>) {
                 map: Arc::new(cfg.clone()),
                 from_own_write: true,
             };
-            *CONFIG_CACHE.write().unwrap_or_else(|e| e.into_inner()) = Some(entry);
+            *write_lock(&CONFIG_CACHE) = Some(entry);
         }
     } else if is_main {
-        *CONFIG_CACHE.write().unwrap_or_else(|e| e.into_inner()) = None;
+        *write_lock(&CONFIG_CACHE) = None;
     }
 }
 
 // --------------------------------------------------------------- environment
-const EXE_CACHE_TTL: Duration = Duration::from_secs(10);
+const EXE_CACHE_TTL: Duration = secs(10);
 
-type WhichMap = std::collections::HashMap<String, (Instant, Option<PathBuf>)>;
-static WHICH_CACHE: Mutex<Option<(std::ffi::OsString, WhichMap)>> = Mutex::new(None);
+type WhichMap = HashMap<String, (Instant, Option<PathBuf>)>;
+static WHICH_CACHE: Mutex<Option<(OsString, WhichMap)>> = Mutex::new(None);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ExeKind {
@@ -1679,11 +1678,11 @@ enum ExeKind {
 
 #[derive(PartialEq, Eq)]
 struct ExeEnvKey {
-    path: Option<std::ffi::OsString>,
-    home: Option<std::ffi::OsString>,
-    userprofile: Option<std::ffi::OsString>,
-    localappdata: Option<std::ffi::OsString>,
-    override_val: Option<std::ffi::OsString>,
+    path: Option<OsString>,
+    home: Option<OsString>,
+    userprofile: Option<OsString>,
+    localappdata: Option<OsString>,
+    override_val: Option<OsString>,
     cfg_override: Option<String>,
 }
 
@@ -1693,8 +1692,8 @@ struct ExeCacheEntry {
     found: Option<PathBuf>,
 }
 
-static EXE_CACHE: LazyLock<Mutex<std::collections::HashMap<ExeKind, ExeCacheEntry>>> =
-    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+static EXE_CACHE: LazyLock<Mutex<HashMap<ExeKind, ExeCacheEntry>>> =
+    LazyLock::new(Default::default);
 
 fn exe_env_key(override_var: Option<&str>, need_local: bool, cfg_override: Option<String>) -> ExeEnvKey {
     ExeEnvKey {
@@ -1733,7 +1732,7 @@ pub fn clear_which_cache() {
     lock(&EXE_CACHE).clear();
 }
 
-fn find_on_path(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+fn find_on_path(name: &str, path: &OsStr) -> Option<PathBuf> {
     #[cfg(windows)]
     const EXTS: &[&str] = &[".exe", ".cmd", ".bat", ""];
     #[cfg(not(windows))]
@@ -1767,7 +1766,7 @@ pub fn which(name: &str) -> Option<PathBuf> {
     let found = find_on_path(name, &path);
     {
         let mut g = lock(&WHICH_CACHE);
-        let (cached_path, map) = g.get_or_insert_with(|| (path.clone(), std::collections::HashMap::new()));
+        let (cached_path, map) = g.get_or_insert_with(|| (path.clone(), HashMap::new()));
         if *cached_path != path {
             *cached_path = path;
             map.clear();
@@ -1798,7 +1797,7 @@ pub fn capture_login_env() -> Vec<(String, String)> {
         .ok()
         .filter(|s| !s.is_empty() && Path::new(s).is_file())
         .unwrap_or_else(|| if cfg!(target_os = "macos") { "/bin/zsh".into() } else { "/bin/bash".into() });
-    let shell_name = Path::new(&shell).file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let shell_name = Path::new(&shell).name_text().unwrap_or("");
     let script = match shell_name {
         "fish" => format!("printf '%s\\n' '{BEGIN}'; /usr/bin/env; printf '%s\\n' '{END}'"),
         "nu" => format!("print '{BEGIN}'; ^/usr/bin/env; print '{END}'"),
@@ -1818,14 +1817,14 @@ pub fn capture_login_env() -> Vec<(String, String)> {
     if let Ok(mut child) = cmd.spawn() {
         let pgid = child.id();
         let mut stdout = child.stdout.take();
-        let reader = std::thread::spawn(move || {
+        let reader = thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(ref mut r) = stdout {
                 let _ = r.take(512 * 1024).read_to_end(&mut buf);
             }
             buf
         });
-        if !poll_until(Duration::from_millis(3500), Duration::from_millis(5), || matches!(child.try_wait(), Ok(Some(_)))) {
+        if !poll_until(millis(3500), millis(5), || matches!(child.try_wait(), Ok(Some(_)))) {
             signal_group(pgid, "-KILL");
             let _ = child.kill();
             let _ = child.wait();
@@ -1982,7 +1981,7 @@ pub(crate) fn installed_ais() -> InstalledAis {
 
     let (claude, gemini, chatgpt, cursor, opencode) = {
         let g = lock(&EXE_CACHE);
-        let check = |kind: ExeKind, need_local: bool, ov: &Option<std::ffi::OsString>| -> Option<bool> {
+        let check = |kind: ExeKind, need_local: bool, ov: &Option<OsString>| -> Option<bool> {
             let e = g.get(&kind)?;
             if e.at.elapsed() < EXE_CACHE_TTL
                 && e.key.path == path
@@ -2015,7 +2014,7 @@ pub(crate) fn installed_ais() -> InstalledAis {
 }
 
 #[cfg(windows)]
-fn opencode_in(set: Option<std::ffi::OsString>, path: Option<std::ffi::OsString>, home: &Path, local: &Path) -> Option<PathBuf> {
+fn opencode_in(set: Option<OsString>, path: Option<OsString>, home: &Path, local: &Path) -> Option<PathBuf> {
     let on_path = |name: &str| path.as_ref().and_then(|p| env::split_paths(p).map(|d| d.join(name)).find(|f| f.is_file()));
     set.map(PathBuf::from)
         .filter(|p| p.is_file())
@@ -2038,7 +2037,7 @@ pub fn find_ai(kind: &str) -> Option<PathBuf> {
     }
 }
 
-pub(crate) fn default_ai_in(cfg: &Map<String, Value>) -> &'static str {
+pub(crate) fn default_ai_in(cfg: &Object) -> &'static str {
     ai_choice(cfg.str("chat_ai"))
 }
 
@@ -2136,7 +2135,7 @@ pub fn real_as_far_as_exists(p: &Path) -> PathBuf {
 pub fn find_blender() -> Option<PathBuf> {
     let cfg_blender = load_config_arc().owned("blender");
     let key = exe_env_key(Some("RBXKIT_BLENDER"), cfg!(windows), cfg_blender.clone());
-    exe_cached(ExeKind::Blender, Duration::from_secs(60), key, || find_blender_uncached(cfg_blender.as_deref()))
+    exe_cached(ExeKind::Blender, secs(60), key, || find_blender_uncached(cfg_blender.as_deref()))
 }
 
 fn find_blender_uncached(cfg_blender: Option<&str>) -> Option<PathBuf> {
@@ -2212,7 +2211,7 @@ pub fn allowed_commands() -> Vec<String> {
             .flatten()
             .filter_map(Value::as_str)
             .filter(|n| program_name(n).as_deref() == Some(*n))
-            .map(str::to_string)
+            .owned()
             .collect()
     })
 }
@@ -2222,7 +2221,7 @@ pub static ALLOWED_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn set_allowed(names: &[String], allow: bool) -> Vec<String> {
     update_config(|cfg| {
-        let mut list: Vec<String> = cfg.get("allowed_commands").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        let mut list: Vec<String> = cfg.items("allowed_commands").filter_map(Value::as_str).owned().collect();
         for name in names.iter().filter_map(|n| program_name(n)) {
             list.retain(|n| *n != name);
             if allow {
@@ -2239,7 +2238,7 @@ pub fn program_name(command: &str) -> Option<String> {
     let first = command.split_whitespace().next()?.trim_matches(['"', '\'', '&']);
     let name = base_name(first).to_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name).to_string();
-    (!name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))).then_some(name)
+    (!name.is_empty() && name.len() <= 40 && name.is_plain("-_.")).then_some(name)
 }
 
 /// Strict whitelist approving shell commands whose programs are all in `allowed` (`/bin/sh` or Windows PowerShell 5.1).
@@ -2270,7 +2269,7 @@ pub fn command_allowed_in(command: &str, allowed: &[String], shell: Shell, is_ba
     macro_rules! end_word {
         () => {
             if in_word {
-                parts.last_mut().unwrap().push((std::mem::take(&mut word), quoted));
+                parts.last_mut().unwrap().push((mem::take(&mut word), quoted));
                 in_word = false;
                 quoted = false;
             }
@@ -2338,7 +2337,7 @@ pub fn command_allowed_in(command: &str, allowed: &[String], shell: Shell, is_ba
         let Some((first, quoted)) = words.first() else { return false };
         let plain_words: Vec<String> = words.iter().map(|(w, _)| w.replace(['\'', '"'], "")).collect();
         !quoted
-            && first.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+            && first.is_plain("-_.")
             && !first.starts_with('.')
             && allowed.iter().any(|a| a == first)
             && runner_in_for(&plain_words, ps).is_none()
@@ -2410,7 +2409,7 @@ pub fn batch_on_path(name: &str) -> bool {
     batch_on_path_in(name, &env::var_os("PATH").unwrap_or_default(), &env::var("PATHEXT").unwrap_or_default())
 }
 
-pub fn batch_on_path_in(name: &str, path: &std::ffi::OsStr, pathext: &str) -> bool {
+pub fn batch_on_path_in(name: &str, path: &OsStr, pathext: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".bat") || lower.ends_with(".cmd") {
         return true;
@@ -2593,7 +2592,7 @@ fn runner_in_for(words: &[String], win: bool) -> Option<(&'static str, Vec<Strin
             while k < words.len() {
                 let a = words[k].as_str();
                 if shell && a.starts_with('-') && !a.starts_with("--") && a.ends_with('c') {
-                    return Some((*name, words.get(k + 1).map(|s| s.split_whitespace().map(str::to_string).collect()).unwrap_or_default()));
+                    return Some((*name, words.get(k + 1).map(|s| s.split_whitespace().owned().collect()).unwrap_or_default()));
                 }
                 let number = !a.is_empty() && a.trim_end_matches(['s', 'm', 'h', 'd']).chars().all(|c| c.is_ascii_digit() || c == '.');
                 if a.starts_with('-') {
@@ -2604,7 +2603,7 @@ fn runner_in_for(words: &[String], win: bool) -> Option<(&'static str, Vec<Strin
                     break;
                 }
             }
-            let mut inner: Vec<String> = words.get(k).map(|s| s.split_whitespace().map(str::to_string).collect()).unwrap_or_default();
+            let mut inner: Vec<String> = words.get(k).map(|s| s.split_whitespace().owned().collect()).unwrap_or_default();
             inner.extend(words.iter().skip(k + 1).cloned());
             Some((*name, inner))
         }
@@ -2647,8 +2646,8 @@ fn runs_env_reader(words: &[String], depth: usize) -> bool {
         let Some(first) = payload.first() else { return false };
         reader(first) || (depth < 8 && runs_env_reader(&payload, depth + 1))
     } else {
-        payload.iter().flat_map(|w| w.split(|c: char| !(c.is_ascii_alphanumeric() || "-_./".contains(c))).map(str::to_string).collect::<Vec<_>>()).any(|t| reader(&t))
-            || (depth < 8 && runs_env_reader(&payload.iter().flat_map(|w| w.split_whitespace().map(str::to_string).collect::<Vec<_>>()).collect::<Vec<_>>(), depth + 1))
+        payload.iter().flat_map(|w| w.split(|c: char| !(c.is_ascii_alphanumeric() || "-_./".contains(c))).owned().collect::<Vec<_>>()).any(|t| reader(&t))
+            || (depth < 8 && runs_env_reader(&payload.iter().flat_map(|w| w.split_whitespace().owned().collect::<Vec<_>>()).collect::<Vec<_>>(), depth + 1))
     }
 }
 
@@ -2760,7 +2759,7 @@ pub fn reads_other_env(command: &str) -> bool {
             comps.iter().enumerate().any(|(i, c)| {
                 *c == "proc"
                     && if i == 0 {
-                        comps.get(1).is_some_and(|n| matches!(*n, "self" | "thread-self") || (!n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))
+                        comps.get(1).is_some_and(|n| matches!(*n, "self" | "thread-self") || (!n.is_empty() && n.is_digits()))
                     } else {
                         comps[..i].iter().all(|p| matches!(*p, "" | "." | ".."))
                             && (comps[0].is_empty() || comps[..i].iter().filter(|p| **p == "..").count() >= 2)
@@ -2812,7 +2811,7 @@ pub const COMPACT_AFTER_RANGE: std::ops::RangeInclusive<u64> = 100_000..=1_000_0
 pub const COMPACT_AFTER_DEFAULT: u64 = 400_000;
 const COMPACT_AFTER_AI: &str = "ai";
 
-pub(crate) fn compact_idle_in(cfg: &Map<String, Value>) -> &'static str {
+pub(crate) fn compact_idle_in(cfg: &Object) -> &'static str {
     compact_idle_of(cfg.get("compact_idle"))
 }
 
@@ -2825,7 +2824,7 @@ fn compact_idle_of(v: Option<&Value>) -> &'static str {
     COMPACT_IDLE_MODES.iter().find(|m| **m == saved).copied().unwrap_or("on_return")
 }
 
-pub(crate) fn compact_after_in(cfg: &Map<String, Value>) -> Option<u64> {
+pub(crate) fn compact_after_in(cfg: &Object) -> Option<u64> {
     compact_after_saved(cfg.get("compact_after"))
 }
 
@@ -2888,7 +2887,7 @@ pub fn learning_model(ai: &str) -> Option<String> {
 }
 
 fn learning_model_of(v: &Value, ai: &str) -> Option<String> {
-    v.get(ai).and_then(Value::as_str).map(str::trim).nonempty().map(str::to_string)
+    v.get(ai).and_then(Value::as_str).trimmed().owned()
 }
 
 cfg_str_cmp!(skills_cleanup_on, skills_cleanup_on_of, "skills_cleanup", false, "off", "Whether idle cleanup marks and archives AI-created skills.");
@@ -2928,7 +2927,7 @@ pub fn set_learning_settings(body: &Value) -> Value {
 
 pub const BACKGROUND_KEY: &str = "background_mode";
 
-pub(crate) fn background_mode_on_in(cfg: &Map<String, Value>) -> bool {
+pub(crate) fn background_mode_on_in(cfg: &Object) -> bool {
     cfg_bool_in(cfg, BACKGROUND_KEY, false)
 }
 
@@ -2948,7 +2947,7 @@ pub fn set_background_mode(body: &Value) -> Value {
 pub const PROMPT_SUGGESTIONS_KEY: &str = "prompt_suggestions";
 
 /// Whether a chat may show a predicted next prompt in its empty composer (Settings, General). On unless turned off.
-pub(crate) fn prompt_suggestions_on_in(cfg: &Map<String, Value>) -> bool {
+pub(crate) fn prompt_suggestions_on_in(cfg: &Object) -> bool {
     cfg_bool_in(cfg, PROMPT_SUGGESTIONS_KEY, true)
 }
 
@@ -2966,7 +2965,7 @@ pub fn set_prompt_suggestions(body: &Value) -> Value {
 pub const SHORTS_PANEL_KEY: &str = "shorts_panel";
 
 /// Whether the optional Shorts panel and Shorts MCP tools are enabled globally (Settings, General). Off by default.
-pub(crate) fn shorts_panel_on_in(cfg: &Map<String, Value>) -> bool {
+pub(crate) fn shorts_panel_on_in(cfg: &Object) -> bool {
     cfg_bool_in(cfg, SHORTS_PANEL_KEY, false)
 }
 
@@ -3029,11 +3028,11 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 /// Guard that clears an `AtomicBool` on drop, even on panic.
-pub struct Lowers(pub &'static std::sync::atomic::AtomicBool);
+pub struct Lowers(pub &'static AtomicBool);
 
 impl Drop for Lowers {
     fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -3100,7 +3099,7 @@ pub fn local_time(t: i64) -> Option<Tm> {
 }
 
 /// Start a child tied to the app's lifetime (Windows kill-on-close Job Object; plain `start()` elsewhere).
-pub fn end_with_app(cmd: &mut Command) -> std::io::Result<std::process::Child> {
+pub fn end_with_app(cmd: &mut Command) -> io::Result<Child> {
     #[cfg(windows)]
     {
         static JOB: OnceLock<Option<isize>> = OnceLock::new();
@@ -3114,7 +3113,7 @@ pub fn end_with_app(cmd: &mut Command) -> std::io::Result<std::process::Child> {
 }
 
 #[cfg(windows)]
-fn spawn_in_job(job: isize, cmd: &mut Command, before_assign: impl FnOnce()) -> std::io::Result<std::process::Child> {
+fn spawn_in_job(job: isize, cmd: &mut Command, before_assign: impl FnOnce()) -> io::Result<Child> {
     use std::os::windows::process::CommandExt;
     const CREATE_SUSPENDED: u32 = 0x0000_0004;
     cmd.creation_flags(NO_WINDOW | CREATE_SUSPENDED);
@@ -3124,7 +3123,7 @@ fn spawn_in_job(job: isize, cmd: &mut Command, before_assign: impl FnOnce()) -> 
     if !resume(child.id()) {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(std::io::Error::other("the new process could not be resumed"));
+        return Err(io::Error::other("the new process could not be resumed"));
     }
     Ok(child)
 }
@@ -3151,7 +3150,7 @@ fn resume(pid: u32) -> bool {
         return false;
     }
     let mut resumed = false;
-    let mut e = ThreadEntry { size: std::mem::size_of::<ThreadEntry>() as u32, ..Default::default() };
+    let mut e = ThreadEntry { size: mem::size_of::<ThreadEntry>() as u32, ..Default::default() };
     let mut more = unsafe { Thread32First(snap, &mut e) } != 0;
     while more {
         if e.owner_process_id == pid {
@@ -3217,7 +3216,7 @@ fn new_kill_on_close_job() -> Option<isize> {
             job,
             JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
             &limits as *const JobLimits as *const std::ffi::c_void,
-            std::mem::size_of::<JobLimits>() as u32,
+            mem::size_of::<JobLimits>() as u32,
         )
     };
     if ok == 0 {
@@ -3228,7 +3227,7 @@ fn new_kill_on_close_job() -> Option<isize> {
 }
 
 #[cfg(windows)]
-fn assign(job: isize, child: &std::process::Child) -> bool {
+fn assign(job: isize, child: &Child) -> bool {
     use std::os::windows::io::AsRawHandle;
     unsafe { AssignProcessToJobObject(job, child.as_raw_handle() as isize) != 0 }
 }

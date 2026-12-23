@@ -25,7 +25,7 @@ fn file(project: &str) -> PathBuf {
 fn read(project: &str) -> Option<Value> {
     let text = match fs::read_to_string(file(project)) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(json!({"cards": []})),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(json!({"cards": []})),
         Err(_) => return None,
     };
     parse_json(&text).filter(|v| v["cards"].is_array())
@@ -59,7 +59,7 @@ fn change<T>(project: &str, f: impl FnOnce(&mut Vec<Value>) -> T) -> Option<T> {
 
 /// The whole board of a project, for the window.
 pub fn get(project: &str) -> Value {
-    if !paths::on_local_disk(project) || !std::path::Path::new(project).is_dir() {
+    if !paths::on_local_disk(project) || !Path::new(project).is_dir() {
         return json!({"ok": false, "cards": []});
     }
     let _guard = lock(&LOCK);
@@ -77,11 +77,11 @@ fn put_last(cards: &mut Vec<Value>, i: usize) -> usize {
 
 /// What the user does on the board: add, move, edit or remove a card.
 pub fn act(project: &str, body: &Value) -> Value {
-    if !paths::on_local_disk(project) || !std::path::Path::new(project).is_dir() {
+    if !paths::on_local_disk(project) || !Path::new(project).is_dir() {
         return json!({"ok": false});
     }
-    let text = |k: &str, max: usize| body.str(k).map(|s| s.trim().chars().take(max).collect::<String>());
-    let column = body.str("column").filter(|c| COLUMNS.contains(c)).map(str::to_string);
+    let text = |k: &str, max: usize| body.str(k).map(|s| clamp_chars(&s.trim(), max));
+    let column = body.str("column").filter(|c| COLUMNS.contains(c)).owned();
     let id = body.text("id").to_string();
     let now = paths::now_secs();
     let ok = change(project, |cards| match body.text("action") {
@@ -121,7 +121,7 @@ pub fn act(project: &str, body: &Value) -> Value {
 /// The app's own card for a chat: created or updated, and moved to `column`. Only a chat in a run (Studio or
 /// overnight, `run`) gets one; outside a run an open card left from one is still moved, so it gets finished.
 pub fn track(project: &str, chat: &str, chat_name: &str, column: &str, title: Option<&str>, note: Option<&str>, run: bool) {
-    if !std::path::Path::new(project).is_dir() {
+    if !Path::new(project).is_dir() {
         return;
     }
     let now = paths::now_secs();
@@ -140,11 +140,11 @@ pub fn track(project: &str, chat: &str, chat_name: &str, column: &str, title: Op
         c["column"] = json!(column);
         c["by"] = json!(chat_name);
         c["updated"] = json!(now);
-        if let Some(t) = title.map(str::trim).nonempty() {
-            c["title"] = json!(t.chars().take(120).collect::<String>());
+        if let Some(t) = title.trimmed() {
+            c["title"] = json!(clamp_chars(&t, 120));
         }
         if let Some(n) = note {
-            c["note"] = json!(n.trim().chars().take(600).collect::<String>());
+            c["note"] = json!(clamp_chars(&n.trim(), 600));
         }
     });
 }

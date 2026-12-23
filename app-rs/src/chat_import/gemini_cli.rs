@@ -12,7 +12,7 @@ fn files(root: &Path) -> Vec<PathBuf> {
     let folders = fs::read_dir(root.join("tmp")).into_iter().flatten().flatten().map(|d| d.path().join("chats"));
     let mut out: Vec<PathBuf> = folders
         .flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path()))
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("session-") && (n.ends_with(".json") || n.ends_with(".jsonl"))))
+        .filter(|p| p.name_text().is_some_and(|n| n.starts_with("session-") && (n.ends_with(".json") || n.ends_with(".jsonl"))))
         .collect();
     out.sort();
     out
@@ -88,7 +88,7 @@ fn patch(p: &Value, messages: &mut Vec<Value>) {
 fn words(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
-        Value::Array(parts) => parts.iter().filter_map(|p| p.str("text").or(p.as_str())).collect::<Vec<_>>().join("\n\n"),
+        Value::Array(parts) => parts.iter().filter_map(|p| p.str("text").or(p.as_str())).joined("\n\n"),
         other => other.text("text").to_string(),
     }
 }
@@ -122,7 +122,7 @@ pub fn list(root: &Path) -> Vec<Found> {
     by_id(in_parallel(&files(root), |p| found(p)))
 }
 
-pub fn load(root: &Path, id: &str) -> Result<Vec<Value>, String> {
+pub fn load(root: &Path, id: &str) -> Result<Vec<Value>> {
     let chat = files(root).iter().filter_map(|p| read(p)).filter(|c| c["sessionId"] == id).max_by(|a, b| time_of(&a["lastUpdated"]).unwrap_or(0.0).total_cmp(&time_of(&b["lastUpdated"]).unwrap_or(0.0)));
     let chat = chat.ok_or("Gemini CLI doesn't have that chat any more.")?;
     let mut log = Log::default();

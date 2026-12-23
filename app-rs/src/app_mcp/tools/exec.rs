@@ -142,7 +142,7 @@ fn schema_exec() -> Value {
     )
 }
 
-fn labels_exec(_: &Map<String, Value>) -> (Labels, Summary) {
+fn labels_exec(_: &Object) -> (Labels, Summary) {
     words("Run", "Running", "Ran", "a Python tool batch", "Ran", "tool batch", "tool batches")
 }
 
@@ -196,7 +196,7 @@ fn handle_rpc_request(ctx: &RpcContext, calls_used: &mut usize, req: &Value) -> 
     if req.str("token") != Some(ctx.token.as_str()) {
         return json!({"ok": false, "code": "capability_denied", "error": "Invalid RPC token."});
     }
-    if ctx.cancelled.load(Ordering::SeqCst) {
+    if ctx.cancelled.get() {
         return json!({"ok": false, "code": "cancelled", "error": "Execution was cancelled."});
     }
     match req.text("op") {
@@ -264,13 +264,13 @@ fn spawn_rpc_server(listener: TcpListener, ctx: RpcContext) -> thread::JoinHandl
     thread::spawn(move || {
         let mut calls_used = 0usize;
         for incoming in listener.incoming() {
-            if ctx.stop.load(Ordering::SeqCst) {
+            if ctx.stop.get() {
                 break;
             }
             let Ok(mut stream) = incoming else { continue };
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-            let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-            if ctx.stop.load(Ordering::SeqCst) {
+            let _ = stream.set_read_timeout(Some(secs(10)));
+            let _ = stream.set_write_timeout(Some(secs(10)));
+            if ctx.stop.get() {
                 break;
             }
             let reply = match read_rpc_line(&stream) {
@@ -317,11 +317,11 @@ fn build_python_command(port: u16, token: &str, cwd: &PathBuf, use_cli_fallback:
     cmd
 }
 
-fn spawn_python(port: u16, token: &str, cwd: &PathBuf) -> Result<std::process::Child, Failure> {
+fn spawn_python(port: u16, token: &str, cwd: &PathBuf) -> Result<Child, Failure> {
     let mut cmd = build_python_command(port, token, cwd, false);
     match cmd.start() {
         Ok(child) => Ok(child),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && paths::PATHS.cli_exe.is_some() => {
+        Err(e) if e.kind() == io::ErrorKind::NotFound && paths::PATHS.cli_exe.is_some() => {
             let mut fb = build_python_command(port, token, cwd, true);
             fb.start().map_err(|fe| fail("orchestration_error", format!("Failed to launch bundled Python runner: {fe}")))
         }
@@ -329,25 +329,25 @@ fn spawn_python(port: u16, token: &str, cwd: &PathBuf) -> Result<std::process::C
     }
 }
 
-fn run_exec(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn run_exec(call: &Call, args: &Object) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
     let code = text(args, "code").ok_or_else(|| fail("invalid_request", "`code` is required and cannot be empty."))?;
     max_len("code", code, MAX_CODE_CHARS)?;
     let timeout_secs = opt_int(args, "timeoutSec", MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS)?.unwrap_or(DEFAULT_TIMEOUT_SECS);
-    let timeout = Duration::from_secs(timeout_secs as u64);
+    let timeout = secs(timeout_secs as u64);
 
     let cwd = caller
         .agent
         .work_folder()
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
-        .unwrap_or_else(std::env::temp_dir);
+        .unwrap_or_else(env::temp_dir);
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| fail("orchestration_error", format!("Failed to bind local RPC port: {e}")))?;
     let port = listener.local_addr().map_err(|e| fail("orchestration_error", format!("Failed to read RPC port: {e}")))?.port();
     let token = crate::remote_common::random_hex(16);
     let stop = Arc::new(AtomicBool::new(false));
-    let cancelled = Arc::new(AtomicBool::new(call.cancelled.load(Ordering::SeqCst)));
+    let cancelled = Arc::new(AtomicBool::new(call.cancelled.get()));
     let call_log = Arc::new(Mutex::new(Vec::new()));
 
     let rpc_handle = spawn_rpc_server(
@@ -366,7 +366,7 @@ fn run_exec(call: &Call, args: &Map<String, Value>) -> Outcome {
     let mut child = match spawn_python(port, &token, &cwd) {
         Ok(c) => c,
         Err(f) => {
-            stop.store(true, Ordering::SeqCst);
+            stop.set(true);
             let _ = TcpStream::connect(("127.0.0.1", port));
             let _ = rpc_handle.join();
             return Err(f);
@@ -387,8 +387,8 @@ fn run_exec(call: &Call, args: &Map<String, Value>) -> Outcome {
     let mut timed_out = false;
     let mut was_cancelled = false;
     let exit_code: i32 = loop {
-        if call.cancelled.load(Ordering::SeqCst) {
-            cancelled.store(true, Ordering::SeqCst);
+        if call.cancelled.get() {
+            cancelled.set(true);
             was_cancelled = true;
             paths::end_trees(&[pid]);
             let _ = child.kill();
@@ -400,13 +400,13 @@ fn run_exec(call: &Call, args: &Map<String, Value>) -> Outcome {
             Ok(None) => {
                 if started.elapsed() >= timeout {
                     timed_out = true;
-                    cancelled.store(true, Ordering::SeqCst);
+                    cancelled.set(true);
                     paths::end_trees(&[pid]);
                     let _ = child.kill();
                     let _ = child.wait();
                     break -1;
                 }
-                thread::sleep(Duration::from_millis(20));
+                sleep(millis(20));
             }
             Err(_) => {
                 paths::end_trees(&[pid]);
@@ -417,7 +417,7 @@ fn run_exec(call: &Call, args: &Map<String, Value>) -> Outcome {
         }
     };
 
-    stop.store(true, Ordering::SeqCst);
+    stop.set(true);
     let _ = TcpStream::connect(("127.0.0.1", port));
     let _ = rpc_handle.join();
     if let Some(h) = stdin_handle { let _ = h.join(); }

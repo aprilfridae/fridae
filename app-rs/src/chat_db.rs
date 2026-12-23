@@ -204,11 +204,11 @@ impl ChatRecord {
             archived: b_or("archived"),
             persistent: b_or("persistent"),
             agent_owner: d.filled("agent_owner")
-                .map(str::to_string),
+                .owned(),
             unread: d["unread"] == true,
             snooze_until: d["snooze_until"].as_f64().filter(|t| t.is_finite() && *t > 0.0).unwrap_or(0.0),
-            group: d.str("group").map(crate::agents::group_name),
-            root: d.str("root").nonempty().map(str::to_string),
+            group: d.str("group").map(agents::group_name),
+            root: d.str("root").nonempty().owned(),
             tree_json,
             tree_borrowed,
             tree_wanted,
@@ -341,7 +341,7 @@ pub struct FtsHit {
     pub rank: f64,
 }
 
-fn init_chat_schema(conn: &Connection) -> Result<(), String> {
+fn init_chat_schema(conn: &Connection) -> Result {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS meta (
              key TEXT PRIMARY KEY,
@@ -580,7 +580,7 @@ fn fts_unit_for_event(ev: &Value) -> Option<(&'static str, &str)> {
     Some((kind, &text[..cut])).filter(|(_, t)| !t.is_empty())
 }
 
-fn upsert_chat_header_tx(tx: &rusqlite::Transaction<'_>, rec: &ChatRecord) -> Result<(), String> {
+fn upsert_chat_header_tx(tx: &rusqlite::Transaction<'_>, rec: &ChatRecord) -> Result {
     tx.prepare_cached(
         "INSERT INTO chats (
              id, state, name, session, project, role, expert, expert_text, parent, team,
@@ -680,7 +680,7 @@ fn upsert_chat_header_tx(tx: &rusqlite::Transaction<'_>, rec: &ChatRecord) -> Re
 }
 
 /// How many events a chat has: they are numbered from 0 without gaps.
-fn event_count(conn: &Connection, chat_id: &str) -> Result<usize, String> {
+fn event_count(conn: &Connection, chat_id: &str) -> Result<usize> {
     conn.prepare_cached("SELECT coalesce(max(seq) + 1, 0) FROM chat_events WHERE chat_id = ?1")
         .and_then(|mut s| s.query_row(params![chat_id], |r| r.get::<_, u32>(0)))
         .map(|n| n as usize)
@@ -689,7 +689,7 @@ fn event_count(conn: &Connection, chat_id: &str) -> Result<usize, String> {
 
 /// Take a chat's rows numbered `seqs` (-1 is its name) out of the full-text index. They are found in the table the
 /// index keeps its text in: asked for one chat's rows, the index itself reads those of every chat, slowly.
-fn forget_words(conn: &Connection, chat_id: &str, seqs: std::ops::RangeInclusive<i64>) -> Result<(), String> {
+fn forget_words(conn: &Connection, chat_id: &str, seqs: std::ops::RangeInclusive<i64>) -> Result {
     conn.prepare_cached("DELETE FROM chat_fts WHERE rowid IN (SELECT id FROM chat_fts_content WHERE c0 = ?1 AND c1 BETWEEN ?2 AND ?3)")
         .and_then(|mut s| s.execute(params![chat_id, seqs.start(), seqs.end()]))
         .map(|_| ())
@@ -698,7 +698,7 @@ fn forget_words(conn: &Connection, chat_id: &str, seqs: std::ops::RangeInclusive
 const ALL_ROWS: std::ops::RangeInclusive<i64> = -1..=i64::MAX;
 
 /// Put one text of a chat in the full-text index.
-fn index_words(conn: &Connection, chat_id: &str, seq: i64, kind: &str, body: &str) -> Result<(), String> {
+fn index_words(conn: &Connection, chat_id: &str, seq: i64, kind: &str, body: &str) -> Result {
     if body.trim().is_empty() { return Ok(()); }
     conn.prepare_cached("INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, ?2, ?3, ?4)")
         .and_then(|mut s| s.execute(params![chat_id, seq, kind, body]))
@@ -713,7 +713,7 @@ fn save_chat_events_tx(
     start_seq: usize,
     edits: &[(usize, Value)],
     any_legacy: bool,
-) -> Result<bool, String> {
+) -> Result<bool> {
     let old: Option<(String, String)> = tx
         .prepare_cached("SELECT state, name FROM chats WHERE id = ?1")
         .context("prepare chat lookup failed")?
@@ -777,7 +777,7 @@ fn save_chat_events_tx(
     Ok(true)
 }
 
-fn rebuild_fts_for_chat_tx(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> Result<(), String> {
+fn rebuild_fts_for_chat_tx(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> Result {
     forget_words(tx, chat_id, ALL_ROWS)?;
     let row: Option<(String, String)> = tx
         .query_row("SELECT state, name FROM chats WHERE id = ?1", params![chat_id], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -809,7 +809,7 @@ fn query_summaries_locked(
     state: &str,
     open_set: &HashSet<&str>,
     archived: Option<bool>,
-) -> Result<Vec<Value>, String> {
+) -> Result<Vec<Value>> {
     let limit = (LISTED_MOST + open_set.len()) as i64;
     let sql = match archived {
         Some(_) => format!(
@@ -885,7 +885,7 @@ struct ConnSlot {
     initial_synced: bool,
     last_dir_sig: Option<(i64, i64, i64, i64)>,
     any_legacy: bool,
-    last_legacy_sync: Option<std::time::Instant>,
+    last_legacy_sync: Option<Instant>,
 }
 
 fn dir_mtime_ns(path: &Path) -> i64 {
@@ -905,7 +905,7 @@ pub struct ChatDb {
     any_legacy: AtomicBool,
 }
 
-static REGISTRY: LazyLock<Mutex<HashMap<PathBuf, Arc<ChatDb>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static REGISTRY: LazyLock<Mutex<HashMap<PathBuf, Arc<ChatDb>>>> = LazyLock::new(Default::default);
 
 fn stamp_from_fields(updated: f64, name: &str, archived: bool, rev: i64, project: Option<&str>, event_count: i64) -> (u64, u64) {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -919,7 +919,7 @@ fn stamp_from_fields(updated: f64, name: &str, archived: bool, rev: i64, project
 
 impl ChatDb {
     /// Preserve conversations, including their ids and messages, as normal chats.
-    pub fn release_legacy_chats(&self) -> Result<(), String> {
+    pub fn release_legacy_chats(&self) -> Result {
         if !self.db_path().is_file() && !self.has_legacy_json() { return Ok(()); }
         self.with_conn(false, true, |conn| {
             conn.execute("UPDATE chats SET persistent=0, agent_owner=NULL, rev=rev+1 WHERE persistent<>0 OR agent_owner IS NOT NULL", [])
@@ -970,7 +970,7 @@ impl ChatDb {
         )
     }
 
-    fn with_conn<T>(&self, create_if_missing: bool, sync_legacy: bool, f: impl FnOnce(&mut Connection) -> Result<T, String>) -> Result<T, String> {
+    fn with_conn<T>(&self, create_if_missing: bool, sync_legacy: bool, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
         let db_path = self.db_path();
         if !create_if_missing && !db_path.is_file() && !self.has_legacy_json() {
             bail!("chats db does not exist");
@@ -1015,11 +1015,11 @@ impl ChatDb {
                     && (cfg!(test)
                         || slot
                             .last_legacy_sync
-                            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(5))));
+                            .is_none_or(|t| t.elapsed() >= secs(5))));
             if should_sync {
                 slot.any_legacy = self.sync_legacy_locked(&mut slot.conn)?;
                 self.any_legacy.store(slot.any_legacy, Ordering::Relaxed);
-                slot.last_legacy_sync = Some(std::time::Instant::now());
+                slot.last_legacy_sync = Some(Instant::now());
             }
             slot.initial_synced = true;
             slot.last_dir_sig = Some(sig);
@@ -1046,7 +1046,7 @@ impl ChatDb {
 
     /// Automatically imports any new or externally-modified legacy `.json` chat files and `_open.txt`.
     /// Returns `true` if any legacy `.json` files exist on disk in the watched folders.
-    fn sync_legacy_locked(&self, conn: &mut Connection) -> Result<bool, String> {
+    fn sync_legacy_locked(&self, conn: &mut Connection) -> Result<bool> {
         let mut candidates: Vec<(String, &'static str, PathBuf, i64, i64)> = Vec::new();
         for (prefix, state, folder) in [
             ("", "active", self.dir.clone()),
@@ -1059,7 +1059,7 @@ impl ChatDb {
                 if !path.extension().is_some_and(|e| e == "json") {
                     continue;
                 }
-                let Some(fname) = path.file_name().and_then(|s| s.to_str()) else { continue };
+                let Some(fname) = path.name_text() else { continue };
                 let Some((mtime_ns, size)) = file_sig(&path) else { continue };
                 let rel = format!("{prefix}{fname}");
                 candidates.push((rel, state, path, mtime_ns, size));
@@ -1151,9 +1151,8 @@ impl ChatDb {
                 let ids: Vec<String> = fs::read_to_string(&open_txt)
                     .unwrap_or_default()
                     .lines()
-                    .map(str::trim)
-                    .nonempty()
-                    .map(str::to_string)
+                    .trimmed()
+                    .owned()
                     .collect();
                 let tx = conn.transaction().context("open_txt import tx failed")?;
                 let existing: i64 = tx.query_row("SELECT count(*) FROM open_chats", [], |r| r.get(0)).unwrap_or(0);
@@ -1179,7 +1178,7 @@ impl ChatDb {
     }
 
     /// Saves a chat record and appends/replaces events from `clean_prefix..`.
-    pub fn save_chat(&self, rec: &ChatRecord, events: &[Value], clean_prefix: usize) -> Result<(), String> {
+    pub fn save_chat(&self, rec: &ChatRecord, events: &[Value], clean_prefix: usize) -> Result {
         let res = self.with_conn(true, false, |conn| {
             let any_legacy = self.any_legacy.load(Ordering::Relaxed);
             let tx = conn.transaction().context("save_chat tx failed")?;
@@ -1201,7 +1200,7 @@ impl ChatDb {
     ///
     /// Returns `Ok(false)` when SQLite has fewer than `start_seq` rows, so the caller can fall back
     /// to [`Self::save_chat`] with the complete log.
-    pub fn save_changes(&self, rec: &ChatRecord, tail_events: &[Value], start_seq: usize, edits: &[(usize, Value)]) -> Result<bool, String> {
+    pub fn save_changes(&self, rec: &ChatRecord, tail_events: &[Value], start_seq: usize, edits: &[(usize, Value)]) -> Result<bool> {
         let res = self.with_conn(true, false, |conn| {
             let any_legacy = self.any_legacy.load(Ordering::Relaxed);
             let tx = conn.transaction().context("save_changes tx failed")?;
@@ -1223,7 +1222,7 @@ impl ChatDb {
     }
 
     /// Saves a complete chat from a JSON object (used by `move_in` and tests).
-    pub fn save_chat_json(&self, id: &str, state: &str, d: &Value) -> Result<(), String> {
+    pub fn save_chat_json(&self, id: &str, state: &str, d: &Value) -> Result {
         let rec = ChatRecord::from_json(id, state, d);
         let events: Vec<Value> = d.items("events")
             .filter(|e| e["kind"].is_string())
@@ -1387,7 +1386,7 @@ impl ChatDb {
                 .prepare_cached(&format!("SELECT seq, kind, payload_json FROM chat_events WHERE chat_id = ?1 AND seq {side} ?2 AND kind IN ('user', 'text') ORDER BY seq {order}"))
                 .str_err()?;
             let rows = stmt.query_map(params![chat_id, at as i64], |r| Ok((r.get::<_, u32>(0)?, r.get(1)?, r.get::<_, String>(2)?))).str_err()?;
-            let text = |payload: String| parse_json(&payload)?.str("text").nonblank().map(str::to_string);
+            let text = |payload: String| parse_json(&payload)?.str("text").nonblank().owned();
             Ok(rows.flatten().filter_map(|(at, kind, payload)| Some((at as usize, kind, text(payload)?))).take(most).collect())
         })
         .unwrap_or_default()
@@ -1551,7 +1550,7 @@ impl ChatDb {
                     params![id, i64::from(value.as_bool().unwrap_or(false))],
                 ),
                 "agent_owner" => {
-                    let owner = value.as_str().map(str::trim).nonempty();
+                    let owner = value.as_str().trimmed();
                     tx.execute(
                         "UPDATE chats SET agent_owner = ?2, rev = rev + 1 WHERE id = ?1 AND state = 'active'",
                         params![id, owner],
@@ -1586,7 +1585,7 @@ impl ChatDb {
                 "group" => {
                     let grp: Option<String> = match value {
                         Value::Null => None,
-                        Value::String(s) => Some(crate::agents::group_name(s)),
+                        Value::String(s) => Some(agents::group_name(s)),
                         _ => return Ok(false),
                     };
                     tx.execute(
@@ -1714,7 +1713,7 @@ impl ChatDb {
     }
 
     /// Persists the ordered list of open top-level chat IDs.
-    pub fn save_open_ids(&self, ids: &[String]) -> Result<(), String> {
+    pub fn save_open_ids(&self, ids: &[String]) -> Result {
         self.with_conn(true, false, |conn| {
             let tx = conn.transaction().str_err()?;
             tx.execute("DELETE FROM open_chats", []).str_err()?;
@@ -1807,7 +1806,7 @@ impl ChatDb {
                 if ch.is_alphanumeric() {
                     cur.push(ch);
                 } else if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
+                    out.push(mem::take(&mut cur));
                 }
             }
             if !cur.is_empty() {

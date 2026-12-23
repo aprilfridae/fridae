@@ -43,7 +43,7 @@ const NOW_BYTES: usize = 2_000;
 /// ids, so the AI can act without listing first. Read as `project_list` and `chat_list` read them for this chat (the
 /// same access), newest chats first. Names, ids, links and AIs only: no key, no path.
 pub fn now_text(scope: &super::keys::Scope) -> String {
-    let flag = std::sync::atomic::AtomicBool::new(false);
+    let flag = AtomicBool::new(false);
     let call = super::Call::new(scope, &flag, super::exposure::Mode::Full);
     let arg = |v: Value| v.as_object().cloned().unwrap_or_default();
     let projects = projects::list(&call, &arg(json!({"limit": 100}))).ok().and_then(|v| v["projects"].as_array().cloned()).unwrap_or_default();
@@ -122,7 +122,7 @@ pub fn now_block(projects: &[Value], chats: &[Value], current: &str) -> String {
 /// project not (no project) but i should also be able to tell you to create chats under another project").
 pub(crate) fn default_project(caller: &super::access::Caller) -> Option<String> {
     caller.agent.project().or_else(|| {
-        crate::agents::is_protected_standing_chat(&caller.agent.id)
+        agents::is_protected_standing_chat(&caller.agent.id)
             .then(|| crate::projects::list().into_iter().find_map(|p| p.owned("path")))
             .flatten()
     })
@@ -133,19 +133,19 @@ pub(crate) fn project_name(path: &str) -> Option<String> {
     crate::projects::describe(path).filled("name").map(str::to_string)
 }
 
-pub(crate) fn reads(_: &Map<String, Value>) -> Access {
+pub(crate) fn reads(_: &Object) -> Access {
     Access::Reads
 }
 
-pub(crate) fn writes_threads(_: &Map<String, Value>) -> Access {
+pub(crate) fn writes_threads(_: &Object) -> Access {
     Access::WritesThreads
 }
 
-pub(crate) fn starts_threads(_: &Map<String, Value>) -> Access {
+pub(crate) fn starts_threads(_: &Object) -> Access {
     Access::StartsThreads
 }
 
-pub(crate) fn writes_environment(_: &Map<String, Value>) -> Access {
+pub(crate) fn writes_environment(_: &Object) -> Access {
     Access::WritesEnvironment
 }
 
@@ -166,12 +166,12 @@ pub(crate) fn cut(s: &str, max: usize) -> String {
 }
 
 /// A string argument, trimmed; None when missing or empty.
-pub(crate) fn text<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(args: &'a Object, key: &str) -> Option<&'a str> {
     args.filled(key)
 }
 
 /// A string argument that must be a string when given.
-pub(crate) fn opt_text(args: &Map<String, Value>, key: &str) -> Result<Option<String>, Failure> {
+pub(crate) fn opt_text(args: &Object, key: &str) -> Result<Option<String>, Failure> {
     match args.get(key) {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
@@ -180,7 +180,7 @@ pub(crate) fn opt_text(args: &Map<String, Value>, key: &str) -> Result<Option<St
 }
 
 /// A true/false argument that must be one when given.
-pub(crate) fn opt_bool(args: &Map<String, Value>, key: &str) -> Result<Option<bool>, Failure> {
+pub(crate) fn opt_bool(args: &Object, key: &str) -> Result<Option<bool>, Failure> {
     match args.get(key) {
         None => Ok(None),
         Some(Value::Bool(b)) => Ok(Some(*b)),
@@ -189,7 +189,7 @@ pub(crate) fn opt_bool(args: &Map<String, Value>, key: &str) -> Result<Option<bo
 }
 
 /// A whole-number argument within `lo..=hi` when given.
-pub(crate) fn opt_int(args: &Map<String, Value>, key: &str, lo: i64, hi: i64) -> Result<Option<i64>, Failure> {
+pub(crate) fn opt_int(args: &Object, key: &str, lo: i64, hi: i64) -> Result<Option<i64>, Failure> {
     match args.get(key) {
         None => Ok(None),
         Some(v) => match v.as_i64() {
@@ -200,7 +200,7 @@ pub(crate) fn opt_int(args: &Map<String, Value>, key: &str, lo: i64, hi: i64) ->
 }
 
 /// A string argument that must be one of `allowed` when given.
-pub(crate) fn opt_choice(args: &Map<String, Value>, key: &str, allowed: &[&str]) -> Result<Option<String>, Failure> {
+pub(crate) fn opt_choice(args: &Object, key: &str, allowed: &[&str]) -> Result<Option<String>, Failure> {
     match opt_text(args, key)? {
         None => Ok(None),
         Some(s) if allowed.contains(&s.trim()) => Ok(Some(s.trim().to_string())),
@@ -217,7 +217,7 @@ pub(crate) fn max_len(key: &str, s: &str, max: usize) -> Result<(), Failure> {
 }
 
 /// A page cursor: the offset into the list, as a string.
-pub(crate) fn cursor_of(args: &Map<String, Value>) -> Result<usize, Failure> {
+pub(crate) fn cursor_of(args: &Object) -> Result<usize, Failure> {
     match text(args, "cursor") {
         None => Ok(0),
         Some(c) => c.parse::<usize>().map_err(|_| fail("invalid_request", "That cursor is not one this tool gave. Start again without `cursor`.")),

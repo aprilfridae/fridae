@@ -27,7 +27,7 @@ pub const SETTING_KEY: &str = "agy_fast";
 
 const READ_ONLY_TOOLS: &str = "batch_search,quick_outline,read_slices";
 const FULL_TOOLS: &str = "batch_search,quick_outline,read_slices,apply_edits,run_checks";
-const NODE_CACHE_TTL: Duration = Duration::from_secs(600);
+const NODE_CACHE_TTL: Duration = secs(600);
 
 static NODE_CACHE: Mutex<Option<(Instant, Option<(PathBuf, u32, String)>)>> = Mutex::new(None);
 
@@ -55,7 +55,7 @@ pub fn node_info() -> Option<(PathBuf, u32, String)> {
     {
         let cache = lock(&NODE_CACHE);
         if let Some((at, val)) = cache.as_ref()
-            && (val.is_some() && at.elapsed() < NODE_CACHE_TTL || at.elapsed() < Duration::from_secs(30))
+            && (val.is_some() && at.elapsed() < NODE_CACHE_TTL || at.elapsed() < secs(30))
         {
             return val.clone();
         }
@@ -64,7 +64,7 @@ pub fn node_info() -> Option<(PathBuf, u32, String)> {
         let exe = paths::which("node")?;
         let mut cmd = Command::new(&exe);
         cmd.arg("-v");
-        let (out, _, ok) = crate::signin::run_limited(cmd, Duration::from_secs(5))?;
+        let (out, _, ok) = crate::signin::run_limited(cmd, secs(5))?;
         if !ok {
             return None;
         }
@@ -105,7 +105,7 @@ pub fn mcp_entry(workspace: Option<&Path>, full: bool) -> Option<Value> {
     if major < 20 {
         return None;
     }
-    let mut env = serde_json::Map::new();
+    let mut env = Map::new();
     let deny_read: Vec<String> = paths::app_secrets().into_iter().map(|p| p.shown()).collect();
     let mut deny_write: Vec<String> = paths::app_protected().into_iter().map(|(p, _)| p.shown()).collect();
     if let Some(ws) = workspace {
@@ -165,7 +165,7 @@ pub fn status() -> Value {
 
 pub fn set_enabled(on: bool) -> Value {
     paths::update_config(|cfg| cfg.insert(SETTING_KEY.into(), json!(on)));
-    crate::agents::BUS.put("settings_changed", json!({}));
+    agents::BUS.put("settings_changed", json!({}));
     status()
 }
 
@@ -219,7 +219,7 @@ pub fn check_live() -> Value {
     }
 
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         let mut tools: Vec<String> = Vec::new();
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
@@ -233,7 +233,7 @@ pub fn check_live() -> Value {
         let _ = tx.send(tools);
     });
 
-    let tools = rx.recv_timeout(Duration::from_secs(8)).ok();
+    let tools = rx.recv_timeout(secs(8)).ok();
     drop(stdin);
     paths::end_trees(&[pid]);
     let _ = child.wait();
@@ -245,7 +245,7 @@ pub fn check_live() -> Value {
     }
 }
 
-fn check_no_symlinks(path: &Path, root: &Path) -> Result<(), String> {
+fn check_no_symlinks(path: &Path, root: &Path) -> Result {
     let mut cur = path.to_path_buf();
     loop {
         if let Ok(meta) = fs::symlink_metadata(&cur) {
@@ -262,7 +262,7 @@ fn check_no_symlinks(path: &Path, root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn copy_plugin_tree(src: &Path, dst: &Path) -> Result<(), String> {
+fn copy_plugin_tree(src: &Path, dst: &Path) -> Result {
     check_no_symlinks(dst, &paths::home_dir())?;
     if fs::symlink_metadata(dst).is_ok() {
         fs::remove_dir_all(dst).context("Could not replace existing plugin folder")?;
@@ -301,7 +301,7 @@ pub fn install_cli_plugin() -> Value {
     if let Some(agy) = paths::find_antigravity() {
         let mut cmd = Command::new(agy);
         cmd.args(["plugin", "enable", "agy-fast"]);
-        if let Some((_, _, true)) = crate::signin::run_limited(cmd, Duration::from_secs(10)) {
+        if let Some((_, _, true)) = crate::signin::run_limited(cmd, secs(10)) {
             note.push_str(" Enabled in Antigravity CLI.");
         }
     }
@@ -314,7 +314,7 @@ pub fn remove_cli_plugin() -> Value {
     if let Some(agy) = paths::find_antigravity() {
         let mut cmd = Command::new(agy);
         cmd.args(["plugin", "disable", "agy-fast"]);
-        let _ = crate::signin::run_limited(cmd, Duration::from_secs(10));
+        let _ = crate::signin::run_limited(cmd, secs(10));
     }
     let dst = cli_plugin_dir();
     if let Err(e) = check_no_symlinks(&dst, &paths::home_dir()) {

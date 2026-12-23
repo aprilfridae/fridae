@@ -117,13 +117,13 @@ pub(crate) fn access(project: Option<&str>) -> Access {
 
 /// A file the user chose: it must be there, be a file, and have one of `exts`. Paths go into the message as
 /// lines, so one with a line break or other control character is refused.
-fn check_file(path: &str, exts: &[&str], what: &str) -> Result<String, String> {
+fn check_file(path: &str, exts: &[&str], what: &str) -> Result<String> {
     let name = paths::base_name(path);
     if path.chars().any(char::is_control) {
         bail!("The {what} {name} has an unusual name. Rename it and choose it again.");
     }
     let p = Path::new(path);
-    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let ext = p.ending().unwrap_or("").to_lowercase();
     if !exts.contains(&ext.as_str()) {
         bail!("{name} is not a {what} this can use ({}).", exts.join(", "));
     }
@@ -138,7 +138,7 @@ fn text(body: &Value, key: &str) -> String {
 }
 
 /// POST /api/promo-start's body, checked. `known_project` says whether a path is one of the user's projects.
-pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<Start, String> {
+pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<Start> {
     for key in ["music", "reference", "project", "agent"] {
         if !body[key].is_null() && !body[key].is_string() {
             bail!("Invalid {key}.");
@@ -306,7 +306,7 @@ pub fn compose(s: &Start) -> String {
 
 /// "Short: " and the first five words of the brief.
 pub fn title(brief: &str) -> String {
-    format!("Short: {}", brief.split_whitespace().take(5).collect::<Vec<_>>().join(" "))
+    format!("Short: {}", brief.split_whitespace().take(5).joined(" "))
 }
 
 /// POST /api/promo-start (and /api/shorts/start): runs inside the current chat when `agent` is
@@ -380,7 +380,7 @@ fn start_once(
     else {
         return launch();
     };
-    let Some(id) = id.as_str().map(str::trim).nonempty() else {
+    let Some(id) = id.as_str().trimmed() else {
         return err_json("Invalid request id.");
     };
     // Bind the receipt to the whole request so changed inputs cannot replay a different production.
@@ -397,7 +397,7 @@ fn style_still_in(dir: &Path, name: &str) -> Option<PathBuf> {
     if !STYLES.contains(&name) {
         return None;
     }
-    let ours = |f: &str| f.strip_prefix(name).and_then(|r| r.strip_prefix('-')).and_then(|r| r.strip_suffix(".jpg")).is_some_and(|h| h.len() == 12 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    let ours = |f: &str| f.strip_prefix(name).and_then(|r| r.strip_prefix('-')).and_then(|r| r.strip_suffix(".jpg")).is_some_and(|h| h.len() == 12 && h.is_hex());
     fs::read_dir(dir)
         .ok()?
         .flatten()

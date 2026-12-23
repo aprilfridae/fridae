@@ -99,7 +99,7 @@ const GZIP_MIN: usize = 2048;
 fn gzip_once(body: Vec<u8>) -> (bool, Vec<u8>) {
     const KEPT: usize = 4;
     const LARGE: usize = 32 * 1024;
-    static LAST: Mutex<std::collections::VecDeque<(Vec<u8>, Vec<u8>)>> = Mutex::new(std::collections::VecDeque::new());
+    static LAST: Mutex<VecDeque<(Vec<u8>, Vec<u8>)>> = Mutex::new(VecDeque::new());
     let last = || lock(&LAST);
     if body.len() >= LARGE && let Some((_, gz)) = last().iter().find(|(raw, _)| *raw == body) {
         return (true, gz.clone());
@@ -157,7 +157,7 @@ fn attachment_disposition(path: &Path) -> String {
 }
 
 fn content_type_for(path: &Path) -> &'static str {
-    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+    match path.ending().unwrap_or("").to_ascii_lowercase().as_str() {
         "html" | "htm" => "text/html; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
@@ -188,7 +188,7 @@ fn send_file_stream(path: PathBuf, if_none_match: &str, accept_encoding: &str, r
     let Some(meta) = fs::metadata(&path).ok().filter(|m| m.is_file()) else { return media::missing() };
     let len = meta.len();
     let mtime_ns = meta.modified().ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0u128, |d| d.as_nanos());
     let compressible = len >= 1024 && is_compressible_type(effective_ctype);
     let want_gzip = !head_only && compressible && accepts_gzip(accept_encoding);
@@ -204,7 +204,7 @@ fn send_file_stream(path: PathBuf, if_none_match: &str, accept_encoding: &str, r
         headers.push(header("Last-Modified", lm));
     }
     if !if_none_match.is_empty() && if_none_match.split(',').any(|p| p.trim() == tag) {
-        return stream_resp(304, headers, Box::new(std::io::empty()), Some(0));
+        return stream_resp(304, headers, Box::new(io::empty()), Some(0));
     }
     headers.extend([header("Content-Type", effective_ctype), header("Accept-Ranges", "bytes")]);
     if sandbox {
@@ -219,12 +219,12 @@ fn send_file_stream(path: PathBuf, if_none_match: &str, accept_encoding: &str, r
         && let Some(res) = media::byte_range(range, len)
     {
         return match res {
-            Err(()) => stream_resp(416, vec![header("Content-Range", &format!("bytes */{len}")), header("Content-Type", "text/plain")], Box::new(std::io::empty()), Some(0)),
+            Err(()) => stream_resp(416, vec![header("Content-Range", &format!("bytes */{len}")), header("Content-Type", "text/plain")], Box::new(io::empty()), Some(0)),
             Ok((start, end)) => {
                 let n = end - start + 1;
                 headers.push(header("Content-Range", &format!("bytes {start}-{end}/{len}")));
                 if head_only {
-                    return stream_resp(206, headers, Box::new(std::io::empty()), Some(n as usize));
+                    return stream_resp(206, headers, Box::new(io::empty()), Some(n as usize));
                 }
                 let Ok(mut file) = fs::File::open(&path) else { return media::missing() };
                 if file.seek(SeekFrom::Start(start)).is_err() {
@@ -239,7 +239,7 @@ fn send_file_stream(path: PathBuf, if_none_match: &str, accept_encoding: &str, r
         headers.push(header("Vary", "Accept-Encoding"));
     }
     if head_only {
-        stream_resp(200, headers, Box::new(std::io::empty()), Some(len as usize))
+        stream_resp(200, headers, Box::new(io::empty()), Some(len as usize))
     } else if want_gzip {
         headers.push(header("Content-Encoding", "gzip"));
         if cacheable
@@ -269,7 +269,7 @@ struct ArcBytesReader {
 }
 
 impl Read for ArcBytesReader {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let rem = &self.data[self.pos..];
         let n = rem.len().min(buf.len());
         buf[..n].copy_from_slice(&rem[..n]);
@@ -289,18 +289,18 @@ struct CachedStatic {
 
 const STATIC_CACHE_MAX_FILES: usize = 128;
 const STATIC_CACHE_MAX_SRC_BYTES: u64 = 1024 * 1024;
-static STATIC_CACHE: std::sync::LazyLock<std::sync::RwLock<HashMap<PathBuf, CachedStatic>>> =
-    std::sync::LazyLock::new(|| std::sync::RwLock::new(HashMap::new()));
+static STATIC_CACHE: LazyLock<RwLock<HashMap<PathBuf, CachedStatic>>> =
+    LazyLock::new(Default::default);
 
 fn static_cache_meta(path: &Path, len: u64, mtime_ns: u128) -> Option<(String, Option<String>)> {
-    let cache = STATIC_CACHE.read().unwrap_or_else(|e| e.into_inner());
+    let cache = read_lock(&STATIC_CACHE);
     let entry = cache.get(path)?;
     (entry.len == len && entry.mtime_ns == mtime_ns).then(|| (entry.tag.clone(), entry.last_mod.clone()))
 }
 
 fn cached_static_bytes(path: &Path, len: u64, mtime_ns: u128, tag: &str, last_mod: &Option<String>, gzip: bool) -> Option<Arc<Vec<u8>>> {
     {
-        let cache = STATIC_CACHE.read().unwrap_or_else(|e| e.into_inner());
+        let cache = read_lock(&STATIC_CACHE);
         if let Some(entry) = cache.get(path)
             && entry.len == len
             && entry.mtime_ns == mtime_ns
@@ -315,7 +315,7 @@ fn cached_static_bytes(path: &Path, len: u64, mtime_ns: u128, tag: &str, last_mo
     let meta = file.metadata().ok()?;
     let cur_len = meta.len();
     let cur_mtime = meta.modified().ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0u128, |d| d.as_nanos());
     if !meta.is_file() || cur_len > STATIC_CACHE_MAX_SRC_BYTES || cur_len != len || cur_mtime != mtime_ns {
         return None;
@@ -328,14 +328,14 @@ fn cached_static_bytes(path: &Path, len: u64, mtime_ns: u128, tag: &str, last_mo
     }
     let bytes = if gzip {
         let mut enc = flate2::write::GzEncoder::new(Vec::with_capacity((raw_bytes.len() / 3).max(512)), flate2::Compression::new(6));
-        std::io::Write::write_all(&mut enc, &raw_bytes).ok()?;
+        io::Write::write_all(&mut enc, &raw_bytes).ok()?;
         let mut out = enc.finish().ok()?;
         out.shrink_to_fit();
         Arc::new(out)
     } else {
         Arc::new(raw_bytes)
     };
-    let mut cache = STATIC_CACHE.write().unwrap_or_else(|e| e.into_inner());
+    let mut cache = write_lock(&STATIC_CACHE);
     if cache.len() >= STATIC_CACHE_MAX_FILES && !cache.contains_key(path) {
         cache.clear();
     }
@@ -451,8 +451,8 @@ fn blender_found() -> bool {
 }
 
 pub(crate) fn status() -> Value {
-    static CAPS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(crate::caps::table);
-    static WORK_DIR_STR: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| PATHS.work.shown());
+    static CAPS: LazyLock<Value> = LazyLock::new(crate::caps::table);
+    static WORK_DIR_STR: LazyLock<String> = LazyLock::new(|| PATHS.work.shown());
     crate::claude_live::refresh_models();
     codex::refresh_models();
     cursor::refresh_models(); // asks Cursor again while its list is empty (signed out or offline when the app started)
@@ -494,7 +494,7 @@ pub(crate) fn status() -> Value {
             "caps": CAPS.clone(),
             "opencode": opencode::state(),
             "sign_in": crate::signin::state(),
-            "accounts": crate::accounts::state(),
+            "accounts": accounts::state(),
             "models": {"claude": pairs_owned(crate::claude_live::models()), "gemini": pairs_owned(gem_models), "chatgpt": pairs_owned(codex::models()), "cursor": pairs_owned(cursor::models()), "opencode": pairs_owned(opencode::models())},
             // a Gemini chat's menu is its own account's: Google offers a used-up account Hydrogen alone
             "models_by_place": {"gemini": gem_places},
@@ -515,16 +515,16 @@ pub(crate) fn status() -> Value {
     })
 }
 
-static BOOT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| crate::remote_common::random_hex(8));
+static BOOT: LazyLock<String> = LazyLock::new(|| crate::remote_common::random_hex(8));
 
 /// Writes the initial SSE response headers onto a raw `tiny_http` writer so chunks flush immediately with zero 8 KB buffering.
-pub(crate) fn write_sse_head(w: &mut dyn std::io::Write, web_mode: bool) -> std::io::Result<()> {
+pub(crate) fn write_sse_head(w: &mut dyn io::Write, web_mode: bool) -> io::Result<()> {
     let extra = if web_mode { "X-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n" } else { "" };
     write!(w, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache, no-store\r\nTransfer-Encoding: chunked\r\nX-Accel-Buffering: no\r\n{extra}\r\n")?;
     w.flush()
 }
 
-pub(crate) fn write_sse_chunk(w: &mut dyn std::io::Write, payload: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_sse_chunk(w: &mut dyn io::Write, payload: &[u8]) -> io::Result<()> {
     if payload.is_empty() { return Ok(()); }
     write!(w, "{:x}\r\n", payload.len())?;
     w.write_all(payload)?;
@@ -532,7 +532,7 @@ pub(crate) fn write_sse_chunk(w: &mut dyn std::io::Write, payload: &[u8]) -> std
     w.flush()
 }
 
-pub(crate) fn write_sse_end(w: &mut dyn std::io::Write) { let _ = w.write_all(b"0\r\n\r\n").and_then(|_| w.flush()); }
+pub(crate) fn write_sse_end(w: &mut dyn io::Write) { let _ = w.write_all(b"0\r\n\r\n").and_then(|_| w.flush()); }
 
 fn serve_events_stream(req: Request, url: &str, web_mode: bool) {
     // a page that shows only the latest turns of each chat asks for no more when it has to be told all of them again
@@ -683,7 +683,7 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
         }
         "/api/about-you" => {
             let text = crate::memory::read_about_you(&PATHS.home);
-            send_json(json!({"text": text, "used": text.chars().count(), "cap": crate::agents::ABOUT_YOU_CAP}))
+            send_json(json!({"text": text, "used": text.chars().count(), "cap": agents::ABOUT_YOU_CAP}))
         }
         "/api/learning/history" => {
             let limit = rc::query_param(url, "limit").and_then(|n| n.parse::<u32>().ok()).unwrap_or(50).clamp(1, 500).to_string();
@@ -694,7 +694,7 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
             send_json(match learning_cli(&args, None) {
                 Some(Value::Array(mut v)) => {
                     for c in v.iter_mut() {
-                        if let Some(a) = c.str("chat").nonempty().and_then(crate::agents::get) {
+                        if let Some(a) = c.str("chat").nonempty().and_then(agents::get) {
                             c["chat_name"] = json!(a.name());
                             c["chat_ai"] = json!(crate::expert_ai::ai_name(&a.ai()));
                         }
@@ -765,12 +765,12 @@ fn past_chats(q: &str, limit: usize) -> Value {
 
 /// A ledger entry id as `rbxlearn` makes them (`<ms>-<hex>`): nothing else goes to the command line.
 fn learning_entry_id_ok(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && !id.starts_with('-')
+    !id.is_empty() && id.len() <= 40 && id.is_plain("-") && !id.starts_with('-')
 }
 
 /// What `rbx learn <args>` printed, as JSON (None when it failed or took over 20 seconds).
 fn learning_cli(args: &[&str], stdin: Option<&str>) -> Option<Value> {
-    let timeout = Duration::from_secs(20);
+    let timeout = secs(20);
     let (out, _, ok) = match stdin {
         Some(input) => crate::signin::run_fed(paths::cli(args), timeout, Some(input.to_string()), "learning", &|| false)?,
         None => crate::signin::run_limited(paths::cli(args), timeout)?,
@@ -902,7 +902,7 @@ fn mentions(project: &str) -> Value {
 pub(crate) fn restart_into_update() {
     agents::shut_down();
     if update::apply(true) {
-        std::process::exit(0);
+        process::exit(0);
     }
 }
 
@@ -918,7 +918,7 @@ fn build_ask(body: &Value) -> agents::Ask {
         full: overnight || flag("full"),
         model: str_opt("model"),
         effort: str_opt("effort"),
-        attachments: body.items("attachments").filter_map(Value::as_str).map(str::to_string).collect(),
+        attachments: body.items("attachments").filter_map(Value::as_str).owned().collect(),
         kickoff: str_opt("kickoff"),
         app: flag("app"),
         silent: false,
@@ -933,8 +933,8 @@ fn build_ask(body: &Value) -> agents::Ask {
 
 
 fn synthesize_patterns(body: &Value) -> Reply {
-    static SYNTH_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if SYNTH_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    static SYNTH_BUSY: AtomicBool = AtomicBool::new(false);
+    if SYNTH_BUSY.replace(true) {
         return json_err("Pattern synthesis is already running.");
     }
     let _guard = paths::Lowers(&SYNTH_BUSY);
@@ -947,7 +947,7 @@ fn synthesize_patterns(body: &Value) -> Reply {
     let prompt = crate::learning::synthesis::build_synthesis_prompt(&crate::memory::read_about_you(&PATHS.home), &crate::learning::synthesis::read_change_history_tail(80), &recent_notes, ag.as_ref().map(|a| a.name.as_str()), &reflections);
     let base = agents::Writer { ai: paths::default_ai(), account: 1, account_name: None, model: None, session: None, folder: None };
     let Some(writer) = crate::learning::review::reviewer_writer(&base) else { return json_err("No reviewer model is configured for synthesis.") };
-    match crate::learning::review::ask_fast(&writer, &prompt, Duration::from_secs(45)) {
+    match crate::learning::review::ask_fast(&writer, &prompt, secs(45)) {
         Ok((raw, used)) => {
             crate::usage::record_tagged(&writer.ai, (writer.account, writer.account_name.as_deref()), "", None, &used, None, Some("synthesis"));
             send_json(json!({"ok": true, "patterns": crate::learning::synthesis::validate_patterns(&raw).iter().map(|c| c.to_json()).collect::<Vec<_>>()}))
@@ -1074,7 +1074,7 @@ fn post(path: &str, body: Value) -> Reply {
             _ => send_json(err_json("That chat is gone.")),
         },
         "/api/usage" => {
-            if crate::limits::stale(Duration::from_secs(60)) {
+            if crate::limits::stale(secs(60)) {
                 crate::limits::wake_watch();
             }
             let since = body.float("since");
@@ -1149,7 +1149,7 @@ fn post(path: &str, body: Value) -> Reply {
         }),
         "/api/project" => {
             let path = text_of("path");
-            let done = |r: Result<Value, String>| match r {
+            let done = |r: Result<Value>| match r {
                 Ok(p) => {
                     let used = target.as_ref().filter(|a| !agents::is_protected_standing_chat(&a.id)).is_some_and(|a| a.set_project(p.text("path")));
                     send_json(json!({"ok": true, "project": p, "used": used}))
@@ -1213,7 +1213,7 @@ fn post(path: &str, body: Value) -> Reply {
         }
         "/api/ais/install" => {
             let ask: Vec<String> = match &body["ais"] {
-                Value::Array(l) => l.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+                Value::Array(l) => l.iter().filter_map(|v| v.as_str().owned()).collect(),
                 v => v.as_str().map(|s| vec![s.to_string()]).unwrap_or_default(),
             };
             send_json(crate::ai_install::start(&ask))
@@ -1255,10 +1255,10 @@ fn post(path: &str, body: Value) -> Reply {
             let (ai, name) = (text_of("ai"), text_of("name"));
             match text_of("action").as_str() {
                 "add" => send_json(crate::signin::add_account(&ai, body["elsewhere"] == true)),
-                "remove" if crate::accounts::folder_of(&ai, &name).is_some() => {
-                    crate::signin::forget(&crate::accounts::id_of(&ai, &name));
+                "remove" if accounts::folder_of(&ai, &name).is_some() => {
+                    crate::signin::forget(&accounts::id_of(&ai, &name));
                     agents::account_removed(&ai, &name);
-                    send_json(json!({"ok": true, "left": crate::accounts::remove(&ai, &name).map(|d| d.shown())}))
+                    send_json(json!({"ok": true, "left": accounts::remove(&ai, &name).map(|d| d.shown())}))
                 }
                 _ => json_bool(false),
             }
@@ -1293,7 +1293,7 @@ fn post(path: &str, body: Value) -> Reply {
             }
         }
         "/api/btw" => {
-            let quote = body.filled("quote").map(|s| s.chars().take(4000).collect::<String>());
+            let quote = body.filled("quote").map(|s| clamp_chars(&s, 4000));
             send_json(match target.as_ref().and_then(|a| a.refuses_messages()) {
                 Some(why) => rc::err_json(why),
                 None => target.as_ref().and_then(|a| a.btw_with_quote(&text_of("question"), quote.as_deref())).map_or_else(|| json!({"ok": false}), |bid| json!({"ok": true, "bid": bid})),
@@ -1322,7 +1322,7 @@ fn post(path: &str, body: Value) -> Reply {
             send_json(json!({"ok": true, "list": expert_ai::listing()}))
         }
         "/api/commands" => {
-            let names: Vec<String> = body.items("names").filter_map(Value::as_str).map(str::to_string).collect();
+            let names: Vec<String> = body.items("names").filter_map(Value::as_str).owned().collect();
             send_json(json!({"ok": true, "commands": paths::set_allowed(&names, flag("allow"))}))
         }
         "/api/settings-start" => json_bool(paths::answer_start_note(flag("take_file"))),
@@ -1337,7 +1337,7 @@ fn post(path: &str, body: Value) -> Reply {
             match text_of("action").as_str() {
                 "open" => {
                     let copied = textures::set_clipboard_text(prompt);
-                    let page = std::env::var("FRIDAE_GEMINI_URL").unwrap_or_else(|_| "https://gemini.google.com/app".to_string());
+                    let page = env::var("FRIDAE_GEMINI_URL").unwrap_or_else(|_| "https://gemini.google.com/app".to_string());
                     if copied && paths::open_that(page).is_ok() {
                         textures::paste_into_gemini();
                     }
@@ -1449,7 +1449,7 @@ fn post(path: &str, body: Value) -> Reply {
                     cfg.set("gemini_images", json!(on));
                 }
                 if let Some(key) = body.get("key") {
-                    match key.as_str().map(str::trim).nonempty() {
+                    match key.as_str().trimmed() {
                         Some(k) => cfg.set("gemini_key", json!(k)),
                         None => { cfg.remove("gemini_key"); }
                     }
@@ -1501,7 +1501,7 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/rewind" => match (target, body["n"].as_u64()) {
             (Some(a), Some(n)) => {
                 let (req_id, was) = (body.str("client_request_id"), text_of("text"));
-                let resend = body.filled("resend_text").map(str::to_string);
+                let resend = body.filled("resend_text").owned();
                 let op = if resend.is_some() { "rewind_send" } else { "rewind" };
                 send_json(crate::orchestrator::RECEIPTS.check_or_record(req_id, &a.id, op, || {
                     let res = match &resend {
@@ -1566,13 +1566,13 @@ fn post(path: &str, body: Value) -> Reply {
 fn may_reveal(path: &str) -> bool { may_reveal_in(path, &reveal_roots()) }
 
 fn reveal_roots() -> Vec<PathBuf> {
-    let mut roots = vec![crate::paths::home_dir(), PATHS.home.clone(), PATHS.work.clone(), crate::paths::private_dir()];
-    roots.extend(crate::projects::saved_paths().into_iter().filter(|p| crate::paths::on_local_disk(p)).map(PathBuf::from));
+    let mut roots = vec![paths::home_dir(), PATHS.home.clone(), PATHS.work.clone(), paths::private_dir()];
+    roots.extend(projects::saved_paths().into_iter().filter(|p| paths::on_local_disk(p)).map(PathBuf::from));
     roots
 }
 
 fn may_reveal_in(path: &str, roots: &[PathBuf]) -> bool {
-    if !crate::paths::on_local_disk(path) { return false; }
+    if !paths::on_local_disk(path) { return false; }
     let Ok(real) = Path::new(path).canonicalize() else { return false };
     roots.iter().filter(|r| !r.as_os_str().is_empty()).filter_map(|r| r.canonicalize().ok()).any(|r| real.starts_with(r))
 }
@@ -1740,14 +1740,14 @@ fn authorize_web(req: &mut Request, url: &str, path: &str, is_read: bool, x_toke
     }
 }
 
-static FRIDAE_LOG_PATH: std::sync::LazyLock<Option<PathBuf>> =
-    std::sync::LazyLock::new(|| std::env::var_os("FRIDAE_LOG").nonempty().map(PathBuf::from));
+static FRIDAE_LOG_PATH: LazyLock<Option<PathBuf>> =
+    LazyLock::new(|| env::var_os("FRIDAE_LOG").nonempty().map(PathBuf::from));
 
 fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::WebState>, allow_mcp: bool) {
     let url = req.url().to_string();
     let path = url.split('?').next().unwrap_or("/").to_string();
     if let Some(log) = FRIDAE_LOG_PATH.as_ref() && let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(log) {
-        let _ = std::io::Write::write_fmt(&mut f, format_args!("{} {} {}\n", req.method(), path, head_str(&req, "User-Agent").contains("Edg")));
+        let _ = io::Write::write_fmt(&mut f, format_args!("{} {} {}\n", req.method(), path, head_str(&req, "User-Agent").contains("Edg")));
     }
     if path == "/mcp" {
         if !allow_mcp || !is_local(&req) || !peer_is_loopback(&req) { let _ = req.respond(forbidden()); return; }
@@ -1902,13 +1902,13 @@ fn transcribe_audio_clip(audio: &[u8], content_type: &str) -> Value {
         else if content_type.contains("mp4") || content_type.contains("m4a") { "m4a" }
         else if content_type.contains("wav") { "wav" }
         else { "webm" };
-    let tmp = std::env::temp_dir().join(format!("fridae-voice-{}.{}", paths::random_hex(2), ext));
+    let tmp = env::temp_dir().join(format!("fridae-voice-{}.{}", paths::random_hex(2), ext));
     if fs::write(&tmp, audio).is_err() {
         return err_json("Could not buffer voice clip.");
     }
-    let out_dir = std::env::temp_dir().join(format!("fridae-voice-out-{}", paths::random_hex(2)));
+    let out_dir = env::temp_dir().join(format!("fridae-voice-out-{}", paths::random_hex(2)));
     let _ = fs::create_dir_all(&out_dir);
-    let mut cmd = std::process::Command::new("whisper");
+    let mut cmd = Command::new("whisper");
     paths::quiet(&mut cmd);
     cmd.args([tmp.to_str().unwrap_or(""), "--model", "base", "--output_format", "txt", "--output_dir", out_dir.to_str().unwrap_or("")]);
     let result = match paths::Start::run_output(&mut cmd) {
@@ -1917,7 +1917,7 @@ fn transcribe_audio_clip(audio: &[u8], content_type: &str) -> Value {
             let txt = fs::read_to_string(out_dir.join(format!("{stem}.txt"))).unwrap_or_default().trim().to_string();
             json!({"ok": true, "text": txt})
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
             err_json("No local whisper binary installed; use Chrome, Edge, or Safari for built-in voice control.")
         }
         _ => err_json("Local whisper transcription failed."),
@@ -1929,7 +1929,7 @@ fn transcribe_audio_clip(audio: &[u8], content_type: &str) -> Value {
 
 /// Requests served at once, at most: far more than the page and every paired computer's long waits ever need.
 const MOST_AT_ONCE: usize = 256;
-static SERVING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static SERVING: AtomicUsize = AtomicUsize::new(0);
 
 /// One of the `MOST_AT_ONCE` places, given back when dropped (a request's thread that panics gives it back too).
 struct Busy;
@@ -1940,23 +1940,23 @@ impl Busy {
     }
 }
 impl Drop for Busy {
-    fn drop(&mut self) { SERVING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst); }
+    fn drop(&mut self) { SERVING.fetch_sub(1, Ordering::SeqCst); }
 }
 
 /// The local server's port and this run's page token, for remote control's listener, which hands a paired computer's
 /// requests to this server as the page's own (`remote_host`).
-static LOCAL: std::sync::OnceLock<(u16, String)> = std::sync::OnceLock::new();
-static WEB: std::sync::OnceLock<Arc<crate::web_ui::WebState>> = std::sync::OnceLock::new();
+static LOCAL: OnceLock<(u16, String)> = OnceLock::new();
+static WEB: OnceLock<Arc<crate::web_ui::WebState>> = OnceLock::new();
 static SERVERS: Mutex<Vec<Arc<Server>>> = Mutex::new(Vec::new());
 
 /// Unblock all HTTP accept loops immediately on shutdown and wait up to 3s for in-flight requests to drain.
 pub fn begin_shutdown() {
-    let list = std::mem::take(&mut *lock(&SERVERS));
+    let list = mem::take(&mut *lock(&SERVERS));
     list.iter().for_each(|srv| srv.unblock());
     if list.is_empty() { return; }
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while SERVING.load(std::sync::atomic::Ordering::SeqCst) > 0 && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(25));
+    let deadline = Instant::now() + secs(3);
+    while SERVING.get() > 0 && Instant::now() < deadline {
+        sleep(millis(25));
     }
 }
 
@@ -1964,12 +1964,12 @@ pub fn local() -> Option<(u16, String)> { LOCAL.get().cloned() }
 
 /// Fixed-size worker pool for fast HTTP requests, avoiding per-request OS thread creation & glibc arena churn.
 struct HttpPool {
-    queue: Arc<(Mutex<std::collections::VecDeque<Box<dyn FnOnce() + Send>>>, std::sync::Condvar)>,
+    queue: Arc<(Mutex<VecDeque<Box<dyn FnOnce() + Send>>>, Condvar)>,
 }
 
 impl HttpPool {
     fn new(workers: usize) -> Self {
-        let queue = Arc::new((Mutex::new(std::collections::VecDeque::<Box<dyn FnOnce() + Send>>::new()), std::sync::Condvar::new()));
+        let queue = Arc::new((Mutex::new(VecDeque::<Box<dyn FnOnce() + Send>>::new()), Condvar::new()));
         for i in 0..workers {
             let q = queue.clone();
             let _ = thread::Builder::new().name(format!("http-{i}")).stack_size(1024 * 1024).spawn(move || loop {
@@ -1995,8 +1995,8 @@ impl HttpPool {
     }
 }
 
-static HTTP_POOL: std::sync::LazyLock<HttpPool> = std::sync::LazyLock::new(|| {
-    let workers = std::thread::available_parallelism().map(|n| n.get().clamp(8, 16)).unwrap_or(8);
+static HTTP_POOL: LazyLock<HttpPool> = LazyLock::new(|| {
+    let workers = thread::available_parallelism().map(|n| n.get().clamp(8, 16)).unwrap_or(8);
     HttpPool::new(workers)
 });
 
@@ -2053,7 +2053,7 @@ fn spawn_accept_loop(server: Arc<Server>, token: String, web: Option<Arc<crate::
     });
 }
 
-fn bind_listener(host: std::net::IpAddr, explicit_port: Option<u16>) -> Result<(Arc<Server>, u16), String> {
+fn bind_listener(host: std::net::IpAddr, explicit_port: Option<u16>) -> Result<(Arc<Server>, u16)> {
     let bound = match explicit_port {
         Some(p) => TcpListener::bind((host, p)).map_err(|e| format!("Could not bind {host}:{p}: {e}"))?,
         None => TcpListener::bind((host, PAGE_PORT)).or_else(|_| TcpListener::bind((host, 0))).map_err(|e| format!("Could not bind {host}: {e}"))?,
@@ -2070,7 +2070,7 @@ pub const PAGE_PORT: u16 = 47528;
 
 /// Start serving, optionally enabling the headless Linux web UI (`web_cfg`).
 /// Guarantees `127.0.0.1` stays reachable for `remote_host` and `/mcp` even when `--web-host` targets a specific LAN IP.
-pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) -> Result<(String, Option<Arc<crate::web_ui::WebState>>), String> {
+pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) -> Result<(String, Option<Arc<crate::web_ui::WebState>>)> {
     crate::extensions::start();
     let loopback = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
     let (primary, extra_web, local_port, web_out) = if let Some(cfg) = web_cfg.filter(|c| c.enabled) {
@@ -2119,7 +2119,7 @@ pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) 
         }
     }
     thread::spawn(move || {
-        thread::sleep(Duration::from_secs(10));
+        sleep(secs(10));
         if !agents::shutting() {
             LOADERS.iter().filter(|(ai, _)| *ai != default_ai).for_each(|(_, load)| load());
         }

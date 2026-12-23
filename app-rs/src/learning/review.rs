@@ -16,7 +16,7 @@ use std::{collections::{BTreeMap, HashSet}, fs, path::{Path, PathBuf}, time::Dur
 /// Reviewer system rules and output schema.
 pub const RULES: &str = include_str!("../text/reviewer.txt");
 pub const PROMPT_CAP: usize = 24_000;
-pub const LIMIT: Duration = Duration::from_secs(120);
+pub const LIMIT: Duration = secs(120);
 pub const OPENCODE_FLASH: &str = "opencode-go/deepseek-v4.1-flash";
 const NOTES_MAX: usize = 8;
 const NOTE_HEAD: usize = 300;
@@ -47,7 +47,7 @@ pub fn default_model(ai: &str, list: &[String]) -> Option<String> {
 
 /// Default reviewer model map `{ai: model}` for Settings › Knowledge › Learning.
 pub fn defaults() -> Value {
-    let mut m = serde_json::Map::new();
+    let mut m = Map::new();
     for ai in ["claude", "gemini", "opencode", "cursor"] {
         if let Some(d) = default_model(ai, &crate::expert_ai::models_of(ai)) { m.insert(ai.into(), d.into()); }
     }
@@ -81,7 +81,7 @@ pub fn model_label(model: Option<&str>, ai: &str) -> String {
     words.iter().map(|w| {
         let mut c = w.chars();
         c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-    }).collect::<Vec<_>>().join(" ")
+    }).joined(" ")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -134,11 +134,11 @@ pub static APPLY_STAND_IN: std::sync::Mutex<Option<(Value, Option<Value>)>> = st
 
 pub(crate) type PartitionedSkills = (Vec<(String, String)>, Vec<(String, String)>, Vec<String>);
 
-pub(crate) fn ask_fast(writer: &Writer, prompt: &str, limit: Duration) -> Result<(String, crate::usage::Turn), String> {
+pub(crate) fn ask_fast(writer: &Writer, prompt: &str, limit: Duration) -> Result<(String, crate::usage::Turn)> {
     #[cfg(test)] { let _ = limit; ask(writer, prompt) }
     #[cfg(not(test))] {
-        let cancel = std::sync::atomic::AtomicBool::new(false);
-        crate::agents::own_writes_within(writer, None, prompt, &cancel, limit).map_err(|f| f.why)
+        let cancel = AtomicBool::new(false);
+        agents::own_writes_within(writer, None, prompt, &cancel, limit).map_err(|f| f.why)
     }
 }
 
@@ -179,16 +179,16 @@ fn build_recall_prompt(query: &str, matches: &[Value]) -> String {
 }
 
 /// Condense top BM25 past-chat search hits into a citation-linked recall brief using the smaller reviewer model.
-pub fn summarize_recall(agent: &crate::agents::Agent, query: &str, matches: &[Value]) -> Option<String> {
+pub fn summarize_recall(agent: &agents::Agent, query: &str, matches: &[Value]) -> Option<String> {
     if matches.is_empty() { return None; }
     let writer = reviewer_writer(&agent.chat_writer())?;
-    let (text, used) = ask_fast(&writer, &build_recall_prompt(query, matches), Duration::from_secs(25)).ok()?;
+    let (text, used) = ask_fast(&writer, &build_recall_prompt(query, matches), secs(25)).ok()?;
     crate::usage::record_tagged(&writer.ai, (writer.account, writer.account_name.as_deref()), &agent.id, agent.project().as_deref(), &used, None, Some("recall"));
     let trimmed = text.trim();
     (!trimmed.is_empty() && crate::learning::scan::scan(trimmed).is_empty()).then(|| cut_end(trimmed, 2_400))
 }
 
-fn ask(writer: &Writer, prompt: &str) -> Result<(String, crate::usage::Turn), String> {
+fn ask(writer: &Writer, prompt: &str) -> Result<(String, crate::usage::Turn)> {
     #[cfg(test)] {
         let mut g = STAND_IN.lock().unwrap();
         if let Some((answer, asked)) = g.as_mut() {
@@ -199,8 +199,8 @@ fn ask(writer: &Writer, prompt: &str) -> Result<(String, crate::usage::Turn), St
         Err("no AI in tests".into())
     }
     #[cfg(not(test))] {
-        let cancel = std::sync::atomic::AtomicBool::new(false);
-        crate::agents::own_writes_within(writer, None, prompt, &cancel, LIMIT).map_err(|f| f.why)
+        let cancel = AtomicBool::new(false);
+        agents::own_writes_within(writer, None, prompt, &cancel, LIMIT).map_err(|f| f.why)
     }
 }
 
@@ -214,7 +214,7 @@ pub(crate) fn apply_cli(propose: bool, input: &Value) -> Option<Value> {
     }
     #[cfg(not(test))] {
         let cmd = paths::cli(&["learn", if propose { "propose" } else { "apply" }, "--json"]);
-        let (out, _, ok) = crate::signin::run_fed(cmd, Duration::from_secs(90), Some(input.to_string()), "learning", &|| false)?;
+        let (out, _, ok) = crate::signin::run_fed(cmd, secs(90), Some(input.to_string()), "learning", &|| false)?;
         ok.then(|| parse_json(out.trim())).flatten()
     }
 }
@@ -308,7 +308,7 @@ fn skill_unit_of(rel: &str) -> Option<(String, String)> {
 
 fn is_untouched_shipped_or_vault(know: &Path, skill_dir: &Path) -> bool {
     let Ok(r) = skill_dir.strip_prefix(know) else { return false };
-    let rel = r.components().map(|c| c.as_os_str().shown()).collect::<Vec<_>>().join("/");
+    let rel = r.components().map(|c| c.as_os_str().shown()).joined("/");
     let Some(local_name_os) = skill_dir.file_name() else { return false };
     let local_skill_name = local_name_os.to_string_lossy();
     let tree = skill_tree(skill_dir);
@@ -363,7 +363,7 @@ fn merge_item_valid(item: &Value) -> bool {
 }
 
 fn words(s: &str) -> HashSet<String> {
-    s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 3).map(str::to_string).collect()
+    s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 3).owned().collect()
 }
 
 fn nearby(project: Option<&str>, span: &Span, loaded: &[String]) -> Vec<(String, String)> {
@@ -413,7 +413,7 @@ fn chip_item(row: &Value) -> Value {
 
 /// Run a full learning review for `agent_id` and emit a `learned` event on the chat.
 pub fn run(agent_id: &str, why: Why) -> Option<Value> {
-    let agent = crate::agents::get(agent_id)?;
+    let agent = agents::get(agent_id)?;
     let log = agent.log_snapshot();
     let (upto, review, project, ask_first) = (log.len(), paths::random_hex(1)[..10].to_string(), agent.project(), paths::learning_ask_first());
     let span = validate::span_of(&log, since_of(&log));
@@ -437,9 +437,9 @@ pub fn run(agent_id: &str, why: Why) -> Option<Value> {
     }
     let about = crate::memory::read_about_you(&PATHS.home);
     let rules_all = fs::read_to_string(crate::notes::all_dir(&PATHS.home).join("House rules.md")).unwrap_or_default();
-    let rules_game = project.as_deref().and_then(|p| fs::read_to_string(crate::projects::notes_dir(&PATHS.home, p).join("House rules.md")).ok()).unwrap_or_default();
+    let rules_game = project.as_deref().and_then(|p| fs::read_to_string(projects::notes_dir(&PATHS.home, p).join("House rules.md")).ok()).unwrap_or_default();
     let rules = [("For everything", rules_all), ("For this project", rules_game)].iter()
-        .filter(|(_, t)| !t.trim().is_empty()).map(|(w, t)| format!("{w}:\n{}", t.trim())).collect::<Vec<_>>().join("\n\n");
+        .filter(|(_, t)| !t.trim().is_empty()).map(|(w, t)| format!("{w}:\n{}", t.trim())).joined("\n\n");
     let prompt = build_prompt_with(&span, &about, &rules, &notes_for(project.as_deref(), &span), &loaded, &nearby(project.as_deref(), &span, &loaded_names), &extra, &categories_line(&know));
     let answer = match ask(&writer, &prompt) {
         Ok((text, used)) => { crate::usage::record_tagged(&writer.ai, (writer.account, writer.account_name.as_deref()), agent_id, project.as_deref(), &used, None, Some("reviewer")); text }
@@ -533,12 +533,12 @@ pub fn merge() {
         let ask_first = paths::learning_ask_first();
         let Some(rows) = apply_cli(ask_first, &json!({"items": [item], "ctx": {"chat": null, "project": null, "loaded": [], "review": "merge"}})) else { continue };
         if ask_first || rows[0]["ok"] != true { continue; }
-        let covered: Vec<_> = item.items("archive").filter_map(Value::as_str).map(str::to_string).collect();
+        let covered: Vec<_> = item.items("archive").filter_map(Value::as_str).owned().collect();
         for it in summary.items("items") {
             let name = it.text("name");
             if covered.iter().any(|c| c.eq_ignore_ascii_case(name)) && these.iter().any(|(n, _)| n == name)
                 && let Some(dir) = it.str("path").and_then(|p| Path::new(p).parent())
-                && let Some((out, _, true)) = crate::signin::run_limited(paths::cli(&["learn", "archive", &dir.to_string_lossy(), "--by", "cleanup", "--why", "Merged into one skill", "--json"]), Duration::from_secs(20))
+                && let Some((out, _, true)) = crate::signin::run_limited(paths::cli(&["learn", "archive", &dir.to_string_lossy(), "--by", "cleanup", "--why", "Merged into one skill", "--json"]), secs(20))
                 && let Ok(v) = serde_json::from_str::<Value>(out.trim()) && v["ok"] == true
                 && let (Some(key), Some(to)) = (it.str("key"), v.str("path"))
             {

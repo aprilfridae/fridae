@@ -190,7 +190,7 @@ pub fn watch() {
     let mut known: HashMap<String, Value> = HashMap::new();
     let mut baseline: Option<String> = None;
     loop {
-        thread::sleep(if known.is_empty() { crate::agents::watch_nap() } else { Duration::from_secs(1) });
+        sleep(if known.is_empty() { agents::watch_nap() } else { secs(1) });
         let live: Vec<(String, Value)> = pending().into_iter().map(|r| (r.text("id").to_string(), r)).collect();
         for (rid, r) in &live {
             if known.contains_key(rid) {
@@ -287,7 +287,7 @@ pub fn paste_into_gemini() {
     thread::spawn(|| {
         let mut seen: Option<(isize, u32)> = None; // the window, and how many checks in a row it has been in front
         for _ in 0..120 {
-            thread::sleep(Duration::from_millis(250));
+            sleep(millis(250));
             let (hwnd, title) = win::front();
             if !is_gemini(&title) {
                 seen = None;

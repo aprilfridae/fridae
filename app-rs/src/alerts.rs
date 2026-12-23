@@ -80,7 +80,7 @@ pub fn words(outcome: &Outcome) -> Option<String> {
         Outcome::Done => Some("Finished".into()),
         Outcome::Failed => Some("Stopped: something went wrong".into()),
         Outcome::Needs(why) => {
-            let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+            let why = why.split_whitespace().joined(" ");
             let why = why.trim_end_matches('.');
             Some(if why.is_empty() || why.chars().count() > SHORT { "Needs you".into() } else { format!("Needs you: {why}") })
         }
@@ -114,7 +114,7 @@ pub fn test(chat: &str) -> Value {
 fn clicked(chat: &str) {
     ask_window(WindowAsk::Front);
     if !chat.is_empty() {
-        crate::agents::BUS.put("alert_open", json!({"chat": chat}));
+        agents::BUS.put("alert_open", json!({"chat": chat}));
     }
 }
 
@@ -128,11 +128,11 @@ fn notify(title: &str, body: &str, chat: &str) {
 fn notify(title: &str, body: &str, _chat: &str) {
     use crate::paths::Start;
     let Some(exe) = paths::which("notify-send") else { return };
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = Command::new(exe);
     // (`--`: a title that starts with "-" is the title, never an option)
-    cmd.args(["-a", "fridae", "--", title, body]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    cmd.args(["-a", "fridae", "--", title, body]).silent();
     if let Ok(mut child) = cmd.start() {
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             let _ = child.wait();
         });
     }
@@ -172,15 +172,13 @@ fn win_toast_script() -> &'static str {
 fn notify(title: &str, body: &str, _chat: &str) {
     use crate::paths::Start;
     let (title, body) = (title.to_string(), body.to_string());
-    std::thread::spawn(move || {
-        let mut cmd = std::process::Command::new("powershell.exe");
+    thread::spawn(move || {
+        let mut cmd = Command::new("powershell.exe");
         paths::quiet(&mut cmd);
         cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", win_toast_script()])
             .env("FRIDAE_ALERT_TITLE", &title)
             .env("FRIDAE_ALERT_BODY", &body)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .silent();
         if let Ok(mut child) = cmd.start() {
             let _ = child.wait();
         }

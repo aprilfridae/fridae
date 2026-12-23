@@ -28,7 +28,7 @@ pub fn said(text: &str) -> String {
 
 fn words(content: &Value) -> String {
     let parts = content.as_array().into_iter().flatten();
-    let text = parts.filter_map(|p| p.str("text")).map(said).nonempty().collect::<Vec<_>>().join("\n\n");
+    let text = parts.filter_map(|p| p.str("text")).map(said).nonempty().joined("\n\n");
     let picture = |p: &Value| p.str("type").is_some_and(|t| t.to_lowercase().contains("image"));
     if text.is_empty() && content.as_array().is_some_and(|c| c.iter().any(picture)) { "Picture".into() } else { text }
 }
@@ -68,7 +68,7 @@ fn origin(who: &str) -> &'static str {
 
 fn head(path: &Path) -> Option<Value> {
     let mut line = Vec::new();
-    std::io::BufRead::read_until(&mut open_lines(path).ok()?, b'\n', &mut line).ok()?;
+    io::BufRead::read_until(&mut open_lines(path).ok()?, b'\n', &mut line).ok()?;
     let row: Value = serde_json::from_slice(&line).ok()?;
     (row["type"] == "session_meta").then(|| row["payload"].clone())
 }
@@ -152,7 +152,7 @@ pub fn list(root: &Path) -> Vec<Found> {
 
 pub fn file_of(root: &Path, session: &str) -> Option<PathBuf> {
     let ends = [format!("-{session}.jsonl"), format!("-{session}.jsonl.zst")];
-    files(root).into_iter().filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| ends.iter().any(|e| n.ends_with(e)))).max_by(|a, b| modified(a).total_cmp(&modified(b)))
+    files(root).into_iter().filter(|p| p.name_text().is_some_and(|n| ends.iter().any(|e| n.ends_with(e)))).max_by(|a, b| modified(a).total_cmp(&modified(b)))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -181,7 +181,7 @@ fn item_steps(item: &Value, out: &mut Vec<(Style, Step)>) {
     match item.text("type") {
         "UserMessage" => out.push((Style::Items, Step::User(words(&item["content"])))),
         "AgentMessage" => {
-            let text = item.items("content").filter_map(|p| p.str("text")).collect::<Vec<_>>().join("\n\n");
+            let text = item.items("content").filter_map(|p| p.str("text")).joined("\n\n");
             out.push((Style::Items, Step::Text(text)));
         }
         "CommandExecution" => {
@@ -207,7 +207,7 @@ fn arguments(p: &Value) -> Value {
 
 fn answer(output: &Value) -> Value {
     match output {
-        Value::Array(parts) => json!(parts.iter().filter_map(|p| p.str("text")).collect::<Vec<_>>().join("\n")),
+        Value::Array(parts) => json!(parts.iter().filter_map(|p| p.str("text")).joined("\n")),
         Value::String(s) => match serde_json::from_str::<Value>(s) {
             Ok(v) if v["output"].is_string() => v["output"].clone(),
             _ => output.clone(),
@@ -226,7 +226,7 @@ fn steps(row: &Value, out: &mut Vec<(Style, Step)>) {
         (Some("event_msg"), "error" | "stream_error") => out.push((Style::Raw, Step::Error(p.text("message").into()))),
         (Some("response_item"), "message") if p["role"] == "user" => out.push((Style::Raw, Step::User(asked(p).unwrap_or_default()))),
         (Some("response_item"), "message") if p["role"] == "assistant" => {
-            let text = p.items("content").filter_map(|c| c.str("text")).collect::<Vec<_>>().join("\n\n");
+            let text = p.items("content").filter_map(|c| c.str("text")).joined("\n\n");
             out.push((Style::Raw, Step::Text(text)));
         }
         (Some("response_item"), "function_call" | "custom_tool_call") => {
@@ -243,7 +243,7 @@ fn steps(row: &Value, out: &mut Vec<(Style, Step)>) {
 }
 
 fn patched(patch: &str) -> Vec<String> {
-    patch.lines().filter_map(|l| ["*** Update File: ", "*** Add File: ", "*** Delete File: "].iter().find_map(|h| l.strip_prefix(h))).map(str::to_string).collect()
+    patch.lines().filter_map(|l| ["*** Update File: ", "*** Add File: ", "*** Delete File: "].iter().find_map(|h| l.strip_prefix(h))).owned().collect()
 }
 
 fn asks(all: &[(Style, Step)], style: Style) -> bool {
@@ -277,7 +277,7 @@ fn chosen(mut all: Vec<(Style, Step)>, out: &mut Vec<Step>) {
     out.extend(newer.into_iter().filter(|(style, step)| *style == Style::Items || matches!(step, Step::Error(_) | Step::Undo(_))).map(|(_, step)| step));
 }
 
-fn read(root: &Path, path: &Path, end: usize, deep: usize, out: &mut Vec<Step>) -> Result<(), String> {
+fn read(root: &Path, path: &Path, end: usize, deep: usize, out: &mut Vec<Step>) -> Result {
     let (mut seen, mut own) = (0, Vec::new());
     if let Some(base) = head(path).map(|m| m["history_base"].clone()).filter(Value::is_object)
         && deep < BASES_MOST
@@ -304,7 +304,7 @@ fn read(root: &Path, path: &Path, end: usize, deep: usize, out: &mut Vec<Step>) 
     Ok(())
 }
 
-pub fn load(root: &Path, found: &Found) -> Result<Vec<Value>, String> {
+pub fn load(root: &Path, found: &Found) -> Result<Vec<Value>> {
     let path = found.session.as_ref().and_then(|s| s.file.as_deref()).ok_or("Its file is gone.")?;
     let mut all = Vec::new();
     read(root, path, usize::MAX, 0, &mut all)?;

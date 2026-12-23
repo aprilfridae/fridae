@@ -35,7 +35,7 @@ pub const COOKIE_NAME: &str = "fridae_web_session";
 const WEB_REQUEST: &str = "web-request";
 const WEB_ANSWER: &str = "web-answer";
 const MAX_AUTH_FAILS: usize = 10;
-const AUTH_WINDOW: Duration = Duration::from_secs(60);
+const AUTH_WINDOW: Duration = secs(60);
 const MAX_TRACKED_IPS: usize = 512;
 const MAX_SESSIONS: usize = 64;
 
@@ -56,9 +56,9 @@ impl Default for WebConfig {
     }
 }
 
-fn parse_allowed_hosts(raw: &str) -> Result<Vec<String>, String> {
+fn parse_allowed_hosts(raw: &str) -> Result<Vec<String>> {
     let mut out = Vec::new();
-    for part in raw.split(',').map(str::trim).nonempty() {
+    for part in raw.split(',').trimmed() {
         let h = part.to_ascii_lowercase();
         if parse_host_header(&h).is_none() || h.contains(':') {
             bail!("Invalid allowed host `{part}` (expected hostname without port or scheme).");
@@ -70,7 +70,7 @@ fn parse_allowed_hosts(raw: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn parse_opt<T>(cli: Option<String>, flag: &str, env_key: &str, env_get: &impl Fn(&str) -> Option<String>, parse: impl Fn(&str) -> Option<T>, hint: &str) -> Result<Option<T>, String> {
+fn parse_opt<T>(cli: Option<String>, flag: &str, env_key: &str, env_get: &impl Fn(&str) -> Option<String>, parse: impl Fn(&str) -> Option<T>, hint: &str) -> Result<Option<T>> {
     if let Some(val) = cli {
         return parse(val.trim()).map(Some).ok_or_else(|| format!("Invalid {flag} `{val}` ({hint})."));
     }
@@ -86,7 +86,7 @@ fn parse_opt<T>(cli: Option<String>, flag: &str, env_key: &str, env_get: &impl F
 /// Parse `--no-web`, `--web`, `--web-host <ip>`, `--web-port <port>`, `--web-allowed-hosts <csv>` from CLI args,
 /// with `FRIDAE_NO_WEB`, `FRIDAE_WEB_HOST`, `FRIDAE_WEB_PORT`, and `FRIDAE_WEB_ALLOWED_HOSTS` environment fallbacks
 /// (CLI flags win over environment variables and suppress validation of overridden env values).
-pub fn parse_config(args: &[String], env_get: impl Fn(&str) -> Option<String>) -> Result<WebConfig, String> {
+pub fn parse_config(args: &[String], env_get: impl Fn(&str) -> Option<String>) -> Result<WebConfig> {
     let (mut cli_enabled, mut cli_host, mut cli_port, mut cli_allowed) = (None, None, None, None);
     let mut i = 0;
     while i < args.len() {
@@ -160,7 +160,7 @@ impl WebState {
     }
 
     pub fn base_url(&self, host_override: Option<&str>) -> String {
-        let host = host_override.map(str::to_string).unwrap_or_else(|| format_host_for_url(self.bind_host));
+        let host = host_override.owned().unwrap_or_else(|| format_host_for_url(self.bind_host));
         format!("http://{host}:{}/", self.port)
     }
 
@@ -171,7 +171,7 @@ impl WebState {
     /// Issue a fresh 256-bit server-tracked session token (evicting oldest if `MAX_SESSIONS` reached).
     pub fn issue_session(&self) -> String {
         let id = rc::random_hex(32);
-        let mut sessions = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+        let mut sessions = write_lock(&self.sessions);
         while sessions.len() >= MAX_SESSIONS {
             sessions.pop_front();
         }
@@ -184,13 +184,13 @@ impl WebState {
         if candidate.is_empty() {
             return false;
         }
-        let sessions = self.sessions.read().unwrap_or_else(|e| e.into_inner());
+        let sessions = read_lock(&self.sessions);
         sessions.iter().fold(false, |acc, s| acc | rc::same(candidate, s))
     }
 
     /// Revoke the presented session token (or all sessions if `candidate` is `None`).
     pub fn revoke_session(&self, candidate: Option<&str>) {
-        let mut sessions = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+        let mut sessions = write_lock(&self.sessions);
         match candidate {
             Some(tok) if !tok.is_empty() => sessions.retain(|s| !rc::same(tok, s)),
             _ => sessions.clear(),
@@ -330,12 +330,12 @@ pub fn banner_lines(bind_host: IpAddr, port: u16, addresses: &[String], access_t
 }
 
 /// `--web-url`: ask the running headless copy for its active web UI URL & sign-in link via private 0600 files.
-pub fn ask_web_url(lock_dir: &Path, dir: &Path, wait: Duration) -> Result<Value, String> {
+pub fn ask_web_url(lock_dir: &Path, dir: &Path, wait: Duration) -> Result<Value> {
     rc::ipc_ask(lock_dir, dir, WEB_REQUEST, WEB_ANSWER, wait)
 }
 
 /// Running copy's side: answer a `--web-url` request waiting in `dir`.
-pub fn answer_web_request(dir: &Path, describe: impl Fn() -> Result<Value, String>) -> bool {
+pub fn answer_web_request(dir: &Path, describe: impl Fn() -> Result<Value>) -> bool {
     rc::ipc_answer(dir, WEB_REQUEST, WEB_ANSWER, describe)
 }
 

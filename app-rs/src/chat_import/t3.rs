@@ -49,7 +49,7 @@ fn natives(conn: &Connection) -> HashMap<String, String> {
     rows.into_iter().filter_map(|(id, p)| Some((id, parse_json(&p)?["nativeThreadRef"].str("nativeId")?.to_string()))).collect()
 }
 
-fn newer(conn: &Connection, roots: &Roots) -> Result<Vec<Found>, String> {
+fn newer(conn: &Connection, roots: &Roots) -> Result<Vec<Found>> {
     let (projects, natives) = (projects(conn), natives(conn));
     let mut stmt = conn
         .prepare(&format!("SELECT thread_id, project_id, title, default_provider, active_provider_thread_id, updated_at, payload_json FROM {P}threads WHERE deleted_at IS NULL"))
@@ -79,7 +79,7 @@ fn newer(conn: &Connection, roots: &Roots) -> Result<Vec<Found>, String> {
     Ok(out)
 }
 
-fn older(conn: &Connection, roots: &Roots) -> Result<Vec<Found>, String> {
+fn older(conn: &Connection, roots: &Roots) -> Result<Vec<Found>> {
     let projects = projects(conn);
     let mut stmt = conn.prepare("SELECT thread_id, project_id, title, worktree_path, updated_at FROM projection_threads WHERE deleted_at IS NULL").str_err()?;
     let rows = stmt
@@ -105,7 +105,7 @@ fn older(conn: &Connection, roots: &Roots) -> Result<Vec<Found>, String> {
     Ok(out)
 }
 
-pub fn list(root: &Path, roots: &Roots) -> Result<Vec<Found>, String> {
+pub fn list(root: &Path, roots: &Roots) -> Result<Vec<Found>> {
     let mut out: Vec<Found> = Vec::new();
     for path in databases(root) {
         let conn = read_only(&path)?;
@@ -157,7 +157,7 @@ fn step(log: &mut Log, kind: &str, d: &Value) {
     }
 }
 
-pub fn load(root: &Path, id: &str) -> Result<Vec<Value>, String> {
+pub fn load(root: &Path, id: &str) -> Result<Vec<Value>> {
     for path in databases(root) {
         let conn = read_only(&path)?;
         let mut log = Log::default();

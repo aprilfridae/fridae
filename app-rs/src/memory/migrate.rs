@@ -115,7 +115,7 @@ fn title_from_md(path: &Path, content: &str) -> String {
         .lines()
         .find_map(|l| l.trim().strip_prefix("# ").map(str::trim))
         .nonempty()
-        .map(str::to_string)
+        .owned()
         .unwrap_or_else(|| path.file_stem().and_then(|s| s.to_str()).unwrap_or("Note").to_string())
 }
 
@@ -186,7 +186,7 @@ fn walk_knowledge_notes(
 fn migrate_project_dir_notes(project: &str, store: &MemoryStore, report: &mut MigrationReport) {
     let notes_dir = Path::new(project).join(".fridae").join("notes");
     let Ok(rd) = fs::read_dir(&notes_dir) else { return };
-    let proj_name = Path::new(project).file_name().and_then(|s| s.to_str()).unwrap_or("Project");
+    let proj_name = Path::new(project).name_text().unwrap_or("Project");
     for entry in rd.flatten() {
         let name = entry.file_name().shown();
         if !name.ends_with(".md") || name.starts_with('.') {

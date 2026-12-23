@@ -19,12 +19,12 @@ use crate::prelude::*;
 use crate::remote_common;
 
 const SYNC_STATE_FILE: &str = "sync_state.json";
-const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
-const DEBOUNCE: Duration = Duration::from_secs(2);
+const SWEEP_INTERVAL: Duration = secs(60);
+const DEBOUNCE: Duration = secs(2);
 #[cfg(all(feature = "window", not(test)))]
-const SERVER_CACHE_HIT_TTL: Duration = Duration::from_secs(30);
+const SERVER_CACHE_HIT_TTL: Duration = secs(30);
 #[cfg(all(feature = "window", not(test)))]
-const SERVER_CACHE_MISS_TTL: Duration = Duration::from_secs(10);
+const SERVER_CACHE_MISS_TTL: Duration = secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerPeer {
@@ -35,7 +35,7 @@ pub struct ServerPeer {
 static WAKE: LazyLock<(Mutex<bool>, Condvar)> = LazyLock::new(|| (Mutex::new(false), Condvar::new()));
 static LAST_STATS: Mutex<(u64, usize, usize)> = Mutex::new((0, 0, 0));
 #[cfg(feature = "window")]
-static SERVER_CACHE: Mutex<Option<(std::time::Instant, Option<ServerPeer>)>> = Mutex::new(None);
+static SERVER_CACHE: Mutex<Option<(Instant, Option<ServerPeer>)>> = Mutex::new(None);
 
 /// Picks the first paired, online always-on server (`always_on_capable == true`).
 pub fn select_always_on_peer<F>(machines: &Value, mut fetch_status: F) -> Option<ServerPeer>
@@ -92,7 +92,7 @@ pub fn primary_server_peer() -> Option<ServerPeer> {
     }
     #[cfg(all(feature = "window", not(test)))]
     {
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         if let Ok(g) = SERVER_CACHE.lock() {
             if let Some((checked_at, ref peer)) = *g {
                 let ttl = if peer.is_some() { SERVER_CACHE_HIT_TTL } else { SERVER_CACHE_MISS_TTL };
@@ -104,7 +104,7 @@ pub fn primary_server_peer() -> Option<ServerPeer> {
         let machines = crate::remote_client::api_machines();
         let peer = select_always_on_peer(&machines, |id| remote_get(id, "/api/status"));
         if let Ok(mut g) = SERVER_CACHE.lock() {
-            *g = Some((std::time::Instant::now(), peer.clone()));
+            *g = Some((Instant::now(), peer.clone()));
         }
         peer
     }
@@ -179,7 +179,7 @@ const SYNC_BATCH_LIMIT: usize = 500;
 const MAX_SYNC_PAGES: usize = 40;
 
 fn save_watermarks(dir: &Path, map: &BTreeMap<String, u64>) {
-    let obj: Map<String, Value> = map.iter().map(|(k, v)| (k.clone(), json!(*v))).collect();
+    let obj: Object = map.iter().map(|(k, v)| (k.clone(), json!(*v))).collect();
     let _ = super::ensure_private_dir(dir);
     let _ = remote_common::write_private(
         &dir.join(SYNC_STATE_FILE),
@@ -405,7 +405,7 @@ fn sync_once() {
 
 /// Long-running silent sync worker spawned at app startup.
 pub fn watch() {
-    std::thread::sleep(Duration::from_secs(5));
+    sleep(secs(5));
     sync_once();
     let (lock, cv) = &*WAKE;
     loop {
@@ -421,7 +421,7 @@ pub fn watch() {
         *g = false;
         drop(g);
         if woken {
-            std::thread::sleep(DEBOUNCE);
+            sleep(DEBOUNCE);
             if let Ok(mut g2) = lock.lock() {
                 *g2 = false;
             }

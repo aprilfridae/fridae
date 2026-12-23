@@ -96,8 +96,8 @@ impl Dialog {
         use crate::paths::Start;
         let programs: [(&str, Vec<String>); 2] = [("zenity", zenity_args(&self, kind)), ("kdialog", kdialog_args(&self, kind))];
         for (name, args) in programs {
-            let Some(program) = crate::paths::which(name) else { continue };
-            let out = std::process::Command::new(program).args(&args).stdin(std::process::Stdio::null()).run_output();
+            let Some(program) = paths::which(name) else { continue };
+            let out = Command::new(program).args(&args).stdin(Stdio::null()).run_output();
             return match out {
                 // 0: chosen; anything else (1 for both programs) is the user cancelling
                 Ok(o) if o.status.success() => parse_output(&String::from_utf8_lossy(&o.stdout)),
@@ -169,12 +169,12 @@ pub fn kdialog_args(d: &Dialog, kind: Kind) -> Vec<String> {
 }
 
 /// A folder and a file name joined with "/" (these programs are Linux's; tests run everywhere).
-fn unix_join(dir: &std::path::Path, name: &str) -> String {
+fn unix_join(dir: &Path, name: &str) -> String {
     format!("{}/{name}", dir.shown().trim_end_matches('/'))
 }
 
 fn globs(exts: &[String]) -> String {
-    exts.iter().map(|e| if e == "*" || e.is_empty() { "*".to_string() } else { format!("*.{e}") }).collect::<Vec<_>>().join(" ")
+    exts.iter().map(|e| if e == "*" || e.is_empty() { "*".to_string() } else { format!("*.{e}") }).joined(" ")
 }
 
 /// The paths a dialog program printed, one per line.

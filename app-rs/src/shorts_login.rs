@@ -23,9 +23,9 @@ struct Attempt {
     state: String,
     phase: &'static str,
 }
-const TTL: Duration = Duration::from_secs(600);
+const TTL: Duration = secs(600);
 static LOGINS: LazyLock<Mutex<HashMap<String, Attempt>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+    LazyLock::new(Default::default);
 fn failed() -> Value {
     err_json("Could not finish sign-in. Check the server setup and try again.")
 }
@@ -59,8 +59,8 @@ pub fn metadata() -> Option<Value> {
         return None;
     }
     let config = paths::private_dir().join("shorts-login.json");
-    let origin = std::env::var("FRIDAE_SHORTS_ORIGIN").ok().or_else(|| {
-        let v: Value = serde_json::from_slice(&std::fs::read(config).ok()?).ok()?;
+    let origin = env::var("FRIDAE_SHORTS_ORIGIN").ok().or_else(|| {
+        let v: Value = serde_json::from_slice(&fs::read(config).ok()?).ok()?;
         v.owned("origin")
     })?;
     let origin = origin.trim_end_matches('/');
@@ -151,7 +151,7 @@ fn claim(
     } else {
         "exchanging"
     };
-    let verifier = std::mem::take(&mut s.verifier);
+    let verifier = mem::take(&mut s.verifier);
     Some((
         id.clone(),
         json!({"action":"finish","platform":s.platform,"verifier":verifier,"owner":s.owner,"code":code}),

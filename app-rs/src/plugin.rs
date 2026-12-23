@@ -24,7 +24,7 @@ pub const PORT: u16 = 34931;
 const FILE_NAME: &str = "FridaeStudios.rbxmx";
 /// Bump only when `studio/plugin/FridaeStudios.lua` changes (prompts users to update & restart Studio).
 const PLUGIN_VERSION: &str = "2.9.4";
-const BEGIN_WAIT: Duration = Duration::from_secs(2);
+const BEGIN_WAIT: Duration = secs(2);
 /// Max sync body: covers `MAX_SOURCE` (1.9MB encoded) + 400KB page budget + logs/results.
 const BODY_MOST: u64 = 8_000_000;
 
@@ -62,8 +62,8 @@ fn token() -> String {
 
 fn plugin_file() -> Option<PathBuf> {
     let os = if cfg!(target_os = "macos") { "macos" } else if cfg!(windows) { "windows" } else { "linux" };
-    let user = std::env::var("USER").unwrap_or_default();
-    plugin_file_for(os, &paths::home_dir(), std::env::var_os("LOCALAPPDATA").map(PathBuf::from), &user)
+    let user = env::var("USER").unwrap_or_default();
+    plugin_file_for(os, &paths::home_dir(), env::var_os("LOCALAPPDATA").map(PathBuf::from), &user)
 }
 
 fn plugin_file_for(os: &str, home: &Path, local: Option<PathBuf>, user: &str) -> Option<PathBuf> {
@@ -91,7 +91,7 @@ fn read_plugin_version(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()?
         .split("local VERSION = \"").nth(1)?
         .split('"').next()
-        .map(str::to_string)
+        .owned()
 }
 
 fn installed_version_at(path: Option<&Path>) -> Option<String> {
@@ -123,7 +123,7 @@ fn live_connected(l: &Live, now: f64) -> bool {
 
 fn studio_allowed() -> bool {
     if !crate::extensions::job("roblox", "studio-bridge"){return false}
-    if std::env::var_os("FRIDAE_NO_STUDIO").is_some_and(|v| !v.is_empty()) { return false; }
+    if env::var_os("FRIDAE_NO_STUDIO").is_some_and(|v| !v.is_empty()) { return false; }
     #[cfg(test)]
     if !TEST_STUDIO.with(|s| s.get()) { return false; }
     true
@@ -178,15 +178,15 @@ fn studio_running() -> bool {
 
 fn studio_running_now() -> bool {
     if !cfg!(windows) {
-        return std::process::Command::new("pgrep").args(["-x", "RobloxStudio"]).run_output().is_ok_and(|o| o.status.success());
+        return Command::new("pgrep").args(["-x", "RobloxStudio"]).run_output().is_ok_and(|o| o.status.success());
     }
-    let mut cmd = std::process::Command::new("tasklist");
+    let mut cmd = Command::new("tasklist");
     cmd.args(["/FI", "IMAGENAME eq RobloxStudioBeta.exe", "/NH"]);
     paths::quiet(&mut cmd);
     cmd.run_output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("RobloxStudioBeta"))
 }
 
-pub fn install() -> Result<String, String> {
+pub fn install() -> Result<String> {
     let source = fs::read_to_string(PATHS.kit.join("studio/plugin/FridaeStudios.lua"))
         .context("The plugin file is missing from the program")?;
     let mut secret = token();
@@ -199,7 +199,7 @@ pub fn install() -> Result<String, String> {
     let model = format!(
         "<roblox version=\"4\">\n<Item class=\"Script\" referent=\"RBX0\">\n<Properties>\n<string name=\"Name\">FridaeStudios</string>\n<ProtectedString name=\"Source\"><![CDATA[{source}]]></ProtectedString>\n</Properties>\n</Item>\n</roblox>\n"
     );
-    let path = plugin_file().ok_or_else(|| no_plugin_folder(std::env::consts::OS).to_string())?;
+    let path = plugin_file().ok_or_else(|| no_plugin_folder(env::consts::OS).to_string())?;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).context("Could not create Studio's plugins folder")?;
     }
@@ -239,11 +239,11 @@ pub fn begin(since: f64) { let _ = request_for(json!({"kind": "begin", "since": 
 
 pub fn pin(since: f64) { let _ = request_for(json!({"kind": "begin", "since": since, "pin": true}), BEGIN_WAIT); }
 
-fn request(command: Value, secs: u64) -> Result<Value, String> {
+fn request(command: Value, secs: u64) -> Result<Value> {
     request_for(command, Duration::from_secs(secs))
 }
 
-fn request_for(mut command: Value, wait: Duration) -> Result<Value, String> {
+fn request_for(mut command: Value, wait: Duration) -> Result<Value> {
     if !connected() {
         bail!("Studio is not connected. Open Studio with the Fridae plugin installed.");
     }
@@ -275,7 +275,7 @@ fn request_for(mut command: Value, wait: Duration) -> Result<Value, String> {
     }
 }
 
-fn answer_of(r: Value) -> Result<Value, String> {
+fn answer_of(r: Value) -> Result<Value> {
     let result = r["result"].clone();
     match result.str("error") {
         Some("unknown request") => Err("Studio's Fridae plugin is an older copy that cannot do this. Update the plugin in Setup and restart Studio.".to_string()),
@@ -285,11 +285,11 @@ fn answer_of(r: Value) -> Result<Value, String> {
     }
 }
 
-pub fn has_pin(at: f64) -> Result<Value, String> {
+pub fn has_pin(at: f64) -> Result<Value> {
     answer_of(request(json!({"kind": "has_pin", "at": at}), 30)?)
 }
 
-pub fn sources() -> Result<Value, String> {
+pub fn sources() -> Result<Value> {
     let token = paths::random_hex(1);
     let (mut from, mut scripts) = (1u64, Vec::new());
     for _ in 0..10_000 {
@@ -391,10 +391,10 @@ fn sync_wait(body: &Value, wait: Duration, push_only: bool) -> Value {
                 }
                 let l = g.get_or_insert_with(Live::default);
                 l.seen.insert(dm, paths::now_secs());
-                let cmds = if l.poll_gen == my_gen { std::mem::take(&mut l.commands) } else { Vec::new() };
+                let cmds = if l.poll_gen == my_gen { mem::take(&mut l.commands) } else { Vec::new() };
                 (cmds, l.chats.clone())
             } else {
-                (std::mem::take(&mut l.commands), l.chats.clone())
+                (mem::take(&mut l.commands), l.chats.clone())
             }
         } else {
             (Vec::new(), l.chats.clone())

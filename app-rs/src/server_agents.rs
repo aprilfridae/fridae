@@ -26,7 +26,7 @@ const FILE_NAME: &str = "server-agents.json";
 const PORTRAITS: [&str; 6] = ["headphones", "glasses", "curls", "beanie", "bun", "waves"];
 
 fn valid_agent_color(color: &str) -> bool {
-    color.len() == 7 && color.starts_with('#') && color[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    color.len() == 7 && color.starts_with('#') && color[1..].is_hex()
 }
 
 /// Maximum length in characters of an agent name.
@@ -75,11 +75,11 @@ const DEP_TOTAL_CHAR_CAP: usize = 12_000;
 /// Maximum length in characters stored for `last_error`.
 const MAX_LAST_ERROR_CHARS: usize = 1_000;
 
-const VALID_EFFORTS: [&str; 7] = crate::agents::ALL_EFFORTS;
+const VALID_EFFORTS: [&str; 7] = agents::ALL_EFFORTS;
 const VALID_WORKTREE_MODES: [&str; 3] = ["per_task", "always", "off"];
 
-static UNTRUSTED_CLOSE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)</\s*untrusted_data\b").expect("valid static regex"));
+static UNTRUSTED_CLOSE_RE: Pattern =
+    Pattern::new(r"(?i)</\s*untrusted_data\b");
 
 fn default_true() -> bool { true }
 fn default_worktree_mode() -> String { "per_task".into() }
@@ -170,9 +170,9 @@ impl ServerAgent {
         ag.color = ag.color.filter(|c| valid_agent_color(c));
         ag.role_summary = clamp_chars(ag.role_summary.trim(), MAX_ROLE_SUMMARY_CHARS);
         ag.system_prompt = clamp_chars(&ag.system_prompt, MAX_SYSTEM_PROMPT_CHARS);
-        ag.ai = ag.ai.as_deref().map(str::trim).nonempty().map(normalize_ai);
+        ag.ai = ag.ai.as_deref().trimmed().map(normalize_ai);
         ag.account = ag.account.as_deref().map(|s| s.trim().to_string()).filter(|s| s.chars().count() <= 120);
-        ag.model = ag.model.as_deref().map(str::trim).filter(|m| !m.is_empty() && expert_ai::model_id_ok(m)).map(str::to_string);
+        ag.model = ag.model.as_deref().map(str::trim).filter(|m| !m.is_empty() && expert_ai::model_id_ok(m)).owned();
         ag.effort = ag.effort.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|e| VALID_EFFORTS.contains(&e.as_str()));
         ag.projects = clean_disk_list(ag.projects, MAX_PROJECTS, 1_024);
         ag.skills = clean_disk_list(ag.skills, MAX_SKILLS, 80);
@@ -183,7 +183,7 @@ impl ServerAgent {
         ag.consecutive_failures = ag.consecutive_failures.min(1_000);
         ag.notepad = clean_disk_notepad(ag.notepad);
         ag.reflections = clean_disk_reflections(ag.reflections);
-        ag.standing_chat_id = ag.standing_chat_id.as_deref().map(str::trim).nonempty().map(str::to_string);
+        ag.standing_chat_id = ag.standing_chat_id.as_deref().trimmed().owned();
         ag.chat_ids = clean_disk_list(ag.chat_ids, 64, 128);
         if let Some(sc) = &ag.standing_chat_id
             && !ag.chat_ids.contains(sc)
@@ -191,7 +191,7 @@ impl ServerAgent {
             ag.chat_ids.insert(0, sc.clone());
         }
         ag.active_task_ids = clean_disk_list(ag.active_task_ids, 64, 128);
-        ag.last_error = ag.last_error.as_deref().map(str::trim).nonempty().map(|s| clamp_chars(s, MAX_LAST_ERROR_CHARS));
+        ag.last_error = ag.last_error.as_deref().trimmed().map(|s| clamp_chars(s, MAX_LAST_ERROR_CHARS));
         if v.get("updated_at").and_then(Value::as_i64).is_none() { ag.updated_at = ag.created_at; }
         Some(ag)
     }
@@ -281,7 +281,7 @@ fn backup_corrupt_preserving(path: &Path, bytes: &[u8]) -> PathBuf {
     bad
 }
 
-fn parse_agents_bytes(bytes: &[u8]) -> Result<Vec<ServerAgent>, String> {
+fn parse_agents_bytes(bytes: &[u8]) -> Result<Vec<ServerAgent>> {
     let v: Value = serde_json::from_slice(bytes).context("Invalid JSON")?;
     let arr = v
         .as_object()
@@ -300,7 +300,7 @@ fn parse_agents_bytes(bytes: &[u8]) -> Result<Vec<ServerAgent>, String> {
 ///
 /// Missing files return `Ok(Vec::new())`. Corrupt JSON is backed up to `<filename>.bad`
 /// (with private `0600` permissions on Unix) and never silently overwritten with an empty list.
-pub fn load_from(path: &Path) -> Result<Vec<ServerAgent>, String> {
+pub fn load_from(path: &Path) -> Result<Vec<ServerAgent>> {
     let bytes = match fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -324,7 +324,7 @@ struct AgentsFile<'a> {
 /// Atomically writes `agents` to `path` with `0600` private permissions on Unix.
 ///
 /// Refuses to silently overwrite an existing corrupt file on disk with an empty agent list.
-pub fn save_to(path: &Path, agents: &[ServerAgent]) -> Result<(), String> {
+pub fn save_to(path: &Path, agents: &[ServerAgent]) -> Result {
     if agents.is_empty()
         && let Ok(existing) = fs::read(path)
         && parse_agents_bytes(&existing).is_err()
@@ -355,8 +355,8 @@ fn with_store<R>(f: impl FnOnce(&[ServerAgent], i64) -> R) -> R {
 
 fn mutate_store_inner<R>(
     notify: bool,
-    f: impl FnOnce(&mut Vec<ServerAgent>, i64) -> Result<Option<R>, String>,
-) -> Result<Option<R>, String> {
+    f: impl FnOnce(&mut Vec<ServerAgent>, i64) -> Result<Option<R>>,
+) -> Result<Option<R>> {
     let path = store_path();
     let now = now_unix();
     let out = {
@@ -376,7 +376,7 @@ fn mutate_store_inner<R>(
     Ok(out)
 }
 
-fn mutate_store<R>(f: impl FnOnce(&mut Vec<ServerAgent>, i64) -> Result<Option<R>, String>) -> Result<Option<R>, String> {
+fn mutate_store<R>(f: impl FnOnce(&mut Vec<ServerAgent>, i64) -> Result<Option<R>>) -> Result<Option<R>> {
     mutate_store_inner(true, f)
 }
 
@@ -603,8 +603,7 @@ fn apply_task_finished(ag: &mut ServerAgent, task_id: &str, ok: bool, err: Optio
     ag.tasks_failed = ag.tasks_failed.saturating_add(1);
     ag.consecutive_failures = ag.consecutive_failures.saturating_add(1);
     let cleaned_err = err
-        .map(str::trim)
-        .nonempty()
+        .trimmed()
         .map(|s| clamp_chars(s, MAX_LAST_ERROR_CHARS));
     if ag.max_consecutive_failures > 0 && ag.consecutive_failures >= ag.max_consecutive_failures {
         ag.circuit_open = true;
@@ -622,7 +621,7 @@ fn apply_task_finished(ag: &mut ServerAgent, task_id: &str, ok: bool, err: Optio
 }
 
 /// Atomically validates, safety-scans, and applies a batch of `(key, value)` Notepad updates for `agent_id`.
-pub fn apply_notepad_updates(agent_id: &str, updates: &[(String, String)]) -> Result<(), String> {
+pub fn apply_notepad_updates(agent_id: &str, updates: &[(String, String)]) -> Result {
     let aid = agent_id.trim();
     if aid.is_empty() { bail!("Missing server agent id."); }
     if updates.is_empty() { return Ok(()); }
@@ -676,7 +675,7 @@ pub fn remove_agent_chat(chat_id: &str) -> bool {
 pub fn chats_for_agent(agent: &ServerAgent) -> Vec<Value> {
     let mut seen = HashSet::new();
     let mut ordered = Vec::new();
-    if let Some(sc) = agent.standing_chat_id.as_deref().map(str::trim).nonempty()
+    if let Some(sc) = agent.standing_chat_id.as_deref().trimmed()
         && seen.insert(sc.to_string())
     {
         ordered.push((sc.to_string(), true));
@@ -713,7 +712,7 @@ fn untrusted_section(header: &str, source: &str, note: &str, body: &str) -> Stri
 
 fn skills_line(skills: &[String]) -> Option<String> {
     if skills.is_empty() { return None; }
-    let list = skills.iter().map(|s| format!("`/{s}`")).collect::<Vec<_>>().join(", ");
+    let list = skills.iter().map(|s| format!("`/{s}`")).joined(", ");
     Some(format!("Always-loaded skills: {list}."))
 }
 
@@ -799,7 +798,7 @@ pub fn build_agent_prompt(
         (false, false) => format!("[Task: {title}]\n{body}"),
     });
 
-    if let Some(cmd) = verify_cmd.map(str::trim).nonempty() {
+    if let Some(cmd) = verify_cmd.trimmed() {
         sections.push(format!(
             "[Verification Expectation]\nBefore finishing this task, run the verification command and ensure it passes cleanly:\n`{cmd}`\nSummarize the verification result in your final response."
         ));
@@ -812,7 +811,7 @@ fn is_director_agent(agent: &ServerAgent) -> bool {
     agent.name.trim().eq_ignore_ascii_case("director")
 }
 
-static STANDING_TURNS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static STANDING_TURNS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 
 /// RAII guard serializing background task/routine/user turns on a shared standing conversation.
 pub struct StandingTurnGuard {
@@ -893,7 +892,7 @@ pub fn handle_post(body: &Value) -> Value {
                 && let Some(ag_id) = val["agent"].owned("id")
                 && let Some(raw_cid) = body.get("chat_id").or_else(|| body.get("chatId")).and_then(Value::as_str)
             {
-                let cid = crate::paths::base_name(raw_cid);
+                let cid = paths::base_name(raw_cid);
                 if !cid.is_empty() {
                     let _ = agents::set_chat_agent_owner(&cid, Some(&ag_id));
                     crate::server_hooks::register_chat_agent(&cid, &ag_id);
@@ -910,7 +909,7 @@ pub fn handle_post(body: &Value) -> Value {
 /// Immediately applies an updated server agent's AI, model, and effort to any live chats it owns
 /// (including Director's standing chat) so changes take effect on the very next message everywhere.
 fn sync_live_agent_chats(prev_ai: Option<&str>, ag: &ServerAgent) {
-    let mut chat_ids: Vec<&str> = ag.standing_chat_id.as_deref().map(str::trim).nonempty().into_iter().collect();
+    let mut chat_ids: Vec<&str> = ag.standing_chat_id.as_deref().trimmed().into_iter().collect();
     if !is_director_agent(ag) {
         for cid in ag.chat_ids.iter().map(|s| s.trim()).nonempty() {
             if !chat_ids.contains(&cid) { chat_ids.push(cid); }
@@ -944,8 +943,8 @@ fn mutate_one(
     list: &mut [ServerAgent],
     body: &Value,
     now: i64,
-    f: impl FnOnce(&mut ServerAgent) -> Result<(), String>,
-) -> Result<MutationResult, String> {
+    f: impl FnOnce(&mut ServerAgent) -> Result,
+) -> Result<MutationResult> {
     let id = required_id(body)?;
     let ag = find_agent_mut(list, &id)?;
     f(ag)?;
@@ -953,7 +952,7 @@ fn mutate_one(
     Ok(MutationResult::Agent(id))
 }
 
-fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) -> Result<MutationResult, String> {
+fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) -> Result<MutationResult> {
     match action {
         "create" => {
             let created = build_agent_from_body(None, list, body, now)?;
@@ -1042,7 +1041,7 @@ fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) 
             let raw_cid = trim_opt(body, "chat_id")
                 .or_else(|| trim_opt(body, "chatId"))
                 .ok_or_else(|| "Missing `chat_id`.".to_string())?;
-            let clean_cid = crate::paths::base_name(&raw_cid);
+            let clean_cid = paths::base_name(&raw_cid);
             if clean_cid.is_empty() || (agents::get(&clean_cid).is_none() && agents::saved_chat_meta(&clean_cid).is_none()) {
                 bail!("Chat not found.");
             }
@@ -1070,11 +1069,11 @@ fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) 
 
 // ------------------------------------------------------------------ validation helpers
 
-fn required_id(body: &Value) -> Result<String, String> {
+fn required_id(body: &Value) -> Result<String> {
     trim_opt(body, "id").ok_or_else(|| "Missing server agent id.".to_string())
 }
 
-fn find_agent_mut<'a>(list: &'a mut [ServerAgent], id: &str) -> Result<&'a mut ServerAgent, String> {
+fn find_agent_mut<'a>(list: &'a mut [ServerAgent], id: &str) -> Result<&'a mut ServerAgent> {
     list.iter_mut().find(|a| a.id == id).ok_or_else(|| "Server agent not found.".to_string())
 }
 
@@ -1094,14 +1093,14 @@ fn normalize_worktree_mode(raw: Option<&str>) -> String {
     }
 }
 
-fn scan_text_safe(field: &str, text: &str) -> Result<(), String> {
+fn scan_text_safe(field: &str, text: &str) -> Result {
     if let Some(first) = learning::scan::scan(text).first() {
         bail!("Refused {field} ({}): {}.", first.kind, first.what);
     }
     Ok(())
 }
 
-fn validate_notepad_entry(key: &str, value: &str) -> Result<(), String> {
+fn validate_notepad_entry(key: &str, value: &str) -> Result {
     if key.is_empty() || key.chars().count() > MAX_NOTEPAD_KEY_CHARS {
         bail!("Notepad key must be 1 to {MAX_NOTEPAD_KEY_CHARS} characters.");
     }
@@ -1115,16 +1114,16 @@ fn validate_notepad_entry(key: &str, value: &str) -> Result<(), String> {
     scan_text_safe("notepad entry", &format!("{key}={value}"))
 }
 
-fn scan_assembled_notepad(map: &BTreeMap<String, String>) -> Result<(), String> {
+fn scan_assembled_notepad(map: &BTreeMap<String, String>) -> Result {
     if map.is_empty() { return Ok(()); }
-    let assembled = map.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n");
+    let assembled = map.iter().map(|(k, v)| format!("{k}={v}")).joined("\n");
     scan_text_safe("notepad", &assembled)
 }
 
 fn merge_notepad(
     base: &BTreeMap<String, String>,
     entries: &[(&str, &str)],
-) -> Result<BTreeMap<String, String>, String> {
+) -> Result<BTreeMap<String, String>> {
     let mut next = base.clone();
     for &(key, value) in entries {
         validate_notepad_entry(key, value)?;
@@ -1140,7 +1139,7 @@ fn merge_notepad(
     Ok(next)
 }
 
-fn validate_reflection(raw: &str) -> Result<String, String> {
+fn validate_reflection(raw: &str) -> Result<String> {
     if raw.contains('\0') { bail!("Reflection cannot contain NUL characters."); }
     let text = raw.trim();
     if text.is_empty() { bail!("Reflection text cannot be empty."); }
@@ -1151,7 +1150,7 @@ fn validate_reflection(raw: &str) -> Result<String, String> {
     Ok(text.to_string())
 }
 
-fn parse_optional_string_field(body: &Value, field: &str, existing: Option<&String>) -> Result<Option<String>, String> {
+fn parse_optional_string_field(body: &Value, field: &str, existing: Option<&String>) -> Result<Option<String>> {
     match body.get(field) {
         None => Ok(existing.cloned()),
         Some(Value::Null) => Ok(None),
@@ -1169,7 +1168,7 @@ fn parse_text_field(
     existing: Option<&str>,
     max_chars: usize,
     trim: bool,
-) -> Result<String, String> {
+) -> Result<String> {
     match body.get(field) {
         None => Ok(existing.unwrap_or("").to_string()),
         Some(Value::Null) => Ok(String::new()),
@@ -1187,14 +1186,14 @@ fn parse_text_field(
     }
 }
 
-fn parse_bool_field(body: &Value, field: &str, default: bool) -> Result<bool, String> {
+fn parse_bool_field(body: &Value, field: &str, default: bool) -> Result<bool> {
     match body.get(field) {
         None | Some(Value::Null) => Ok(default),
         Some(v) => v.as_bool().ok_or_else(|| format!("`{field}` must be a boolean.")),
     }
 }
 
-fn parse_u32_range(body: &Value, field: &str, default: u32, min: u32, max: u32) -> Result<u32, String> {
+fn parse_u32_range(body: &Value, field: &str, default: u32, min: u32, max: u32) -> Result<u32> {
     match body.get(field) {
         None | Some(Value::Null) => Ok(default),
         Some(v) => {
@@ -1207,7 +1206,7 @@ fn parse_u32_range(body: &Value, field: &str, default: u32, min: u32, max: u32) 
     }
 }
 
-fn parse_u64_non_neg(body: &Value, field: &str, default: u64) -> Result<u64, String> {
+fn parse_u64_non_neg(body: &Value, field: &str, default: u64) -> Result<u64> {
     match body.get(field) {
         None | Some(Value::Null) => Ok(default),
         Some(v) => v.as_u64().ok_or_else(|| format!("`{field}` must be a non-negative integer.")),
@@ -1220,7 +1219,7 @@ fn parse_request_string_list(
     existing: Option<&Vec<String>>,
     max_items: usize,
     max_item_chars: usize,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>> {
     match body.get(field) {
         None => Ok(existing.cloned().unwrap_or_default()),
         Some(Value::Null) => Ok(Vec::new()),
@@ -1249,7 +1248,7 @@ fn parse_request_string_list(
     }
 }
 
-fn parse_request_notepad(body: &Value, existing: Option<&BTreeMap<String, String>>) -> Result<BTreeMap<String, String>, String> {
+fn parse_request_notepad(body: &Value, existing: Option<&BTreeMap<String, String>>) -> Result<BTreeMap<String, String>> {
     match body.get("notepad") {
         None | Some(Value::Null) => Ok(existing.cloned().unwrap_or_default()),
         Some(Value::Object(obj)) => {
@@ -1266,7 +1265,7 @@ fn parse_request_notepad(body: &Value, existing: Option<&BTreeMap<String, String
     }
 }
 
-fn parse_request_reflections(body: &Value, existing: Option<&Vec<String>>) -> Result<Vec<String>, String> {
+fn parse_request_reflections(body: &Value, existing: Option<&Vec<String>>) -> Result<Vec<String>> {
     match body.get("reflections") {
         None | Some(Value::Null) => Ok(existing.cloned().unwrap_or_default()),
         Some(Value::Array(arr)) => {
@@ -1299,7 +1298,7 @@ fn build_agent_from_body(
     all: &[ServerAgent],
     body: &Value,
     now: i64,
-) -> Result<ServerAgent, String> {
+) -> Result<ServerAgent> {
     let self_id = existing.as_ref().map(|a| a.id.as_str());
     let name = match body.get("name") {
         Some(v) => {

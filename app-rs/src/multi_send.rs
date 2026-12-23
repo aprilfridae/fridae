@@ -87,7 +87,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
 
 /// The first line of the prompt, whitespace tidied, cut to a short readable prefix.
 fn prompt_prefix(text: &str) -> String {
-    let first = text.lines().next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+    let first = text.lines().next().unwrap_or("").split_whitespace().joined(" ");
     if first.is_empty() {
         return "New chat".into();
     }
@@ -126,7 +126,7 @@ fn build_titles(specs: &[TargetSpec], text: &str) -> Vec<String> {
 }
 
 /// Validate a request and turn it into a launch plan, or return a friendly reason it cannot run.
-pub(crate) fn plan(body: &Value) -> Result<Plan, String> {
+pub(crate) fn plan(body: &Value) -> Result<Plan> {
     let project = trim_opt(body, "project").ok_or_else(|| "Choose a project folder first.".to_string())?;
     if !Path::new(&project).is_dir() {
         bail!("That folder does not exist.");
@@ -137,9 +137,8 @@ pub(crate) fn plan(body: &Value) -> Result<Plan, String> {
     let raw_text = body.text("text").trim().to_string();
     let attachments: Vec<String> = body.items("attachments")
         .filter_map(Value::as_str)
-        .map(str::trim)
-        .nonempty()
-        .map(str::to_string)
+        .trimmed()
+        .owned()
         .collect();
     if raw_text.is_empty() && attachments.is_empty() {
         bail!("Write a message first, or attach a file.");
@@ -224,7 +223,7 @@ fn abort_created(prepared: &[(Arc<agents::Agent>, agents::Ask, Launch, String)])
 fn execute(plan: &Plan) -> Value {
     let project = projects::add(&plan.project, None)
         .ok()
-        .and_then(|p| p.str("path").nonempty().map(str::to_string))
+        .and_then(|p| p.str("path").nonempty().owned())
         .unwrap_or_else(|| plan.project.clone());
 
     let mut prepared: Vec<(Arc<agents::Agent>, agents::Ask, Launch, String)> = Vec::with_capacity(plan.targets.len());

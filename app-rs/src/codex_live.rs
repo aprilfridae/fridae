@@ -22,10 +22,10 @@ use crate::{
     paths,
 };
 
-const INIT_WAIT: Duration = Duration::from_secs(30);
-const THREAD_WAIT: Duration = Duration::from_secs(30);
-const POLL_SLICE: Duration = Duration::from_millis(100);
-const STEER_DRAIN_WAIT: Duration = Duration::from_millis(150);
+const INIT_WAIT: Duration = secs(30);
+const THREAD_WAIT: Duration = secs(30);
+const POLL_SLICE: Duration = millis(100);
+const STEER_DRAIN_WAIT: Duration = millis(150);
 
 /// Cumulative token totals reported by `thread/tokenUsage/updated` (`tokenUsage.total`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -363,8 +363,7 @@ impl StreamTurn {
                                 .map(|arr| {
                                     arr.iter()
                                         .filter_map(|s| s.as_str().or_else(|| s.str("text")))
-                                        .collect::<Vec<_>>()
-                                        .join("\n")
+                                        .joined("\n")
                                 })
                                 .unwrap_or_default();
                             if !joined.trim().is_empty() {
@@ -460,7 +459,7 @@ impl StreamTurn {
                 if status == "failed" {
                     let why = params["turn"]["error"].str("message")
                         .nonempty()
-                        .map(str::to_string)
+                        .owned()
                         .or_else(|| self.last_error.take())
                         .unwrap_or_else(|| "ChatGPT stopped with an error.".to_string());
                     out.push(Out::Failed(why));
@@ -592,7 +591,7 @@ pub fn turn(
         turn_params["effort"] = json!(e);
     }
     let start_req_id = live.next_request();
-    let started = crate::paths::now_secs();
+    let started = paths::now_secs();
     if live.write(&rpc_req(start_req_id, "turn/start", turn_params)).is_err() {
         return End { ended: true, ..Default::default() };
     }
@@ -750,7 +749,7 @@ pub fn turn(
 
     let rejected_steers = {
         let mut g = lock(&state.inner);
-        let mut out = std::mem::take(&mut g.rejected_steers);
+        let mut out = mem::take(&mut g.rejected_steers);
         // Any steer that still got no response before disconnect/timeout is also recovered so it is never lost.
         let mut leftover: Vec<(u32, String)> = g.in_flight_steers.drain().collect();
         leftover.sort_by_key(|(id, _)| *id);

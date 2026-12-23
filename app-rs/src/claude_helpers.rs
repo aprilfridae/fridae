@@ -56,15 +56,15 @@ const META_CAP: u64 = 64 * 1024;
 const NAME_MAX: usize = 60;
 
 /// How long a finished helper stays open, nothing more coming, before its chat closes: its last words are seen.
-const SETTLE: Duration = Duration::from_secs(5);
+const SETTLE: Duration = secs(5);
 /// A helper Claude Code never called finished that has not moved for this long while the chat that started it is
 /// idle is taken to be over (Claude Code was stopped). Long: one in the background goes on after the chat's turn,
 /// and a single call of its (a build, a test run) can take many minutes without a line.
-const GONE: Duration = Duration::from_secs(30 * 60);
+const GONE: Duration = secs(30 * 60);
 /// A helper of an earlier turn that the app never showed is shown only if it is not finished and moved this lately.
-const LATELY: Duration = Duration::from_secs(10 * 60);
+const LATELY: Duration = secs(10 * 60);
 
-fn plain(name: &str) -> bool { !name.is_empty() && name.len() <= 128 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') }
+fn plain(name: &str) -> bool { !name.is_empty() && name.len() <= 128 && name.is_plain("-_") }
 
 fn plain_file(path: &Path) -> Option<fs::Metadata> { path.symlink_metadata().ok().filter(|m| m.is_file()) }
 
@@ -116,7 +116,7 @@ pub fn transcript_of(dir: &Path, helper: &str) -> PathBuf { dir.join(format!("ag
 pub fn shown(entry: &Value) -> Vec<Shown> {
     let content = &entry["message"]["content"];
     match entry.str("type") {
-        Some("user") => content.as_str().map(str::trim).nonempty().map(|t| vec![Shown::Task(t.to_string())]).unwrap_or_default(),
+        Some("user") => content.as_str().trimmed().map(|t| vec![Shown::Task(t.to_string())]).unwrap_or_default(),
         Some("assistant") => content
             .as_array()
             .into_iter()
@@ -142,7 +142,7 @@ static SHOWN: ShownBefore = ShownBefore::new();
 /// that session, from `since` on (one of an earlier turn is shown only if the app had not shown it and it is still
 /// at work).
 pub fn watch(chat: &Arc<Agent>, config: PathBuf, session: &str, since: SystemTime) {
-    watch_with(chat, config, session, since, Duration::from_secs(1), SETTLE, GONE, 60);
+    watch_with(chat, config, session, since, secs(1), SETTLE, GONE, 60);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -162,7 +162,7 @@ pub(crate) fn watch_with(chat: &Arc<Agent>, config: PathBuf, session: &str, sinc
             let (dir, key) = (dir.as_deref().unwrap_or(Path::new("")), format!("{session}/{}", h.id));
             seen.insert(h.id.clone());
             if !mirrors.contains_key(&h.id) {
-                let fresh = h.modified >= since.checked_sub(Duration::from_secs(5)).unwrap_or(since);
+                let fresh = h.modified >= since.checked_sub(secs(5)).unwrap_or(since);
                 let lately = !h.finished && h.modified.elapsed().is_ok_and(|d| d < LATELY);
                 let mirror = match SHOWN.find(&key) {
                     // shown by an earlier look: carried on from where that one stopped reading, open or closed (a

@@ -36,7 +36,7 @@ fn file_in_folder(card: &Value, key: &str, kinds: &[&str]) -> Option<PathBuf> {
     let (folder, file) = (path_of(card, "folder")?, path_of(card, key)?);
     let below = file.strip_prefix(&folder).ok()?;
     let plain = folder.is_absolute() && below.components().count() > 0 && below.components().all(|c| matches!(c, Component::Normal(_)));
-    let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    let ext = file.ending().map(str::to_ascii_lowercase).unwrap_or_default();
     if !plain || !kinds.contains(&ext.as_str()) { return None; }
     let real_folder = own_folder(&folder)?;
     file.canonicalize().ok().filter(|real| real.starts_with(&real_folder)).map(|_| file)
@@ -44,7 +44,7 @@ fn file_in_folder(card: &Value, key: &str, kinds: &[&str]) -> Option<PathBuf> {
 
 fn promo_roots() -> Vec<PathBuf> {
     let mut roots = vec![paths::PATHS.work.clone()];
-    roots.extend(crate::projects::saved_paths().into_iter().map(PathBuf::from));
+    roots.extend(projects::saved_paths().into_iter().map(PathBuf::from));
     roots
 }
 
@@ -82,7 +82,7 @@ pub fn reveal_cmd(path: &str) -> (String, Vec<String>) {
     else {
         let items = format!("['{}']", file_uri(path));
         let args = ["call", "--session", "--dest", "org.freedesktop.FileManager1", "--object-path", "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems", &items, ""];
-        ("gdbus".into(), args.into_iter().map(str::to_string).collect())
+        ("gdbus".into(), args.into_iter().owned().collect())
     }
 }
 
@@ -132,7 +132,7 @@ fn reveal(card: &Value) -> bool {
     file_in_folder(card, "video", &VIDEO_EXT).filter(|p| p.exists()).is_some_and(|v| reveal_path(&v.shown()))
 }
 
-fn copy_out(card: &Value, dest: &Path, extras: bool) -> Result<(), String> {
+fn copy_out(card: &Value, dest: &Path, extras: bool) -> Result {
     let video = file_in_folder(card, "video", &VIDEO_EXT).ok_or("The card names no video.")?;
     fs::copy(&video, dest).context("Could not copy the video")?;
     if extras {
@@ -206,7 +206,7 @@ fn delete_card_in(dir: &Path, id: &str, seen: &mut HashMap<String, SystemTime>, 
     json!({"ok": true})
 }
 
-fn restore_card_in(dir: &Path, id: &str, seen: &mut HashMap<String, SystemTime>) -> Result<(Value, Vec<Value>), String> {
+fn restore_card_in(dir: &Path, id: &str, seen: &mut HashMap<String, SystemTime>) -> Result<(Value, Vec<Value>)> {
     if !valid_id(id) {
         bail!("That short cannot be brought back.");
     }
@@ -286,7 +286,7 @@ pub fn pick_files(kind: &str) -> Vec<String> {
 
 #[cfg_attr(windows, allow(dead_code))]
 fn is_media(path: &Path) -> bool {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let ext = path.ending().unwrap_or("").to_lowercase();
     VIDEO_EXT.contains(&ext.as_str()) || AUDIO_EXT.contains(&ext.as_str())
 }
 
@@ -312,7 +312,7 @@ fn secs(t: SystemTime) -> f64 { t.duration_since(UNIX_EPOCH).map_or(0.0, |d| d.a
 
 pub(crate) fn card_files(dir: &Path) -> Vec<(String, PathBuf, SystemTime)> {
     fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .filter(|p| p.ending() == Some("json"))
         .filter_map(|p| { let id = p.file_stem()?.to_string_lossy().into_owned(); valid_id(&id).then(|| Some((id, p.clone(), mtime(&p)?))).flatten() })
         .collect()
 }
@@ -337,14 +337,14 @@ fn changed_cards(dir: &Path, seen: &mut HashMap<String, SystemTime>) -> Vec<Valu
     out
 }
 
-static SEEN: LazyLock<Mutex<HashMap<String, SystemTime>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static SEEN: LazyLock<Mutex<HashMap<String, SystemTime>>> = LazyLock::new(Default::default);
 
 /// Watch `work/promo-cards/` for new or re-rendered promo cards and publish them to the UI bus.
 pub fn watch() {
     let dir = dir();
     *lock(&SEEN) = snapshot(&dir);
     loop {
-        thread::sleep(crate::agents::watch_nap());
+        sleep(agents::watch_nap());
         if !crate::extensions::enabled("shorts"){continue;}
         let cards = changed_cards(&dir, &mut lock(&SEEN));
         for card in cards { show(&card); }
@@ -373,7 +373,7 @@ fn ending(stopping: bool, done: Option<(bool, Vec<String>)>, code: Option<i32>, 
 fn install_command() -> Command {
     let mut c = paths::cli(&["promo", "install", "--json-progress"]);
     #[cfg(unix)] { use std::os::unix::process::CommandExt; c.process_group(0); }
-    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.captured();
     c
 }
 
@@ -396,7 +396,7 @@ pub(crate) fn engine_line(line: &str) -> Option<EngineLine> {
     let v: Value = parse_json(line.trim()).filter(Value::is_object)?;
     match v.str("step") {
         Some(step) => Some(EngineLine::Progress(step.into(), v.float("fraction").clamp(0.0, 1.0))),
-        None => Some(EngineLine::Done(v.flag("ready"), v.items("missing").filter_map(Value::as_str).map(str::to_string).collect())),
+        None => Some(EngineLine::Done(v.flag("ready"), v.items("missing").filter_map(Value::as_str).owned().collect())),
     }
 }
 

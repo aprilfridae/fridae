@@ -121,7 +121,7 @@ impl MemoryEntry {
         let mut tags = Vec::new();
         if let Some(arr) = v["tags"].as_array() {
             for item in arr.iter().take(MAX_TAGS) {
-                if let Some(t) = item.as_str().map(str::trim).nonempty() {
+                if let Some(t) = item.as_str().trimmed() {
                     let clean = clip_chars(t, MAX_TAG_CHARS);
                     if !clean.is_empty() && !tags.contains(&clean) {
                         tags.push(clean);
@@ -150,7 +150,7 @@ pub fn store_dir() -> PathBuf {
     paths::private_dir().join(STORE_DIR)
 }
 
-pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn ensure_private_dir(dir: &Path) -> Result {
     fs::create_dir_all(dir).context("could not create memory directory")?;
     #[cfg(unix)]
     {
@@ -194,7 +194,7 @@ pub fn sanitize_id(raw: &str) -> Option<String> {
 }
 
 /// Validates title/content with `learning::scan::scan` before persisting or accepting synced entries.
-pub fn validate_safe(title: &str, content: &str) -> Result<(), String> {
+pub fn validate_safe(title: &str, content: &str) -> Result {
     for text in [title, content] {
         if let Some(f) = learning::scan::scan(text).into_iter().next() {
             bail!("Blocked {} in memory entry: {}", f.kind, f.what);
@@ -233,7 +233,7 @@ static NEXT_REV: AtomicU64 = AtomicU64::new(1);
 
 static SHARED: LazyLock<MemoryStore> = LazyLock::new(|| MemoryStore::open(&store_dir()));
 
-fn init_memory_schema(conn: &Connection) -> Result<(), String> {
+fn init_memory_schema(conn: &Connection) -> Result {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS meta (
              key TEXT PRIMARY KEY,
@@ -266,7 +266,7 @@ fn init_memory_schema(conn: &Connection) -> Result<(), String> {
     .context("could not initialize memory sqlite schema")
 }
 
-fn write_entry_tx(tx: &rusqlite::Transaction<'_>, entry: &MemoryEntry) -> Result<(), String> {
+fn write_entry_tx(tx: &rusqlite::Transaction<'_>, entry: &MemoryEntry) -> Result {
     let tags_json = serde_json::to_string(&entry.tags).unwrap_or_else(|_| "[]".into());
     tx.execute(
         "INSERT INTO memory_entries (id, kind, title, content, project, tags_json, source, hlc_ms, hlc_seq, node_id, deleted)
@@ -362,7 +362,7 @@ fn load_all_from_conn(conn: &Connection) -> BTreeMap<String, MemoryEntry> {
     map
 }
 
-fn open_and_init_memory_db(dir: &Path) -> Result<Connection, String> {
+fn open_and_init_memory_db(dir: &Path) -> Result<Connection> {
     let db_path = dir.join(DB_FILE);
     let mut conn = db::open_db(&db_path, true)?;
     init_memory_schema(&conn)?;
@@ -458,7 +458,7 @@ impl MemoryStore {
         }
     }
 
-    fn persist_entries(&self, touched: &[&MemoryEntry]) -> Result<(), String> {
+    fn persist_entries(&self, touched: &[&MemoryEntry]) -> Result {
         // The map has already changed, so bump before writing: a failed write still invalidates derived indexes.
         self.rev.store(NEXT_REV.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
         if touched.is_empty() {
@@ -574,7 +574,7 @@ impl MemoryStore {
         project: Option<&str>,
         tags: Vec<String>,
         source: &str,
-    ) -> Result<MemoryEntry, String> {
+    ) -> Result<MemoryEntry> {
         let id = sanitize_id(id).ok_or_else(|| "Invalid memory id.".to_string())?;
         let title = clip_chars(if title.trim().is_empty() { &id } else { title }, MAX_TITLE_CHARS);
         let content = clip_bytes(content.trim_end(), MAX_CONTENT_BYTES);
@@ -585,7 +585,7 @@ impl MemoryStore {
             kind,
             title,
             content,
-            project: project.map(str::trim).nonempty().map(categories::path_key),
+            project: project.trimmed().map(categories::path_key),
             tags: tags.into_iter().take(MAX_TAGS).map(|t| clip_chars(&t, MAX_TAG_CHARS)).nonempty().collect(),
             source: clip_chars(source, 64),
             hlc_ms,
@@ -603,7 +603,7 @@ impl MemoryStore {
     }
 
     /// Inserts an already-sanitized migration entry only if `id` does not yet exist.
-    pub fn insert_if_absent(&self, mut entry: MemoryEntry) -> Result<bool, String> {
+    pub fn insert_if_absent(&self, mut entry: MemoryEntry) -> Result<bool> {
         let safe_id = match sanitize_id(&entry.id) {
             Some(clean) => clean,
             None => {
@@ -630,7 +630,7 @@ impl MemoryStore {
     }
 
     /// Marks an entry deleted with a CRDT tombstone so peers converge without resurrecting old copies.
-    pub fn delete(&self, id: &str) -> Result<bool, String> {
+    pub fn delete(&self, id: &str) -> Result<bool> {
         let Some(clean_id) = sanitize_id(id) else { return Ok(false) };
         let (hlc_ms, hlc_seq) = self.next_hlc(0);
         let mut g = lock(&self.entries);
@@ -655,7 +655,7 @@ impl MemoryStore {
 
     /// Applies incoming CRDT entries using strict `(hlc_ms, hlc_seq, node_id)` Last-Write-Wins.
     /// Rejects non-deleted entries containing secrets, injections, or exfil patterns.
-    pub fn merge_remote(&self, incoming: &[MemoryEntry]) -> Result<usize, String> {
+    pub fn merge_remote(&self, incoming: &[MemoryEntry]) -> Result<usize> {
         let mut changed: Vec<MemoryEntry> = Vec::new();
         let mut g = lock(&self.entries);
         for entry in incoming {
@@ -683,7 +683,7 @@ impl MemoryStore {
     }
 
     pub fn list_json(&self, kind: Option<MemoryKind>, project: Option<&str>) -> Value {
-        let proj_key = project.map(str::trim).nonempty().map(categories::path_key);
+        let proj_key = project.trimmed().map(categories::path_key);
         let live = self.all_live();
         let mut counts = BTreeMap::new();
         for e in &live {
@@ -695,7 +695,7 @@ impl MemoryStore {
             .filter(|e| proj_key.as_ref().is_none_or(|pk| e.project.as_deref().is_none_or(|ep| ep == pk)))
             .collect();
         rows.sort_by(|a, b| b.hlc_ms.cmp(&a.hlc_ms).then_with(|| a.id.cmp(&b.id)));
-        let by_kind: Map<String, Value> = counts.into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+        let by_kind: Object = counts.into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
         json!({
             "ok": true,
             "total": rows.len(),
@@ -709,7 +709,7 @@ impl MemoryStore {
 /// Normalizes a project path into slash-separated segments with no leading/empty components.
 pub fn clean_project_key(project: &str) -> String {
     let raw = categories::path_key(project).replace('\\', "/");
-    raw.split('/').nonempty().collect::<Vec<_>>().join("/")
+    raw.split('/').nonempty().joined("/")
 }
 
 /// Builds a valid `sanitize_id`-compliant ID under `prefix`, hashing deterministically if over `MAX_ID_CHARS`.
@@ -719,8 +719,7 @@ pub fn normalize_or_hash_id(prefix: &str, rest: &str) -> String {
         .replace('\\', "/")
         .split('/')
         .filter(|s| !s.is_empty() && *s != "." && *s != "..")
-        .collect::<Vec<_>>()
-        .join("/");
+        .joined("/");
     let candidate = if clean_rest.is_empty() {
         clean_prefix.to_string()
     } else if clean_prefix.is_empty() {
@@ -762,13 +761,13 @@ pub fn encode_query_component(s: &str) -> String {
 /// Builds `/api/memory?...` query path for forwarding desktop reads to the paired server.
 pub fn build_memory_query(kind: Option<&str>, project: Option<&str>, q: Option<&str>, include_guides: bool, limit: usize) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(k) = kind.map(str::trim).nonempty() {
+    if let Some(k) = kind.trimmed() {
         parts.push(format!("kind={}", encode_query_component(k)));
     }
-    if let Some(p) = project.map(str::trim).nonempty() {
+    if let Some(p) = project.trimmed() {
         parts.push(format!("project={}", encode_query_component(p)));
     }
-    if let Some(qs) = q.map(str::trim).nonempty() {
+    if let Some(qs) = q.trimmed() {
         parts.push(format!("q={}", encode_query_component(qs)));
     }
     if include_guides {
@@ -778,7 +777,7 @@ pub fn build_memory_query(kind: Option<&str>, project: Option<&str>, q: Option<&
     format!("/api/memory?{}", parts.join("&"))
 }
 
-const REMOTE_PROMPT_TTL: Duration = Duration::from_secs(60);
+const REMOTE_PROMPT_TTL: Duration = secs(60);
 static REMOTE_ABOUT_CACHE: LazyLock<Mutex<(Option<Instant>, Option<String>)>> = LazyLock::new(|| Mutex::new((None, None)));
 static REMOTE_RULES_CACHE: LazyLock<Mutex<(Option<Instant>, Value)>> = LazyLock::new(|| Mutex::new((None, Value::Null)));
 static REFRESHING_ABOUT: AtomicBool = AtomicBool::new(false);
@@ -794,7 +793,7 @@ fn refresh_cache_async<T: Clone + Send + 'static>(
     if flag.swap(true, Ordering::AcqRel) {
         return;
     }
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         struct Reset(&'static AtomicBool);
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -911,12 +910,12 @@ pub fn read_house_rules(home: &Path, project: Option<&str>) -> (Option<String>, 
         None
     };
     let all = mem_global.or_else(|| fs::read_to_string(crate::notes::all_dir(home).join("House rules.md")).ok());
-    let game = mem_proj.or_else(|| project.and_then(|p| fs::read_to_string(crate::projects::notes_dir(home, p).join("House rules.md")).ok()));
+    let game = mem_proj.or_else(|| project.and_then(|p| fs::read_to_string(projects::notes_dir(home, p).join("House rules.md")).ok()));
     (all, game)
 }
 
 /// Saves About You to the paired server (canonical) and mirrors to local cache, or saves locally when offline.
-pub fn write_about_you(text: &str) -> Result<Value, String> {
+pub fn write_about_you(text: &str) -> Result<Value> {
     let cleaned = text.trim_end_matches(['\r', '\n']);
     if let Some(peer) = sync::primary_server_peer() {
         if let Some(v) = sync::remote_post(&peer.id, "/api/about-you", &json!({"text": text})) {
@@ -938,11 +937,11 @@ pub fn write_about_you(text: &str) -> Result<Value, String> {
     if cleaned.trim().is_empty() {
         let _ = MemoryStore::shared().delete("about/you")?;
         sync::notify();
-        return Ok(json!({"ok": true, "used": 0, "cap": crate::agents::ABOUT_YOU_CAP}));
+        return Ok(json!({"ok": true, "used": 0, "cap": agents::ABOUT_YOU_CAP}));
     }
     let entry = MemoryStore::shared().upsert("about/you", MemoryKind::About, "About you", cleaned, None, vec!["profile".into()], "user")?;
     sync::notify();
-    Ok(json!({"ok": true, "used": entry.content.chars().count(), "cap": crate::agents::ABOUT_YOU_CAP}))
+    Ok(json!({"ok": true, "used": entry.content.chars().count(), "cap": agents::ABOUT_YOU_CAP}))
 }
 
 /// HTTP `GET /api/memory` handler (proxies to paired always-on server on desktop, local on server/offline).
@@ -962,7 +961,7 @@ pub fn api_get(kind: Option<&str>, project: Option<&str>, q: Option<&str>, inclu
         }
     }
     let mem = MemoryStore::shared();
-    if let Some(query_str) = q.map(str::trim).nonempty() {
+    if let Some(query_str) = q.trimmed() {
         let hits = search::search(mem, Some(&PATHS.kit), query_str, project, include_guides, limit.clamp(1, 50));
         return json!({
             "ok": true,
@@ -1026,7 +1025,7 @@ pub fn api_post(body: &Value) -> Value {
             let title = body.text("title").trim();
             let content = body.text("content");
             let project = body.filled("project");
-            let id = body.filled("id").map(str::to_string).unwrap_or_else(|| match kind {
+            let id = body.filled("id").owned().unwrap_or_else(|| match kind {
                 MemoryKind::About => "about/you".into(),
                 MemoryKind::Rule => project.map(project_rule_id).unwrap_or_else(|| "rule/global".into()),
                 MemoryKind::Note => format!("note/{}", remote_common::random_hex(6)),
@@ -1034,7 +1033,7 @@ pub fn api_post(body: &Value) -> Value {
             });
             let tags: Vec<String> = body["tags"]
                 .as_array()
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .map(|a| a.iter().filter_map(Value::as_str).owned().collect())
                 .unwrap_or_default();
             match mem.upsert(&id, kind, title, content, project, tags, "user") {
                 Ok(entry) => {

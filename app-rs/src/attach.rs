@@ -62,7 +62,7 @@ fn human_size(bytes: u64) -> String {
 }
 
 fn valid_upload_id(id: &str) -> bool {
-    (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    (8..=64).contains(&id.len()) && id.is_plain("-_")
 }
 
 fn prune_stale_uploads(dir: &Path) {
@@ -70,14 +70,14 @@ fn prune_stale_uploads(dir: &Path) {
     let stale_paths: Vec<PathBuf> = {
         let mut map = UPLOADS.lock().unwrap();
         let dead: Vec<String> = map.iter()
-            .filter(|(_, s)| now.duration_since(s.created) > Duration::from_secs(STALE_UPLOAD_SECS))
+            .filter(|(_, s)| now.duration_since(s.created) > secs(STALE_UPLOAD_SECS))
             .map(|(k, _)| k.clone())
             .collect();
         dead.into_iter().filter_map(|k| map.remove(&k).map(|s| s.path)).collect()
     };
     for p in stale_paths { let _ = fs::remove_file(p); }
     if let Ok(entries) = fs::read_dir(dir) {
-        let cutoff = SystemTime::now().checked_sub(Duration::from_secs(STALE_UPLOAD_SECS));
+        let cutoff = SystemTime::now().checked_sub(secs(STALE_UPLOAD_SECS));
         for e in entries.flatten() {
             let name = e.file_name();
             let s = name.to_string_lossy();
@@ -93,7 +93,7 @@ fn prune_stale_uploads(dir: &Path) {
 
 /// Details of a saved attachment, if the file is still a regular file inside `work/attachments`.
 pub fn info(name: &str) -> Option<Info> {
-    let mut parts = std::path::Path::new(name).components();
+    let mut parts = Path::new(name).components();
     if !matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None)) || name.contains(['/', '\\']) {
         return None;
     }
@@ -127,9 +127,9 @@ pub fn save_chat_image(bytes: &[u8]) -> Option<String> { write_chat_png(&image::
 pub fn save_chat_image_b64(data: &str) -> Option<String> { save_chat_image(&decode(data)?) }
 
 /// Snapshot local Markdown images and explicitly linked project downloads referenced in `text` (up to `MOST_PICTURES`) into `chat-images`.
-pub fn pictures_in(text: &str, workspace: Option<&std::path::Path>) -> serde_json::Map<String, Value> {
+pub fn pictures_in(text: &str, workspace: Option<&Path>) -> Object {
     static PIC_RE: Pattern = Pattern::new(r"!?\[(?:\\.|[^\]\\])*\]\((?:<([^>\n]+)>|([^)\s]+))\)");
-    let mut out = serde_json::Map::new();
+    let mut out = Map::new();
     if !text.contains("[") { return out; }
     for c in PIC_RE.captures_iter(text) {
         if out.len() >= MOST_PICTURES { break; }
@@ -155,11 +155,11 @@ pub fn pictures_in(text: &str, workspace: Option<&std::path::Path>) -> serde_jso
 }
 
 // Resolve on the producing computer. Clients receive only opaque attachment IDs.
-fn project_output(raw: &str, workspace: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+fn project_output(raw: &str, workspace: Option<&Path>) -> Option<PathBuf> {
     let root = workspace?.canonicalize().ok()?;
     let name = percent_decoded(raw.strip_prefix("attachment:").unwrap_or(raw));
     if name.starts_with("//") || name.starts_with(r"\\") { return None; }
-    let path = std::path::Path::new(&name);
+    let path = Path::new(&name);
     if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) { return None; }
     let full = workspace?.join(path);
     if !paths::on_local_disk(full.to_str()?) { return None; }
@@ -172,13 +172,13 @@ fn project_output(raw: &str, workspace: Option<&std::path::Path>) -> Option<std:
 /// A project file offered for download (`attachment:` link) is copied whole, so it keeps the 30 MB ceiling the AIs are told.
 const SNAPSHOT_MAX: usize = 30_000_000;
 
-fn snapshot_output(raw: &str, workspace: Option<&std::path::Path>) -> Option<String> {
+fn snapshot_output(raw: &str, workspace: Option<&Path>) -> Option<String> {
     let src = project_output(raw, workspace)?;
     let meta = fs::metadata(&src).ok()?;
     if !meta.is_file() || meta.len() > SNAPSHOT_MAX as u64 { return None; }
     let dir = paths::work("attachments");
     fs::create_dir_all(&dir).ok()?;
-    let ext = src.extension().and_then(|s| s.to_str()).filter(|s| s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let ext = src.ending().filter(|s| s.len() <= 16 && s.is_plain(""));
     let mut id = paths::random_hex(2);
     if let Some(ext) = ext { id.push('.'); id.push_str(ext); }
     let mut data = Vec::new();
@@ -217,12 +217,12 @@ fn percent_decoded(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn allowed_picture_path(path: &str, workspace: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+fn allowed_picture_path(path: &str, workspace: Option<&Path>) -> Option<PathBuf> {
     let canon = fs::canonicalize(path).ok()?;
     for secret in paths::app_secrets() {
         if canon.starts_with(&secret) || fs::canonicalize(&secret).is_ok_and(|sc| canon.starts_with(&sc)) { return None; }
     }
-    let allowed = workspace.into_iter().map(std::path::Path::to_path_buf)
+    let allowed = workspace.into_iter().map(Path::to_path_buf)
         .chain(std::iter::once(paths::PATHS.work.clone()))
         .chain(["attachments", "chat-images", "shots", "renders", "tool-output"].into_iter().map(paths::work))
         .filter_map(|p| fs::canonicalize(p).ok())
@@ -230,7 +230,7 @@ fn allowed_picture_path(path: &str, workspace: Option<&std::path::Path>) -> Opti
     allowed.then_some(canon)
 }
 
-fn copy_picture(path: &str, workspace: Option<&std::path::Path>) -> Option<String> {
+fn copy_picture(path: &str, workspace: Option<&Path>) -> Option<String> {
     let canon = allowed_picture_path(path, workspace)?;
     fs::metadata(&canon).ok().filter(|m| m.is_file() && m.len() <= MAX_INLINE_DECODE)?;
     let mut img = image::load_from_memory(&fs::read(&canon).ok()?).ok()?;
@@ -239,7 +239,7 @@ fn copy_picture(path: &str, workspace: Option<&std::path::Path>) -> Option<Strin
 }
 
 /// Start a streamed chunked upload session for a file of any size up to `MAX_BYTES` (10 GB).
-pub fn begin_upload(filename: Option<&str>, total_bytes: Option<u64>) -> Result<Value, String> {
+pub fn begin_upload(filename: Option<&str>, total_bytes: Option<u64>) -> Result<Value> {
     if let Some(n) = total_bytes {
         if n == 0 { bail!("File is empty."); }
         if n > MAX_BYTES { bail!("File exceeds the {} limit.", human_size(MAX_BYTES)); }
@@ -267,7 +267,7 @@ pub fn begin_upload(filename: Option<&str>, total_bytes: Option<u64>) -> Result<
 }
 
 /// Append the next raw binary chunk to an in-progress upload session in O(1) RAM.
-pub fn write_upload_chunk(id: &str, offset: u64, reader: &mut dyn Read) -> Result<Value, String> {
+pub fn write_upload_chunk(id: &str, offset: u64, reader: &mut dyn Read) -> Result<Value> {
     if !valid_upload_id(id) { bail!("Invalid upload id."); }
     let (path, io_lock, expected_offset, total_cap) = {
         let map = UPLOADS.lock().unwrap();
@@ -320,7 +320,7 @@ pub fn abort_upload(id: &str) {
 }
 
 /// Complete a chunked upload, atomically promoting its `.part` file into `work/attachments/`.
-pub fn finish_upload(id: &str, preview_b64: Option<&str>) -> Result<Value, String> {
+pub fn finish_upload(id: &str, preview_b64: Option<&str>) -> Result<Value> {
     if !valid_upload_id(id) { bail!("Invalid upload id."); }
     let session = UPLOADS.lock().unwrap().remove(id).ok_or_else(|| "Upload session not found or expired.".to_string())?;
     let _guard = session.io_lock.lock().unwrap();
@@ -330,12 +330,12 @@ pub fn finish_upload(id: &str, preview_b64: Option<&str>) -> Result<Value, Strin
 }
 
 /// Stream a raw binary upload directly to disk in 256 KB chunks and finalize it.
-pub fn save_stream(reader: &mut dyn Read, filename: Option<&str>, preview_b64: Option<&str>) -> Result<Value, String> {
+pub fn save_stream(reader: &mut dyn Read, filename: Option<&str>, preview_b64: Option<&str>) -> Result<Value> {
     let dir = paths::work("attachments");
     fs::create_dir_all(&dir).context("Could not prepare attachments folder")?;
     prune_stale_uploads(&dir);
     let part = dir.join(format!(".up-{}-{}.part", paths::stamp(), paths::random_hex(2)));
-    let copy_res = (|| -> Result<u64, String> {
+    let copy_res = (|| -> Result<u64> {
         let mut file = fs::File::create(&part).context("Could not create attachment file")?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut total: u64 = 0;
@@ -367,7 +367,7 @@ pub fn save_attachment(data: &str, filename: Option<&str>) -> Option<Value> { sa
 const VOICE_SUFFIX: &str = "-voice.wav";
 pub const VOICE_LABEL: &str = "Voice message";
 
-fn voice_info(name: &str, path: &std::path::Path) -> Info {
+fn voice_info(name: &str, path: &Path) -> Info {
     Info { name: name.into(), kind: "voice".into(), label: VOICE_LABEL.into(), read: path.shown(), note: "voice message".into() }
 }
 
@@ -386,7 +386,7 @@ pub fn save_voice(data: &str) -> Option<Value> {
 
 /// Attach a local file path dropped on the window (streamed copy, supports up to 10 GB in O(1) RAM).
 #[cfg_attr(windows, allow(dead_code))]
-pub fn attach_path(path: &std::path::Path) -> Value {
+pub fn attach_path(path: &Path) -> Value {
     let label = paths::base_name(&path.shown());
     let refuse = |why: &str| json!({"ok": false, "label": label, "error": why});
     let len = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -423,7 +423,7 @@ fn save_vision_preview(dir: &Path, stamp: &str, preview_b64: &str) -> Option<(St
     Some((pname, ppath))
 }
 
-fn finalize_part(part: &Path, filename: Option<&str>, preview_b64: Option<&str>) -> Result<Value, String> {
+fn finalize_part(part: &Path, filename: Option<&str>, preview_b64: Option<&str>) -> Result<Value> {
     let len = fs::metadata(part).map(|m| m.len()).context("Could not inspect uploaded file")?;
     if len == 0 { bail!("File is empty."); }
     if len > MAX_BYTES { bail!("File exceeds the {} limit.", human_size(MAX_BYTES)); }
@@ -567,7 +567,7 @@ fn xml_text_re(xml: &str, para: &Regex, text: &Regex) -> String {
 
 fn last_number(s: &str) -> u32 { LAST_NUM_RE.find_iter(s).last().and_then(|m| m.as_str().parse().ok()).unwrap_or(0) }
 
-fn extract_office_text(raw: &[u8], ext: &str) -> Result<String, String> {
+fn extract_office_text(raw: &[u8], ext: &str) -> Result<String> {
     if ext == ".rtf" {
         let text: String = raw.iter().map(|&b| b as char).collect();
         let text = RTF_PARD_RE.replace_all(&text, "\n");
@@ -578,7 +578,7 @@ fn extract_office_text(raw: &[u8], ext: &str) -> Result<String, String> {
     let mut zip = zip::ZipArchive::new(Cursor::new(raw)).str_err()?;
     let names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|c| c.to_string())).collect();
     let mut left = UNPACKED_MAX;
-    let mut part = |name: &str| -> Result<String, String> {
+    let mut part = |name: &str| -> Result<String> {
         let mut bytes = Vec::new();
         zip.by_name(name).str_err()?.take(left + 1).read_to_end(&mut bytes).str_err()?;
         left = left.checked_sub(bytes.len() as u64).ok_or(TOO_BIG_UNPACKED)?;

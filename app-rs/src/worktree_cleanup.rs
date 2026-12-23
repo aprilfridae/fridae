@@ -37,8 +37,8 @@ use crate::{
     projects,
 };
 
-const DEFAULT_INTERVAL: Duration = Duration::from_secs(300);
-const INITIAL_DELAY: Duration = Duration::from_secs(5);
+const DEFAULT_INTERVAL: Duration = secs(300);
+const INITIAL_DELAY: Duration = secs(5);
 
 #[cfg(test)]
 static SWEEP: Mutex<()> = Mutex::new(());
@@ -98,7 +98,7 @@ pub(crate) fn wake() {
 
 /// Start the automatic cleanup watcher once (the app calls this at launch).
 pub(crate) fn start_watcher() {
-    if STARTED.swap(true, Ordering::SeqCst) {
+    if STARTED.replace(true) {
         return;
     }
     thread::spawn(|| {
@@ -122,7 +122,7 @@ pub(crate) fn start_watcher() {
                 }
                 let remain = deadline
                     .saturating_duration_since(now)
-                    .min(Duration::from_secs(1));
+                    .min(secs(1));
                 let (g, _) = cv
                     .wait_timeout(g, remain)
                     .unwrap_or_else(|e| e.into_inner());
@@ -149,7 +149,7 @@ pub(crate) fn start_watcher() {
 }
 
 fn sweep_interval() -> Duration {
-    std::env::var("FRIDAE_WORKTREE_CLEANUP_SECS")
+    env::var("FRIDAE_WORKTREE_CLEANUP_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&n| n >= 5)
@@ -229,8 +229,7 @@ fn managed_worktree(path: &Path, root: &Path, only_repo: Option<&Path>) -> Manag
         );
     }
     let leaf = path
-        .file_name()
-        .and_then(|n| n.to_str())
+        .name_text()
         .unwrap_or("")
         .to_string();
     if leaf.is_empty() {
@@ -251,7 +250,7 @@ fn managed_worktree(path: &Path, root: &Path, only_repo: Option<&Path>) -> Manag
     if common == normalize(&path.join(".git")) {
         return ManagedCheck::Keep("folder is a main checkout, not a linked worktree".into());
     }
-    let repo_top = match common.file_name().and_then(|n| n.to_str()) {
+    let repo_top = match common.name_text() {
         Some(".git") => common.parent().map(Path::to_path_buf),
         _ => None,
     };
@@ -317,7 +316,7 @@ fn local_default_branch(repo_top: &Path) -> Option<String> {
 
 fn proof_bases(metadata_base: Option<&str>, repo_top: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(b) = metadata_base.map(str::trim).nonempty()
+    if let Some(b) = metadata_base.trimmed()
         && chat_tree::branch_ok(b)
         && chat_tree::branch_exists(repo_top, b)
     {
@@ -348,7 +347,7 @@ fn branch_moved(repo_top: &Path, branch: &str) -> bool {
     let hashes: Vec<&str> = out
         .lines()
         .map(str::trim)
-        .filter(|l| l.len() >= 7 && l.chars().all(|c| c.is_ascii_hexdigit()))
+        .filter(|l| l.len() >= 7 && l.is_hex())
         .collect();
     match (hashes.first(), hashes.last()) {
         (Some(newest), Some(oldest)) => newest != oldest,
@@ -362,7 +361,7 @@ struct Proof {
     reason: String,
 }
 
-fn merge_proof(repo_top: &Path, tree: &ChatTree, bases: &[String]) -> Result<Proof, String> {
+fn merge_proof(repo_top: &Path, tree: &ChatTree, bases: &[String]) -> Result<Proof> {
     let branch = &tree.branch;
     let head = branch_sha(repo_top, branch).ok_or_else(|| format!("branch {branch} is missing"))?;
     let (ok_head, head_now) = projects::git_in(
@@ -456,7 +455,7 @@ fn git_state_path(worktree: &Path, name: &str) -> Option<PathBuf> {
 /// A worktree is clean only when tracked changes, untracked files **and ignored files** are all absent, and no Git
 /// operation is paused in it. Fridae's own `.agents` tool files are excluded from the status check, as they are in
 /// `projects::changed_count`.
-fn is_clean(worktree: &Path) -> Result<(), String> {
+fn is_clean(worktree: &Path) -> Result {
     if crate::project_scripts::running_under(worktree) {
         bail!("A project script is still running in the worktree");
     }
@@ -537,7 +536,7 @@ fn is_clean(worktree: &Path) -> Result<(), String> {
 }
 
 /// Remove through Git without `--force`, prune stale registrations and keep the branch.
-fn remove_worktree_nonforce(managed: &Managed) -> Result<(), String> {
+fn remove_worktree_nonforce(managed: &Managed) -> Result {
     let path_str = managed.path_canon.shown();
     let (ok, why) = projects::git_in(&managed.repo_top, &["worktree", "remove", &path_str]);
     if !ok {
@@ -850,7 +849,7 @@ fn sweep_in(root: &Path, only_repo: Option<&Path>) -> CleanupReport {
         }
     }
     if report.cleared_saved > 0 {
-        crate::agents::BUS.put("history_changed", json!({}));
+        agents::BUS.put("history_changed", json!({}));
     }
     report
 }

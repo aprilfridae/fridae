@@ -21,7 +21,7 @@ fn schema() -> Value {
     obj_schema(&[("search", prop_str_max(200, "Match model ids and labels. Replaces the short list."))], &[])
 }
 
-fn labels(_: &Map<String, Value>) -> (Labels, Summary) {
+fn labels(_: &Object) -> (Labels, Summary) {
     words("Get", "Getting", "Got", "AIs and models", "Got", "AI list", "AI lists")
 }
 
@@ -44,7 +44,7 @@ fn catalog(ai: &str) -> Vec<(String, String)> {
         "claude" => {
             let live = crate::claude_live::models();
             if live.is_empty() {
-                crate::agents::MODELS.iter().map(|m| (m.to_string(), capitalized(m))).collect()
+                agents::MODELS.iter().map(|m| (m.to_string(), capitalized(m))).collect()
             } else {
                 live
             }
@@ -66,8 +66,8 @@ fn capitalized(w: &str) -> String {
 /// token or a folder).
 pub(crate) fn accounts_of(ai: &str) -> Vec<Value> {
     let mut out = vec![json!({"account": "", "label": "Your own account", "ready": true})];
-    if crate::accounts::AIS.contains(&ai) {
-        let state = crate::accounts::state();
+    if accounts::AIS.contains(&ai) {
+        let state = accounts::state();
         for a in state[ai].items("accounts") {
             if let Some(name) = a.str("name") {
                 out.push(json!({"account": name, "label": format!("Account {}", a.uint("n")), "ready": a["ready"] == true}));
@@ -83,13 +83,13 @@ fn constraints(ai: &str) -> Vec<&'static str> {
     if !crate::caps::of(ai).effort {
         out.push("No effort setting: the AI decides.");
     }
-    if !crate::accounts::AIS.contains(&ai) {
+    if !accounts::AIS.contains(&ai) {
         out.push("Only the user's own account.");
     }
     out
 }
 
-fn handler(_call: &Call, args: &Map<String, Value>) -> Outcome {
+fn handler(_call: &Call, args: &Object) -> Outcome {
     let search = trim_opt_str(args, "search")?;
     if let Some(s) = &search {
         max_len("search", s, 200)?;
@@ -109,7 +109,7 @@ fn handler(_call: &Call, args: &Map<String, Value>) -> Outcome {
                 }
                 crate::codex::all_efforts()
             } else if crate::caps::of(ai).effort {
-                crate::agents::EFFORTS.iter().map(|e| (*e).to_string()).collect()
+                agents::EFFORTS.iter().map(|e| (*e).to_string()).collect()
             } else {
                 Vec::new()
             };

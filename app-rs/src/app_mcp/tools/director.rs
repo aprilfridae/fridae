@@ -10,7 +10,7 @@ use crate::app_mcp::{
 
 const VALID_JOB_STATES: [&str; 8] = ["queued", "claimed", "running", "verifying", "blocked", "done", "failed", "cancelled"];
 
-fn job_access(args: &Map<String, Value>) -> Access {
+fn job_access(args: &Object) -> Access {
     if text(args, "action") == Some("list") { Access::Reads } else { Access::WritesThreads }
 }
 fn check_writer(call: &Call) -> Result<access::Caller, Failure> {
@@ -40,7 +40,7 @@ fn schema_jobs() -> Value {
     ], &["action"])
 }
 
-fn labels_jobs(args: &Map<String, Value>) -> (Labels, Summary) {
+fn labels_jobs(args: &Object) -> (Labels, Summary) {
     match text(args, "action") {
         Some("list") => words("List", "Listing", "Listed", "background jobs", "Listed", "job list", "job lists"),
         Some("enqueue") => words("Queue", "Queueing", "Queued", "a background job", "Queued", "background job", "background jobs"),
@@ -50,7 +50,7 @@ fn labels_jobs(args: &Map<String, Value>) -> (Labels, Summary) {
     }
 }
 
-fn opt_string_list(args: &Map<String, Value>, key: &str) -> Result<Option<Vec<String>>, Failure> {
+fn opt_string_list(args: &Object, key: &str) -> Result<Option<Vec<String>>, Failure> {
     match args.get(key) {
         None => Ok(None),
         Some(Value::Array(arr)) => arr
@@ -62,11 +62,11 @@ fn opt_string_list(args: &Map<String, Value>, key: &str) -> Result<Option<Vec<St
     }
 }
 
-fn req_text<'a>(args: &'a Map<String, Value>, key: &str, msg: &str) -> Result<&'a str, Failure> {
+fn req_text<'a>(args: &'a Object, key: &str, msg: &str) -> Result<&'a str, Failure> {
     text(args, key).ok_or_else(|| fail("invalid_request", msg))
 }
 
-fn put_opt<T: serde::Serialize>(body: &mut Map<String, Value>, k: &str, v: Option<T>) {
+fn put_opt<T: serde::Serialize>(body: &mut Object, k: &str, v: Option<T>) {
     if let Some(val) = v {
         body.insert(k.to_string(), json!(val));
     }
@@ -79,11 +79,11 @@ fn check_ok(res: Value, fallback: &str) -> Result<Value, Failure> {
 fn post_job_checked(body: Value, fallback: &str) -> Outcome {
     let res = check_ok(crate::task_queue::handle_post(&body), fallback)?;
     crate::task_queue::wake_dispatcher();
-    crate::agents::BUS.put("tasks_changed", json!({}));
+    agents::BUS.put("tasks_changed", json!({}));
     Ok(res)
 }
 
-fn jobs_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn jobs_tool(call: &Call, args: &Object) -> Outcome {
     let action = opt_choice(args, "action", &["list", "enqueue", "cancel", "retry"])?
         .ok_or_else(|| fail("invalid_request", "Pass `action` (list, enqueue, cancel, or retry)."))?;
     match action.as_str() {

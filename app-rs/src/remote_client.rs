@@ -39,18 +39,18 @@ use crate::{
 };
 
 /// How long to wait for another computer to accept a connection.
-const CONNECT_WAIT: Duration = Duration::from_secs(5);
+const CONNECT_WAIT: Duration = secs(5);
 /// How long one read of a forwarded answer's body may wait.
-const READ_WAIT: Duration = Duration::from_secs(60);
+const READ_WAIT: Duration = secs(60);
 /// How long a forwarded call may take to start its answer: a long git, GitHub or rebuild step on the other computer
 /// takes minutes. The host waits as long for its own server (`remote_host::ANSWER_IDLE`).
-const CALL_WAIT: Duration = Duration::from_secs(600);
+const CALL_WAIT: Duration = secs(600);
 /// The page's long wait for events (`/api/events?wait=20`) is answered within about 20 s: a little longer than that,
 /// and the other computer has gone away (the page then marks it offline and tries again).
-const EVENTS_WAIT: Duration = Duration::from_secs(90);
+const EVENTS_WAIT: Duration = secs(90);
 /// The whole of a small call (hello, pair, the background check), connecting included. Pairing's host works out the
 /// slow proof inside it.
-const QUICK_WAIT: Duration = Duration::from_secs(15);
+const QUICK_WAIT: Duration = secs(15);
 /// The longest status, header or chunk-size line read from another computer, and the most header lines: a host
 /// that never ends a line cannot fill this computer's memory.
 const LINE_LIMIT: u64 = 8 * 1024;
@@ -58,11 +58,11 @@ const MAX_HEADERS: usize = 100;
 /// The largest request body passed on, as the local server allows.
 const BODY_LIMIT: u64 = 64_000_000;
 /// How often every saved computer is asked whether it is there.
-const CHECK_EVERY: Duration = Duration::from_secs(20);
+const CHECK_EVERY: Duration = secs(20);
 /// How long finding waits for answers.
-const FIND_WAIT: Duration = Duration::from_millis(1500);
+const FIND_WAIT: Duration = millis(1500);
 /// How long a saved computer found at a new address has to show its certificate there before it is believed.
-const PROVE_WAIT: Duration = Duration::from_secs(2);
+const PROVE_WAIT: Duration = secs(2);
 /// Mixed into DPAPI's encryption so another program's DPAPI call cannot decrypt the tokens by accident.
 #[cfg(windows)]
 const DPAPI_SALT: &[u8] = b"fridae-remote-client-v1";
@@ -222,7 +222,7 @@ pub(crate) fn book() -> &'static Book {
                     check_all(b);
                     offer_all(b);
                 }
-                thread::sleep(CHECK_EVERY);
+                sleep(CHECK_EVERY);
             }
         });
         Book::open(&rc::dir().join("machines.json"))
@@ -401,7 +401,7 @@ fn fingerprint(tls: &TlsStream<Timed>) -> Option<String> {
 /// it shows is returned for the caller to check. Nothing is written before this returns.
 /// The handshake is inside the deadline `end` too.
 fn connect(addr: &str, port: u16, pin: Option<&str>, end: Instant) -> Result<(TlsStream<Timed>, String), Fail> {
-    let wait = CONNECT_WAIT.min(end.saturating_duration_since(Instant::now())).max(Duration::from_millis(1));
+    let wait = CONNECT_WAIT.min(end.saturating_duration_since(Instant::now())).max(millis(1));
     let tcp = (addr, port).to_socket_addrs().map_err(|_| Fail::Offline)?.find_map(|a| TcpStream::connect_timeout(&a, wait).ok()).ok_or(Fail::Offline)?;
     let _ = tcp.set_nodelay(true);
     // a self-signed certificate on an address no authority knows: the pin below is the check instead
@@ -427,13 +427,13 @@ impl Answer {
     }
 }
 
-const POOL_IDLE_TTL: Duration = Duration::from_secs(60);
+const POOL_IDLE_TTL: Duration = secs(60);
 const POOL_MAX_PER_HOST: usize = 8;
-const REDISCOVER_COOLDOWN: Duration = Duration::from_secs(45);
+const REDISCOVER_COOLDOWN: Duration = secs(45);
 
 type PoolKey = (String, u16, String);
 type PoolEntry = (BufReader<TlsStream<Timed>>, Instant);
-static TLS_POOL: LazyLock<Mutex<HashMap<PoolKey, Vec<PoolEntry>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static TLS_POOL: LazyLock<Mutex<HashMap<PoolKey, Vec<PoolEntry>>>> = LazyLock::new(Default::default);
 static LAST_REDISCOVER: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn pool_lock() -> MutexGuard<'static, HashMap<PoolKey, Vec<PoolEntry>>> { lock(&TLS_POOL) }
@@ -805,7 +805,7 @@ fn offer_all(book: &Book) {
 
 /// The query without the page token `t`, which never leaves this computer.
 pub fn without_token(query: &str) -> String {
-    query.split('&').filter(|kv| !kv.is_empty() && *kv != "t" && !kv.starts_with("t=")).collect::<Vec<_>>().join("&")
+    query.split('&').filter(|kv| !kv.is_empty() && *kv != "t" && !kv.starts_with("t=")).joined("&")
 }
 
 /// `/m/<id>/<rest>?<query>` → (id, `/<rest>?<query>`), the query as the page sent it.
@@ -1217,8 +1217,8 @@ impl RemoteBus {
 
     fn wait_after(&self, after: usize, wait: Duration) -> (usize, Vec<Value>) {
         let mut s = self.lock();
-        if !crate::agents::shutting() && s.1.saturating_sub(1) <= after {
-            s = self.cond.wait_timeout(s, wait).unwrap_or_else(|e| e.into_inner()).0;
+        if !agents::shutting() && s.1.saturating_sub(1) <= after {
+            s = self.cond.wait_for(s, wait);
         }
         let mut max_id = after;
         let out = s.0.iter().filter(|(id, _)| *id > after).map(|(id, ev)| { max_id = max_id.max(*id); ev.clone() }).collect();
@@ -1234,15 +1234,15 @@ fn fetch_remote_json(machine_id: &str, path: &str, wait: Duration) -> Option<Val
 fn mark_remote_offline(machine_id: &str, down: &mut bool, wait_ms: &mut u64) {
     *down = true;
     REMOTE_BUS.push(json!({"machine": machine_id, "online": false}));
-    thread::sleep(Duration::from_millis(*wait_ms));
+    sleep(millis(*wait_ms));
     *wait_ms = (*wait_ms * 2).min(30_000);
 }
 
 fn follow_remote_machine(machine_id: String, stop: Arc<AtomicBool>) {
     let (mut cursor, mut boot, mut down, mut behind, mut wait_ms, mut zero_subs_since) = (None::<u64>, String::new(), true, false, 2_000u64, None::<Instant>);
-    while !stop.load(Ordering::Acquire) && !crate::agents::shutting() {
+    while !stop.load(Ordering::Acquire) && !agents::shutting() {
         if REMOTE_SUBS.load(Ordering::Acquire) == 0 {
-            if zero_subs_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(30) { break; }
+            if zero_subs_since.get_or_insert_with(Instant::now).elapsed() >= secs(30) { break; }
         } else {
             zero_subs_since = None;
         }
@@ -1263,7 +1263,7 @@ fn follow_remote_machine(machine_id: String, stop: Arc<AtomicBool>) {
         }
         let first = cursor.is_none();
         if !first && new_boot != boot { behind = true; continue; }
-        let was_down = std::mem::replace(&mut down, false);
+        let was_down = mem::replace(&mut down, false);
         (boot, cursor, wait_ms) = (new_boot, Some(cursor.unwrap_or(0).max(newest)), 2_000);
         if !evs.is_empty() || first || was_down {
             REMOTE_BUS.push(json!({"machine": machine_id, "online": true, "first": first, "resync": was_down && !first, "boot": boot, "events": evs}));
@@ -1358,14 +1358,14 @@ pub fn serve_events_stream(req: tiny_http::Request, cursors_raw: Option<&str>, w
     let hydrate_started = Instant::now();
     let mut buffered: HashMap<String, Vec<Value>> = HashMap::new();
     let mut last_sync = Instant::now();
-    while !crate::agents::shutting() {
+    while !agents::shutting() {
         if last_sync.elapsed() >= CHECK_EVERY { last_sync = Instant::now(); let _ = ensure_remote_followers(sub_id, false, &HashMap::new()); }
-        let wait = if pending_hydrate.is_empty() { Duration::from_secs(15) } else { Duration::from_secs(2) };
+        let wait = if pending_hydrate.is_empty() { secs(15) } else { secs(2) };
         let (next_cursor, batch) = REMOTE_BUS.wait_after(cursor, wait);
         cursor = next_cursor;
-        if crate::agents::shutting() { break; }
+        if agents::shutting() { break; }
         let mut wrote = false;
-        if !pending_hydrate.is_empty() && hydrate_started.elapsed() >= QUICK_WAIT + Duration::from_secs(2) {
+        if !pending_hydrate.is_empty() && hydrate_started.elapsed() >= QUICK_WAIT + secs(2) {
             for m in pending_hydrate.drain() {
                 if let Some(items) = buffered.remove(&m) {
                     for b in items {

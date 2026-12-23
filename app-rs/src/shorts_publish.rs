@@ -29,19 +29,19 @@ use std::{
 // one undo opportunity per store in memory for the same interval as the UI.
 struct Undo {
     path: PathBuf,
-    removed_at: std::time::Instant,
+    removed_at: Instant,
     entry: Value,
 }
 static RECENT: Mutex<Vec<Undo>> = Mutex::new(Vec::new());
-const UNDO_TTL: Duration = Duration::from_secs(8);
+const UNDO_TTL: Duration = secs(8);
 
 fn remember_removed(path: &Path, entry: Value) {
-    let removed_at = std::time::Instant::now();
+    let removed_at = Instant::now();
     let mut recent = lock(&RECENT);
     recent.retain(|item| item.path != path && item.removed_at.elapsed() < UNDO_TTL);
     recent.push(Undo { path: path.into(), removed_at, entry });
     thread::spawn(|| {
-        thread::sleep(UNDO_TTL);
+        sleep(UNDO_TTL);
         lock(&RECENT)
             .retain(|item| item.removed_at.elapsed() < UNDO_TTL);
     });
@@ -204,7 +204,7 @@ fn normalize_handle(raw: &str) -> String {
 }
 
 struct ConnStore {
-    accounts: Vec<Map<String, Value>>,
+    accounts: Vec<Object>,
     deleted: Vec<Value>,
 }
 
@@ -250,7 +250,7 @@ fn read_conn_store(path: &Path) -> ConnStore {
     ConnStore { accounts, deleted }
 }
 
-fn write_conn_store(path: &Path, store: &ConnStore) -> Result<(), String> {
+fn write_conn_store(path: &Path, store: &ConnStore) -> Result {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).context("Could not create private folder")?;
         #[cfg(unix)]
@@ -266,17 +266,17 @@ fn write_conn_store(path: &Path, store: &ConnStore) -> Result<(), String> {
     paths::write_atomic_file(path, &bytes, true).context("Could not save connections")
 }
 
-fn account_has_token(rec: &Map<String, Value>) -> bool {
+fn account_has_token(rec: &Object) -> bool {
     rec.str("access_token").is_some_and(|t| !t.trim().is_empty())
 }
 
-fn account_ready(rec: &Map<String, Value>) -> bool {
+fn account_ready(rec: &Object) -> bool {
     rec.flag("connected")
         && !rec.flag("expired")
         && account_has_token(rec)
 }
 
-fn public_account(rec: &Map<String, Value>) -> Value {
+fn public_account(rec: &Object) -> Value {
     let pid = rec.str("platform").unwrap_or("youtube");
     let (name, mode, label, note, scopes) = platform_meta(pid);
     let id = rec.str("id").nonempty().unwrap_or(pid);
@@ -308,7 +308,7 @@ pub(crate) fn list_connections_in(path: &Path) -> Vec<Value> {
     with_file_lock(path, || read_conn_store(path).accounts.iter().map(public_account).collect())
 }
 
-fn apply_account_fields(rec: &mut Map<String, Value>, body: &Value, is_new: bool) {
+fn apply_account_fields(rec: &mut Object, body: &Value, is_new: bool) {
     let new_token = body.filled("access_token");
     if let Some(tok) = new_token {
         rec.set("access_token", json!(tok));
@@ -325,7 +325,7 @@ fn apply_account_fields(rec: &mut Map<String, Value>, body: &Value, is_new: bool
         rec.set("handle", json!(h));
     }
     if let Some(an) = body.filled("account_name") {
-        rec.set("account_name", json!(an.chars().take(100).collect::<String>()));
+        rec.set("account_name", json!(clamp_chars(&an, 100)));
     }
     if let Some(rtok) = body.filled("refresh_token") {
         rec.set("refresh_token", json!(rtok));
@@ -336,7 +336,7 @@ fn apply_account_fields(rec: &mut Map<String, Value>, body: &Value, is_new: bool
     rec.set("last_checked", json!(now_iso()));
 }
 
-fn find_account_idx(accounts: &[Map<String, Value>], id: &str, plat: &str) -> Option<usize> {
+fn find_account_idx(accounts: &[Object], id: &str, plat: &str) -> Option<usize> {
     if !id.is_empty() {
         return accounts.iter().position(|a| a.str("id") == Some(id));
     }
@@ -510,7 +510,7 @@ fn normalize_schedule_item(mut item: Value) -> Value {
         item["account"] = json!(plat);
     }
     if item.str("posted_at").is_none_or(str::is_empty)
-        && let Some(pa) = item.str("published_at").nonempty().map(str::to_string)
+        && let Some(pa) = item.str("published_at").nonempty().owned()
     {
         item["posted_at"] = json!(pa);
     }
@@ -526,7 +526,7 @@ fn read_schedules(path: &Path) -> Vec<Value> {
         .collect()
 }
 
-fn write_schedules(path: &Path, items: &[Value]) -> Result<(), String> {
+fn write_schedules(path: &Path, items: &[Value]) -> Result {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).context("Could not create shorts folder")?;
     }
@@ -644,7 +644,7 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
             item["status"] = json!("scheduled");
             item["error"] = json!("");
             if let Some(cap) = body.str("caption") {
-                item["caption"] = json!(cap.trim().chars().take(2200).collect::<String>());
+                item["caption"] = json!(clamp_chars(&cap.trim(), 2200));
             }
             let updated = item.clone();
             if let Err(e) = write_schedules(sched_path, &items) {
@@ -662,10 +662,10 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                 utc
             };
             let store = read_conn_store(conn_path);
-            let mut target_accounts: Vec<&Map<String, Value>> = Vec::new();
+            let mut target_accounts: Vec<&Object> = Vec::new();
             if let Some(arr) = body["accounts"].as_array() {
                 let mut seen = HashSet::new();
-                for raw_id in arr.iter().filter_map(Value::as_str).map(str::trim).nonempty() {
+                for raw_id in arr.iter().filter_map(Value::as_str).trimmed() {
                     if !seen.insert(raw_id.to_string()) {
                         continue;
                     }
@@ -739,8 +739,8 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                 let mut item = json!({
                     "id": format!("sch-{}", crate::remote_common::random_hex(5)),
                     "short_id": short_id,
-                    "short_title": short_title.chars().take(100).collect::<String>(),
-                    "title": title.chars().take(100).collect::<String>(),
+                    "short_title": clamp_chars(&short_title, 100),
+                    "title": clamp_chars(&title, 100),
                     "video_path": video_path,
                     "video_url": video_url,
                     "chat_id": chat_id,
@@ -874,7 +874,7 @@ fn read_stats_file(path: &Path) -> (i64, Vec<Value>) {
     (checked, records)
 }
 
-fn write_stats_file(path: &Path, checked: i64, records: &[Value]) -> Result<(), String> {
+fn write_stats_file(path: &Path, checked: i64, records: &[Value]) -> Result {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).context("Could not create shorts folder")?;
     }
@@ -991,13 +991,13 @@ pub(crate) fn has_work_due(items: &[Value], now: i64) -> bool {
 }
 
 fn run_due_once() {
-    if DUE_RUNNING.swap(true, Ordering::SeqCst) {
-        DUE_PENDING.store(true, Ordering::SeqCst);
+    if DUE_RUNNING.replace(true) {
+        DUE_PENDING.set(true);
         return;
     }
     let _reset = paths::Lowers(&DUE_RUNNING);
     loop {
-        DUE_PENDING.store(false, Ordering::SeqCst);
+        DUE_PENDING.set(false);
         if !crate::extensions::publishing(){break;}
         let mut cmd = paths::cli(&["promo", "run-due"]);
         cmd.env("FRIDAE_SHORTS_CONNECTIONS_FILE", connections_file());
@@ -1012,7 +1012,7 @@ fn run_due_once() {
                 BUS.put("shorts_connections", json!({"action": "expired"}));
             }
         }
-        if !DUE_PENDING.swap(false, Ordering::SeqCst) {
+        if !DUE_PENDING.replace(false) {
             break;
         }
     }
@@ -1036,7 +1036,7 @@ pub fn watch() {
             if due {
                 run_due_once();
             }
-            thread::sleep(Duration::from_secs(30));
+            sleep(secs(30));
         }
     });
 }

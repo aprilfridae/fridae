@@ -11,7 +11,7 @@ use rusqlite::Connection;
 /// Opens (or creates) a SQLite database at `path` with WAL journaling, `NORMAL` sync, foreign keys,
 /// and a 5-second busy timeout. When `private` is true, enforces `0700` on the parent directory and
 /// `0600` on the database file on Unix.
-pub fn open_db(path: &Path, private: bool) -> Result<Connection, String> {
+pub fn open_db(path: &Path, private: bool) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("could not create db dir {}: {e}", parent.display()))?;
         #[cfg(unix)]
@@ -30,8 +30,8 @@ pub fn open_db(path: &Path, private: bool) -> Result<Connection, String> {
 }
 
 /// Applies standard Fridae pragmas to an open SQLite connection.
-pub fn configure_connection(conn: &Connection) -> Result<(), String> {
-    conn.busy_timeout(Duration::from_millis(5_000))
+pub fn configure_connection(conn: &Connection) -> Result {
+    conn.busy_timeout(millis(5_000))
         .context("sqlite busy_timeout failed")?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -51,7 +51,7 @@ pub fn set_private_db_perms(path: &Path) {
     for suffix in ["-wal", "-shm"] {
         let mut s = path.as_os_str().to_os_string();
         s.push(suffix);
-        let sidecar = std::path::PathBuf::from(s);
+        let sidecar = PathBuf::from(s);
         if sidecar.exists() {
             let _ = fs::set_permissions(&sidecar, mode.clone());
         }

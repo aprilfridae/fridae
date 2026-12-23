@@ -95,7 +95,7 @@ fn is_cjk(c: char) -> bool {
 }
 
 fn is_hex_noise(word: &str) -> bool {
-    word.len() >= 7 && word.bytes().all(|b| b.is_ascii_hexdigit())
+    word.len() >= 7 && word.is_hex()
         && (word.len() >= 12 || (word.bytes().any(|b| b.is_ascii_digit()) && word.bytes().any(|b| matches!(b, b'a'..=b'f'))))
 }
 
@@ -315,7 +315,7 @@ fn build(id: &str, d: &Value, stamp: Stamp) -> Built {
     let updated = d.float("updated").max(0.0) as u64;
     let meta = Meta {
         title: title_of(d),
-        project: d.str("project").nonempty().map(str::to_string),
+        project: d.str("project").nonempty().owned(),
         updated,
         archived: d["archived"] == true,
         helper: !d["parent"].is_null() || !d["role"].is_null() || !d["team"].is_null(),
@@ -397,7 +397,7 @@ fn from_json(raw: &[u8], stamp: Stamp) -> Option<Built> {
     Some(built)
 }
 
-fn id_ok(id: &str) -> bool { !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) }
+fn id_ok(id: &str) -> bool { !id.is_empty() && id.len() <= 80 && id.is_plain("-_") }
 
 // ------------------------------------------------------------------------------------------------- the index
 
@@ -417,7 +417,7 @@ fn load_or_build(chats_dir: &Path, cache_dir: &Path, id: &str, stamp: Stamp) -> 
 }
 
 fn worker_threads(count: usize) -> usize {
-    if count < 16 { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8) }
+    if count < 16 { 1 } else { thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8) }
 }
 
 fn load_many(chats_dir: &Path, cache_dir: &Path, todo: Vec<(String, Stamp)>) -> Vec<(String, Option<Built>)> {
@@ -426,7 +426,7 @@ fn load_many(chats_dir: &Path, cache_dir: &Path, todo: Vec<(String, Stamp)>) -> 
         return todo.into_iter().map(|(id, st)| { let b = load_or_build(chats_dir, cache_dir, &id, st); (id, b) }).collect();
     }
     let per = todo.len().div_ceil(threads);
-    std::thread::scope(|sc| {
+    thread::scope(|sc| {
         let handles: Vec<_> = todo.chunks(per)
             .map(|c| sc.spawn(move || c.iter().map(|(id, st)| (id.clone(), load_or_build(chats_dir, cache_dir, id, *st))).collect::<Vec<_>>()))
             .collect();
@@ -450,7 +450,7 @@ impl Index {
         Index { chats_dir, cache_dir, by_id: FxMap::default(), slots: Vec::new(), refresh_gen: 0, last_db_gen: 0, loaded: false }
     }
 
-    fn store(&self) -> std::sync::Arc<ChatDb> { ChatDb::for_dir(&self.chats_dir) }
+    fn store(&self) -> Arc<ChatDb> { ChatDb::for_dir(&self.chats_dir) }
     fn entries(&self) -> impl Iterator<Item = (u32, &Entry)> { self.slots.iter().enumerate().filter_map(|(i, e)| Some((i as u32, e.as_ref()?))) }
 
     fn insert(&mut self, id: &str, words: Built) {
@@ -520,7 +520,7 @@ impl Index {
         match &q.project {
             None => true,
             Some(None) => meta.project.is_none(),
-            Some(Some(p)) => meta.project.as_deref().is_some_and(|x| crate::projects::same(p, x)),
+            Some(Some(p)) => meta.project.as_deref().is_some_and(|x| projects::same(p, x)),
         }
     }
 
@@ -762,7 +762,7 @@ pub fn note_deleted(id: &str) { index().remove(id); }
 pub fn note_restored(id: &str) { let mut ix = index(); if ix.loaded { ix.reindex(id); } }
 
 /// Read the index on a thread of its own: the page is about to search.
-pub fn warm() { std::thread::spawn(|| index().refresh()); }
+pub fn warm() { thread::spawn(|| index().refresh()); }
 
 /// Serialize a `Hit` for MCP tools and API responses.
 pub fn hit_json(h: &Hit) -> Value {

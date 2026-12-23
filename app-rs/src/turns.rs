@@ -17,8 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const LIMIT: Duration = Duration::from_secs(15);
-const REST: Duration = Duration::from_secs(3600);
+const LIMIT: Duration = secs(15);
+const REST: Duration = secs(3600);
 const MAX_FILES: usize = 300;
 const BIG_LINES: usize = 3000;
 const BIG_BYTES: usize = 400_000;
@@ -35,24 +35,24 @@ const WORKTREE_PREFIX: &str = "worktree/";
 /// build output, media or archives far more often than something a chat edited.
 const BIG_FILE: u64 = 8 * 1024 * 1024;
 /// How long a first read of a big folder may go on in the background once a turn has stopped waiting for it.
-const SETTLE: Duration = Duration::from_secs(600);
+const SETTLE: Duration = secs(600);
 
 struct Pending { repo: PathBuf, project: PathBuf, n: u64, before_tree: String }
 
-static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-static IN_FLIGHT: LazyLock<Mutex<HashMap<String, Arc<(Mutex<bool>, Condvar)>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-static RESTING: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> = LazyLock::new(Default::default);
+static IN_FLIGHT: LazyLock<Mutex<HashMap<String, Arc<(Mutex<bool>, Condvar)>>>> = LazyLock::new(Default::default);
+static RESTING: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(Default::default);
 /// Background reads going on per snapshot repo (see `run`): its pictures wait until they are done.
-static READING: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static READING: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Default::default);
 /// Chats whose turn could not be pictured, with the turn and why: its end says so instead of "nothing changed".
-static MISSED: LazyLock<Mutex<HashMap<String, (u64, String)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static MISSED: LazyLock<Mutex<HashMap<String, (u64, String)>>> = LazyLock::new(Default::default);
 #[cfg(test)]
 use std::sync::atomic::{AtomicU32, Ordering};
 
 #[cfg(test)]
 static TAKEN: AtomicU32 = AtomicU32::new(0);
-static INDEXES: LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-static UNDOS: LazyLock<Mutex<Vec<(String, Undo)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+static INDEXES: LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = LazyLock::new(Default::default);
+static UNDOS: LazyLock<Mutex<Vec<(String, Undo)>>> = LazyLock::new(Default::default);
 
 fn index_lock(index: &PathBuf) -> Arc<Mutex<()>> {
     let mut map = lock(&INDEXES);
@@ -104,15 +104,15 @@ fn too_wide(project: &Path) -> bool {
 }
 
 /// Whether `s` is a 40-char hexadecimal git SHA.
-pub fn is_sha(s: &str) -> bool { s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()) }
+pub fn is_sha(s: &str) -> bool { s.len() == 40 && s.is_hex() }
 
-fn git(repo: &Path, work: Option<&Path>, index: Option<&Path>, args: &[&str], limit: Option<Duration>) -> Result<Vec<u8>, String> {
+fn git(repo: &Path, work: Option<&Path>, index: Option<&Path>, args: &[&str], limit: Option<Duration>) -> Result<Vec<u8>> {
     run(git_cmd(repo, work, index, args), limit, None)
 }
 
 fn git_cmd(repo: &Path, work: Option<&Path>, index: Option<&Path>, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
-    cmd.args(crate::projects::GIT_SAFE)
+    cmd.args(projects::GIT_SAFE)
         .args(["-c", "safe.directory=*", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "core.quotepath=false"])
         .arg(format!("--git-dir={}", repo.display()));
     if let Some(w) = work { cmd.arg(format!("--work-tree={}", w.display())).current_dir(w); }
@@ -129,7 +129,7 @@ fn git_cmd(repo: &Path, work: Option<&Path>, index: Option<&Path>, args: &[&str]
         ("GIT_AUTHOR_NAME", "Fridae"), ("GIT_AUTHOR_EMAIL", "fridae@localhost"),
         ("GIT_COMMITTER_NAME", "Fridae"), ("GIT_COMMITTER_EMAIL", "fridae@localhost"),
     ] { cmd.env(k, v); }
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.captured();
     paths::quiet(&mut cmd);
     cmd
 }
@@ -137,7 +137,7 @@ fn git_cmd(repo: &Path, work: Option<&Path>, index: Option<&Path>, args: &[&str]
 /// Run git, giving up after `limit` with "slow". With `read_on` (the snapshot repo), a run that outlives the wait is
 /// not ended: it reads on in the background (up to `SETTLE`) and the repo's pictures wait for it (`READING`), so the
 /// work of a big folder's first read is kept and the next picture only reads what changed since.
-fn run(mut cmd: Command, limit: Option<Duration>, read_on: Option<&Path>) -> Result<Vec<u8>, String> {
+fn run(mut cmd: Command, limit: Option<Duration>, read_on: Option<&Path>) -> Result<Vec<u8>> {
     let mut child = cmd.start().context("Could not run git")?;
     let read = |r: Option<Box<dyn Read + Send>>| thread::spawn(move || r.map(|r| read_capped(r, MOST_READ)).unwrap_or_default());
     let out = read(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
@@ -148,7 +148,7 @@ fn run(mut cmd: Command, limit: Option<Duration>, read_on: Option<&Path>) -> Res
             Ok(Some(s)) => break s.success(),
             Ok(None) if until.is_none_or(|u| Instant::now() < u) => {
                 let step_ms = if polls < 5 { polls += 1; 2 } else { 5 };
-                thread::sleep(Duration::from_millis(step_ms));
+                sleep(millis(step_ms));
             }
             waited => {
                 match (waited, read_on) {
@@ -160,7 +160,7 @@ fn run(mut cmd: Command, limit: Option<Duration>, read_on: Option<&Path>) -> Res
                             let ok = loop {
                                 match child.try_wait() {
                                     Ok(Some(s)) => break Some(s.success()),
-                                    Ok(None) if Instant::now() < end => thread::sleep(Duration::from_millis(100)),
+                                    Ok(None) if Instant::now() < end => sleep(millis(100)),
                                     _ => { let _ = child.kill(); let _ = child.wait(); break None; }
                                 }
                             };
@@ -198,14 +198,14 @@ fn still_reading(repo: &Path) -> bool { lock(&READING).get(repo).is_some_and(|n|
 
 /// `git add -A` of `dir` into `index`, leaving out new files bigger than `BIG_FILE`. A slow one reads on in the
 /// background (see `run`) and the turn gets "slow".
-fn add_all(repo: &Path, dir: &Path, index: &Path, limit: Duration) -> Result<Vec<u8>, String> {
+fn add_all(repo: &Path, dir: &Path, index: &Path, limit: Duration) -> Result<Vec<u8>> {
     let started = Instant::now();
     let skip = big_new_files(repo, dir, index, limit);
     let rule = skip.map(|f| format!("core.excludesFile={}", f.display()));
     let mut args = Vec::new();
     if let Some(rule) = &rule { args.extend(["-c", rule.as_str()]); }
     args.extend(["add", "-A", "--ignore-errors"]);
-    let left = limit.saturating_sub(started.elapsed()).max(Duration::from_secs(2));
+    let left = limit.saturating_sub(started.elapsed()).max(secs(2));
     run(git_cmd(repo, Some(dir), Some(index), &args), Some(left), Some(repo))
 }
 
@@ -236,12 +236,12 @@ fn big_new_files(repo: &Path, dir: &Path, index: &Path, limit: Duration) -> Opti
     Some(file)
 }
 
-fn ensure(repo: &Path) -> Result<(), String> {
+fn ensure(repo: &Path) -> Result {
     if repo.join("HEAD").is_file() { return Ok(()); }
     let parent = repo.parent().ok_or("no folder")?;
     fs::create_dir_all(parent).str_err()?;
     let mut cmd = Command::new("git");
-    cmd.args(crate::projects::GIT_SAFE).args(["init", "--bare", "-q"]).arg(repo).current_dir(parent)
+    cmd.args(projects::GIT_SAFE).args(["init", "--bare", "-q"]).arg(repo).current_dir(parent)
         .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", parent.join("no-global.gitconfig"))
         .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
     paths::quiet(&mut cmd);
@@ -275,7 +275,7 @@ fn linked_worktrees_of(git_root: &Path, project: &Path) -> Vec<PathBuf> {
         return Vec::new();
     }
     let mut cmd = Command::new("git");
-    cmd.args(crate::projects::GIT_SAFE)
+    cmd.args(projects::GIT_SAFE)
         .args(["-c", "safe.directory=*", "worktree", "list", "--porcelain"])
         .current_dir(git_root)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -368,12 +368,12 @@ fn newest_index(repo: &Path, keep: impl Fn(&str) -> bool) -> Option<PathBuf> {
 /// Start a chat's first index of a nested repo or worktree (`index-<chat>-sub-<key>`, `-wt-<key>`) from the newest
 /// one another chat made of the same folder.
 fn seed_part(repo: &Path, sub_index: &Path) {
-    let name = sub_index.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let name = sub_index.name_text().unwrap_or_default();
     let part = name.find("-sub-").or_else(|| name.find("-wt-")).map(|i| &name[i..]);
     if let Some(from) = part.and_then(|part| newest_index(repo, |n| n.ends_with(part))) { let _ = fs::copy(from, sub_index); }
 }
 
-fn index_worktree_to_tree(repo: &Path, dir: &Path, sub_index: &Path, limit: Duration) -> Result<String, String> {
+fn index_worktree_to_tree(repo: &Path, dir: &Path, sub_index: &Path, limit: Duration) -> Result<String> {
     let lock = PathBuf::from(format!("{}.lock", sub_index.display()));
     let _ = fs::remove_file(&lock);
     if !sub_index.exists() { seed_part(repo, sub_index); }
@@ -387,11 +387,11 @@ fn index_worktree_to_tree(repo: &Path, dir: &Path, sub_index: &Path, limit: Dura
         }
         _ => {}
     }
-    let write_lim = limit.max(Duration::from_secs(2));
+    let write_lim = limit.max(secs(2));
     git(repo, None, Some(sub_index), &["write-tree"], Some(write_lim)).map(text)
 }
 
-fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, String), String> {
+fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, String)> {
     let repo = repo_for(root, project);
     {
         let mut resting = RESTING.lock().unwrap();
@@ -419,7 +419,7 @@ fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, Str
         Err(why) if fatal(&why) => { let _ = fs::remove_file(&lock_file); let _ = fs::remove_file(&index); return Err(why); }
         _ => {}
     }
-    let rem = || LIMIT.saturating_sub(started.elapsed()).max(Duration::from_secs(2));
+    let rem = || LIMIT.saturating_sub(started.elapsed()).max(secs(2));
     let embedded = embedded_gitlinks(&repo, &index, rem());
     let worktrees = project_linked_worktrees(project, &embedded);
     if embedded.is_empty() && worktrees.is_empty() {
@@ -434,7 +434,7 @@ fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, Str
     if index.exists() {
         fs::copy(&index, &merged).str_err()?;
     }
-    let tree = (|| -> Result<String, String> {
+    let tree = (|| -> Result<String> {
         for sub_rel in &embedded {
             let sub_dir = project.join(sub_rel);
             if !sub_dir.is_dir() || fs::symlink_metadata(&sub_dir).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -470,13 +470,13 @@ fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, Str
     Ok((repo, tree?))
 }
 
-fn commit_tree(repo: &Path, chat: &str, n: u64, tree: &str, which: &str, parent: Option<&str>) -> Result<String, String> {
+fn commit_tree(repo: &Path, chat: &str, n: u64, tree: &str, which: &str, parent: Option<&str>) -> Result<String> {
     let label = format!("{chat} turn {n} {which}");
     let mut args = vec!["commit-tree", tree, "-m", label.as_str()];
     if let Some(p) = parent { args.extend(["-p", p]); }
-    let commit = text(git(repo, None, None, &args, Some(Duration::from_secs(10)))?);
+    let commit = text(git(repo, None, None, &args, Some(secs(10)))?);
     if !is_sha(&commit) { bail!("no commit"); }
-    git(repo, None, None, &["update-ref", &format!("refs/fridae/{chat}/{n}"), &commit], Some(Duration::from_secs(10)))?;
+    git(repo, None, None, &["update-ref", &format!("refs/fridae/{chat}/{n}"), &commit], Some(secs(10)))?;
     Ok(commit)
 }
 
@@ -487,7 +487,7 @@ pub fn snapshot(root: &Path, project: &Path, chat: &str, n: u64, parent: Option<
     let commit = commit_tree(&repo, chat, n, &tree, if parent.is_some() { "after" } else { "before" }, parent)?;
     if TAKEN.fetch_add(1, Ordering::Relaxed) % GC_EVERY == GC_EVERY - 1 {
         let repo = repo.clone();
-        thread::spawn(move || { let _ = git(&repo, None, None, &["gc", "--auto", "--quiet"], Some(Duration::from_secs(600))); });
+        thread::spawn(move || { let _ = git(&repo, None, None, &["gc", "--auto", "--quiet"], Some(secs(600))); });
     }
     Ok(Snap { repo, commit, tree })
 }
@@ -497,8 +497,8 @@ fn fields(raw: &[u8]) -> Vec<String> {
 }
 
 /// Files differing between two commits in `repo`, with added/deleted line counts.
-pub fn changes(repo: &Path, before: &str, after: &str) -> Result<Vec<Change>, String> {
-    let raw_out = git(repo, None, None, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--raw", "--numstat", "-z", before, after], Some(Duration::from_secs(30)))?;
+pub fn changes(repo: &Path, before: &str, after: &str) -> Result<Vec<Change>> {
+    let raw_out = git(repo, None, None, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--raw", "--numstat", "-z", before, after], Some(secs(30)))?;
     let raw_text = String::from_utf8_lossy(&raw_out);
     let (mut entries, mut counts) = (Vec::new(), HashMap::new());
     let mut iter = raw_text.split_terminator('\0');
@@ -507,7 +507,7 @@ pub fn changes(repo: &Path, before: &str, after: &str) -> Result<Vec<Change>, St
         if row.starts_with(':') {
             let code = row.rsplit(' ').next().unwrap_or("").chars().next().unwrap_or('M');
             let (old, path) = if matches!(code, 'R' | 'C') {
-                (iter.next().map(str::to_string), iter.next().unwrap_or("").to_string())
+                (iter.next().owned(), iter.next().unwrap_or("").to_string())
             } else { (None, iter.next().unwrap_or("").to_string()) };
             let status = match code { 'A' | 'C' => 'A', 'D' => 'D', 'R' => 'R', _ => 'M' };
             entries.push((old.filter(|_| status == 'R'), path, status));
@@ -537,7 +537,7 @@ pub fn event(n: u64, before: &Snap, after: &Snap) -> Option<Value> {
 
 fn usable(project: Option<&str>) -> Option<PathBuf> {
     let p = PathBuf::from(project?.trim());
-    (p.is_dir() && !too_wide(&p) && crate::projects::git_installed()).then_some(p)
+    (p.is_dir() && !too_wide(&p) && projects::git_installed()).then_some(p)
 }
 
 fn wait_gate(pair: &(Mutex<bool>, Condvar)) {
@@ -574,7 +574,7 @@ fn missed(n: u64, why: &str) -> Value {
 /// Run `EFFECTS.await_pending` + `begin` asynchronously so AI launch never blocks on git indexing.
 pub fn begin_async(chat: &str, project: Option<&str>, n: u64) {
     if cfg!(test) { return; }
-    let (chat_s, proj_s) = (chat.to_string(), project.map(str::to_string));
+    let (chat_s, proj_s) = (chat.to_string(), project.owned());
     let pair = Arc::new((Mutex::new(false), Condvar::new()));
     let prev = IN_FLIGHT.lock().unwrap().insert(chat_s.clone(), pair.clone());
     thread::spawn(move || {
@@ -627,7 +627,7 @@ fn end_in(root: &Path, repo: PathBuf, project: &Path, chat: &str, n: u64, before
     if before_tree == after_tree { return None; }
     let before_commit = commit_tree(&repo, chat, n, &before_tree, "before", None).ok()?;
     let after_commit = commit_tree(&after_repo, chat, n, &after_tree, "after", Some(&before_commit)).ok()?;
-    crate::projects::invalidate_git_state(project);
+    projects::invalidate_git_state(project);
     event(n, &Snap { repo, commit: before_commit, tree: before_tree }, &Snap { repo: after_repo, commit: after_commit, tree: after_tree })
 }
 
@@ -658,14 +658,14 @@ fn find_repo(root: &Path, project: Option<&str>, before: &str, after: &str) -> O
     let mut all: Vec<_> = fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "git") && p.join("HEAD").is_file()).collect();
     if let Some(f) = &first { all.retain(|p| p != f); all.insert(0, f.clone()); }
-    let has = |repo: &Path, sha: &str| git(repo, None, None, &["cat-file", "-e", &format!("{sha}^{{commit}}")], Some(Duration::from_secs(10))).is_ok();
+    let has = |repo: &Path, sha: &str| git(repo, None, None, &["cat-file", "-e", &format!("{sha}^{{commit}}")], Some(secs(10))).is_ok();
     all.into_iter().filter(|r| r.join("HEAD").is_file()).find(|r| has(r, before) && has(r, after))
 }
 
 /// Changed files with unified diffs between two commits of `repo`.
 pub fn diff_files(repo: &Path, before: &str, after: &str) -> Value {
     let Ok(files) = changes(repo, before, after) else { return err_json("The changes could not be read."); };
-    let patch_bytes = git(repo, None, None, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "-U3", before, after], Some(Duration::from_secs(60))).unwrap_or_default();
+    let patch_bytes = git(repo, None, None, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "-U3", before, after], Some(secs(60))).unwrap_or_default();
     let patch = String::from_utf8_lossy(&patch_bytes);
     let mut chunks: Vec<Vec<&str>> = Vec::new();
     for line in patch.split('\n') {
@@ -726,7 +726,7 @@ fn nested_git_dirs(project: &Path) -> Vec<String> {
         .collect()
 }
 
-fn inside(project: &Path, rel: &str) -> Result<PathBuf, String> {
+fn inside(project: &Path, rel: &str) -> Result<PathBuf> {
     if !plain_rel(rel) { bail!("That file is outside the project."); }
     if let Some(rest) = rel.strip_prefix(WORKTREE_PREFIX)
         && let Some((wt_name, inner)) = rest.split_once('/')
@@ -740,7 +740,7 @@ fn inside(project: &Path, rel: &str) -> Result<PathBuf, String> {
     inside_root(project, rel)
 }
 
-fn inside_root(base: &Path, rel: &str) -> Result<PathBuf, String> {
+fn inside_root(base: &Path, rel: &str) -> Result<PathBuf> {
     if !plain_rel(rel) { bail!("That file is outside the project."); }
     let root = base.canonicalize().map_err(|_| "The project's folder isn't there any more.".to_string())?;
     let mut at = root.clone();
@@ -756,7 +756,7 @@ fn inside_root(base: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(at)
 }
 
-fn kept_now(at: &Path) -> Result<Option<Kept>, String> {
+fn kept_now(at: &Path) -> Result<Option<Kept>> {
     match fs::symlink_metadata(at) {
         Err(_) => Ok(None),
         Ok(m) if !m.is_file() => Err("That isn't a plain file, so it isn't changed here.".into()),
@@ -771,8 +771,8 @@ fn kept_now(at: &Path) -> Result<Option<Kept>, String> {
     }
 }
 
-fn kept_in(repo: &Path, commit: &str, rel: &str) -> Result<Option<Kept>, String> {
-    let limit = Some(Duration::from_secs(20));
+fn kept_in(repo: &Path, commit: &str, rel: &str) -> Result<Option<Kept>> {
+    let limit = Some(secs(20));
     let row = git(repo, None, None, &["--literal-pathspecs", "ls-tree", "-z", commit, "--", rel], limit).map_err(|_| "The changes from this chat are no longer kept on this computer.".to_string())?;
     let Some(row) = fields(&row).into_iter().find(|r| r.split_once('\t').is_some_and(|(_, p)| p == rel)) else { return Ok(None) };
     let mut head = row.split('\t').next().unwrap_or("").split(' ');
@@ -786,10 +786,10 @@ fn kept_in(repo: &Path, commit: &str, rel: &str) -> Result<Option<Kept>, String>
     Ok(Some(Kept { bytes: git(repo, None, None, &["cat-file", "blob", sha], limit)?, exec: mode == "100755" }))
 }
 
-fn write_kept(at: &Path, what: Option<&Kept>) -> Result<(), String> {
+fn write_kept(at: &Path, what: Option<&Kept>) -> Result {
     let Some(k) = what else {
         return match fs::remove_file(at) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("The file couldn't be removed: {e}")),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("The file couldn't be removed: {e}")),
             _ => Ok(()),
         };
     };
@@ -814,7 +814,7 @@ fn write_kept(at: &Path, what: Option<&Kept>) -> Result<(), String> {
     Ok(())
 }
 
-fn write_all(project: &Path, files: &[(String, Option<Kept>)], was: &[(String, Option<Kept>)]) -> Result<(), String> {
+fn write_all(project: &Path, files: &[(String, Option<Kept>)], was: &[(String, Option<Kept>)]) -> Result {
     for (i, (rel, what)) in files.iter().enumerate() {
         if let Err(why) = inside(project, rel).and_then(|at| write_kept(&at, what.as_ref())) {
             for (rel, old) in was.iter().take(i) {
@@ -839,7 +839,7 @@ fn revert_in(root: &Path, project: Option<&str>, before: &str, after: &str, path
     let Some(repo) = find_repo(root, project.to_str(), &before, &after) else { return err_json("The changes from this chat are no longer kept on this computer.") };
     let mut args = vec!["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", &before, &after, "--"];
     args.extend(paths.iter().map(String::as_str));
-    let Ok(out) = git(&repo, None, None, &args, Some(Duration::from_secs(30))) else { return err_json("The changes could not be read."); };
+    let Ok(out) = git(&repo, None, None, &args, Some(secs(30))) else { return err_json("The changes could not be read."); };
     let changed = fields(&out);
     if let Some(p) = paths.iter().find(|p| !changed.contains(p)) { return err_json(&format!("{p} wasn't changed here, so there is nothing to put back.")); }
     let (mut was, mut then) = (Vec::new(), Vec::new());

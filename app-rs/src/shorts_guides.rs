@@ -105,7 +105,7 @@ fn make_id(name: &str) -> String {
     format!("sg-{short}-{}", crate::remote_common::random_hex(3))
 }
 
-fn default_rules() -> Map<String, Value> {
+fn default_rules() -> Object {
     let mut m = Map::new();
     m.set("hook", json!("Open with visual motion or clear focal subject in the first 0.6s"));
     m.set("pacing", json!("Beat-aligned 1.2s–2.0s shots with tight transitions"));
@@ -116,19 +116,19 @@ fn default_rules() -> Map<String, Value> {
 }
 
 fn normalize_ref(v: &Value) -> Option<Value> {
-    if let Some(raw) = v.as_str().map(str::trim).nonempty() {
+    if let Some(raw) = v.as_str().trimmed() {
         return Some(parse_ref_str(raw));
     }
     let obj = v.as_object()?;
     if let Some(url) = obj.str("url").map(str::trim).filter(|s| s.starts_with("http://") || s.starts_with("https://")) {
         let mut base = parse_ref_str(url);
         if let Some(lbl) = obj.filled("label") {
-            base["label"] = json!(lbl.chars().take(120).collect::<String>());
+            base["label"] = json!(clamp_chars(&lbl, 120));
         }
         return Some(base);
     }
     if let Some(path) = obj.filled("path") {
-        let label = obj.filled("label").map(str::to_string).unwrap_or_else(|| paths::base_name(path));
+        let label = obj.filled("label").owned().unwrap_or_else(|| paths::base_name(path));
         return Some(json!({"kind": "clip", "label": label, "path": path}));
     }
     None
@@ -172,7 +172,7 @@ pub(crate) fn list_in(root: &Path) -> Vec<Value> {
     let Ok(rd) = fs::read_dir(root) else { return items };
     for entry in rd.flatten() {
         let p = entry.path();
-        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+        if p.ending() != Some("json") {
             continue;
         }
         if let Ok(raw) = fs::read_to_string(&p)
@@ -203,7 +203,7 @@ pub fn get_guide(id: &str) -> Option<Value> {
     get_in(&dir(), id)
 }
 
-fn write_guide_in(root: &Path, id: &str, guide: &Value) -> Result<(), String> {
+fn write_guide_in(root: &Path, id: &str, guide: &Value) -> Result {
     fs::create_dir_all(root).context("Could not create style guides folder")?;
     let bytes = serde_json::to_vec_pretty(guide).str_err()?;
     if !crate::promo::write_atomic(&root.join(format!("{id}.json")), &bytes) {
@@ -226,7 +226,7 @@ pub(crate) fn handle_post_in(root: &Path, body: &Value) -> Value {
             let refs: Vec<Value> = body.items("references").filter_map(normalize_ref).take(20).collect();
             let raw_name = body.text("name").trim();
             let name = if !raw_name.is_empty() {
-                raw_name.chars().take(80).collect::<String>()
+                clamp_chars(&raw_name, 80)
             } else if !prompt.is_empty() {
                 let words: Vec<&str> = prompt.split_whitespace().take(4).collect();
                 format!("{} Style", words.join(" "))
@@ -248,13 +248,13 @@ pub(crate) fn handle_post_in(root: &Path, body: &Value) -> Value {
             if let Some(patch) = body["rules"].as_object() {
                 for k in RULE_KEYS {
                     if let Some(v) = patch.filled(k) {
-                        rules.insert(k.into(), json!(v.chars().take(300).collect::<String>()));
+                        rules.insert(k.into(), json!(clamp_chars(&v, 300)));
                     }
                 }
             }
             let mut lessons = Vec::new();
             if !prompt.is_empty() {
-                lessons.push(json!(format!("Creator direction: {}", prompt.chars().take(180).collect::<String>())));
+                lessons.push(json!(format!("Creator direction: {}", clamp_chars(&prompt, 180))));
             }
             let id = make_id(&name);
             let now = now_iso();
@@ -262,7 +262,7 @@ pub(crate) fn handle_post_in(root: &Path, body: &Value) -> Value {
             let saved_from: String = body.text("saved_from").trim().chars().take(120).collect();
             let auto_learn = body.flag("auto_learn");
             let desc = if !prompt.is_empty() {
-                prompt.chars().take(400).collect::<String>()
+                clamp_chars(&prompt, 400)
             } else {
                 format!("Saved from {} reference(s).", refs.len())
             };
@@ -300,13 +300,13 @@ pub(crate) fn handle_post_in(root: &Path, body: &Value) -> Value {
                 return err_json("Style guide file could not be read.");
             };
             if let Some(n) = body.filled("name") {
-                guide["name"] = json!(n.chars().take(80).collect::<String>());
+                guide["name"] = json!(clamp_chars(&n, 80));
             }
             if let Some(d) = body.str("description") {
-                guide["description"] = json!(d.trim().chars().take(400).collect::<String>());
+                guide["description"] = json!(clamp_chars(&d.trim(), 400));
             }
             if let Some(sf) = body.filled("saved_from") {
-                guide["saved_from"] = json!(sf.chars().take(120).collect::<String>());
+                guide["saved_from"] = json!(clamp_chars(&sf, 120));
             }
             if let Some(on) = body["auto_learn"].as_bool() {
                 guide["auto_learn"] = json!(on);
@@ -316,7 +316,7 @@ pub(crate) fn handle_post_in(root: &Path, body: &Value) -> Value {
             {
                 for k in RULE_KEYS {
                     if let Some(v) = patch.filled(k) {
-                        map.insert(k.into(), json!(v.chars().take(300).collect::<String>()));
+                        map.insert(k.into(), json!(clamp_chars(&v, 300)));
                     }
                 }
             }
@@ -428,7 +428,7 @@ pub(crate) fn drain_receipts_in(root: &Path) -> Vec<Value> {
     let mut out = Vec::new();
     for entry in rd.flatten() {
         let p = entry.path();
-        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+        if p.ending() != Some("json") {
             continue;
         }
         let Ok(raw) = fs::read_to_string(&p) else { continue };
@@ -445,7 +445,7 @@ pub(crate) fn drain_receipts_in(root: &Path) -> Vec<Value> {
 pub fn watch() {
     let root = dir();
     loop {
-        thread::sleep(agents::watch_nap());
+        sleep(agents::watch_nap());
         if agents::shutting() {
             return;
         }

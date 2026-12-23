@@ -43,7 +43,7 @@ pub fn set_endpoint_for_test(url: Option<String>) { *ENDPOINT_FOR_TEST.lock().un
 /// A project's id for agents: "p" + first 12 hex of SHA-256 of its normalized folder path.
 pub fn project_id(path: &str) -> String {
     let norm = path.replace('/', "\\").trim_end_matches('\\').to_lowercase();
-    format!("p{}", &crate::paths::hex(&Sha256::digest(norm.as_bytes()))[..12])
+    format!("p{}", &paths::hex(&Sha256::digest(norm.as_bytes()))[..12])
 }
 
 /// A link title with `[`, `]` and `\` escaped, so the markdown link stays one link.
@@ -58,7 +58,7 @@ fn link_title(title: &str) -> String {
 
 /// Shared schema and argument helpers for `app_mcp::tools`.
 pub(crate) fn obj_schema(entries: &[(&str, Value)], required: &[&str]) -> Value {
-    let props: Map<String, Value> = entries.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect();
+    let props: Object = entries.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect();
     if required.is_empty() { json!({"type": "object", "properties": props}) } else { json!({"type": "object", "properties": props, "required": required}) }
 }
 pub(crate) fn empty_schema() -> Value { json!({"type": "object", "properties": {}}) }
@@ -73,15 +73,15 @@ pub(crate) fn prop_int(min: i64, max: Option<i64>, desc: &str) -> Value {
     if let Some(m) = max { v["maximum"] = json!(m); }
     with_desc(v, desc)
 }
-pub(crate) fn trim_opt_str(args: &Map<String, Value>, key: &str) -> Result<Option<String>, Failure> {
+pub(crate) fn trim_opt_str(args: &Object, key: &str) -> Result<Option<String>, Failure> {
     Ok(tools::opt_text(args, key)?.map(|s| s.trim().to_string()).nonempty())
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) const fn tool_def(
     name: &'static str, title: &'static str, description: &'static str, schema: fn() -> Value, hints: Hints,
-    access: fn(&Map<String, Value>) -> Access, labels: fn(&Map<String, Value>) -> (Labels, Summary),
-    handler: fn(&Call, &Map<String, Value>) -> Outcome,
+    access: fn(&Object) -> Access, labels: fn(&Object) -> (Labels, Summary),
+    handler: fn(&Call, &Object) -> Outcome,
 ) -> ToolDef {
     ToolDef { name, title, description, schema, hints, access, labels, handler }
 }
@@ -123,9 +123,9 @@ pub struct ToolDef {
     pub description: &'static str,
     pub schema: fn() -> Value,
     pub hints: Hints,
-    pub access: fn(&Map<String, Value>) -> Access,
-    pub labels: fn(&Map<String, Value>) -> (Labels, Summary),
-    pub handler: fn(&Call, &Map<String, Value>) -> Outcome,
+    pub access: fn(&Object) -> Access,
+    pub labels: fn(&Object) -> (Labels, Summary),
+    pub handler: fn(&Call, &Object) -> Outcome,
 }
 
 /// One call of a tool, as its handler sees it.
@@ -142,7 +142,7 @@ impl<'a> Call<'a> {
     }
     /// Chips for this call's tool row: `{"kind": "chat"|"project", "id", "title"}` each.
     pub fn links(&self, links: Vec<Value>) { lock(&self.links).extend(links); }
-    fn taken_links(&self) -> Vec<Value> { std::mem::take(&mut *lock(&self.links)) }
+    fn taken_links(&self) -> Vec<Value> { mem::take(&mut *lock(&self.links)) }
 }
 
 /// A declared failure: one of `CODES` and a message for the agent.
@@ -190,7 +190,7 @@ const MAX_NAMED_ARGUMENTS: usize = 5;
 const MAX_ARGUMENT_NAME_CHARS: usize = 64;
 
 /// Check args against schema `properties` and drop null fields; refuse unknown arguments by name.
-pub fn check_args(def: &ToolDef, args: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+pub fn check_args(def: &ToolDef, args: &Object) -> Result<Object> {
     let accepted: Vec<String> = (def.schema)()["properties"].as_object().map(|p| p.keys().cloned().collect()).unwrap_or_default();
     let unknown: Vec<&String> = args.keys().filter(|k| !accepted.contains(k)).collect();
     if !unknown.is_empty() {
@@ -222,7 +222,7 @@ pub fn now_for(w: &Wire) -> Option<String> { Some(tools::now_text(&keys::global(
 
 /// Fridae's toolbox as a disk tool-list entry (stdio bridge; endpoint/key come via `Wire::bridge_env`).
 pub fn bridge_entry() -> Value {
-    let exe = crate::paths::current_exe().map(|p| p.shown()).unwrap_or_default();
+    let exe = paths::current_exe().map(|p| p.shown()).unwrap_or_default();
     json!({"command": exe, "args": ["--mcp-bridge"]})
 }
 
@@ -260,12 +260,12 @@ thread_local! {
 
 /// Tools whose `clientRequestId` replays the first answer instead of acting twice.
 pub const IDEMPOTENT: [&str; 5] = ["worktree_swarm", "chat_launch", "chat_send", "chat_interrupt", "chat_update"];
-const REPLAY_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
+const REPLAY_FOR: Duration = secs(3600);
 const REPLAY_MAX: usize = 1024;
 
 type ReplayKey = (String, String, String);
-static REPLAYS: Mutex<Option<std::collections::HashMap<ReplayKey, (std::time::Instant, Option<Value>)>>> = Mutex::new(None);
-static REPLAY_DONE: std::sync::Condvar = std::sync::Condvar::new();
+static REPLAYS: Mutex<Option<HashMap<ReplayKey, (Instant, Option<Value>)>>> = Mutex::new(None);
+static REPLAY_DONE: Condvar = Condvar::new();
 
 fn is_idempotent(name: &str) -> bool { IDEMPOTENT.contains(&name) || (cfg!(test) && name.starts_with("test_count")) }
 
@@ -277,21 +277,21 @@ fn mark_running_for_test(key: &ReplayKey, at: std::time::Instant) {
 fn replay_begin(key: &ReplayKey, cancelled: &AtomicBool) -> Option<Value> {
     let mut guard = lock(&REPLAYS);
     loop {
-        if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+        if cancelled.get() {
             return Some(fail_result(&Failure { code: "cancelled", message: "The call was cancelled while the same request was still running.".into() }));
         }
         let map = guard.get_or_insert_with(Default::default);
         map.retain(|_, (at, _)| at.elapsed() < REPLAY_FOR);
         match map.get(key) {
             Some((_, Some(v))) => return Some(v.clone()),
-            Some((_, None)) => guard = REPLAY_DONE.wait_timeout(guard, std::time::Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0,
+            Some((_, None)) => guard = REPLAY_DONE.wait_for(guard, secs(1)),
             None => {
                 if map.len() >= REPLAY_MAX
                     && let Some(k) = map.iter().filter(|(_, (_, v))| v.is_some()).min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone())
                 {
                     map.remove(&k);
                 }
-                map.insert(key.clone(), (std::time::Instant::now(), None));
+                map.insert(key.clone(), (Instant::now(), None));
                 return None;
             }
         }
@@ -302,7 +302,7 @@ fn replay_end(key: &ReplayKey, answer: Option<Value>) {
     let mut guard = lock(&REPLAYS);
     let map = guard.get_or_insert_with(Default::default);
     match answer {
-        Some(v) => { map.insert(key.clone(), (std::time::Instant::now(), Some(v))); }
+        Some(v) => { map.insert(key.clone(), (Instant::now(), Some(v))); }
         None => { map.remove(key); }
     }
     REPLAY_DONE.notify_all();
@@ -339,7 +339,7 @@ impl Drop for ReplayGuard {
     fn drop(&mut self) { if let Some(key) = self.0.take() { replay_end(&key, None); } }
 }
 
-fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Map<String, Value>, cancelled: &AtomicBool, exposure: exposure::Mode) -> (Value, bool) {
+fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Object, cancelled: &AtomicBool, exposure: exposure::Mode) -> (Value, bool) {
     let allowed = match (def.access)(args) {
         Access::Reads | Access::ReadsAsCaller => access::read_caller(scope).map(|_| ()),
         Access::WritesThreads | Access::StartsThreads | Access::WritesEnvironment => access::writing_caller(scope).map(|_| ()),
@@ -353,7 +353,7 @@ fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Map<String, Value>, cance
     }
     let call_id = crate::remote_common::random_hex(8);
     let (labels, summary) = (def.labels)(args);
-    let row_to = crate::agents::get(&scope.chat).filter(|_| def.name != "tool_call");
+    let row_to = agents::get(&scope.chat).filter(|_| def.name != "tool_call");
     let row = |status: &str, label: String, links: Vec<Value>| {
         if let Some(agent) = &row_to {
             agent.put("apptool", json!({"call": call_id, "tool": def.name, "status": status, "label": label,
@@ -449,7 +449,7 @@ pub fn uuid_v4() -> String {
     let mut b = [0u8; 16];
     crate::remote_common::random(&mut b);
     (b[6], b[8]) = ((b[6] & 0x0f) | 0x40, (b[8] & 0x3f) | 0x80);
-    let h = crate::paths::hex(&b);
+    let h = paths::hex(&b);
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 

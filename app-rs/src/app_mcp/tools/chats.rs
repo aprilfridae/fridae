@@ -26,7 +26,7 @@ const MAX_MESSAGE: usize = 120_000;
 const READ_BUDGET: usize = 30_000;
 const WAIT_DEFAULT_MS: u64 = 30_000;
 const WAIT_MAX_MS: u64 = 45_000;
-const WAIT_POLL: Duration = Duration::from_millis(250);
+const WAIT_POLL: Duration = millis(250);
 
 pub fn defs() -> Vec<ToolDef> {
     let read_idem_mut = Hints { read_only: false, destructive: false, idempotent: true, open_world: true };
@@ -113,7 +113,7 @@ fn schema_queue() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("action",
 
 macro_rules! fixed_labels {
     ($($f:ident => ($a:literal, $r:literal, $d:literal, $det:literal, $v:literal, $one:literal, $many:literal)),* $(,)?) => {
-        $(fn $f(_: &Map<String, Value>) -> (Labels, Summary) { words($a, $r, $d, $det, $v, $one, $many) })*
+        $(fn $f(_: &Object) -> (Labels, Summary) { words($a, $r, $d, $det, $v, $one, $many) })*
     };
 }
 
@@ -128,21 +128,21 @@ fixed_labels!(
     labels_update => ("Rename", "Renaming", "Renamed", "a chat", "Renamed", "chat", "chats"),
 );
 
-fn labels_organize(args: &Map<String, Value>) -> (Labels, Summary) {
+fn labels_organize(args: &Object) -> (Labels, Summary) {
     if text(args, "action") == Some("unarchive") { words("Reopen", "Reopening", "Reopened", "a chat", "Reopened", "chat", "chats") }
     else { words("Close", "Closing", "Closed", "a chat", "Closed", "chat", "chats") }
 }
 
-fn sets(args: &Map<String, Value>) -> bool { args.get("modelSelection").is_some_and(|v| !v.is_null()) }
-fn access_configure(args: &Map<String, Value>) -> Access { if sets(args) { Access::WritesThreads } else { Access::Reads } }
-fn access_queue(args: &Map<String, Value>) -> Access { if text(args, "action") == Some("cancel") { Access::WritesThreads } else { Access::Reads } }
+fn sets(args: &Object) -> bool { args.get("modelSelection").is_some_and(|v| !v.is_null()) }
+fn access_configure(args: &Object) -> Access { if sets(args) { Access::WritesThreads } else { Access::Reads } }
+fn access_queue(args: &Object) -> Access { if text(args, "action") == Some("cancel") { Access::WritesThreads } else { Access::Reads } }
 
-fn labels_configure(args: &Map<String, Value>) -> (Labels, Summary) {
+fn labels_configure(args: &Object) -> (Labels, Summary) {
     if sets(args) { words("Change", "Changing", "Changed", "a chat's AI or model", "Changed", "chat", "chats") }
     else { words("Read", "Reading", "Read", "a chat's settings", "Read", "chat", "chats") }
 }
 
-fn labels_queue(args: &Map<String, Value>) -> (Labels, Summary) {
+fn labels_queue(args: &Object) -> (Labels, Summary) {
     match text(args, "action") {
         Some("read") => words("Read", "Reading", "Read", "a waiting message", "Read", "waiting message", "waiting messages"),
         Some("cancel") => words("Cancel", "Cancelling", "Cancelled", "a waiting message", "Cancelled", "waiting message", "waiting messages"),
@@ -177,7 +177,7 @@ fn saved_file(id: &str) -> Option<Value> {
     crate::chat_db::ChatDb::shared().read_chat_json(id.trim())
 }
 
-fn project_scope(caller: &access::Caller, args: &Map<String, Value>, all: bool) -> Result<Option<Option<String>>, Failure> {
+fn project_scope(caller: &access::Caller, args: &Object, all: bool) -> Result<Option<Option<String>>, Failure> {
     if let Some(id) = text(args, "projectId") {
         return path_of(id).map(|p| Some(Some(p))).ok_or_else(project_not_found);
     }
@@ -188,7 +188,7 @@ fn in_scope(scope: &Option<Option<String>>, project: Option<&str>) -> bool {
     match scope { None => true, Some(None) => project.is_none(), Some(Some(p)) => project.is_some_and(|q| projects::same(p, q)) }
 }
 
-fn resolve_writable_target(caller: &access::Caller, args: &Map<String, Value>, allow_self: bool) -> Result<Arc<Agent>, Failure> {
+fn resolve_writable_target(caller: &access::Caller, args: &Object, allow_self: bool) -> Result<Arc<Agent>, Failure> {
     let target = access::resolve_chat(caller, text(args, "chatId"), allow_self)?;
     Ok(target)
 }
@@ -205,17 +205,17 @@ fn relay_err((code, message): (String, String)) -> Failure {
     fail(safe_code, message)
 }
 
-pub(super) fn list(call: &Call, args: &Map<String, Value>) -> Outcome { list_inner(call, args, false) }
-pub(super) fn list_fast(call: &Call, args: &Map<String, Value>) -> Outcome { list_inner(call, args, true) }
+pub(super) fn list(call: &Call, args: &Object) -> Outcome { list_inner(call, args, false) }
+pub(super) fn list_fast(call: &Call, args: &Object) -> Outcome { list_inner(call, args, true) }
 
-fn list_inner(call: &Call, args: &Map<String, Value>, cached_remote: bool) -> Outcome {
+fn list_inner(call: &Call, args: &Object, cached_remote: bool) -> Outcome {
     let caller = access::read_caller(call.scope)?;
     let all = opt_bool(args, "allProjects")?.unwrap_or(false);
     let machine_filter = trim_opt_str(args, "machine")?;
     let scope = if machine_filter.is_some() && text(args, "projectId").is_none() { None } else { project_scope(&caller, args, all)? };
     let statuses: Vec<String> = match args.get("statuses") {
         None => vec!["working".into(), "idle".into(), "closed".into()],
-        Some(Value::Array(v)) if v.len() <= 3 && v.iter().all(|s| matches!(s.as_str(), Some("working" | "idle" | "closed"))) => v.iter().filter_map(|s| s.as_str().map(str::to_string)).collect(),
+        Some(Value::Array(v)) if v.len() <= 3 && v.iter().all(|s| matches!(s.as_str(), Some("working" | "idle" | "closed"))) => v.iter().filter_map(|s| s.as_str().owned()).collect(),
         Some(_) => return Err(fail("invalid_request", "`statuses` takes up to 3 of working, idle, closed.")),
     };
     let title_has = trim_opt_str(args, "titleContains")?.map(|t| t.to_lowercase());
@@ -253,7 +253,7 @@ fn date_of(secs: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-fn date_arg(args: &Map<String, Value>, key: &str, end: bool) -> Result<Option<u64>, Failure> {
+fn date_arg(args: &Object, key: &str, end: bool) -> Result<Option<u64>, Failure> {
     let Some(t) = opt_text(args, key)? else { return Ok(None) };
     let bad = || fail("invalid_request", format!("`{key}` takes a date, YYYY-MM-DD."));
     let parts: Vec<i64> = t.trim().get(..10).ok_or_else(bad)?.split('-').map(str::parse).collect::<Result<_, _>>().map_err(|_| bad())?;
@@ -263,7 +263,7 @@ fn date_arg(args: &Map<String, Value>, key: &str, end: bool) -> Result<Option<u6
     Ok(Some((start + if end { 86_399 } else { 0 }) as u64))
 }
 
-fn search(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn search(call: &Call, args: &Object) -> Outcome {
     let caller = access::read_caller(call.scope)?;
     let raw = opt_text(args, "query")?.unwrap_or_default();
     let query = raw.trim();
@@ -308,7 +308,7 @@ fn search(call: &Call, args: &Map<String, Value>) -> Outcome {
         if let Some(around) = &h.around {
             chip["past"]["around"] = json!(around.iter().map(|x| {
                 let flat = flat_ws(x.text("text"));
-                json!({"role": x["role"], "text": flat.chars().take(240).collect::<String>(), "match": x["match"] == true})
+                json!({"role": x["role"], "text": clamp_chars(&flat, 240), "match": x["match"] == true})
             }).collect::<Vec<_>>());
         }
         chips.push(chip);
@@ -360,7 +360,7 @@ fn relay_remote_chat(
     }))
 }
 
-fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn read(call: &Call, args: &Object) -> Outcome {
     access::read_caller(call.scope)?;
     let id = text(args, "chatId").ok_or_else(|| fail("target_required", "Pass chatId."))?;
     if let Some(res) = relay_remote_chat(call, id, |m, r| crate::chat_relay::read_remote_chat(m, r, args), |o, _| o["chat"].str("title").unwrap_or("Chat").into()) {
@@ -458,11 +458,11 @@ pub(crate) fn wait_ms(asked: Option<i64>) -> u64 {
     asked.map_or(WAIT_DEFAULT_MS, |ms| ms.clamp(0, WAIT_MAX_MS as i64) as u64)
 }
 
-fn wait(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn wait(call: &Call, args: &Object) -> Outcome {
     access::read_caller(call.scope)?;
     let id = text(args, "chatId").ok_or_else(|| fail("target_required", "Pass chatId."))?;
     let ms = wait_ms(args.get("timeoutMs").and_then(Value::as_i64));
-    let timeout = Duration::from_millis(if cfg!(test) { ms.min(300) } else { ms });
+    let timeout = millis(if cfg!(test) { ms.min(300) } else { ms });
     if let Some(res) = relay_remote_chat(call, id, |m, r| crate::chat_relay::wait_remote_chat(m, r, text(args, "runId"), timeout), |_, r| r.into()) {
         return res;
     }
@@ -487,8 +487,8 @@ fn wait(call: &Call, args: &Map<String, Value>) -> Outcome {
     loop {
         if !target.is_working() { return Ok(answer(false)); }
         let left = timeout.saturating_sub(start.elapsed());
-        if left.is_zero() || call.cancelled.load(std::sync::atomic::Ordering::SeqCst) { return Ok(answer(true)); }
-        std::thread::sleep(left.min(WAIT_POLL));
+        if left.is_zero() || call.cancelled.get() { return Ok(answer(true)); }
+        sleep(left.min(WAIT_POLL));
     }
 }
 
@@ -501,12 +501,12 @@ fn selection_of(a: &Agent) -> Value {
 fn account_of(a: &Agent) -> String {
     let place = a.log_snapshot().iter().rev().find(|e| e["kind"] == "account_pick").and_then(|e| e["account"].as_u64()).unwrap_or(1);
     if place <= 1 { return String::new(); }
-    crate::accounts::state()[a.ai().as_str()].items("accounts")
+    accounts::state()[a.ai().as_str()].items("accounts")
         .find(|x| x["n"].as_u64() == Some(place)).and_then(|x| x.str("name")).unwrap_or("").into()
 }
 
 #[allow(clippy::type_complexity)]
-pub(super) fn selection_arg(args: &Map<String, Value>) -> Result<(Option<String>, Option<String>, Option<String>, Option<String>), Failure> {
+pub(super) fn selection_arg(args: &Object) -> Result<(Option<String>, Option<String>, Option<String>, Option<String>), Failure> {
     let Some(v) = args.get("modelSelection") else { return Ok((None, None, None, None)); };
     let Some(sel) = v.as_object() else { return Err(fail("invalid_request", "`modelSelection` must be an object.")); };
     if let Some(k) = sel.keys().find(|k| !matches!(k.as_str(), "ai" | "model" | "effort" | "account")) {
@@ -525,11 +525,11 @@ pub(super) fn selection_arg(args: &Map<String, Value>) -> Result<(Option<String>
 
 fn started_run(a: &Agent, before: f64, most: Duration) -> Option<String> {
     let end = Instant::now() + most;
-    while a.turn_started() <= before && Instant::now() < end { std::thread::sleep(Duration::from_millis(20)); }
+    while a.turn_started() <= before && Instant::now() < end { sleep(millis(20)); }
     (a.turn_started() > before).then(|| run_id(a.turn_started())).flatten()
 }
 
-fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn launch(call: &Call, args: &Object) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
     let title = text(args, "title").ok_or_else(|| fail("invalid_request", "Pass a title."))?.to_string();
     let runtime = access::resolve_runtime(opt_text(args, "runtimeMode")?.as_deref())?;
@@ -587,8 +587,8 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
     call.links(vec![chip(&chat)]);
     let run = message.as_ref().and_then(|m| {
         let (a, m, ask) = (chat.clone(), m.clone(), Ask { full, model: model.clone(), effort: effort.clone(), from: Sender::Chat(caller.agent.id.clone()), ..Default::default() });
-        std::thread::spawn(move || a.ask(&m, &ask));
-        started_run(&chat, 0.0, Duration::from_secs(1))
+        thread::spawn(move || a.ask(&m, &ask));
+        started_run(&chat, 0.0, secs(1))
     });
     let project_item = project.as_deref().map(|p| {
         let (id, name) = (project_id(p), projects::describe(p).text("name").to_string());
@@ -602,7 +602,7 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
     }))
 }
 
-fn send(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn send(call: &Call, args: &Object) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
     let message = opt_text(args, "message")?.filter(|m| !m.trim().is_empty()).ok_or_else(|| fail("invalid_request", "Pass a message."))?;
     max_len("message", &message, MAX_MESSAGE)?;
@@ -619,21 +619,21 @@ fn send(call: &Call, args: &Map<String, Value>) -> Outcome {
     let mut restarted = false;
     if mode_str == "restart" && target.is_working() {
         target.stop();
-        let end = Instant::now() + Duration::from_secs(5);
-        while target.is_working() && Instant::now() < end { std::thread::sleep(Duration::from_millis(50)); }
+        let end = Instant::now() + secs(5);
+        while target.is_working() && Instant::now() < end { sleep(millis(50)); }
         restarted = true;
     }
     let before = target.turn_started();
     let delivery = if target.is_working() { target.ask(&message, &ask); "queued" } else {
         let (a, m) = (target.clone(), message);
-        std::thread::spawn(move || a.ask(&m, &ask));
+        thread::spawn(move || a.ask(&m, &ask));
         if restarted { "restarted" } else { "started" }
     };
-    let run = if delivery == "queued" { run_id(target.turn_started()) } else { started_run(&target, before, Duration::from_secs(1)) };
+    let run = if delivery == "queued" { run_id(target.turn_started()) } else { started_run(&target, before, secs(1)) };
     Ok(json!({"chatId": target.id, "link": link_of(&target), "runId": run, "status": status_of(&target), "delivery": delivery}))
 }
 
-fn interrupt(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn interrupt(call: &Call, args: &Object) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
     opt_text(args, "reason")?;
     opt_bool(args, "stop")?;
@@ -651,7 +651,7 @@ fn interrupt(call: &Call, args: &Map<String, Value>) -> Outcome {
     Ok(json!({"chatId": target.id, "runId": current, "status": "interrupt_requested"}))
 }
 
-fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn update(call: &Call, args: &Object) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
     opt_choice(args, "action", &["rename"])?.ok_or_else(|| fail("invalid_request", "Pass action: 'rename'."))?;
     let target = resolve_writable_target(&caller, args, true)?;
@@ -662,7 +662,7 @@ fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
     Ok(json!({"chatId": target.id, "link": link_of(&target), "title": target.name()}))
 }
 
-fn organize(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn organize(call: &Call, args: &Object) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
     let action = opt_choice(args, "action", &["archive", "unarchive"])?.ok_or_else(|| fail("invalid_request", "Pass action: 'archive' or 'unarchive'."))?;
     if action == "unarchive" {
@@ -682,8 +682,8 @@ fn organize(call: &Call, args: &Map<String, Value>) -> Outcome {
     call.links(vec![chip(&target)]);
     if target.id == caller.agent.id {
         let me = target.clone();
-        std::thread::spawn(move || {
-            while me.is_working() && !me.is_closed() { std::thread::sleep(Duration::from_millis(250)); }
+        thread::spawn(move || {
+            while me.is_working() && !me.is_closed() { sleep(millis(250)); }
             if !me.is_closed() { agents::remove_agent(&me.id); }
         });
         return Ok(json!({"chatId": target.id, "link": link_of(&target), "closesWhenTurnEnds": true}));
@@ -692,7 +692,7 @@ fn organize(call: &Call, args: &Map<String, Value>) -> Outcome {
     Ok(json!({"chatId": target.id, "link": link_of(&target), "closed": true}))
 }
 
-fn configure(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn configure(call: &Call, args: &Object) -> Outcome {
     let setting = sets(args);
     let caller = if setting { access::writing_caller(call.scope)? } else { access::read_caller(call.scope)? };
     let target = access::resolve_chat(&caller, text(args, "chatId"), true)?;
@@ -711,7 +711,7 @@ fn configure(call: &Call, args: &Map<String, Value>) -> Outcome {
     Ok(json!({"chatId": target.id, "modelSelection": selection_of(&target), "runtimeMode": access::limits_of(&target).runtime.as_str(), "interactionMode": "default"}))
 }
 
-fn queue(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn queue(call: &Call, args: &Object) -> Outcome {
     let action = opt_choice(args, "action", &["list", "read", "cancel"])?.ok_or_else(|| fail("invalid_request", "Pass action: list, read or cancel."))?;
     let caller = if action == "cancel" { access::writing_caller(call.scope)? } else { access::read_caller(call.scope)? };
     let target = access::resolve_chat(&caller, text(args, "chatId"), true)?;
@@ -722,14 +722,14 @@ fn queue(call: &Call, args: &Map<String, Value>) -> Outcome {
     match action.as_str() {
         "list" => {
             let limit = opt_int(args, "limit", 1, 100)?.unwrap_or(20) as usize;
-            let all: Vec<_> = items.iter().map(|(id, t)| json!({"queuedId": id, "text": t.chars().take(200).collect::<String>(), "truncated": t.chars().count() > 200})).collect();
+            let all: Vec<_> = items.iter().map(|(id, t)| json!({"queuedId": id, "text": clamp_chars(&t, 200), "truncated": t.chars().count() > 200})).collect();
             let (shown, next) = page(&all, cursor_of(args)?, limit);
             Ok(json!({"items": shown, "nextCursor": next}))
         }
         "read" => {
             let id = qid()?;
             let (_, t) = items.iter().find(|(q, _)| q == id).ok_or_else(gone)?;
-            Ok(json!({"queuedId": id, "text": t.chars().take(16_000).collect::<String>(), "truncated": t.chars().count() > 16_000}))
+            Ok(json!({"queuedId": id, "text": clamp_chars(&t, 16_000), "truncated": t.chars().count() > 16_000}))
         }
         _ => {
             let id = qid()?;

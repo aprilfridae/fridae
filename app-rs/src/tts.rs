@@ -48,7 +48,7 @@ static ELEVENLABS_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn is_elevenlabs_voice(v: &str) -> bool {
     v.strip_prefix("elevenlabs:").is_some_and(|id| {
-        (4..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        (4..=64).contains(&id.len()) && id.is_plain("-_")
     })
 }
 
@@ -67,13 +67,13 @@ pub fn elevenlabs_file() -> PathBuf {
     paths::private_dir().join("elevenlabs.json")
 }
 
-fn read_el_store(path: &Path) -> Map<String, Value> {
+fn read_el_store(path: &Path) -> Object {
     read_json(path)
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default()
 }
 
-fn write_el_store(path: &Path, obj: &Map<String, Value>) -> Result<(), String> {
+fn write_el_store(path: &Path, obj: &Object) -> Result {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).context("Could not create private folder")?;
     }
@@ -92,8 +92,8 @@ fn write_el_store(path: &Path, obj: &Map<String, Value>) -> Result<(), String> {
 pub fn elevenlabs_api_key() -> Option<String> {
     let saved = read_el_store(&elevenlabs_file())
         .filled("api_key")
-        .map(str::to_string);
-    saved.or_else(|| std::env::var("ELEVENLABS_API_KEY").ok().map(|s| s.trim().to_string()).nonempty())
+        .owned();
+    saved.or_else(|| env::var("ELEVENLABS_API_KEY").ok().map(|s| s.trim().to_string()).nonempty())
 }
 
 fn mask_api_key(key: &str) -> String {
@@ -113,7 +113,7 @@ fn el_model_list_json() -> Value {
 pub(crate) fn elevenlabs_status_in(path: &Path, env_key: Option<&str>) -> Value {
     let raw = read_el_store(path);
     let saved_key = raw.filled("api_key");
-    let env_k = env_key.map(str::trim).nonempty();
+    let env_k = env_key.trimmed();
     let (key, source) = match (saved_key, env_k) {
         (Some(k), _) => (Some(k), "saved"),
         (None, Some(k)) => (Some(k), "env"),
@@ -150,11 +150,11 @@ pub(crate) fn elevenlabs_status_in(path: &Path, env_key: Option<&str>) -> Value 
 
 pub fn elevenlabs_get() -> Value {
     let _g = lock(&ELEVENLABS_LOCK);
-    let env_k = std::env::var("ELEVENLABS_API_KEY").ok();
+    let env_k = env::var("ELEVENLABS_API_KEY").ok();
     json!({"ok": true, "elevenlabs": elevenlabs_status_in(&elevenlabs_file(), env_k.as_deref())})
 }
 
-fn fetch_elevenlabs_profile_and_voices(api_key: &str) -> Result<(String, u64, u64, Vec<Value>), String> {
+fn fetch_elevenlabs_profile_and_voices(api_key: &str) -> Result<(String, u64, u64, Vec<Value>)> {
     let agent = crate::github::http();
     let (u_code, u_val) = crate::github::answer(
         agent.get(&format!("{ELEVENLABS_API}/user"))
@@ -212,7 +212,7 @@ pub(crate) fn elevenlabs_pause_text(text: &str) -> String {
 pub fn elevenlabs_post(body: &Value) -> Value {
     let action = body.str("action").unwrap_or("connect").trim();
     let path = elevenlabs_file();
-    let env_k = std::env::var("ELEVENLABS_API_KEY").ok();
+    let env_k = env::var("ELEVENLABS_API_KEY").ok();
     match action {
         "disconnect" => {
             {
@@ -249,7 +249,7 @@ pub fn elevenlabs_post(body: &Value) -> Value {
                 let _g = lock(&ELEVENLABS_LOCK);
                 read_el_store(&path).owned("api_key")
             };
-            let asked_key = body.filled("api_key").map(str::to_string);
+            let asked_key = body.filled("api_key").owned();
             let key = match asked_key.clone().or(existing_key).or_else(|| env_k.clone().nonblank()) {
                 Some(k) => k,
                 None => return err_json("Enter your ElevenLabs API key first."),
@@ -361,10 +361,10 @@ fn speak_elevenlabs(req: &SpeakReq) -> Value {
 const WEIGHT_FILES: [&str; 5] = [
     "config.json", "tokenizer.json", "model.safetensors", "vocoder.safetensors", "voices.safetensors",
 ];
-const SYNTH_WAIT: Duration = Duration::from_secs(240);
-const IDLE: Duration = Duration::from_secs(120);
+const SYNTH_WAIT: Duration = secs(240);
+const IDLE: Duration = secs(120);
 const MAX_TEXT_CHARS: usize = 4000;
-const STATUS_CACHE_TTL: Duration = Duration::from_secs(5);
+const STATUS_CACHE_TTL: Duration = secs(5);
 
 const KEY_VOICE: &str = "tts_voice";
 const KEY_TONE: &str = "tts_tone";
@@ -408,7 +408,7 @@ impl Default for TtsSettings {
     }
 }
 
-pub(crate) fn settings_from(cfg: &Map<String, Value>) -> TtsSettings {
+pub(crate) fn settings_from(cfg: &Object) -> TtsSettings {
     let mut s = TtsSettings::default();
     if let Some(v) = cfg.get(KEY_VOICE).and_then(Value::as_str).filter(|v| is_valid_voice(v)) {
         s.voice = v.to_string();
@@ -547,7 +547,7 @@ pub fn status() -> Value {
     let backend = probed.as_ref().and_then(|v| v.str("backend")).unwrap_or("").to_string();
     let hardware = probed.as_ref().and_then(|v| v.str("hardware")).unwrap_or("").to_string();
     let folder = dir().join(MODEL_ID).shown();
-    let env_k = std::env::var("ELEVENLABS_API_KEY").ok();
+    let env_k = env::var("ELEVENLABS_API_KEY").ok();
     let el = {
         let _g = lock(&ELEVENLABS_LOCK);
         elevenlabs_status_in(&elevenlabs_file(), env_k.as_deref())
@@ -603,12 +603,12 @@ fn begin_setup(onnx: bool) -> bool {
     lock(setup_state(onnx)).begin("", if onnx { "download" } else { "runtime" })
 }
 
-fn finish_setup(onnx: bool, end: Result<(), String>) {
+fn finish_setup(onnx: bool, end: Result) {
     if !onnx { invalidate_probe(); }
     let engine = if onnx { "supertonic-3" } else { MODEL_ID };
     {
         let mut s = lock(setup_state(onnx));
-        if std::mem::take(&mut s.stopping) {
+        if mem::take(&mut s.stopping) {
             return s.end(false, "");
         }
         s.end(end.is_ok(), end.as_ref().err().map_or("", String::as_str));
@@ -622,7 +622,7 @@ fn finish_setup(onnx: bool, end: Result<(), String>) {
     }
 }
 
-static SUPERTONIC_PACK: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+static SUPERTONIC_PACK: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../promo/scripts/supertonic-pack.json")).expect("embedded voice manifest")
 });
 
@@ -636,7 +636,7 @@ fn shorts_engine() -> PathBuf {
     }
     #[cfg(windows)]
     {
-        std::env::var_os("LOCALAPPDATA")
+        env::var_os("LOCALAPPDATA")
             .nonempty()
             .map(PathBuf::from)
             .unwrap_or_else(|| paths::home_dir().join("AppData").join("Local"))
@@ -645,7 +645,7 @@ fn shorts_engine() -> PathBuf {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        std::env::var_os("XDG_DATA_HOME")
+        env::var_os("XDG_DATA_HOME")
             .nonempty()
             .map(PathBuf::from)
             .unwrap_or_else(|| paths::home_dir().join(".local/share"))
@@ -654,7 +654,7 @@ fn shorts_engine() -> PathBuf {
     }
 }
 
-fn supertonic_command(mode: &str) -> Result<Command, String> {
+fn supertonic_command(mode: &str) -> Result<Command> {
     let root = shorts_engine();
     let node = root.join(if cfg!(windows) { "node/node.exe" } else { "node/bin/node" });
     let cwd = root.join("renderer");
@@ -668,7 +668,7 @@ fn supertonic_command(mode: &str) -> Result<Command, String> {
     Ok(cmd)
 }
 
-fn supertonic_pack_name() -> Result<&'static str, String> {
+fn supertonic_pack_name() -> Result<&'static str> {
     let name = SUPERTONIC_PACK.text("pack");
     let mut comps = Path::new(name).components();
     match (comps.next(), comps.next()) {
@@ -690,7 +690,7 @@ fn supertonic_ready() -> bool {
     })
 }
 
-fn remove_supertonic_in(engine_root: &Path, pack_name: &str) -> Result<(), String> {
+fn remove_supertonic_in(engine_root: &Path, pack_name: &str) -> Result {
     let mut comps = Path::new(pack_name).components();
     if !matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(_)), None)) || pack_name.is_empty() {
         bail!("Invalid Supertonic 3 pack name.");
@@ -745,7 +745,7 @@ pub fn setup_supertonic() -> Value {
     };
     if !supertonic_ready() && begin_setup(true) {
         paths::own_group(&mut cmd);
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.captured();
         thread::spawn(move || run_setup(cmd, true));
     }
     json!({"ok":true, "running":lock(&SUPERTONIC_SETUP).running, "supertonic":supertonic_ready()})
@@ -776,7 +776,7 @@ pub fn setup() -> Value {
         let data = dir().shown();
         let mut c = paths::cli(&["tts", "setup", "--data", &data, "--json-progress"]);
         paths::own_group(&mut c);
-        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c.captured();
         thread::spawn(move || run_setup(c, false));
     }
     status()
@@ -788,7 +788,7 @@ static ONNX_WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn call(worker: &mut Worker, req: &Value, wait: Duration) -> Result<Value, String> {
+fn call(worker: &mut Worker, req: &Value, wait: Duration) -> Result<Value> {
     worker.ask([req.to_string().into_bytes(), b"\n".to_vec()], wait).map_err(|why| match why {
         Silent::TooSlow => "Caramel-2 took too long to generate speech.".into(),
         Silent::Stopped(Some(line), _) => format!("Caramel-2 stopped unexpectedly: {}", clamp_chars(&line, 260)),
@@ -796,7 +796,7 @@ fn call(worker: &mut Worker, req: &Value, wait: Duration) -> Result<Value, Strin
     })
 }
 
-fn ready(slot: &mut Option<Worker>, onnx: bool) -> Result<&mut Worker, String> {
+fn ready(slot: &mut Option<Worker>, onnx: bool) -> Result<&mut Worker> {
     tool_child::ready(if onnx { &ONNX_WORKER } else { &WORKER }, slot, IDLE, || {
         let cmd = if onnx { supertonic_command("--serve")? } else { paths::cli(&["tts", "serve", "--data", &dir().shown()]) };
         Worker::spawn(cmd, "tts").context("Could not start the Caramel-2 voice worker")
@@ -814,7 +814,7 @@ pub(crate) struct SpeakReq {
     pub best_of: u8,
 }
 
-pub(crate) fn validate_speak(body: &Value, defaults: &TtsSettings) -> Result<SpeakReq, String> {
+pub(crate) fn validate_speak(body: &Value, defaults: &TtsSettings) -> Result<SpeakReq> {
     let text = body.text("text").trim().to_string();
     if text.is_empty() {
         bail!("There is no text to speak.");
@@ -877,7 +877,7 @@ pub fn speak(body: &Value) -> Value {
     let tmp_dir = paths::work("tts-tmp");
     let _ = fs::create_dir_all(&tmp_dir);
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let out_wav = tmp_dir.join(format!("speech-{}-{seq}.wav", std::process::id()));
+    let out_wav = tmp_dir.join(format!("speech-{}-{seq}.wav", process::id()));
     let payload = json!({
         "text": req.text,
         "voice": req.voice,

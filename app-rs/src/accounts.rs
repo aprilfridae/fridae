@@ -23,7 +23,7 @@ pub const KEPT_FROM_SECOND: [&str; 3] = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GO
 const GEMINI_ADDED_HERE: bool = cfg!(any(windows, target_os = "macos", target_os = "linux"));
 const KEYCHAIN_KEY: &str = ".fridae-keychain-key";
 const KEYCHAIN_LIST_FILE: &str = "com.apple.security.plist";
-const SECURITY_LIMIT: Duration = Duration::from_secs(5);
+const SECURITY_LIMIT: Duration = secs(5);
 const SIGN_IN_PLACES: [&str; 8] = ["config", "data", ".credentials.json", ".claude.json", ".gemini", "Library", KEYCHAIN_KEY, "auth.json"];
 const CLAUDE_LINKED: [&str; 9] = ["settings.json", "skills", "plugins", "agents", "commands", "CLAUDE.md", "rules", "output-styles", "keybindings.json"];
 #[cfg(not(windows))]
@@ -225,24 +225,24 @@ pub fn not_offered_why(ai: &str) -> Option<&'static str> {
 
 fn random_bytes(bytes: &mut [u8]) -> bool {
     #[cfg(not(windows))]
-    return fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, bytes)).is_ok();
+    return fs::File::open("/dev/urandom").and_then(|mut f| io::Read::read_exact(&mut f, bytes)).is_ok();
     #[cfg(windows)]
     {
         use std::hash::{BuildHasher, Hasher};
-        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let nanos = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
         for chunk in bytes.chunks_mut(8) {
             let mut h = std::collections::hash_map::RandomState::new().build_hasher();
             h.write_u128(nanos);
-            h.write_u32(std::process::id());
-            h.write_u64(COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            h.write_u32(process::id());
+            h.write_u64(COUNT.fetch_add(1, Ordering::Relaxed));
             chunk.copy_from_slice(&h.finish().to_le_bytes()[..chunk.len()]);
         }
         true
     }
 }
 
-pub fn add(ai: &str) -> Result<String, String> {
+pub fn add(ai: &str) -> Result<String> {
     if !offered(ai) { bail!("Another account is not offered for that AI here."); }
     if list(ai).len() >= MOST { bail!("{MOST} added accounts is the most Fridae keeps for one AI. Remove one first."); }
     let mut bytes = [0u8; 6];
@@ -304,9 +304,9 @@ pub fn remove(ai: &str, name: &str) -> Option<PathBuf> {
     crate::limits::wake_watch();
     if cfg!(not(test)) {
         let (ai, name, again) = (ai.to_string(), name.to_string(), dir.clone());
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             for wait in [5, 35] {
-                std::thread::sleep(Duration::from_secs(wait));
+                sleep(secs(wait));
                 if fs::symlink_metadata(&again).is_ok() && folder_of(&ai, &name).is_none() {
                     if remove_folder(&again) { forget_left(&ai, &again); } else { note_left(&ai, Some(again.clone())); }
                 }
@@ -453,14 +453,14 @@ pub(crate) fn users_claude() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("users-claude");
     #[allow(unreachable_code)]
-    std::env::var_os("CLAUDE_CONFIG_DIR").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".claude"))
+    env::var_os("CLAUDE_CONFIG_DIR").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".claude"))
 }
 
 pub(crate) fn users_codex() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("users-codex");
     #[allow(unreachable_code)]
-    std::env::var_os("CODEX_HOME").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"))
+    env::var_os("CODEX_HOME").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"))
 }
 
 pub fn prepare_of(ai: &str, name: &str) -> Option<PathBuf> {
@@ -481,7 +481,7 @@ fn ensure_codex_file_store(dir: &Path) -> bool {
     let cfg = dir.join("config.toml");
     match fs::symlink_metadata(&cfg) {
         Ok(m) => m.file_type().is_file() && !is_link(&m),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => place_whole(&cfg, CODEX_FILE_STORE_CONFIG, true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => place_whole(&cfg, CODEX_FILE_STORE_CONFIG, true),
         Err(_) => false,
     }
 }
@@ -507,8 +507,8 @@ pub fn ready_of_until(ai: &str, name: &str, stop: &dyn Fn() -> bool) -> Option<P
     (ai != "gemini" || keychain_open(&dir, stop)).then_some(dir)
 }
 
-type UsableCacheMap = HashMap<(String, String), (std::time::Instant, bool)>;
-static USABLE_CACHE: LazyLock<Mutex<UsableCacheMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+type UsableCacheMap = HashMap<(String, String), (Instant, bool)>;
+static USABLE_CACHE: LazyLock<Mutex<UsableCacheMap>> = LazyLock::new(Default::default);
 
 fn invalidate_usable_cache() {
     lock(&USABLE_CACHE).clear();
@@ -523,14 +523,14 @@ fn usable_of_dir(ai: &str, name: &str, dir: &Path) -> bool {
     if cfg!(not(test)) {
         let guard = lock(&USABLE_CACHE);
         if let Some((at, ok)) = guard.get(&(ai.to_string(), name.to_string()))
-            && at.elapsed() < Duration::from_secs(2)
+            && at.elapsed() < secs(2)
         {
             return *ok;
         }
     }
     let ok = usable_of_dir_uncached(ai, dir);
     if cfg!(not(test)) {
-        lock(&USABLE_CACHE).insert((ai.to_string(), name.to_string()), (std::time::Instant::now(), ok));
+        lock(&USABLE_CACHE).insert((ai.to_string(), name.to_string()), (Instant::now(), ok));
     }
     ok
 }
@@ -605,7 +605,7 @@ fn keychain_its_own(home: &Path, users: &Path) -> bool {
     for entry in entries.flatten() {
         let meta = match fs::symlink_metadata(entry.path()) {
             Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(_) => return false,
         };
         if meta.file_type().is_symlink() { return false; }
@@ -617,7 +617,7 @@ fn keychain_its_own(home: &Path, users: &Path) -> bool {
             if shared(&meta) {
                 let mut still = true;
                 for _ in 0..3 {
-                    std::thread::sleep(Duration::from_millis(60));
+                    sleep(millis(60));
                     still = fs::symlink_metadata(entry.path()).is_ok_and(|m| shared(&m) || m.file_type().is_symlink());
                     if !still { break; }
                 }
@@ -630,17 +630,17 @@ fn keychain_its_own(home: &Path, users: &Path) -> bool {
 
 static KEYCHAIN_LOCKS: Mutex<Option<HashMap<PathBuf, Arc<Mutex<()>>>>> = Mutex::new(None);
 static KEYCHAIN_FAILED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-static NEW_FILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static UNLOCKED_KEYCHAINS: LazyLock<Mutex<HashMap<PathBuf, Option<(SystemTime, u64)>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static NEW_FILE: AtomicU64 = AtomicU64::new(0);
+static UNLOCKED_KEYCHAINS: LazyLock<Mutex<HashMap<PathBuf, Option<(SystemTime, u64)>>>> = LazyLock::new(Default::default);
 
 fn keychain_lock(home: &Path) -> Arc<Mutex<()>> {
     lock(&KEYCHAIN_LOCKS).get_or_insert_with(HashMap::new).entry(home.to_path_buf()).or_default().clone()
 }
 
 fn beside(file: &Path) -> PathBuf {
-    let n = NEW_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let n = NEW_FILE.fetch_add(1, Ordering::Relaxed);
     let name = file.file_name().map(|n| n.shown()).unwrap_or_default();
-    file.with_file_name(format!(".fridae-new-{}-{n}-{name}", std::process::id()))
+    file.with_file_name(format!(".fridae-new-{}-{n}-{name}", process::id()))
 }
 
 fn place_whole(file: &Path, text: &str, private: bool) -> bool {
@@ -654,7 +654,7 @@ fn place_whole(file: &Path, text: &str, private: bool) -> bool {
     }
     #[cfg(not(unix))]
     let _ = private;
-    let written = options.open(&new).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()).and_then(|_| f.sync_all())).is_ok();
+    let written = options.open(&new).and_then(|mut f| io::Write::write_all(&mut f, text.as_bytes()).and_then(|_| f.sync_all())).is_ok();
     let placed = written && fs::hard_link(&new, file).is_ok();
     let _ = fs::remove_file(&new);
     placed
@@ -666,7 +666,7 @@ enum ListFile { Missing, Ours, Changed }
 fn list_file(home: &Path) -> ListFile {
     let list = home.join("Library/Preferences").join(KEYCHAIN_LIST_FILE);
     match fs::symlink_metadata(&list) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ListFile::Missing,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => ListFile::Missing,
         Ok(m) if m.file_type().is_file() && fs::read(&list).is_ok_and(|b| b == KEYCHAIN_LIST.as_bytes()) => ListFile::Ours,
         _ => ListFile::Changed,
     }
@@ -706,13 +706,13 @@ fn new_keychain_key(home: &Path) -> Option<String> {
     let file = home.join(KEYCHAIN_KEY);
     if fs::symlink_metadata(&file).is_ok() { return None; }
     let mut bytes = [0u8; 24];
-    fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes)).ok()?;
+    fs::File::open("/dev/urandom").and_then(|mut f| io::Read::read_exact(&mut f, &mut bytes)).ok()?;
     let key = paths::hex(&bytes);
     place_whole(&file, &key, true).then_some(key)
 }
 
-fn security_command(home: &Path) -> std::process::Command {
-    let mut cmd = std::process::Command::new("/usr/bin/security");
+fn security_command(home: &Path) -> Command {
+    let mut cmd = Command::new("/usr/bin/security");
     cmd.arg("-i").current_dir(home);
     self::home(&mut cmd, home);
     cmd
@@ -776,7 +776,7 @@ fn keychain_open_in(home: &Path, stop: &dyn Fn() -> bool) -> bool {
         }
     };
     if !real_file(&file) || keychain_changed_in(home) { return false; }
-    let sig = crate::projects::file_stamp(&file);
+    let sig = projects::file_stamp(&file);
     #[cfg(not(test))]
     {
         let cached = sig.is_some() && lock(&UNLOCKED_KEYCHAINS).get(&file).is_some_and(|p| *p == sig);
@@ -855,7 +855,7 @@ fn parent_its_own(dir: &Path, to: &Path) -> bool {
             Ok(m) => {
                 if is_link(&m) || !m.is_dir() { return false; }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 if fs::create_dir(&cur).is_err() { return false; }
                 let _ = fs::set_permissions(&cur, fs::Permissions::from_mode(0o700));
             }
@@ -866,13 +866,13 @@ fn parent_its_own(dir: &Path, to: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn junction(target: &Path, link: &Path) -> Result<(), String> {
+fn junction(target: &Path, link: &Path) -> Result {
     use crate::paths::Start;
     use std::io::Read;
     use std::time::Instant;
     let plain = |p: &Path| {
         let s = p.to_string_lossy().replace('/', "\\");
-        s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
+        s.strip_prefix(r"\\?\").owned().unwrap_or(s)
     };
     // The runners' %TEMP% often carries an 8.3 short name (RUNNER~1) and `mklink` rejects that link path with
     // "The filename, directory name, or volume label syntax is incorrect." Use the long form of both paths.
@@ -892,20 +892,18 @@ fn junction(target: &Path, link: &Path) -> Result<(), String> {
     // `cmd /C mklink` cannot parse these paths on the Windows runners (three argument forms all failed), so create
     // the junction through PowerShell's Win32 call instead. stdin is null and a kill after 10 s keeps a stuck child
     // from holding the whole test run; stdout/stderr are read for the caller's own message.
-    let mut c = std::process::Command::new("powershell");
+    let mut c = Command::new("powershell");
     c.args(["-NoProfile", "-NonInteractive", "-Command"])
         .arg(format!("New-Item -ItemType Junction -Path '{l}' -Target '{t}' | Out-Null"))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .captured();
     paths::quiet(&mut c);
     let mut child = c.start().context("could not start the junction command")?;
     let (mut out, mut err) = (String::new(), String::new());
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + secs(10);
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) if Instant::now() < deadline => sleep(millis(50)),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -954,7 +952,7 @@ fn write_marker(dir: &Path, names: &[String]) {
 
 #[cfg(windows)]
 fn cmd_exe() -> PathBuf {
-    std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p| p.is_absolute())
+    env::var_os("SystemRoot").map(PathBuf::from).filter(|p| p.is_absolute())
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("System32/cmd.exe")
 }
 
@@ -995,7 +993,7 @@ fn hard_link_in(dir: &Path, name: &str, from: &Path) -> bool {
     true
 }
 
-pub fn env_of(cmd: &mut std::process::Command, ai: &str, account: Option<&str>) -> bool {
+pub fn env_of(cmd: &mut Command, ai: &str, account: Option<&str>) -> bool {
     let Some(name) = account else { return true };
     match (ai, ready_of(ai, name)) {
         ("claude", Some(dir)) => { point(cmd, &dir); true }
@@ -1007,16 +1005,16 @@ pub fn env_of(cmd: &mut std::process::Command, ai: &str, account: Option<&str>) 
     }
 }
 
-pub fn codex_home(cmd: &mut std::process::Command, dir: &Path) {
+pub fn codex_home(cmd: &mut Command, dir: &Path) {
     cmd.env("CODEX_HOME", dir);
 }
 
-pub fn home(cmd: &mut std::process::Command, dir: &Path) {
+pub fn home(cmd: &mut Command, dir: &Path) {
     cmd.env("HOME", dir);
     #[cfg(windows)]
     {
         cmd.env("USERPROFILE", dir).env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
-        crate::paths::quiet_gemini_updater(dir);
+        paths::quiet_gemini_updater(dir);
     }
     #[cfg(target_os = "linux")]
     {
@@ -1028,7 +1026,7 @@ pub fn home(cmd: &mut std::process::Command, dir: &Path) {
     }
 }
 
-pub fn point(cmd: &mut std::process::Command, dir: &Path) {
+pub fn point(cmd: &mut Command, dir: &Path) {
     cmd.env("CLAUDE_CONFIG_DIR", dir).env("CLAUDE_SECURESTORAGE_CONFIG_DIR", dir);
 }
 
@@ -1231,7 +1229,7 @@ impl TurnGate {
         TurnGate { st: Mutex::new(GateState { account: None, holders: Vec::new(), next: 1 }), cv: Condvar::new() }
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, GateState> { lock(&self.st) }
+    fn state(&self) -> MutexGuard<'_, GateState> { lock(&self.st) }
 
     /// The account turns run on now ("" for the user's own), if any turn holds the gate.
     pub fn running(&self) -> Option<String> { self.state().account.clone() }
@@ -1274,7 +1272,7 @@ impl TurnGate {
             }
             let st = self.state();
             if st.account.as_deref().is_some_and(|a| a != account) {
-                drop(self.cv.wait_timeout(st, Duration::from_millis(500)).unwrap_or_else(|e| e.into_inner()));
+                drop(self.cv.wait_timeout(st, millis(500)).unwrap_or_else(|e| e.into_inner()));
             }
         }
     }

@@ -11,7 +11,7 @@ use std::{
     process::Command,
 };
 
-fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
+fn run(dir: &Path, args: &[&str]) -> Result<String> {
     let exe = paths::which("jj").ok_or("Install jj on this computer to use Jujutsu workspaces.")?;
     let mut cmd = Command::new(exe);
     paths::quiet(&mut cmd);
@@ -33,7 +33,7 @@ fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
             ".env.*".to_string(),
             ".agents/**".to_string(),
         ];
-        patterns.extend(chat_tree::SECRET_NAMES.into_iter().map(str::to_owned));
+        patterns.extend(chat_tree::SECRET_NAMES.into_iter().owned());
         patterns.extend(
             chat_tree::SECRET_ENDS
                 .iter()
@@ -42,12 +42,11 @@ fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
         let exclude = patterns
             .iter()
             .map(|p| format!(r#"root-glob-i:"**/{p}""#))
-            .collect::<Vec<_>>()
-            .join(" | ");
+            .joined(" | ");
         let filter = format!("({}) ~ ({exclude})", current.trim());
         cmd.arg("--config").arg(format!(
             "snapshot.auto-track={}",
-            serde_json::Value::String(filter)
+            Value::String(filter)
         ));
     }
     cmd.args(args);
@@ -57,16 +56,14 @@ fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
     if !result.status.success() {
         bail!(
             "jj failed. {}",
-            String::from_utf8_lossy(&result.stderr)
-                .chars()
-                .take(500)
-                .collect::<String>()
+            clamp_chars(&String::from_utf8_lossy(&result.stderr)
+                , 500)
                 .trim()
         );
     }
     String::from_utf8(result.stdout).map_err(|_| "Cannot safely read these jj paths.".into())
 }
-fn root(dir: &Path) -> Result<PathBuf, String> {
+fn root(dir: &Path) -> Result<PathBuf> {
     let raw = run(dir, &["--ignore-working-copy", "workspace", "root"])?;
     let p = canon(Path::new(raw.trim_end_matches(['\n', '\r'])));
     if !p.join(".jj").is_dir() || !canon(dir).starts_with(&p) {
@@ -74,7 +71,7 @@ fn root(dir: &Path) -> Result<PathBuf, String> {
     }
     Ok(p)
 }
-pub fn choose(dir: &Path, method: &str) -> Result<&'static str, String> {
+pub fn choose(dir: &Path, method: &str) -> Result<&'static str> {
     let in_jj = dir.ancestors().any(|p| p.join(".jj").is_dir());
     if method == "jj" || method == "auto" && in_jj && paths::which("jj").is_some() {
         if !in_jj {
@@ -91,7 +88,7 @@ pub fn choose(dir: &Path, method: &str) -> Result<&'static str, String> {
         None => Ok("git"),
     }
 }
-pub fn probe(dir: &Path) -> serde_json::Value {
+pub fn probe(dir: &Path) -> Value {
     let selected = crate::extensions::method();
     let method = choose(dir, &selected);
     let git = chat_tree::git_refusal(dir);
@@ -101,16 +98,16 @@ pub fn probe(dir: &Path) -> serde_json::Value {
         && !dir.ancestors().any(|p| p.join(".jj").exists())
         && (!dir.ancestors().any(|p| p.join(".git").exists())
             || git.as_ref().is_some_and(|e| e.contains("no commits yet")));
-    serde_json::json!({"ok":true,"default":selected,"localOnly":local_only,"can":method.is_ok(),"method":method.as_ref().ok(),"why":method.as_ref().err(),"gitError":git,"jjError":jj})
+    json!({"ok":true,"default":selected,"localOnly":local_only,"can":method.is_ok(),"method":method.as_ref().ok(),"why":method.as_ref().err(),"gitError":git,"jjError":jj})
 }
-pub fn make(dir: &Path, title: &str) -> Result<ChatTree, String> {
+pub fn make(dir: &Path, title: &str) -> Result<ChatTree> {
     let top = root(dir)?;
     // Only a real launch snapshots. Never let a project probe track files. jj
     // normally auto-tracks every unignored file. Exclude common secret paths
     // from its first snapshot and reject a revision containing a private file.
     let snapshot = run(&top, &["log", "-r", "@", "--no-graph", "-T", "commit_id"])?;
     if snapshot.len() != 40 && snapshot.len() != 64
-        || !snapshot.bytes().all(|b| b.is_ascii_hexdigit())
+        || !snapshot.is_hex()
     {
         bail!("Cannot pin the jj revision.");
     }
@@ -183,7 +180,7 @@ pub fn valid(t: &ChatTree) -> bool {
     };
     path.starts_with(chat_tree::root().join("jj"))
         && chat_tree::under_root(path)
-        && path.file_name().and_then(|s| s.to_str()) == Some(name)
+        && path.name_text() == Some(name)
         && canon(&t.folder()).starts_with(canon(path))
         && root(path).is_ok_and(|p| p == canon(path))
         && run(
@@ -206,7 +203,7 @@ pub fn discard(source: &Path, t: &ChatTree) {
         }
     }
 }
-pub fn status(t: &ChatTree) -> serde_json::Value {
+pub fn status(t: &ChatTree) -> Value {
     let mut v = t.json();
     v["present"] = valid(t).into();
     if v["present"] == true {
@@ -216,7 +213,7 @@ pub fn status(t: &ChatTree) -> serde_json::Value {
         ) {
             Ok(changes) => {
                 v["changes"] = changes.lines().count().into();
-                v["summary"] = changes.chars().take(1500).collect::<String>().into();
+                v["summary"] = clamp_chars(&changes, 1500).into();
             }
             Err(e) => v["error"] = e.into(),
         }

@@ -42,7 +42,7 @@ static MODELS: Mutex<ModelCache> = Mutex::new(ModelCache {
 });
 static LOADING: AtomicBool = AtomicBool::new(false);
 
-fn lock_models() -> std::sync::MutexGuard<'static, ModelCache> {
+fn lock_models() -> MutexGuard<'static, ModelCache> {
     lock(&MODELS)
 }
 
@@ -86,10 +86,10 @@ fn probe_and_store() {
                 "--verbose", "--no-session-persistence", "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#,
                 "--settings", r#"{"disableAllHooks":true}"#]);
             paths::child_env(&mut cmd, "claude");
-            if let Some(home) = crate::agents::claude_home() { cmd.env("HOME", home); }
+            if let Some(home) = agents::claude_home() { cmd.env("HOME", home); }
             let request = json!({"type":"control_request","request_id":"fridae_models","request":{"subtype":"initialize"}}).to_string();
             crate::limits::ask(cmd, &[request], &|v| v["response"]["request_id"] == "fridae_models",
-                std::time::Duration::from_secs(10), "Claude Code").ok()
+                secs(10), "Claude Code").ok()
         })
         .map(|reply| model_choices(&reply["response"]["response"]))
         .unwrap_or_default();
@@ -104,11 +104,11 @@ fn probe_and_store() {
     } else {
         m.failures = m.failures.saturating_add(1);
     }
-    LOADING.store(false, Ordering::SeqCst);
+    LOADING.set(false);
 }
 
 fn mark_probe_started() -> bool {
-    if LOADING.swap(true, Ordering::SeqCst) {
+    if LOADING.replace(true) {
         return false;
     }
     let mut m = lock_models();
@@ -146,12 +146,12 @@ pub fn refresh_models() {
     };
     let binary_changed = check_fp && binary_fingerprint(paths::find_agent()) != prev_fp;
     if refresh_due(empty, elapsed, failures, binary_changed) && mark_probe_started() {
-        std::thread::spawn(probe_and_store);
+        thread::spawn(probe_and_store);
     }
 }
 
 pub fn knows(model: &str) -> bool {
-    crate::agents::MODELS.contains(&model)
+    agents::MODELS.contains(&model)
         || lock_models().models.iter().any(|(id, _)| id == model)
 }
 
@@ -183,11 +183,11 @@ fn turn_line(line: &[u8]) -> bool {
 
 impl Live {
     /// Starts a kept-open Claude Code process with `cmd` and launch `key`.
-    pub fn start(cmd: Command, key: String) -> std::io::Result<Arc<Live>> {
+    pub fn start(cmd: Command, key: String) -> io::Result<Arc<Live>> {
         Live::start_as(cmd, key, "claude", turn_line)
     }
 
-    fn send_user(&self, uuid: &str, text: &str, priority: Option<&str>) -> std::io::Result<()> {
+    fn send_user(&self, uuid: &str, text: &str, priority: Option<&str>) -> io::Result<()> {
         let mut msg = json!({"type": "user", "uuid": uuid, "session_id": "", "parent_tool_use_id": null,
                              "message": {"role": "user", "content": [{"type": "text", "text": text}]}});
         if let Some(p) = priority {
@@ -202,12 +202,12 @@ impl Live {
     }
 
     /// Sends one user message with correlation `uuid`.
-    pub fn say(&self, uuid: &str, text: &str) -> std::io::Result<()> {
+    pub fn say(&self, uuid: &str, text: &str) -> io::Result<()> {
         self.send_user(uuid, text, None)
     }
 
     /// Steers a running Claude turn over stdin (`priority: "next"` preserves in-flight tools).
-    pub fn steer(&self, uuid: &str, text: &str) -> std::io::Result<()> {
+    pub fn steer(&self, uuid: &str, text: &str) -> io::Result<()> {
         self.send_user(uuid, text, Some("next"))
     }
 

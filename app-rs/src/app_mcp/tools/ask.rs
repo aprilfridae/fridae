@@ -41,7 +41,7 @@ fn schema() -> Value {
     }, "required": ["question", "options"]})
 }
 
-fn labels(_: &Map<String, Value>) -> (Labels, Summary) {
+fn labels(_: &Object) -> (Labels, Summary) {
     words("Ask", "Asking", "Asked", "the user", "Asked", "question", "questions")
 }
 
@@ -51,7 +51,7 @@ pub fn one_at_a_time(question: &str) -> String {
 }
 
 /// A card's fields, checked: (question, why, options, other).
-fn card_of(args: &Map<String, Value>) -> Result<(String, String, Vec<Value>, bool), crate::app_mcp::Failure> {
+fn card_of(args: &Object) -> Result<(String, String, Vec<Value>, bool), crate::app_mcp::Failure> {
     let question = opt_text(args, "question")?.map(|q| flat_ws(&q)).unwrap_or_default();
     if question.is_empty() {
         return Err(fail("invalid_request", "`question` is required."));
@@ -79,10 +79,10 @@ fn card_of(args: &Map<String, Value>) -> Result<(String, String, Vec<Value>, boo
     Ok((question, why, options, opt_bool(args, "other")?.unwrap_or(true)))
 }
 
-fn ask(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn ask(call: &Call, args: &Object) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
     let (question, why, options, other) = card_of(args)?;
-    let id = format!("q{}", crate::paths::random_hex(4));
+    let id = format!("q{}", paths::random_hex(4));
     let card = json!({"card": id, "question": question, "why": why, "options": options, "other": other, "state": "open"});
     match caller.agent.put_question(card) {
         Ok(()) => Ok(json!({"asked": true, "id": id, "message": ASKED})),
@@ -114,7 +114,7 @@ pub fn message(reply: &Reply, question: &str) -> String {
 
 /// A message the user sends by a card's button, as a typed one goes: from the user, with the modes and model of the
 /// chat's last message, waking the chat if it is idle and waiting in its queue if it is working.
-pub fn send_as_you(agent: &Arc<Agent>, text: &str) -> Result<(), String> {
+pub fn send_as_you(agent: &Arc<Agent>, text: &str) -> Result {
     let last = agent.last_ask();
     let ask = Ask {
         autopilot: last.autopilot,

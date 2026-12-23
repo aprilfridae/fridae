@@ -68,7 +68,7 @@ pub fn parse_catalog(raw: &str) -> (Vec<(String, String)>, BTreeMap<String, Vec<
             let mut efforts = Vec::new();
             for lvl in m.items("supported_reasoning_levels") {
                 if let Some(e) = lvl.str("effort")
-                    && crate::agents::ALL_EFFORTS.contains(&e)
+                    && agents::ALL_EFFORTS.contains(&e)
                     && !efforts.iter().any(|x| x == e)
                 {
                     efforts.push(e.to_string());
@@ -97,7 +97,7 @@ pub fn parse_models(raw: &str) -> Vec<(String, String)> {
 
 /// Fetches Codex's model catalog (`codex debug models`) in the background (with backoff via `refresh_models`).
 pub fn load_models() {
-    if LOADING.swap(true, Ordering::SeqCst) {
+    if LOADING.replace(true) {
         return;
     }
     {
@@ -106,16 +106,16 @@ pub fn load_models() {
         m.last_probe = Some(now);
         m.last_fp_check = Some(now);
     }
-    std::thread::spawn(|| {
+    thread::spawn(|| {
         let fp = binary_fingerprint(paths::find_codex());
         let probe_with = |exe: &Path, account: Option<&str>| -> (Vec<(String, String)>, BTreeMap<String, Vec<String>>) {
             let mut cmd = Command::new(exe);
             cmd.args(["debug", "models"]);
             paths::child_env(&mut cmd, "chatgpt");
-            if !crate::accounts::env_of(&mut cmd, "chatgpt", account) {
+            if !accounts::env_of(&mut cmd, "chatgpt", account) {
                 return (Vec::new(), BTreeMap::new());
             }
-            run_captured(&mut cmd, std::time::Duration::from_secs(60), false)
+            run_captured(&mut cmd, secs(60), false)
                 .map(|(out, _)| parse_catalog(&out))
                 .unwrap_or_default()
         };
@@ -125,8 +125,8 @@ pub fn load_models() {
                 if !first.0.is_empty() {
                     return first;
                 }
-                for name in crate::accounts::list("chatgpt") {
-                    if crate::accounts::ready("chatgpt", &name) {
+                for name in accounts::list("chatgpt") {
+                    if accounts::ready("chatgpt", &name) {
                         let got = probe_with(&exe, Some(&name));
                         if !got.0.is_empty() {
                             return got;
@@ -148,7 +148,7 @@ pub fn load_models() {
         } else {
             m.failures = m.failures.saturating_add(1);
         }
-        LOADING.store(false, Ordering::SeqCst);
+        LOADING.set(false);
     });
 }
 
@@ -186,7 +186,7 @@ pub fn model_efforts() -> BTreeMap<String, Vec<String>> {
 /// Supported reasoning efforts for `model` (or the default Codex model when `None`), if known from the catalog.
 pub fn efforts_for(model: Option<&str>) -> Option<Vec<String>> {
     let m = lock(&MODELS);
-    let key = model.map(str::to_string).or_else(|| {
+    let key = model.owned().or_else(|| {
         m.models.iter().find(|(id, _)| id.contains("astra")).or(m.models.first()).map(|(id, _)| id.clone())
     })?;
     m.efforts.get(&key).cloned()
@@ -195,13 +195,13 @@ pub fn efforts_for(model: Option<&str>) -> Option<Vec<String>> {
 /// Union of reasoning efforts supported across loaded Codex models (in canonical order), falling back to base efforts.
 pub fn all_efforts() -> Vec<String> {
     let m = lock(&MODELS);
-    let mut out: Vec<String> = crate::agents::ALL_EFFORTS
+    let mut out: Vec<String> = agents::ALL_EFFORTS
         .iter()
         .filter(|e| m.efforts.values().any(|list| list.iter().any(|x| x == **e)))
         .map(|e| (*e).to_string())
         .collect();
     if out.is_empty() {
-        out = crate::agents::EFFORTS.iter().map(|e| (*e).to_string()).collect();
+        out = agents::EFFORTS.iter().map(|e| (*e).to_string()).collect();
     }
     out
 }
@@ -334,7 +334,7 @@ pub fn aside_command(exe: &Path, folder: &Path, thread: Option<&str>, model: Opt
 }
 
 /// A side run's answer: its final message (commentary such as "I'll check…" left out), and what it used.
-pub fn aside_reply(printed: &str) -> Result<(String, crate::usage::Turn), String> {
+pub fn aside_reply(printed: &str) -> Result<(String, crate::usage::Turn)> {
     let (mut last, mut fin, mut used, mut failed) = (None, None, crate::usage::Turn::default(), None);
     for e in printed.lines().filter_map(|l| parse_json(l)) {
         let item = &e["item"];
@@ -348,7 +348,7 @@ pub fn aside_reply(printed: &str) -> Result<(String, crate::usage::Turn), String
                 }
             }
             "turn.completed" => used = crate::usage::Turn::from_codex(&e["usage"]),
-            "turn.failed" | "error" => failed = e["error"].str("message").or(e.str("message")).map(str::to_string),
+            "turn.failed" | "error" => failed = e["error"].str("message").or(e.str("message")).owned(),
             _ => {}
         }
     }
@@ -382,7 +382,7 @@ fn quoted(s: &str) -> String {
 }
 
 fn plain_key(name: &str) -> bool {
-    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    !name.is_empty() && name.is_plain("_-")
 }
 
 /// Converts MCP server specs into per-turn `-c mcp_servers.<name>.*` overrides and secret env pairs.
@@ -464,7 +464,7 @@ fn reported_model(log: &str, started: f64, turn: Option<&str>) -> Option<String>
     log.lines().rev().filter_map(|line| parse_json(line)).find_map(|v| {
         if v["type"] != "token_usage_record" || crate::limits::iso_secs(v.str("timestamp")?)? < started { return None; }
         if turn.is_some_and(|id| v["payload"].str("turn_id") != Some(id)) { return None; }
-        v["payload"].str("model").filter(|m| crate::expert_ai::model_id_ok(m)).map(str::to_string)
+        v["payload"].str("model").filter(|m| crate::expert_ai::model_id_ok(m)).owned()
     })
 }
 
@@ -494,7 +494,7 @@ impl Turn {
                 let tool = match item.text("type") {
                     "reasoning" if done => {
                         let th = item.owned("text").or_else(|| {
-                            let joined = item["summary"].as_array()?.iter().filter_map(|s| s.as_str().or_else(|| s.str("text"))).collect::<Vec<_>>().join("\n");
+                            let joined = item["summary"].as_array()?.iter().filter_map(|s| s.as_str().or_else(|| s.str("text"))).joined("\n");
                             (!joined.trim().is_empty()).then_some(joined)
                         }).unwrap_or_default();
                         if !th.trim().is_empty() {

@@ -96,7 +96,7 @@ Answer with JSON only, in this exact shape:
         push_section(out, PROMPT_CAP, tail_len, title, body, max_share, 48, MARK);
     };
 
-    if let Some(name) = agent_name.map(str::trim).nonempty() {
+    if let Some(name) = agent_name.trimmed() {
         push(&mut out, "Focused agent", &cut_end(name, 120), 200);
     }
 
@@ -152,7 +152,7 @@ pub fn validate_patterns(raw_json: &str) -> Vec<PatternCandidate> {
         }
         let mut evidence = Vec::new();
         let mut raw_ev = Vec::new();
-        for e in obj.get("evidence").and_then(Value::as_array).into_iter().flatten().take(MAX_EVIDENCE_ITEMS) {
+        for e in obj.items("evidence").take(MAX_EVIDENCE_ITEMS) {
             if let Some(et) = e.as_str().map(str::trim).filter(|s| !s.is_empty() && !s.contains('\0')) {
                 raw_ev.push(et);
                 evidence.push(cut_end(et, MAX_EVIDENCE_CHARS));
@@ -183,7 +183,7 @@ pub fn read_change_history_tail_in(know: &Path, max_lines: usize) -> Vec<String>
         return Vec::new();
     }
     let Some((text, skipped)) = read_tail_text(&path, LEDGER_TAIL_BYTES) else { return Vec::new() };
-    let mut lines: Vec<String> = text.lines().skip(usize::from(skipped)).map(str::trim).nonempty().map(str::to_string).collect();
+    let mut lines: Vec<String> = text.lines().skip(usize::from(skipped)).trimmed().owned().collect();
     if lines.len() > max_lines {
         lines.drain(..lines.len() - max_lines);
     }

@@ -14,7 +14,7 @@ use crate::{antigravity::Out, live::{app_data_dir, backoff_secs, debug_path, flu
 static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>, u32)> = Mutex::new((Vec::new(), None, 0));
 static LOADING: AtomicBool = AtomicBool::new(false);
 
-const MODELS_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+const MODELS_WAIT: Duration = secs(60);
 const KEPT_AUTO: &str = "default[]";
 
 /// Default Cursor model (`auto`).
@@ -34,11 +34,11 @@ const PASSED: [&str; 9] = ["RBXKIT_WORK", "RBXKIT_BLENDER", "RBXKIT_STUDIO_MCP",
 
 /// Queries `cursor-agent models` in the background (with exponential backoff via `refresh_models`).
 pub fn load_models() {
-    if LOADING.swap(true, Ordering::SeqCst) {
+    if LOADING.replace(true) {
         return;
     }
     lock(&MODELS).1 = Some(Instant::now());
-    std::thread::spawn(|| {
+    thread::spawn(|| {
         let list = paths::find_cursor()
             .and_then(|exe| {
                 let mut cmd = Command::new(exe);
@@ -55,7 +55,7 @@ pub fn load_models() {
         } else {
             m.2 = m.2.saturating_add(1);
         }
-        LOADING.store(false, Ordering::SeqCst);
+        LOADING.set(false);
     });
 }
 
@@ -414,7 +414,7 @@ pub fn prepare(workspace: &Path, servers: &Value, dirs: &Folders) {
     write_disabled(&dirs.1, workspace, &user_servers(&dirs.2), servers);
 }
 
-fn build_cmd(exe: &Path, first: &[std::ffi::OsString], cli_args: Vec<String>, workspace: &Path, servers: &Value, dirs: &Folders) -> Command {
+fn build_cmd(exe: &Path, first: &[OsString], cli_args: Vec<String>, workspace: &Path, servers: &Value, dirs: &Folders) -> Command {
     prepare(workspace, servers, dirs);
     let mut cmd = Command::new(exe);
     cmd.args(first).args(cli_args);
@@ -425,7 +425,7 @@ fn build_cmd(exe: &Path, first: &[std::ffi::OsString], cli_args: Vec<String>, wo
 
 /// Prepares config/workspace and builds the per-message `cursor-agent` command.
 #[allow(clippy::too_many_arguments)]
-pub fn command_with(exe: &Path, first: &[std::ffi::OsString], workspace: &Path, servers: &Value, session: Option<&str>, model: Option<&str>, full: bool, project: Option<&str>, kit: &Path, dirs: &Folders) -> Command {
+pub fn command_with(exe: &Path, first: &[OsString], workspace: &Path, servers: &Value, session: Option<&str>, model: Option<&str>, full: bool, project: Option<&str>, kit: &Path, dirs: &Folders) -> Command {
     build_cmd(exe, first, args(workspace, kit, project, session, model, full), workspace, servers, dirs)
 }
 
@@ -488,7 +488,7 @@ pub fn kept_args(kit: &Path, project: Option<&str>) -> Vec<String> {
 }
 
 /// Prepares config/workspace and builds the kept-open `cursor-agent acp` command.
-pub fn kept_command(exe: &Path, first: &[std::ffi::OsString], workspace: &Path, servers: &Value, project: Option<&str>, kit: &Path, dirs: &Folders) -> Command {
+pub fn kept_command(exe: &Path, first: &[OsString], workspace: &Path, servers: &Value, project: Option<&str>, kit: &Path, dirs: &Folders) -> Command {
     build_cmd(exe, first, kept_args(kit, project), workspace, servers, dirs)
 }
 
@@ -551,7 +551,7 @@ impl Turn {
             }
             "thinking" => {
                 if e["subtype"] == "completed" {
-                    let done = if !self.thought_buf.trim().is_empty() { std::mem::take(&mut self.thought_buf) } else { e.text("text").to_string() };
+                    let done = if !self.thought_buf.trim().is_empty() { mem::take(&mut self.thought_buf) } else { e.text("text").to_string() };
                     if !done.trim().is_empty() {
                         out.push(Out::Thinking(done.trim_end().to_string()));
                     }
@@ -629,7 +629,7 @@ impl Turn {
                         }
                     }
                     "mcpToolCall" if is_picture_tool(args.text("toolName")) => {
-                        let pictures: Vec<String> = result["success"].items("content").filter_map(|c| c["image"].str("data")).nonempty().take(4).map(str::to_string).collect();
+                        let pictures: Vec<String> = result["success"].items("content").filter_map(|c| c["image"].str("data")).nonempty().take(4).owned().collect();
                         if !pictures.is_empty() {
                             out.push(Out::Encoded(pictures));
                         }
@@ -653,7 +653,7 @@ impl Turn {
                     out.push(Out::Text(text.trim_end().to_string()));
                 }
                 if !self.blocked.is_empty() {
-                    out.push(Out::Blocked(std::mem::take(&mut self.blocked)));
+                    out.push(Out::Blocked(mem::take(&mut self.blocked)));
                 }
                 if failed {
                     out.push(Out::Failed(err_text(e, "result", "Cursor stopped with an error.")));
@@ -684,7 +684,7 @@ pub fn quota_reached(message: &str) -> bool {
 }
 
 pub fn quota_line(stderr: &str) -> Option<String> {
-    stderr.lines().map(str::trim).find(|line| quota_reached(line)).map(str::to_string)
+    stderr.lines().map(str::trim).find(|line| quota_reached(line)).owned()
 }
 
 /// Plain-language explanation for recognized Cursor startup stderr.

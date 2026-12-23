@@ -37,12 +37,12 @@ const MAX_EVENTS_PER_CHAT: usize = 200;
 const MAX_CHATS_PER_MACHINE: usize = 60;
 const MAX_SAVED_STREAMED: usize = 25;
 const ONLINE_GRACE_MS: u64 = 75_000;
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
-const PERSIST_MIN_INTERVAL: Duration = Duration::from_secs(2);
+const COMMAND_TIMEOUT: Duration = secs(20);
+const PERSIST_MIN_INTERVAL: Duration = secs(2);
 #[cfg(all(feature = "window", not(test)))]
-const STREAM_DEBOUNCE: Duration = Duration::from_millis(250);
+const STREAM_DEBOUNCE: Duration = millis(250);
 #[cfg(all(feature = "window", not(test)))]
-const STREAM_HEARTBEAT: Duration = Duration::from_secs(25);
+const STREAM_HEARTBEAT: Duration = secs(25);
 
 /// Splits a remote-qualified chat id `<machine_id>~<chat_id>` into `(machine_id, raw_chat_id)`.
 pub fn split_qualified(id: &str) -> Option<(&str, &str)> {
@@ -327,7 +327,7 @@ impl RelayHub {
             if let Some(q) = st.queues.get_mut(machine_id) {
                 // `elapsed` instead of subtracting from `Instant::now()`: the latter panics when this process has
                 // been up for less than the 60s window (some containers' monotonic clock starts at boot).
-                while q.front().is_some_and(|c| c.created_at.elapsed() >= Duration::from_secs(60)) {
+                while q.front().is_some_and(|c| c.created_at.elapsed() >= secs(60)) {
                     if let Some(old) = q.pop_front() { expired.push(old.cmd_id); }
                 }
                 drained = q.drain(..).map(|c| json!({"cmd_id": c.cmd_id, "payload": c.payload})).collect();
@@ -335,7 +335,7 @@ impl RelayHub {
             expired.iter().for_each(|id| { st.pending_owner.remove(id); });
             let left = deadline.saturating_duration_since(Instant::now());
             if !drained.is_empty() || left.is_zero() { break drained; }
-            st = self.cmd_cv.wait_timeout(st, left).unwrap_or_else(|e| e.into_inner()).0;
+            st = self.cmd_cv.wait_for(st, left);
         };
         if let Some(m) = st.machines.get_mut(machine_id) {
             m.active_polls = m.active_polls.saturating_sub(1);
@@ -397,7 +397,7 @@ impl RelayHub {
     }
 
     /// Reads a streamed chat (or this server's own local chat) in exact `chat_read` output shape.
-    pub fn read_chat(&self, machine_id: &str, raw_chat_id: &str, params: &Map<String, Value>) -> Result<Value, (String, String)> {
+    pub fn read_chat(&self, machine_id: &str, raw_chat_id: &str, params: &Object) -> Result<Value, (String, String)> {
         let (mut chat, events, base_position, machine_name, online) = if machine_id == local_node_id() {
             let own_name = local_machine_name();
             let sc = collect_local_chat_by_id(raw_chat_id).ok_or_else(|| err("chat_not_found", format!("No chat \"{raw_chat_id}\" on {own_name}.")))?;
@@ -434,7 +434,7 @@ impl RelayHub {
                 if done || left.is_zero() {
                     return Ok(json!({"chatId": qid, "runId": cur_run, "status": if working { "working" } else { "idle" }, "timedOut": !done}));
                 }
-                std::thread::sleep(left.min(Duration::from_millis(200)));
+                sleep(left.min(millis(200)));
             }
         }
         let mut st = self.lock();
@@ -445,7 +445,7 @@ impl RelayHub {
             if done || left.is_zero() {
                 return Ok(json!({"chatId": qid, "machine": machine_id, "machineName": m.machine_name, "runId": sc.latest_run_id, "status": if done { sc.status.as_str() } else { "working" }, "timedOut": !done}));
             }
-            st = self.stream_cv.wait_timeout(st, left).unwrap_or_else(|e| e.into_inner()).0;
+            st = self.stream_cv.wait_for(st, left);
         }
     }
 
@@ -492,7 +492,7 @@ impl RelayHub {
                 st.pending_owner.remove(&cmd_id);
                 break None;
             }
-            st = self.ack_cv.wait_timeout(st, left).unwrap_or_else(|e| e.into_inner()).0;
+            st = self.ack_cv.wait_for(st, left);
         };
         match ack {
             Some(a) if a.ok => {
@@ -532,10 +532,10 @@ fn resolve_target_chat(payload: &Value) -> Result<Arc<Agent>, (String, String)> 
 
 fn spawn_and_await_run(chat: &Arc<Agent>, msg: &str, ask: Ask, before: f64) -> Option<String> {
     let (a, m) = (chat.clone(), msg.to_string());
-    std::thread::spawn(move || a.ask(&m, &ask));
-    let end = Instant::now() + Duration::from_secs(1);
+    thread::spawn(move || a.ask(&m, &ask));
+    let end = Instant::now() + secs(1);
     while chat.turn_started() <= before && Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(20));
+        sleep(millis(20));
     }
     (chat.turn_started() > before).then(|| run_id(chat.turn_started())).flatten()
 }
@@ -562,9 +562,9 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
             let mut restarted = false;
             if payload.str("mode") == Some("restart") && target.is_working() {
                 target.stop();
-                let end = Instant::now() + Duration::from_secs(5);
+                let end = Instant::now() + secs(5);
                 while target.is_working() && Instant::now() < end {
-                    std::thread::sleep(Duration::from_millis(50));
+                    sleep(millis(50));
                 }
                 restarted = true;
             }
@@ -587,12 +587,12 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
             if let Some(m) = message {
                 check_msg_len(m)?;
             }
-            let mine = crate::projects::list();
+            let mine = projects::list();
             let project_path = payload.str("project_id").and_then(|pid| {
                 mine.iter().filter_map(|p| p.owned("path")).find(|path| project_id(path) == pid)
             }).or_else(|| {
                 let name = launch_name(payload)?;
-                mine.iter().find(|p| p.str("name").is_some_and(|n| n.trim().eq_ignore_ascii_case(&name))).and_then(|p| p.str("path")).map(str::to_string)
+                mine.iter().find(|p| p.str("name").is_some_and(|n| n.trim().eq_ignore_ascii_case(&name))).and_then(|p| p.str("path")).owned()
             });
             let chat = agents::new_agent(ai).ok_or_else(|| ("capability_denied".into(), "Remote computer is at its chat limit.".into()))?;
             chat.rename(title);
@@ -602,7 +602,7 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
             chat.set_pick(model, effort);
             chat.set_mode_for_launch(true);
             let run = message.and_then(|m| {
-                let ask = Ask { full: true, model: model.map(str::to_string), effort: effort.map(str::to_string), from: Sender::Chat(from_chat), ..Default::default() };
+                let ask = Ask { full: true, model: model.owned(), effort: effort.owned(), from: Sender::Chat(from_chat), ..Default::default() };
                 spawn_and_await_run(&chat, m, ask, 0.0)
             });
             notify();
@@ -627,7 +627,7 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
 // ------------------------------------------------------------------------------------------------ local collectors
 
 fn project_name_of(path: Option<&str>) -> Option<String> {
-    path.and_then(|p| crate::projects::describe(p).str("name").nonempty().map(str::to_string))
+    path.and_then(|p| projects::describe(p).str("name").nonempty().owned())
 }
 
 fn open_agent_to_streamed(a: &Agent, include_events: bool) -> StreamedChat {
@@ -718,7 +718,7 @@ fn collect_local_chats(max_saved: usize, include_events: bool) -> Vec<StreamedCh
 
 // ------------------------------------------------------------------------------------------------ client-facing helpers for app_mcp
 
-const REMOTE_CHATS_TTL: Duration = Duration::from_secs(20);
+const REMOTE_CHATS_TTL: Duration = secs(20);
 static REMOTE_CHATS_CACHE: LazyLock<Mutex<(Option<Instant>, Vec<Value>)>> = LazyLock::new(|| Mutex::new((None, Vec::new())));
 static REMOTE_CHATS_REFRESHING: AtomicBool = AtomicBool::new(false);
 
@@ -726,7 +726,7 @@ fn refresh_remote_chats_async() {
     if REMOTE_CHATS_REFRESHING.swap(true, Ordering::AcqRel) {
         return;
     }
-    std::thread::spawn(|| {
+    thread::spawn(|| {
         let _reset = paths::Lowers(&REMOTE_CHATS_REFRESHING);
         let next = match mem_sync::primary_server_peer() {
             Some(peer) => {
@@ -800,7 +800,7 @@ pub fn list_remote_chats(machine_filter: Option<&str>) -> Vec<Value> {
 }
 
 /// Reads a remote `<machine_id>~<chat_id>` chat from the server's live stream.
-pub fn read_remote_chat(machine_id: &str, raw_chat_id: &str, args: &Map<String, Value>) -> Result<Value, (String, String)> {
+pub fn read_remote_chat(machine_id: &str, raw_chat_id: &str, args: &Object) -> Result<Value, (String, String)> {
     if let Some(peer) = mem_sync::primary_server_peer() {
         let mut qs = vec![format!("machine={}", encode_query_component(machine_id)), format!("chat={}", encode_query_component(raw_chat_id))];
         for key in ["view", "limit", "maxCharsPerItem", "afterPosition", "beforePosition", "textOffset", "around", "radius", "itemId"] {
@@ -843,13 +843,13 @@ pub fn launch_remote_chat(machine_query: &str, title: &str, project_id_opt: Opti
 /// The name a launch asks for when it gives no project id.
 fn launch_name(payload: &Value) -> Option<String> {
     (payload["action"] == "launch" && payload.str("project_id").is_none_or(|p| p.trim().is_empty()))
-        .then(|| payload.filled("project_name").map(str::to_string))
+        .then(|| payload.filled("project_name").owned())
         .flatten()
 }
 
 /// The id of the project called `name` in a computer's project list (`[{projectId, name}]`).
 fn project_named(projects: &[Value], name: &str) -> Option<String> {
-    projects.iter().find(|p| p.str("name").is_some_and(|n| n.trim().eq_ignore_ascii_case(name))).and_then(|p| p.str("projectId")).map(str::to_string)
+    projects.iter().find(|p| p.str("name").is_some_and(|n| n.trim().eq_ignore_ascii_case(name))).and_then(|p| p.str("projectId")).owned()
 }
 
 /// Said when the computer has no project of that name: the chat starts there with no project.
@@ -866,7 +866,7 @@ pub fn interrupt_remote_chat(machine_id: &str, raw_chat_id: &str, from_chat: &st
 pub fn wait_remote_chat(machine_id: &str, raw_chat_id: &str, run_filter: Option<&str>, timeout: Duration) -> Result<Value, (String, String)> {
     if let Some(peer) = mem_sync::primary_server_peer() {
         let raw = json!({"action": "wait", "machine": machine_id, "chat_id": raw_chat_id, "run_id": run_filter, "timeout_ms": timeout.as_millis() as u64}).to_string().into_bytes();
-        let ans = crate::remote_client::forward_within(crate::remote_client::book(), &peer.id, "POST", "/api/chat-relay/command", &[("Content-Type".into(), "application/json".into())], &raw, timeout + Duration::from_secs(10));
+        let ans = crate::remote_client::forward_within(crate::remote_client::book(), &peer.id, "POST", "/api/chat-relay/command", &[("Content-Type".into(), "application/json".into())], &raw, timeout + secs(10));
         if ans.status != 200 {
             return Err(err("capability_denied", format!("Could not reach server \"{}\" while waiting on remote chat.", peer.name)));
         }
@@ -893,7 +893,7 @@ pub fn api_get(path: &str, url: &str, remote_device: Option<&str>) -> Value {
     match path {
         "/api/chat-relay/chats" => RelayHub::shared().list_chats(q("exclude_machine").as_deref(), q("machine").as_deref(), true),
         "/api/chat-relay/poll" => {
-            let machine = remote_device.nonempty().map(str::to_string).or_else(|| q("machine")).unwrap_or_default();
+            let machine = remote_device.nonempty().owned().or_else(|| q("machine")).unwrap_or_default();
             RelayHub::shared().handle_poll(&machine, q("wait").and_then(|v| v.parse::<f64>().ok()).unwrap_or(20.0))
         }
         "/api/chat-relay/read" => {
@@ -915,7 +915,7 @@ pub fn api_post(path: &str, body: &Value, remote_device: Option<&str>) -> Value 
         "/api/chat-relay/command" => {
             if body.str("action") == Some("wait") {
                 let ms = body["timeout_ms"].as_u64().unwrap_or(30_000).min(45_000);
-                return relay_json(RelayHub::shared().wait_chat(body.text("machine"), body.text("chat_id"), body.str("run_id"), Duration::from_millis(ms)));
+                return relay_json(RelayHub::shared().wait_chat(body.text("machine"), body.text("chat_id"), body.str("run_id"), millis(ms)));
             }
             let mq = body.text("machine");
             let resolved = RelayHub::shared().resolve_machine(mq).map(|(id, _, _)| id).unwrap_or_else(|| mq.to_string());
@@ -957,8 +957,8 @@ pub fn watch() {
     }
     #[cfg(all(feature = "window", not(test)))]
     {
-        std::thread::sleep(Duration::from_secs(3));
-        std::thread::spawn(poll_loop);
+        sleep(secs(3));
+        thread::spawn(poll_loop);
         stream_loop();
     }
 }
@@ -993,7 +993,7 @@ fn stream_loop() {
             let removed: Vec<String> = sent_state.keys().filter(|k| !seen.contains(*k)).cloned().collect();
             removed.iter().for_each(|r| { sent_state.remove(r); });
             if full_sync || !batch.is_empty() || !removed.is_empty() {
-                let projs: Vec<Value> = crate::projects::list().into_iter()
+                let projs: Vec<Value> = projects::list().into_iter()
                     .filter_map(|p| p.str("path").map(|path| json!({"projectId": project_id(path), "name": p.text("name")}))).collect();
                 let payload = json!({"machine_id": local_node_id(), "machine_name": local_machine_name(), "full_sync": full_sync, "projects": projs, "chats": batch, "removed": removed});
                 if mem_sync::remote_post(&peer.id, "/api/chat-relay/push", &payload).and_then(|v| v["ok"].as_bool()) == Some(true) {
@@ -1010,12 +1010,12 @@ fn stream_loop() {
         let woken = {
             let mut g = lock(mutex);
             if !*g {
-                g = cv.wait_timeout(g, STREAM_HEARTBEAT).unwrap_or_else(|e| e.into_inner()).0;
+                g = cv.wait_for(g, STREAM_HEARTBEAT);
             }
-            std::mem::replace(&mut *g, false)
+            mem::replace(&mut *g, false)
         };
         if woken {
-            std::thread::sleep(STREAM_DEBOUNCE);
+            sleep(STREAM_DEBOUNCE);
             *lock(mutex) = false;
         }
     }
@@ -1025,21 +1025,21 @@ fn stream_loop() {
 fn poll_loop() {
     let book = crate::remote_client::book();
     loop {
-        let Some(peer) = mem_sync::primary_server_peer() else { std::thread::sleep(Duration::from_secs(3)); continue };
+        let Some(peer) = mem_sync::primary_server_peer() else { sleep(secs(3)); continue };
         let path = format!("/api/chat-relay/poll?machine={}&wait=20", encode_query_component(&local_node_id()));
-        let ans = crate::remote_client::forward_within(book, &peer.id, "GET", &path, &[], &[], Duration::from_secs(35));
+        let ans = crate::remote_client::forward_within(book, &peer.id, "GET", &path, &[], &[], secs(35));
         if ans.status != 200 {
             if ans.status == 0 || ans.status >= 500 {
                 mem_sync::invalidate_server_peer();
             }
-            std::thread::sleep(Duration::from_secs(3));
+            sleep(secs(3));
             continue;
         }
-        let Ok(v) = serde_json::from_reader::<_, Value>(ans.body) else { std::thread::sleep(Duration::from_secs(2)); continue };
+        let Ok(v) = serde_json::from_reader::<_, Value>(ans.body) else { sleep(secs(2)); continue };
         for cmd in v.items("commands") {
             let Some(cmd_id) = cmd.owned("cmd_id") else { continue };
             let (payload, peer_id) = (cmd["payload"].clone(), peer.id.clone());
-            std::thread::spawn(move || {
+            thread::spawn(move || {
                 let ack = match execute_local_command(&payload) {
                     Ok(result) => json!({"cmd_id": cmd_id, "ok": true, "result": result}),
                     Err((code, err)) => json!({"cmd_id": cmd_id, "ok": false, "code": code, "error": err}),
