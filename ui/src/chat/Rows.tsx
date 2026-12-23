@@ -18,7 +18,8 @@ import { fileCard, md, voiceCard } from "./md";
 import { patchStreamingProse, resetStreamingProse } from "./streamMd";
 import { wireHtmlPreviews } from "./htmlPreview";
 import { wireDiagrams } from "./diagram";
-import { canRewind, forkFrom, resendFrom } from "./convo";
+import { canRewind, forkFrom, goOn, resendFrom } from "./convo";
+import { canGoOn } from "./cutOff";
 import { keep } from "./keep";
 import { StartCard } from "./StartCard";
 import { AppCard } from "./AppCard";
@@ -165,6 +166,15 @@ function XpLink({ x }: { x: any }) {
     </button>
   );
 }
+/* The turn ended because Fridae was closed. The last one of a chat has a button that goes on with it. */
+function CutOff({ pt, row }: { pt: Part; row: Row }) {
+  const p = row.p;
+  useChatStatusTick(p);
+  return <div class={"sys-line" + en(pt)} role="note">
+    <span>{String(pt.text || "").replace(/\.$/, "")}</span>
+    {canGoOn(p, row, pt, H.isHelper(p)) && <button type="button" class="pill sm" title="Tell the AI to go on where it was" onClick={() => void goOn(p)}>Continue</button>}
+  </div>;
+}
 function ChatError({ pt, row }: { pt: Part; row: Row }) {
   const p = row.p;
   useChatStatusTick(p);
@@ -281,6 +291,7 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
     case "tex": return <Texture pt={pt} row={row} />;
     case "shots": return <div class={"shots" + en(pt)}>{pt.urls.filter((u: string) => withToken(u)).map((u: string) => <button class="shot" onClick={(ev) => zoom((ev.currentTarget.firstChild as HTMLImageElement).src)}><img ref={preparePreview} loading="eager" decoding="async" src={withToken(u)} alt="Result image" /></button>)}</div>;
     case "err": {
+      if (pt.cut) return <CutOff pt={pt} row={row} />;
       const t = String(pt.text || "").trim();
       if (/^(stopped|interrupted|cancell?ed|aborted)\.?$/i.test(t) && !pt.signIn) return <div class={"sys-line" + en(pt)} role="note"><span>{t.replace(/\.$/, "").replace(/^./, (c) => c.toUpperCase())}</span></div>;
       return <ChatError pt={pt} row={row} />;

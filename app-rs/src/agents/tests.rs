@@ -3901,12 +3901,16 @@ fn interrupt_and_send_to_a_free_chat_just_sends() {
 
 /// Feeds `lines` to a running Claude turn as its kept process would print them.
 #[cfg(test)]
-fn claude_prints(a: &Arc<Agent>, lines: &[Value]) {
+fn claude_prints(a: &Arc<Agent>, lines: &[Value]) -> TurnEnd { claude_prints_to(a, "m-1", lines) }
+
+/// The same for a turn that sent `message`; none for a chat woken by a turn the CLI began by itself.
+#[cfg(test)]
+fn claude_prints_to(a: &Arc<Agent>, message: &str, lines: &[Value]) -> TurnEnd {
     let tp = TurnProc::new(0);
     let last = Mutex::new((Instant::now(), false, false));
     let marks = AtomicBool::new(true);
     let mut lines = lines.iter().map(|l| Some(l.to_string().into_bytes()));
-    a.consume_lines(&mut lines, "claude", &last, || {}, Some(LiveTurn { tp: &tp, message: "m-1", first: true, marks: &marks }));
+    a.consume_lines(&mut lines, "claude", &last, || {}, Some(LiveTurn { tp: &tp, message, first: true, marks: &marks }))
 }
 
 #[test]
@@ -4013,6 +4017,97 @@ fn a_steer_that_came_during_the_last_answer_is_sent_as_the_next_message() {
         live.close();
         remove_agent(&a.id.clone());
     }
+}
+
+/// The texts in the chat's log, and which kinds came with them.
+#[cfg(test)]
+fn log_of(a: &Agent) -> Vec<(String, String)> {
+    a.st.lock().unwrap().log.iter().map(|e| (e["kind"].as_str().unwrap_or("").to_string(), e["text"].as_str().unwrap_or("").to_string())).collect()
+}
+
+#[test]
+fn a_result_about_old_background_work_does_not_end_the_turn() {
+    let a = steerable_chat("Resumed after a cut");
+    let state = |state: &str| json!({"type": "command_lifecycle", "command_uuid": "m-1", "state": state});
+    // what the CLI prints when a conversation is resumed whose background commands died with the app
+    let t = claude_prints(&a, &[
+        json!({"type": "system", "subtype": "task_notification", "task_id": "b1", "status": "stopped"}),
+        state("queued"),
+        json!({"type": "system", "subtype": "init", "model": "claude-opus-5"}),
+        json!({"type": "result", "subtype": "success", "is_error": false, "result": "", "num_turns": 0, "origin": {"kind": "task-notification"}}),
+        state("started"),
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Going on from the tests."}]}}),
+        json!({"type": "result", "subtype": "success", "is_error": false, "result": "Going on from the tests.", "user_message_uuids": ["m-1"]}),
+    ]);
+    assert!(t.got_result && !t.ended);
+    a.flush_deltas();
+    assert!(log_of(&a).iter().any(|(k, t)| k == "text" && t == "Going on from the tests."), "{:?}", log_of(&a));
+    remove_agent(&a.id.clone());
+}
+
+#[test]
+fn a_chat_woken_by_background_work_still_takes_its_result() {
+    let a = steerable_chat("Woken");
+    let t = claude_prints_to(&a, "", &[
+        json!({"type": "system", "subtype": "init", "model": "claude-opus-5"}),
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "The build passed."}]}}),
+        json!({"type": "result", "subtype": "success", "is_error": false, "result": "The build passed.", "origin": {"kind": "task-notification"}}),
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Not part of it."}]}}),
+    ]);
+    assert!(t.got_result);
+    a.flush_deltas();
+    let said: Vec<String> = log_of(&a).into_iter().filter(|(k, _)| k == "text").map(|(_, t)| t).collect();
+    assert_eq!(said, ["The build passed."], "and the turn ends there");
+    remove_agent(&a.id.clone());
+}
+
+const CUT: &str = "Fridae was closed before this turn was finished.";
+
+#[test]
+fn a_turn_that_ends_because_the_app_closes_says_so() {
+    let ends = |closing: bool| {
+        let a = steerable_chat(&format!("Closing {closing}"));
+        set_shutting(closing);
+        a.after_turn("claude", TurnEnd::default(), "", None, true);
+        set_shutting(false);
+        let e = a.st.lock().unwrap().log.iter().rfind(|e| e["kind"] == "error").cloned().unwrap();
+        remove_agent(&a.id.clone());
+        e
+    };
+    let (cut, stopped) = (ends(true), ends(false));
+    assert_eq!((cut["text"].as_str(), cut["cut"].as_bool()), (Some(CUT), Some(true)));
+    assert_eq!((stopped["text"].as_str(), stopped["cut"].as_bool()), (Some("Stopped."), None), "Stop is still only that");
+}
+
+#[test]
+fn a_turn_cut_off_by_a_crash_says_so_when_the_chat_opens_again() {
+    let reopened = |name: &str, phase: TurnPhase, log: &[Value]| {
+        let a = new_background_chat(name, None).unwrap();
+        {
+            let mut st = a.st.lock().unwrap();
+            st.log.extend(log.iter().cloned());
+            st.phase = phase;
+        }
+        a.save();
+        let id = a.id.clone();
+        AGENTS.lock().unwrap().retain(|x| x.id != id);
+        let b = open_chat(&id).unwrap();
+        let log = b.st.lock().unwrap().log.clone();
+        // it is kept with the chat, and not said a second time
+        b.save();
+        AGENTS.lock().unwrap().retain(|x| x.id != id);
+        let again = open_chat(&id).unwrap();
+        assert_eq!(again.st.lock().unwrap().log.len(), log.len());
+        AGENTS.lock().unwrap().retain(|x| x.id != id);
+        crate::chat_db::ChatDb::shared().purge_chat(&id);
+        log
+    };
+    let (user, tool, done) = (json!({"kind": "user", "text": "Build it"}), json!({"kind": "tool", "label": "Running a command"}), json!({"kind": "done"}));
+    let log = reopened("Crashed", TurnPhase::Running, &[user.clone(), done.clone(), user.clone(), tool.clone()]);
+    let end: Vec<_> = log.iter().skip(4).map(|e| (e["kind"].as_str().unwrap(), e["text"].as_str(), e["cut"].as_bool())).collect();
+    assert_eq!(end, [("error", Some(CUT), Some(true)), ("done", None, None)]);
+    assert_eq!(reopened("Finished", TurnPhase::Ending, &[user.clone(), tool.clone(), done]).len(), 3, "a finished turn is left as it is");
+    assert_eq!(reopened("Forked", TurnPhase::Idle, &[user, tool]).len(), 2, "a fork keeps no `done`, and was not cut off");
 }
 
 #[test]

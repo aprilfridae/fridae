@@ -737,6 +737,14 @@ stdin, with an id of the app's own. The old way, a process per turn with `--resu
   keeps it in `State::unread_steers`. What was not read when the turn ends (Stop, an interrupt, or a message that
   came during the last answer) goes first in the chat's queue, and that process is closed: it would answer the
   message by itself in a turn nobody follows. A CLI that sends no such marks is taken to have read it.
+- **A resumed conversation can answer something else first.** When background commands ended with the last process (the
+  app was closed), the CLI begins with a turn of its own about them: an empty `result` whose `origin.kind` is
+  `task-notification`, after our message is `queued` and before it is `started`. It is not the answer to our message
+  (`begun` in `consume_lines`); taking it for one closed the process before it had read the message.
+- **A turn cut off because the app closed** ends with an `error` event that carries `cut` (`put_stopped`), not
+  "Stopped.". After a crash it is added when the chat is opened again (`end_cut_turn`): the chat was saved with
+  `turn_open`, and its last message has no `done`. The page then offers **Continue** (`ui/src/chat/cutOff.ts`), which
+  sends an ordinary message. Nothing goes on by itself.
 - **Interrupt and send** (`Ask::interrupt`, `interrupt_now` for a queued message; `interrupt: true` on `/api/send` and
   `/api/send-now`) never steers: the message goes first in the queue and the turn is stopped, as steering does for an
   AI that cannot be steered. The page sends `steer: true` with it, for another computer's older app. In the box it is

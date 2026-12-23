@@ -118,6 +118,19 @@ function steps(p: any): Part {
   if (!t.steps || t.parts[t.parts.length - 1] !== t.steps) t.parts.push(t.steps = part("steps", { list: [] as any[], live: false, done: false, open: false, userToggled: false }));
   return t.steps;
 }
+/* What a step printed goes with the step. That may be in the turn above, when a message was steered in while it ran. */
+function stepOut(p: any, e: any) {
+  const rows = tlOf(p).rows;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i];
+    if (r.k === "you" && r.typed) return;
+    if (r.k !== "turn") continue;
+    for (const s of r.parts) {
+      const it = s.k === "steps" ? s.list.find((x: any) => x.call === e.call) : null;
+      if (it) { it.out = e.tail || ""; it.bad = !!e.error; partChanged(r, s); return; }
+    }
+  }
+}
 function calmSteps(t: Row | null) {
   for (const s of t?.parts || []) if (s.k === "steps" && s.live) { s.live = false; if (!s.userToggled) s.open = false; s.v++; }
 }
@@ -402,7 +415,10 @@ function handleUser(p: any, e: any, tl: Timeline): string | void {
   if (e.steered) {
     p.lastCompacted = false;
     put(tl, mk("you", { text: e.text })); put(tl, mk("tag", { text: "Given to it at its next step" }));
-    p.turn = null; return;
+    settle(p); p.turn = null;
+    // the step that is running may take long: what the AI does now stays in view, under the message
+    if (p.busy) newTurn(p);
+    return;
   }
   drop(tl, tl.rows.find((r) => r.k === "hello"));
   const keptOpt = p.turn?.optimistic && !p.turn.parts.length && !e.auto ? p.turn : null;
@@ -707,10 +723,7 @@ export function event(p: any, e: any): string | void {
       break;
     }
     case "tool_out":
-      for (const s of (p.turn as Row | null)?.parts || []) {
-        const it = s.k === "steps" && e.call ? s.list.find((x: any) => x.call === e.call) : null;
-        if (it) { it.out = e.tail || ""; it.bad = !!e.error; partChanged(p.turn, s); break; }
-      }
+      if (e.call) stepOut(p, e);
       break;
     case "thinking_delta": { const chunk = typeof e.text === "string" ? e.text : ""; if (!chunk || pushThinking(p, live, chunk, 0)) return; break; }
     case "thinking_meta": {
@@ -772,8 +785,8 @@ export function event(p: any, e: any): string | void {
     case "blocked": case "refused": break;
     case "error":
       closeStreaming(p, "prose");
-      add(p, part("err", { text: e.text, ai: H.chatAi(p), signIn: e.sign_in && live ? e.sign_in : "" }));
-      p.last = e.text === "Stopped." ? "Stopped" : "Needs attention"; pastApprovals(p); break;
+      add(p, part("err", { text: e.text, ai: H.chatAi(p), signIn: e.sign_in && live ? e.sign_in : "", cut: !!e.cut }));
+      p.last = e.text === "Stopped." || e.cut ? "Stopped" : "Needs attention"; pastApprovals(p); break;
     case "handed_back": p.last = p.last === "Stopped" ? "Stopped" : "Done"; p.handedBack = true; pastApprovals(p); break;
     case "starting": {
       const was = p.now === p.startLabel, isApp = !!p.appNow && p.now === p.appNow;

@@ -1,6 +1,7 @@
 import { api, reqId } from "../api";
 import { H } from "./host";
 import { C, composerId, sendOpts } from "./compose";
+import { GO_ON } from "./cutOff";
 
 export const canRewind = (p: any) => !!p?.id && !p.busy && !H.isHelper(p) && !H.leadsRun(p) && !p.studio;
 
@@ -25,6 +26,9 @@ export async function resendFrom(p: any, n: number, was: string, text: string): 
     agent: p.id, n, text: was, resend_text: text, client_request_id: reqId(), ...sendOpts(p), attachments: [],
   }));
 }
+
+/** Goes on with a turn that was cut off because Fridae was closed. */
+export const goOn = (p: any) => callOp("go:" + p.id, "/api/send", { agent: p.id, text: GO_ON, client_request_id: reqId(), ...sendOpts(p), attachments: [] });
 
 export async function forkFrom(p: any, upto: number) {
   if (!p?.id) return;

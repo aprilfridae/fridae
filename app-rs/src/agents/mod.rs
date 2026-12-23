@@ -2422,6 +2422,30 @@ fn context_from_log(log: &[Value]) -> Context {
     Context { used: e["used"].as_u64(), max: e["max"].as_u64(), cache_until: e["cache_until"].as_f64(), at: e["at"].as_f64().unwrap_or(0.0) }
 }
 
+/// What a chat says of a turn that ended because the app was closed. Its `cut` lets the page offer to go on.
+const CUT_OFF: &str = "Fridae was closed before this turn was finished.";
+
+/// What is saved with a chat beside its own columns.
+fn saved_extra(st: &State) -> String {
+    let mut extra = serde_json::Map::new();
+    if let Some(m) = &st.workspace_method {
+        extra.insert("workspace_method".into(), json!(m));
+    }
+    if not_free(st) {
+        extra.insert("turn_open".into(), json!(true));
+    }
+    Value::Object(extra).to_string()
+}
+
+/// Ends a turn the app had no time to end (a crash, a power cut): the chat was saved while it worked (`turn_open`), and
+/// its last message has no `done` after it. The log alone does not tell, as a forked chat's has no `done` either.
+fn end_cut_turn(log: &mut Vec<Value>) {
+    let last = |kind: &str| log.iter().rposition(|e| e["kind"] == kind);
+    if last("user") > last("done") {
+        log.extend([json!({"kind": "error", "text": CUT_OFF, "cut": true}), json!({"kind": "done"})]);
+    }
+}
+
 fn stop_open_rows(log: &mut [Value]) -> usize {
     let mut n = 0;
     for e in log.iter_mut().filter(|e| e["kind"] == "compact" && e["state"] == "running") {
@@ -3655,6 +3679,15 @@ impl Agent {
     fn lock_unpoisoned(&self) -> MutexGuard<'_, State> { lock_or_recover(&self.st) }
     fn put_error(&self, text: impl Into<String>) { self.put("error", json!({"text": text.into()})); }
     fn put_done(&self) { self.put("done", json!({})); }
+
+    /// Ends the chat's turn as stopped: by the user, or because the app is closing, which the chat can go on from.
+    fn put_stopped(&self) {
+        if shutting() {
+            self.put("error", json!({"text": CUT_OFF, "cut": true}));
+        } else {
+            self.put_error("Stopped.");
+        }
+    }
 
     fn touch_bus(st: &mut State, bus_id: usize) {
         if bus_id > 0 {
@@ -5081,7 +5114,7 @@ impl Agent {
                 updated: paths::now_secs(),
                 user_count,
                 queued_json,
-                extra_json: st.workspace_method.as_ref().map(|m|json!({"workspace_method":m}).to_string()).unwrap_or_else(||"{}".into()),
+                extra_json: saved_extra(&st),
             };
             let prefix = st.persisted_log_len.min(st.log.len());
             (rec, st.log[prefix..].to_vec(), prefix, st.log.len(), st.log_dirty_epoch, st.closed)
@@ -6896,6 +6929,10 @@ impl Agent {
         self.accounts_here();
         let mut t = TurnEnd::default();
         let mut mine = live.as_ref().is_none_or(|l| l.first || !l.marks.load(Ordering::SeqCst));
+        // A resumed conversation can begin with a turn of its own, about background work that ended with the last process.
+        // Its result comes before our message is started, and is not the answer to it. (A chat woken by such a turn, with
+        // no message of its own, does take it.)
+        let mut begun = false;
         t.ended = live.is_some();
         let gemini_data = (kind == "gemini")
             .then(|| self.lock().account_name.clone().and_then(|n| crate::accounts::folder_of("gemini", &n)).map(|h| h.join(".gemini").join("antigravity-cli")))
@@ -6945,8 +6982,10 @@ impl Agent {
                     l.tp.notify();
                 }
                 if named && !(ek == "command_lifecycle" && e["state"] != "started") {
-                    mine = true;
+                    (mine, begun) = (true, true);
                     l.tp.taken();
+                } else if named && e["state"] == "queued" && !begun {
+                    mine = false;
                 } else if mine && ek == "system" && e["subtype"] == "init" {
                     l.tp.taken();
                 }
@@ -6958,7 +6997,8 @@ impl Agent {
                     *last.lock().unwrap_or_else(|e| e.into_inner()) = (Instant::now(), false, !claude_open.is_empty());
                     continue;
                 }
-                if !mine && (matches!(ek, "assistant" | "user" | "stream_event") || (ek == "result" && result_ok(&e))) {
+                let own = !begun && !l.message.is_empty() && e["origin"]["kind"] == "task-notification";
+                if (!mine && matches!(ek, "assistant" | "user" | "stream_event")) || ((!mine || own) && ek == "result" && result_ok(&e)) {
                     continue;
                 }
                 if ek == "system" && e["subtype"] == "background_tasks_changed" {
@@ -7674,7 +7714,7 @@ impl Agent {
             return self.end_compact_turn(true, None);
         }
         crate::turns::forget(&self.id);
-        self.put_error("Stopped.");
+        self.put_stopped();
         self.lock().jobs_lost = None;
         let Some(held) = self.put_then("done", json!({}), |st| (!st.moving).then(|| take_held(st))) else { return };
         if let Some(p) = self.project() {
@@ -7891,7 +7931,7 @@ impl Agent {
             self.lock().session = None;
             self.put_error("The memory of this earlier chat is no longer on this computer, so the agent has lost its context. Send your message again and it will carry on from what you tell it.");
         } else if stopped {
-            self.put_error("Stopped.");
+            self.put_stopped();
         } else if let Some(why) = match kind {
             "gemini" => antigravity::explain(err, got_result),
             "chatgpt" => codex::explain(err).filter(|_| !got_result).map(str::to_string),
@@ -8933,6 +8973,9 @@ fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<Arc<A
         st.queue = load_queue(&d["queued"]);
         let cleaned = stop_open_rows(&mut st.log);
         st.persisted_log_len = if cleaned == 0 { st.log.len() } else { 0 };
+        if b_or(&d, "turn_open") {
+            end_cut_turn(&mut st.log);
+        }
         let (items, kept) = queue_shown(&st);
         let q = (!items.is_empty()).then_some(json!({"items": items, "paused": false, "kept": kept}));
         (if recent { history_window::window(&st.log) } else { st.log.clone() }, q)
