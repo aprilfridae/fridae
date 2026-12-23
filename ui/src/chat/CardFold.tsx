@@ -1,5 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { still } from "../motion";
 
 // Keep only the previous face during a swap. Both faces lay out at the real
 // column width, so wrapping, custom answers and media need no height estimates.
@@ -8,7 +9,7 @@ export function CardFold({ face, arrive, onExit, children }: { face: "open" | "w
   const last = useRef({ face, children });
   const [settled, setSettled] = useState(face);
   const entering = useRef(arrive);
-  const swapping = !onExit && settled !== face && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const swapping = !onExit && settled !== face && !still();
   if (face !== settled) entering.current = false;
   if (!swapping) last.current = { face, children };
 

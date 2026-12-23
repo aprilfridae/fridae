@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { drawerPaths } from "./tab";
-import { TAB_W, TAB_H, SWAP_FADE, still, setClipPath, stepSpring } from "./PullBar";
+import { TAB_W, TAB_H, SWAP_FADE, setClipPath, stepSpring } from "./PullBar";
+import { still } from "../motion";
 
 const STIFF_OPEN = 340, DAMP_OPEN = 25.0, STIFF_CLOSE = 380, DAMP_CLOSE = 37, STIFF_P = 420, DAMP_P = 34;
 const SIDE_START_W = 120, END = 24;

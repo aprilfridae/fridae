@@ -25,8 +25,9 @@ import { Question } from "./Question";
 import { counted, known, openLink, wireChips, type Link } from "./appTools";
 import { compactWords } from "./compact";
 import { SHRINK } from "./Context";
-import { still } from "./PullBar";
-import { NowLine } from "./Twinkle";
+import { BUSY_MS, Pace, still } from "../motion";
+import { NowLine, Shine } from "./Twinkle";
+import { Settled, blocksOf } from "./Settled";
 import { PastChats, isPastChats } from "./PastChats";
 import { LearnedChip } from "./Learned";
 import { openRoutines } from "../windows";
@@ -76,12 +77,11 @@ function preparePreview(img: HTMLImageElement | null) {
 }
 
 function Prose({ pt, from, v, streaming }: { pt: Part; from: string; v: number; streaming: boolean }) {
-  const ref = useRef<HTMLDivElement>(null), rafRef = useRef(0), ptRef = useRef<Part | null>(null);
+  const ref = useRef<HTMLDivElement>(null), pace = useRef(new Pace(BUSY_MS)).current, ptRef = useRef<Part | null>(null);
   const targetRef = useRef(""), shownLenRef = useRef(0), lastStepRef = useRef(0), streamingRef = useRef(streaming);
-  const stopRaf = () => { if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = 0; } };
 
   useEffect(() => () => {
-    stopRaf(); lastStepRef.current = 0;
+    pace.stop(); lastStepRef.current = 0;
     if (ptRef.current?.streaming) ptRef.current.shownLen = (ptRef.current.text || "").length;
     if (ref.current) resetStreamingProse(ref.current);
   }, []);
@@ -92,11 +92,11 @@ function Prose({ pt, from, v, streaming }: { pt: Part; from: string; v: number; 
     streamingRef.current = streaming;
     const full = pt.text || "", switched = ptRef.current !== pt;
     if (switched) {
-      stopRaf(); lastStepRef.current = 0; resetStreamingProse(b); ptRef.current = pt;
+      pace.stop(); lastStepRef.current = 0; resetStreamingProse(b); ptRef.current = pt;
       shownLenRef.current = streaming ? Math.min(full.length, typeof pt.shownLen === "number" ? pt.shownLen : 0) : full.length;
     }
     if (!streaming) {
-      stopRaf(); resetStreamingProse(b); targetRef.current = full; shownLenRef.current = pt.shownLen = full.length;
+      pace.stop(); resetStreamingProse(b); targetRef.current = full; shownLenRef.current = pt.shownLen = full.length;
       b.innerHTML = pt.html || (pt.html = md(full, 0, pt.pics || null));
       wireChips(b, from);
       wireDiagrams(b);
@@ -105,11 +105,10 @@ function Prose({ pt, from, v, streaming }: { pt: Part; from: string; v: number; 
     }
     targetRef.current = full;
     if (shownLenRef.current > full.length) shownLenRef.current = full.length;
-    if (still() || !isProseVisible(b)) { stopRaf(); shownLenRef.current = pt.shownLen = full.length; patchStreamingProse(b, full, null, false); return; }
+    if (still() || !isProseVisible(b)) { pace.stop(); shownLenRef.current = pt.shownLen = full.length; patchStreamingProse(b, full, null, false); return; }
     if (switched && shownLenRef.current > 0) patchStreamingProse(b, full.slice(0, shownLenRef.current), null, false);
 
     const step = (now?: number) => {
-      rafRef.current = 0;
       const el = ref.current;
       if (!el || !streamingRef.current) return;
       const target = targetRef.current;
@@ -123,11 +122,11 @@ function Prose({ pt, from, v, streaming }: { pt: Part; from: string; v: number; 
       if (nextLen < target.length && target.charCodeAt(nextLen - 1) >= 0xd800 && target.charCodeAt(nextLen - 1) <= 0xdbff) nextLen++;
       shownLenRef.current = pt.shownLen = nextLen;
       patchStreamingProse(el, target.slice(0, nextLen), null, true);
-      if (shownLenRef.current < targetRef.current.length && streamingRef.current) rafRef.current = requestAnimationFrame(step);
+      if (shownLenRef.current < targetRef.current.length && streamingRef.current) pace.ask(step);
       else lastStepRef.current = 0;
     };
     if (shownLenRef.current === 0 && full.length > 0) step();
-    else if (shownLenRef.current < full.length && !rafRef.current) rafRef.current = requestAnimationFrame(step);
+    else if (shownLenRef.current < full.length) pace.ask(step);
     else if (!full.length) patchStreamingProse(b, "", null, false);
   }, [pt, v, streaming]);
 
@@ -213,7 +212,7 @@ function Texture({ pt, row }: { pt: Part; row: Row }) {
 function CompactLine({ c }: { c: any }) {
   const w = compactWords(c);
   if (w.failed) return <Coffee icon="compact" title="We couldn’t shorten this chat" body="Try compacting again or start a new chat." raw={c.error} extra={en(c)} />;
-  return <div class={"compact-line" + (w.running ? " running" : "") + en(c)} role="separator" aria-label={w.text}><span class="cl-in">{SHRINK}<span class="cl-t">{w.text}</span></span></div>;
+  return <div class={"compact-line" + (w.running ? " running" : "") + en(c)} role="separator" aria-label={w.text}><span class="cl-in">{SHRINK}<Shine cls="cl-t" on={!!w.running} text={w.text} /></span></div>;
 }
 
 const THINK_MS = 320;
@@ -319,10 +318,11 @@ function Turn({ row }: { row: Row }) {
     const r = await api("/api/plugin", { action: "revert", agent: p.id }).catch(() => null);
     u.text = r?.text || "Could not undo."; u.said = true; u.working = false; touch(row);
   };
+  const draw = (pt: Part) => <PartView key={pt.id} pt={pt} row={row} v={pt.v} />;
   return (
     <div class={"turn" + en(row)} data-row-key={row.key}>
       <TurnLabel row={row} />
-      {row.parts.map((pt: Part) => <PartView key={pt.id} pt={pt} row={row} v={pt.v} />)}
+      {blocksOf(row.parts).map((b) => Array.isArray(b) ? <Settled key={"b" + b[0].id} parts={b} v={b.reduce((v, pt) => v + pt.v, 0)} draw={draw} /> : draw(b))}
       {p && (p.turn === row || p.lastTurn === row) && <Working row={row} />}
       {u && <button class={"undo-turn" + (u.said ? " said" : "")} title="Undoes the changes agents made in Studio since this turn began, and puts scripts back as they were. It stops if your own edit is the newest step." onClick={undo}>{u.text}</button>}
       {row.learned && <LearnedChip row={row} />}

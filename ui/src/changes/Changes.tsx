@@ -19,6 +19,7 @@ import { baseName } from "../project/kind";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { SlideTabs, type SlideTabItem } from "../ui/SlideTabs";
+import { still } from "../motion";
 import "./changes.css";
 
 type Line = { t: " " | "-" | "+" | "@" | "\\"; text: string; old?: number; neu?: number };
@@ -217,7 +218,7 @@ function Revert({ f, r, rv, setRv }: { f: FileDiff; r: Range; rv: Rv; setRv(x: R
   useLayoutEffect(() => {
     const el = me.current; if (!el) return;
     const to = el.offsetWidth, from = was.current; was.current = to;
-    if (from && from !== to && !matchMedia("(prefers-reduced-motion: reduce)").matches)
+    if (from && from !== to && !still())
       el.animate([{ width: from + "px" }, { width: to + "px" }], { duration: 260, easing: "cubic-bezier(.34,1.36,.5,1)" });
     const lost = !document.activeElement || document.activeElement === document.body;
     const sel = rv.k === "ask" ? ".cd-keep" : rv.k === "done" ? ".cd-yes" : rv.k === "idle" && lost && from ? ".cd-rvb" : "";
@@ -269,7 +270,7 @@ function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolea
     }
     if (!foldShown) return;
     setFoldOpen(false);
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { setFoldShown(false); return; }
+    if (still()) { setFoldShown(false); return; }
     const t = window.setTimeout(() => setFoldShown(false), FOLD_MS);
     return () => clearTimeout(t);
   }, [open]);

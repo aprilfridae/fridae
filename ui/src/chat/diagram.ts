@@ -3,7 +3,7 @@
 import "./diagram.css";
 import { zoom } from "../review/zoom";
 import { relayout } from "./Timeline";
-import { still } from "./PullBar";
+import { still } from "../motion";
 import { copyText } from "./compose";
 
 type Pele = typeof import("pele");

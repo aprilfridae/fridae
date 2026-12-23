@@ -3,6 +3,7 @@ import { cell } from "../store";
 import { H } from "./host";
 import { frontTl, loadOlder, tlOf, useTick, type Row } from "./chatStore";
 import { revealRow } from "./Timeline";
+import { holdOpen } from "./Settled";
 import { changesClose } from "../changes/Changes";
 import { head } from "./Head";
 import { MAC, label, labelOf } from "../palette/keys";
@@ -119,6 +120,7 @@ export function FindBar({ chatId, onClose }: { chatId?: string; onClose?: () => 
     setAt(i);
   }, [f.open, f.want, id, q, tl, v, hits.length]);
 
+  useLayoutEffect(() => (f.open ? holdOpen() : undefined), [f.open]);
   useLayoutEffect(() => { if (cur) { const k = cur.k, fq = fold(q); revealRow(scrollId, cur.row, (el) => depth(el, fq, k)); } }, [cur?.row, cur?.k]);
   useEffect(() => {
     if (!f.open) { unmark(); return; }

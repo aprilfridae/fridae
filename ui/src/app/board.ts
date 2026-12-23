@@ -2,7 +2,8 @@ import {
   SW, aiName, api, app, bdName, composerEl, docEl, el, esc, fridaeApp, hasOpenModal, hooks,
   isHelper, projKey, putAttr, putText, putTitle, setScale, swTip, swarmOf, thingOf,
 } from "./state";
-import { TAB_W, TAB_H, setClipPath, still } from "../chat/PullBar";
+import { TAB_W, TAB_H, setClipPath } from "../chat/PullBar";
+import { still } from "../motion";
 import { sideDrawerPaths } from "../chat/tab";
 
 export function teamsToStore() {

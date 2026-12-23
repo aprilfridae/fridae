@@ -10,6 +10,7 @@ import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
+import { motion, setMotion } from "../motion";
 
 type UserThemeState = {
   dir: string; themes: { id: string; name: string; file: string }[]; active: string;
@@ -38,7 +39,7 @@ const syncUtObj = (r: any): UserThemeState => ({
 });
 
 export function Appearance() {
-  const again = useAgain(), theme = useStore((s) => s.theme), scale = useStore((s) => s.scale), sideW = useStore((s) => s.sideW), t = host.themes();
+  const again = useAgain(), theme = useStore((s) => s.theme), scale = useStore((s) => s.scale), sideW = useStore((s) => s.sideW), moves = motion.use(), t = host.themes();
   useEffect(() => { const fn = (window as any).loadExtraThemes; if (typeof fn === "function") void fn().then(() => again()); }, []);
   const [ut, setUt] = useState<UserThemeState | null>(null), [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ where: "css" | "transparent" | "frameless"; text: string } | null>(null);
@@ -121,6 +122,9 @@ export function Appearance() {
         <SettingsRow id="set-side-width" find="sidebar width resize narrow wide projects list" title="Sidebar width"
           ctl={<Segmented id="side-w-seg" label="Sidebar width" pressed value={sideW} onPick={(w) => setSideW(w, true, true)}
             options={[{ value: MIN, label: "Narrow", data: { "data-w": String(MIN) } }, { value: BASE, label: "Default", data: { "data-w": String(BASE) } }, { value: 320, label: "Wide", data: { "data-w": "320" } }]} />} />
+        <SettingsRow id="set-motion" find="animations motion movement reduced effects performance slow lag cpu battery" title="Animations" desc="Off uses the least power. Text and lists then appear at once."
+          ctl={<Segmented id="motion-seg" label="Animations" pressed value={moves} onPick={setMotion}
+            options={[{ value: "system", label: "System" }, { value: "on", label: "On" }, { value: "off", label: "Off" }]} />} />
         <Fold id="set-rice" title="Custom themes and desktop">
           <div class="sg">
             {ut && ut.themes.length > 0 && (

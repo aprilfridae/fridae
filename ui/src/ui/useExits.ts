@@ -1,4 +1,5 @@
 import { useRef, useState } from "preact/hooks";
+import { still } from "../motion";
 
 // Keep removed cards in their old slots until the slot's exit animation ends.
 // A poll which brings the same key back cancels removal.
@@ -10,7 +11,7 @@ export function useExits<T>(items: T[], key: (item: T) => string, arrive?: (item
     const old = previous.current.find((p) => key(p.item) === key(item));
     return { item, enter: old?.enter ?? !!arrive?.(item) };
   });
-  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  if (!still()) {
     previous.current.forEach((p, i) => {
       if (!live.has(key(p.item))) shown.splice(i, 0, p);
     });

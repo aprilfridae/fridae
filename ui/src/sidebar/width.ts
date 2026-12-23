@@ -1,4 +1,5 @@
 import { store } from "../store";
+import { still } from "../motion";
 
 export const MIN = 200, MAX = 480, BASE = 260;
 const SIDE_ANIM_MS = 260;
@@ -81,8 +82,7 @@ export function setSideW(v: number, keep?: boolean, smooth?: boolean, deferRoot?
       else localStorage.setItem("side-w", String(w));
     } catch {}
   }
-  const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (!smooth || reduced || Math.abs(w - prev) < 0.5 || typeof requestAnimationFrame !== "function") {
+  if (!smooth || still() || Math.abs(w - prev) < 0.5 || typeof requestAnimationFrame !== "function") {
     commitRootW(w, !!deferRoot);
     return;
   }

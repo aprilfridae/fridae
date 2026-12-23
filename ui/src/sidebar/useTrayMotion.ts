@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { still } from "../chat/PullBar";
+import { still } from "../motion";
 
 const RATE_OPEN = 20, RATE_CLOSE = 24, RATE_OP = 26;
 

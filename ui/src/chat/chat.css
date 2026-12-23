@@ -107,8 +107,7 @@ button.pname.with-ico > span:last-child { min-width: 0; overflow: hidden; text-o
 .compact-line.failed { color: var(--bad-ink); }
 .compact-line.failed::before, .compact-line.failed::after { background: color-mix(in srgb, var(--bad) 30%, transparent); }
 .compact-line.running .cl-t { color: transparent; background: linear-gradient(90deg, var(--faint) 0%, var(--faint) 35%, var(--text) 50%, var(--faint) 65%, var(--faint) 100%) 0 0 / 250% 100%;
-  -webkit-background-clip: text; background-clip: text; animation: cl-shimmer 2.2s linear infinite; }
-@keyframes cl-shimmer { from { background-position: 100% 0; } to { background-position: 0% 0; } }
+  -webkit-background-clip: text; background-clip: text; }
 
 /* Sprout, /btw card, and composer popovers */
 .sprout { position: absolute; left: var(--r-l); bottom: 100%; z-index: 5; pointer-events: none; }
@@ -301,9 +300,9 @@ button.pname.with-ico > span:last-child { min-width: 0; overflow: hidden; text-o
 .now-words > .now-t { grid-area: 1 / 1; }
 .now-line .now-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: transparent;
   background: linear-gradient(90deg, var(--faint) 0%, var(--faint) 35%, var(--text) 50%, var(--faint) 65%, var(--faint) 100%) 0 0 / 250% 100%;
-  -webkit-background-clip: text; background-clip: text; animation: cl-shimmer 2.2s linear infinite; }
-.now-line .now-t.in { animation: cl-shimmer 2.2s linear infinite, now-t-in 300ms var(--ease) both; }
-.now-line .now-t.out { animation: cl-shimmer 2.2s linear infinite, now-t-out 300ms ease both; }
+  -webkit-background-clip: text; background-clip: text; }
+.now-line .now-t.in { animation: now-t-in 300ms var(--ease) both; }
+.now-line .now-t.out { animation: now-t-out 300ms ease both; }
 @keyframes now-t-in { from { opacity: 0; transform: translateY(4px); } }
 @keyframes now-t-out { to { opacity: 0; transform: translateY(-4px); } }
 .now-line .now-time { flex: none; color: var(--faint); font-variant-numeric: tabular-nums; }

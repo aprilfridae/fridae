@@ -19,6 +19,7 @@ import { catalog, installs } from "./catalog";
 import { Marketplace, PluginPage, Workspaces, PluginNotice } from "./Plugins";
 import { General } from "./General";
 import { useHeadlessServers } from "../agents/servers";
+import { still } from "../motion";
 import "./sheet.css";
 
 /* `asks`: the page has to ask what it shows, and says itself when that is there. */
@@ -113,7 +114,7 @@ function reveal(body: HTMLElement, id: string) {
     item.tabIndex = -1;
     item.focus({ preventScroll: true });
     item.scrollIntoView({ block: "nearest", inline: "nearest" });
-    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (!still()) {
       item.animate([{ background: "var(--press)" }, { background: "transparent" }], { duration: 750, easing: "ease-out" });
     }
   };

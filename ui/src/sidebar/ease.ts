@@ -1,7 +1,7 @@
 import { cssZoom } from "../util";
 import { boxOf, grow, redraw, shrink } from "./fold";
+import { still } from "../motion";
 
-export const sideCalm = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 let sideEase: { anims: Animation[]; tidy(): void } | null = null;
 export const isEasing = () => !!sideEase;
 export const afterDraw: (() => void)[] = [];
@@ -44,7 +44,7 @@ export function easeList(key: string, open: boolean) {
   const gone = () => { if (!open) { shrink.delete(key); redraw.poke(); } };
   if (!box || !list) { gone(); return; }
   const inner = box.firstElementChild as HTMLElement | null;
-  if (sideCalm() || !box.animate || !inner) { gone(); return; }
+  if (still() || !box.animate || !inner) { gone(); return; }
   const lr = list.getBoundingClientRect(), s = cssZoom();
   const ratio = list.offsetWidth ? lr.width / list.offsetWidth : 1;
   const z = Math.abs(ratio - s) <= Math.abs(ratio - 1) ? s : 1;
@@ -77,7 +77,7 @@ export function foldSide(key: string, shown: boolean, flip: () => void) {
   endEase();
   const node = boxOf(key);
   flip();
-  if (shown && node?.isConnected && !sideCalm()) { shrink.add(key); leaving.push(key); }
+  if (shown && node?.isConnected && !still()) { shrink.add(key); leaving.push(key); }
   else if (!shown) grow.add(key);
   redraw.poke();
 }

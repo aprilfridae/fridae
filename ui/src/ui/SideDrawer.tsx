@@ -2,10 +2,10 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { sideSlidePaths } from "../chat/tab";
+import { still } from "../motion";
 
 const TAB_BASE_W = 16, TAB_SIDE_H = 84, SLIDE_OPEN_MS = 260, SLIDE_CLOSE_MS = 220;
 const easeSlide = (u: number) => (u >= 1 ? 1 : u <= 0 ? 0 : 1 - Math.pow(1 - u, 2.1));
-const prefersReducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export type SideDrawerProps = {
@@ -102,7 +102,7 @@ export function SideDrawer({
     const flipped = t.open !== s.open;
     if (flipped) s.open = t.open;
     if (!animate && s.running && !flipped) { s.toX = t.x; s.toTw = t.tabW; return; }
-    if (!animate || !s.ready || prefersReducedMotion()) {
+    if (!animate || !s.ready || still()) {
       cancelAnimationFrame(s.raf);
       Object.assign(s, { running: false, x: t.x, tw: t.tabW, fromX: t.x, fromTw: t.tabW, toX: t.x, toTw: t.tabW, ready: true });
       draw(t);

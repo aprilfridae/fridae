@@ -22,6 +22,7 @@ import { ProjectIcon } from "../ui/projectIcon";
 import { unarchive } from "../settings/Chats";
 import { bare } from "../remote/route";
 import { groupProjects } from "../sidebar/ProjectBar";
+import { still } from "../motion";
 import "./palette.css";
 
 const fold = (s: string) => (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -159,7 +160,6 @@ function Marked({ text, q }: { text: string; q: string }) {
 }
 
 const PLACE: Record<Mode, string> = { all: "Go to a chat, project, setting or action", messages: "Search every chat", keys: "Find a shortcut" };
-const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export function PaletteBody({ drawer }: { drawer?: boolean }) {
   const st = pal.use(), projects = useStore((s) => s.projects), machines = useStore((s) => s.machines), saved = useStore((s) => s.saved), open = useStore((s) => s.chats);

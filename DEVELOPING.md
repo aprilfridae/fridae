@@ -247,6 +247,18 @@ empty elements for it (`#top` and `#chat-main`), mounts `chat-top` and `chat` in
   together into the arrow and the words open out beside it (and back again if it starts writing once more). The dots'
   bounce is on their `::before`, so the dot itself can still glide into the arrow (a transition does not start from
   an animated value).
+- **A long turn folds its settled text** (`Settled.tsx`). A turn is one row, so all of it is in the page while the agent
+  works, for hours if need be. Its settled paragraphs are gathered into blocks of twelve (`blocksOf`), and a block more
+  than 3200px out of view keeps only its first and last paragraph on the page; the last is padded so the block stays
+  exactly as tall. A block opens again near the view, while Find is open (`holdOpen`), when a selection runs through it,
+  and to be measured at another width. Cards, tools, pictures and the last 24 parts are never in a block.
+- **Whether anything moves** (`motion.ts`). Settings, Appearance, Animations is System, On or Off. Scripts ask `still()`
+  (and `onStill` to hear of a change), never `matchMedia`; CSS keeps its ordinary `prefers-reduced-motion` blocks, which
+  the setting switches. A drawing that runs for as long as an agent works goes through `Pace` (`BUSY_MS`, thirty frames
+  a second): an endless CSS animation of anything but `opacity` or `transform` has the browser style and paint the page
+  at every refresh of the screen, 144 times a second on a 144 Hz one. The light over the status words is therefore
+  stepped by the stars' loop (`shine` in `Twinkle.tsx`). No rule may match on `[style]`: inside `:has()` it makes every
+  inline style that is written, anywhere, restyle all that is around it.
 - **Redrawing the bars and the box.** `TopBar` (with a studio run's play/pause and its menu, always at its right), `ChatHead` (with the chats' menu) and `Dock` (the
   message box, its three menus, the expert's line) read through `H` and are drawn again on `poke()`. The old page's
   `paintComposer`, `paintHead`, `paintSwitch`, `paintRunBar` and `paintView` still exist as names and only call

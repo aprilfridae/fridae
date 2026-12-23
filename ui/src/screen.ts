@@ -1,11 +1,11 @@
 /* Screen transition stagger (data-slide="prep" -> "on") with sequential --i row numbering. */
+import { still } from "./motion";
 const ORDER: Record<string, number> = { chat: 0, newproj: 0, routines: 1, overview: 2, usage: 3, setup: 4, promos: 5 };
 export function where(): string {
   const b = document.body.classList;
   return b.contains("setup") ? "setup" : b.contains("usage") ? "usage" : b.contains("routines") ? "routines" : b.contains("all") ? "overview" : b.contains("promos") ? "promos" : b.contains("newproj") ? "newproj" : "chat";
 }
 
-const reduced = () => { try { return matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return false; } };
 let ready = false, inside = false, done = 0, pendingRaf = 0;
 addEventListener("load", () => setTimeout(() => (ready = true), 600));
 
@@ -36,7 +36,7 @@ export function goScreen(change: () => void) {
   const from = where();
   inside = true;
   try { change(); } finally { inside = false; }
-  if (!ready || reduced() || ORDER[where()] === ORDER[from]) return;
+  if (!ready || still() || ORDER[where()] === ORDER[from]) return;
   const root = document.documentElement;
   cancelAnimationFrame(pendingRaf);
   clearTimeout(done);

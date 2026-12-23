@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { finishVoice, startVoice, type VoiceState } from "./voiceNote";
+import { still } from "../motion";
 
 // Blend from the Send arrow toward either end state.
 const shapes = {
@@ -15,7 +16,7 @@ function ActionIcon({ mode }: { mode: keyof typeof shapes }) {
   useLayoutEffect(() => {
     const from = current.current;
     if (from === target) return;
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (still()) {
       setPoints(current.current = target);
       return;
     }

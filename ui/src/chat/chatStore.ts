@@ -16,6 +16,7 @@ import { foldAppTools } from "./appTools";
 import { store } from "../store";
 import { forget, markReview, things } from "../review/model";
 import { learnedEvent, learnedItem } from "./Learned";
+import { still } from "../motion";
 
 const START_LABELS: Record<string, (ai: string) => string> = {
   plugins: (ai) => `Loading ${ai} plugins`, mcp: (ai) => `Starting ${ai} MCP servers`,
@@ -332,7 +333,7 @@ export function placeWaiting() {
       if (!row || row.exit) continue;
       const remove = () => { drop(tlOf(p), row); p.waitRow = null; };
       const el: HTMLElement = row.el;
-      if (!el?.isConnected || !el.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) remove();
+      if (!el?.isConnected || !el.animate || still()) remove();
       else {
         row.exit = el.animate([
           { height: el.offsetHeight + "px", opacity: 1, transform: "none" },
@@ -488,7 +489,7 @@ function providerNotice(tl: Timeline, from: string, to: string) {
       return;
     }
     const el: HTMLElement | undefined = row.el;
-    if (!el?.isConnected || !el.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (!el?.isConnected || !el.animate || still()) {
       drop(tl, row);
       return;
     }

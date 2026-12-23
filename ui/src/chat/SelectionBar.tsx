@@ -4,6 +4,7 @@ import { C } from "./compose";
 import { poke } from "./chatStore";
 import { addQuote } from "./quotes";
 import { openBtwWithQuote } from "./Btw";
+import { still } from "../motion";
 import "./selectionBar.css";
 
 type Picked = { text: string; rowKey?: string; col: HTMLElement; range: Range; canAsk: boolean };
@@ -64,7 +65,7 @@ export function jumpToQuoteSource(rowKey?: string) {
   if (!el) return;
   const sr = sc.getBoundingClientRect(), er = el.getBoundingClientRect();
   const target = sc.scrollTop + (er.top - sr.top) - (sc.clientHeight - er.height) / 2;
-  const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const smooth = !still();
   try { sc.scrollTo({ top: Math.max(0, target), behavior: smooth ? "smooth" : "auto" }); }
   catch { sc.scrollTop = Math.max(0, target); }
   el.classList.remove("quote-flash");

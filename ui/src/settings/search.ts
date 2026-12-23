@@ -16,6 +16,7 @@ const entries: Record<string, Entry[]> = {
   appearance: [
     ["set-palette", "Color theme", "theme colors accent palette colour appearance follow system light dark mode display"],
     ["set-text-size", "Text size", "zoom font size scale"],
+    ["set-motion", "Animations", "motion movement reduced effects performance slow lag cpu battery"],
     ["set-side-width", "Sidebar width", "wide narrow resize"],
     ["set-rice", "Custom themes and desktop", "css dotfiles transparency blur titlebar linux niri hyprland"],
   ],

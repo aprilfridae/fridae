@@ -2,11 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { cell } from "../store";
 import { pal, palView, closePalette } from "../palette/state";
 import { TabShape, drawerPaths, drawerRadius } from "./tab";
+import { still } from "../motion";
 
 export const TAB_W = 148, TAB_H = 16, STIFF = 380, DAMP = 30, SWAP_FADE = 140;
 const TOP = 48, FOOT_W = 64, FOOT_H = 16, SHEET_STIFF = 580, SHEET_DAMP = 48.2;
 
-export const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 const noHover = () => typeof matchMedia === "function" && matchMedia("(hover: none)").matches;
 export const setClipPath = (el: HTMLElement, cut: string) => { el.style.clipPath = cut; (el.style as any).webkitClipPath = cut; };
 export function stepSpring(

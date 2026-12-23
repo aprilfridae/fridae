@@ -8,9 +8,9 @@
    pure sub-pixel transform with nothing re-laid out. Retargeting mid-flight keeps the
    current position and speed, and the speed is capped so it never overshoots the row. */
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { still } from "../motion";
 
 type Ref<T> = { current: T | null };
-const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export function navListKey(wrap: Ref<HTMLElement>, sel: string) {
   return (e: KeyboardEvent) => {
