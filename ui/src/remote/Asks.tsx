@@ -10,7 +10,7 @@ export const openPair = (again?: Machine) => void import("./Pair").then((m) => m
 
 type Asking = { m: string; req: string; name: string; addr: string };
 export function Asks() {
-  const mine = useStore((st) => (st.status || {}).remote_asks), machines = useStore((st) => st.machines);
+  const mine = useStore((st) => (st.status || {}).remote_asks), machines = useStore("machines");
   const [theirs, setTheirs] = useState<Record<string, any[]>>({}), [gone, setGone] = useState<Record<string, string>>({});
   const key = machines.filter((m) => m.online && !m.trouble).map((m) => m.id).join(",");
   useEffect(() => {

@@ -3,6 +3,7 @@
 import { useEffect } from "preact/hooks";
 import { api } from "../api";
 import { cell } from "../store";
+import { listen } from "../util";
 
 export type ProjectScript = {
   id: string;
@@ -100,8 +101,7 @@ export function useProjectScripts(project: string): Entry {
     const onVis = () => {
       if (!document.hidden) void refreshScripts(project);
     };
-    document.addEventListener("visibilitychange", onVis);
-    return () => document.removeEventListener("visibilitychange", onVis);
+    return listen(document, "visibilitychange", onVis);
   }, [project]);
   const running = !!entry?.runs.some((r) => r.status === "running");
   useEffect(() => {

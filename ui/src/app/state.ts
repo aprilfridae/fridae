@@ -1,6 +1,7 @@
 import { ALL_AIS } from "../providerSetup";
 import { api as apiCall } from "../api";
 import { SW, splitExpert, swTip } from "../sidebar/team";
+import { clamp } from "../util";
 
 export { SW, splitExpert, swTip };
 
@@ -66,7 +67,6 @@ export const hooks = {
   setView: (_v: string) => {},
 };
 
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 try {
   const saved0 = JSON.parse(localStorage.getItem("place") || "null");
   if (saved0 && typeof saved0.proj === "string") {

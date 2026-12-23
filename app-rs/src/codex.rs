@@ -690,7 +690,7 @@ mod tests {
     fn refresh_due_handles_backoff_ttl_and_binary_upgrades() {
         assert!(refresh_due(true, None, 0, false));
         assert!(!refresh_due(true, Some(1), 1, false));
-        assert!(refresh_due(true, Some(backoff_secs(1)), 1, false));
+        assert!(refresh_due(true, Some(crate::live::backoff_secs(1)), 1, false));
         // Loaded catalog stays fresh until TTL unless the codex binary changed
         assert!(!refresh_due(false, Some(60), 0, false));
         assert!(!refresh_due(false, Some(10), 0, true), "respects binary check cooldown");

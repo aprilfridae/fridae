@@ -60,7 +60,7 @@ const screens: Record<string, ComponentType<any>> = {
   lightbox: laterWhen(() => useStore((s) => !!s.light), () => import("./review/Lightbox").then((m) => m.Lightbox), true),
   newproj: laterWhen(() => useStore((s) => s.nav.view === "newproj"), () => import("./project/NewProject").then((m) => m.NewProject)),
   settings: laterWhen(() => useStore((s) => s.settings.open), () => import("./settings/Settings").then((m) => m.Settings)),
-  usage: laterWhen(() => useStore((s) => s.usageOpen), () => import("./usage/UsageWindow").then((m) => m.UsageWindow)),
+  usage: laterWhen(() => useStore("usageOpen"), () => import("./usage/UsageWindow").then((m) => m.UsageWindow)),
   promos: laterWhen(() => useStore((s) => s.nav.view === "promos"), () => import("./promos/Promos").then((m) => m.Promos)),
   overview: laterWhen(() => useStore((s) => s.nav.view === "all"), async () => {
     const [ov, g, k] = await Promise.all([import("./overview/Overview"), import("./overview/graph"), import("./overview/Knowledge")]);

@@ -3,7 +3,7 @@ import { orgMap, groupNames, orgOf, orgReady, setGroup, setUnread, settleChats, 
 import { api } from "../api";
 import { cell, store } from "../store";
 import { host } from "../host";
-import { cssZoom } from "../util";
+import { clamp, cssZoom, listen } from "../util";
 import { askDelete } from "./DeleteProject";
 import { askDeleteChat } from "./DeleteChat";
 import { renameChat, renameProject } from "./Rename";
@@ -98,18 +98,16 @@ export function ProjectMenu() {
     if (!el || !m.on) return;
     const z = cssZoom(), at = m.at as any, r = at.getBoundingClientRect ? at.getBoundingClientRect() : null;
     const left = r ? r.left / z : at.x / z;
-    el.style.left = Math.max(8, Math.min(left, innerWidth / z - el.offsetWidth - 8)) + "px";
-    el.style.top = Math.max(8, Math.min((r ? r.bottom + 4 : at.y) / z, innerHeight / z - el.offsetHeight - 8)) + "px";
+    el.style.left = clamp(left, 8, innerWidth / z - el.offsetWidth - 8) + "px";
+    el.style.top = clamp((r ? r.bottom + 4 : at.y) / z, 8, innerHeight / z - el.offsetHeight - 8) + "px";
     el.querySelector<HTMLElement>("[data-first], button")?.focus();
   }, [m.n]);
 
   useEffect(() => {
     const away = (ev: MouseEvent) => { const t = ev.target as Element; if (menu.get().on && !t.closest("#proj-menu, .p-more")) closeMenu(false); };
     const shut = () => closeMenu(false);
-    document.addEventListener("mousedown", away);
-    window.addEventListener("blur", shut);
-    window.addEventListener("resize", shut);
-    return () => { document.removeEventListener("mousedown", away); window.removeEventListener("blur", shut); window.removeEventListener("resize", shut); };
+    const offs = [listen(document, "mousedown", away), listen(window, "blur resize", shut)];
+    return () => offs.forEach((off) => off());
   }, []);
 
   const keys = (ev: KeyboardEvent) => {
@@ -145,7 +143,7 @@ export function ProjectMenu() {
       <>
         <div class="menu-sub" role="presentation">Add to group</div>
         {names.length > 0 && <div class="menu-moves" role="presentation">{names.map((n) => (
-          <button role="menuitemradio" aria-checked={o.group === n ? "true" : "false"} tabIndex={-1} onClick={() => put(n)}>{n}</button>
+          <button role="menuitemradio" aria-checked={o.group === n} tabIndex={-1} onClick={() => put(n)}>{n}</button>
         ))}</div>}
         <form class="menu-form" onSubmit={(ev) => { ev.preventDefault(); const v = ((ev.currentTarget as HTMLFormElement).elements.namedItem("g") as HTMLInputElement).value.trim(); if (v) put(v.slice(0, 60)); }}>
           <input name="g" class="menu-in" type="text" maxLength={60} placeholder="New group" aria-label="New group's name" data-first={names.length ? undefined : true} autocomplete="off" />

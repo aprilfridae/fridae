@@ -3,6 +3,7 @@ import { api } from "../api";
 import { at, bare, machineOf } from "../remote/route";
 import { Segmented } from "../ui/Segmented";
 import "./chatJobs.css";
+import { halt } from "../util";
 
 type Job = {
   id: string; chat_id: string; name: string; prompt: string; enabled: boolean;
@@ -125,8 +126,7 @@ function Editor({ job, busy, save, cancel }: {
     : Number.isInteger(+minutes) && +minutes >= 1 && +minutes <= 43200;
 
   return <form onSubmit={e => {
-    e.preventDefault();
-    e.stopPropagation();
+    halt(e);
     if (!valid || !name.trim() || !prompt.trim()) return;
     const schedule = kind === "cron" ? { kind, expr: cron.trim() } :
       kind === "interval" ? { kind, every_minutes: +minutes } : job.schedule;

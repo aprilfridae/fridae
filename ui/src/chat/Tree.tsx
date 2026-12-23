@@ -13,6 +13,7 @@ import { TICK } from "./AccountChip";
 import { isHome } from "../remote/route";
 import { setTreePref, wantsTree } from "./treePref";
 import { multiTargets, registerTreeProbe } from "./multiModel";
+import { quiet } from "../util";
 
 const BRANCH = (
   <svg class="mc-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -82,7 +83,7 @@ export function TreeChip({ p }: { p: any }) {
         : "Works in the project's own folder. Press to give this chat a worktree of its own.";
   return (
     <span class="pick">
-      <button class={"chip mc tree" + (t.made ? " made" : "")} id="tree" aria-label={label} aria-haspopup="menu" aria-expanded={open ? "true" : "false"} aria-controls={open ? "tree-menu" : undefined} title={title}
+      <button class={"chip mc tree" + (t.made ? " made" : "")} id="tree" aria-label={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? "tree-menu" : undefined} title={title}
         onClick={(ev) => { ev.stopPropagation(); togglePop("tree"); }}>
         {BRANCH}<span class="chip-word">{label}</span>
       </button>
@@ -122,7 +123,7 @@ function MoveMenu({ p }: { p: any }) {
     moving.add(p.id);
     setError("");
     poke();
-    const result = await api("/api/chat-tree", { agent: p.id, action: "move" }).catch(() => null);
+    const result = await quiet("/api/chat-tree", { agent: p.id, action: "move" });
     moving.delete(p.id);
     if (result?.ok && result.state?.tree) {
       p.tree = result.state;
@@ -156,7 +157,7 @@ function ChooseMenu({ p, proj, on }: { p: any; proj: string; on: boolean }) {
   const [error,fail]=useState("");
   const pick=async(mode:"git"|"jj"|"local")=>{
     if(p){
-      const r=await api("/api/chat-tree",{agent:p.id,action:mode==="local"?"local":"want",method:mode}).catch(()=>null);
+      const r=await quiet("/api/chat-tree",{agent:p.id,action:mode==="local"?"local":"want",method:mode});
       if(!r?.ok){fail(r?.error||"Could not select a workspace.");return;}
       p.tree=r.state;
     } else setTreePref(proj,mode!=="local",mode==="local"?undefined:mode);
@@ -165,7 +166,7 @@ function ChooseMenu({ p, proj, on }: { p: any; proj: string; on: boolean }) {
     document.getElementById("tree")?.focus();
   };
   const row=(mode:"git"|"jj"|"local",name:string,description:string,why?:string)=>(
-    <button class="opt" disabled={!!why} data-workspace={mode} role="menuitemradio" aria-checked={current===mode?"true":"false"} onClick={()=>void pick(mode)}>
+    <button class="opt" disabled={!!why} data-workspace={mode} role="menuitemradio" aria-checked={current===mode} onClick={()=>void pick(mode)}>
       {TICK}<span class="mc-t"><b>{name}</b><small>{why||description}</small></span>
     </button>);
   return <div class="menu" id="tree-menu" role="menu" aria-label="Where this chat works">
@@ -203,7 +204,7 @@ const prs = new Map<string, { state: "running" | "ok" | "error"; text: string; u
 async function watchJob(id: string, proj: string) {
   for (let i = 0; i < 240; i++) {
     await new Promise((r) => setTimeout(r, 1500));
-    const r = await api("/api/github/status?project=" + encodeURIComponent(proj)).catch(() => null);
+    const r = await quiet("/api/github/status?project=" + encodeURIComponent(proj));
     const last = r?.project?.last_push;
     if (last && last.state !== "running") {
       prs.set(id, { state: last.ok ? "ok" : "error", text: last.text || "", url: last.url || "" });
@@ -235,7 +236,7 @@ function BranchMenu({ p, proj, made }: { p: any; proj: string; made: any }) {
   const go = async () => {
     prs.set(p.id, { state: "running", text: "", url: "" });
     poke();
-    const r = await api("/api/chat-tree", { agent: p.id, action: "pr" }).catch(() => null);
+    const r = await quiet("/api/chat-tree", { agent: p.id, action: "pr" });
     if (!r?.ok) { prs.set(p.id, { state: "error", text: r?.error || r?.text || "Could not reach the app. Try again.", url: "" }); poke(); return; }
     watchJob(p.id, proj);
   };

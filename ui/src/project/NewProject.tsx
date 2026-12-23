@@ -27,9 +27,9 @@ export async function openCreatedProject(project: any) {
 import { installs } from "../settings/catalog";
 export function NewProject() {
   const local=installs.use();
-  const here = useStore((s) => s.projReply), machines = useStore((s) => s.machines), st = useStore((s) => s.status) || {};
+  const here = useStore("projReply"), machines = useStore("machines"), st = useStore("status") || {};
   const webMode = !!st.web_mode;
-  useStore((s) => s.here);
+  useStore("here");
   /* shorts: a Roblox game can have the Shorts panel too. gitSet: the git switch was touched, so the kind stops deciding it. */
   const [shorts, setShorts] = useState(false), [gitSet, setGitSet] = useState(false);
   const [kind, setKind] = useState("plain"), [parent, setParent] = useState(""), [git, setGit] = useState(true), [note, setNote] = useState(""), [busy, setBusy] = useState(false);

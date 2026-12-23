@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { api } from "../api";
 import { Switch } from "../ui/Switch";
 import { useStore } from "../store";
-import { ago } from "../util";
+import { ago, listen } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { SearchBar } from "../sidebar/SearchBar";
@@ -59,7 +59,7 @@ function DecisionCard({ d, said }: { d: any; said?: string }) {
 function Library() {
   const [open, setOpen] = useState(() => { try { return localStorage.getItem("skills-shown") !== "0"; } catch { return true; } });
   const [filter, setFilter] = useState("");
-  const navigation = useStore(s => s.settings);
+  const navigation = useStore("settings");
   // Reveal search results for this visit. Only Show/Hide changes the user's preference.
   useLayoutEffect(() => {
     if (navigation.target === "set-your-skills") setOpen(true);
@@ -143,15 +143,7 @@ export function VaultLibrary() {
     if (revision.current !== undefined && revision.current !== next && !action) void loadSkills(true);
     revision.current = next;
   }, [st]);
-  useEffect(() => {
-    const refresh = () => { void request(); };
-    window.addEventListener("vault_sync", refresh);
-    window.addEventListener("focus", refresh);
-    return () => {
-      window.removeEventListener("vault_sync", refresh);
-      window.removeEventListener("focus", refresh);
-    };
-  }, []);
+  useEffect(() => listen(window, "vault_sync focus", () => { void request(); }), []);
   const run = async (action: string, enabled?: boolean) => {
     if (busy) return;
     setAction(action); setFailure(""); setRemoving(false);

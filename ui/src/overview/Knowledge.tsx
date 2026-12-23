@@ -11,6 +11,7 @@ import { pointerMoved, useSlideOn } from "../ui/slide";
 import { Lens, stroke, X } from "../ui/icons";
 import { setMode, noteFind, noteFindClose } from "./mode";
 import "../palette/palette.css";
+import { halt, listen, quiet } from "../util";
 
 let current: KnowledgeMap | null = null, onMap: Int32Array | null = null;
 export function kstats(where?: boolean, how?: string) {
@@ -98,7 +99,7 @@ function Panel({ map, i, go, close, reload, machine = "" }: { map: KnowledgeMap;
     if (busy || text === null) return;
     setConfirmDel(false); setSaid(""); setBusy(true);
     const kh = MEM_KINDS.has(memKind.current) ? memKind.current : (note.kind && MEM_KINDS.has(note.kind) ? note.kind : "");
-    const r: any = await api(at(machine, "/api/memory" + (kh ? "?kind=" + encodeURIComponent(kh) : ""))).catch(() => null);
+    const r: any = await quiet(at(machine, "/api/memory" + (kh ? "?kind=" + encodeURIComponent(kh) : "")));
     if (pathRef.current !== note.path) return;
     const hit = Array.isArray(r?.entries) ? r.entries.find((e: any) => e?.id === memId) : null;
     memMeta.current = hit ? {
@@ -117,7 +118,7 @@ function Panel({ map, i, go, close, reload, machine = "" }: { map: KnowledgeMap;
     setBusy(true); setSaid("");
     const meta = memMeta.current || { kind: MEM_KINDS.has(memKind.current) ? memKind.current : "note", title: note.title };
     const title = (meta.title || note.title || "").trim() || (meta.kind === "about" ? "About you" : "Note"), content = draft.trimEnd();
-    const r: any = await api(at(machine, "/api/memory"), { action: "upsert", id: memId, kind: meta.kind, title, content, project: meta.project || undefined, ...(meta.tags?.length ? { tags: meta.tags } : {}) }).catch(() => null);
+    const r: any = await quiet(at(machine, "/api/memory"), { action: "upsert", id: memId, kind: meta.kind, title, content, project: meta.project || undefined, ...(meta.tags?.length ? { tags: meta.tags } : {}) });
     if (pathRef.current !== note.path) return;
     setBusy(false);
     if (!r || r.ok === false) { setSaid(r?.error || "Could not save."); return; }
@@ -127,7 +128,7 @@ function Panel({ map, i, go, close, reload, machine = "" }: { map: KnowledgeMap;
   const doDelete = async () => {
     if (busy) return;
     setBusy(true); setSaid("");
-    const r: any = await api(at(machine, "/api/memory"), { action: "delete", id: memId }).catch(() => null);
+    const r: any = await quiet(at(machine, "/api/memory"), { action: "delete", id: memId });
     if (pathRef.current !== note.path) return;
     if (!r || r.ok === false) { setBusy(false); setConfirmDel(false); setSaid(r?.error || "Could not delete."); return; }
     close(); reload();
@@ -152,7 +153,7 @@ function Panel({ map, i, go, close, reload, machine = "" }: { map: KnowledgeMap;
             <button class="pill sm" onClick={startEdit} disabled={busy || text === null}>Edit</button>
             {confirmDel ? <span class="kn-confirm"><span>Delete?</span><button class="pill sm danger" onClick={doDelete} disabled={busy}>{busy ? "Deleting…" : "Yes"}</button><button class="pill sm" onClick={() => setConfirmDel(false)} disabled={busy}>No</button></span>
               : <button class="pill sm" onClick={() => { setConfirmDel(true); setSaid(""); }} disabled={busy}>Delete</button>}
-          </> : !machine ? <button class="pill sm" onClick={async () => { const r = await api("/api/knowledge-open", { path: note.path }).catch(() => null); setSaid(r?.ok ? "" : r?.error || "It could not be opened."); }} title={note.path}>Open in editor</button> : null}
+          </> : !machine ? <button class="pill sm" onClick={async () => { const r = await quiet("/api/knowledge-open", { path: note.path }); setSaid(r?.ok ? "" : r?.error || "It could not be opened."); }} title={note.path}>Open in editor</button> : null}
       </div>}
       {said && <p class="kn-said" role="status">{said}</p>}
       {err ? <p class="kn-said coffee-inline" role="status">{err}</p> : text === null ? <p class="kn-wait">Opening…</p> : null}
@@ -204,7 +205,7 @@ export function NoteFind() {
     if (ev.key === "ArrowDown" && found.length) { ev.preventDefault(); setAt((sel + 1) % found.length); }
     else if (ev.key === "ArrowUp" && found.length) { ev.preventDefault(); setAt((sel - 1 + found.length) % found.length); }
     else if (ev.key === "Enter" && found.length) { ev.preventDefault(); pick(found[sel]); }
-    else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); noteFindClose(); }
+    else if (ev.key === "Escape") { halt(ev); noteFindClose(); }
   };
   return (
     <div class="pal in-drawer kn-find" role="dialog" aria-label="Find a note">
@@ -273,7 +274,7 @@ export function Knowledge() {
       if (open >= 0) { setOpen(-1); return; }
       if (map?.seen() && map.back()) ev.preventDefault();
     };
-    document.addEventListener("keydown", esc); return () => document.removeEventListener("keydown", esc);
+    return listen(document, "keydown", esc);
   }, [open, map]);
 
   const words = { loading: "Gathering your notes…", empty: "No notes yet. Notes the agents write, your own notes and the guides show up here.", no3d: "This window cannot draw the map in 3D.", error: "The map could not be made.", ready: "" }[state];

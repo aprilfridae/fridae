@@ -5,6 +5,7 @@ import { fresh, useChatStatusTick, type Part, type Row } from "./chatStore";
 import type { ComponentChildren } from "preact";
 import { CardFold, CardWaits } from "./CardFold";
 import "./cards.css";
+import { quiet } from "../util";
 
 type Opt = { label: string; description?: string };
 
@@ -17,7 +18,7 @@ export function Question({ pt, p, waiting }: { waiting: boolean; pt: Part; row: 
   const send = async (body: Record<string, unknown>) => {
     if (busy) return;
     setBusy(true); setErr("");
-    const r = await api("/api/chat/answer", { chat: p.id, card: pt.qid, ...body }).catch(() => null);
+    const r = await quiet("/api/chat/answer", { chat: p.id, card: pt.qid, ...body });
     setBusy(false);
     if (!r?.ok) { setErr(r?.error || "Your answer didn't reach the app. Try again."); return; }
     setAgain(false); setText("");

@@ -350,7 +350,7 @@ fn every_fixture_is_scrubbed() {
             n += 1;
             assert!(user.len() < 3 || !text.contains(&format!("/{user}")), "{:?} names the user's folder", f.path());
             assert!(!text.contains("/private/tmp/claude-"), "{:?}", f.path());
-            let email = Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}").unwrap();
+            let email = regex::Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}").unwrap();
             assert!(email.find_iter(&text).all(|m| m.as_str() == "user@example.com"), "{:?}", f.path());
         }
     }

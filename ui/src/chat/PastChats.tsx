@@ -55,7 +55,7 @@ export function PastChats({ pt, from }: { pt: Part; from: string }) {
   return (
     <div class={"app-tool past" + (open ? " open" : "")}>
       <img class="at-mark" src="/logo.png" alt="" width={12} height={12} />
-      <button class="step-t at-label" aria-expanded={open ? "true" : "false"} onClick={() => { pt.pcOpen = !open; redraw((x) => x + 1); }}>{label}{FOLD}</button>
+      <button class="step-t at-label" aria-expanded={open} onClick={() => { pt.pcOpen = !open; redraw((x) => x + 1); }}>{label}{FOLD}</button>
       {open && (
         <div class="step-more">
           <div class="pc-list">

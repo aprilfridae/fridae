@@ -21,6 +21,7 @@ import {
   cacheGet, cacheUrl, changesClose, chatHasChanges, fetchDiff, listOf, missedNote, projectPath, sheet, type FileDiff, type FileStat, type Range, type TurnChanges,
 } from "./state";
 import "./changes.css";
+import { halt, still } from "../util";
 
 type Line = { t: " " | "-" | "+" | "@" | "\\"; text: string; old?: number; neu?: number };
 function parse(diff: string): Line[] {
@@ -106,7 +107,7 @@ function Revert({ f, r, rv, setRv }: { f: FileDiff; r: Range; rv: Rv; setRv(x: R
   useLayoutEffect(() => {
     const el = me.current; if (!el) return;
     const to = el.offsetWidth, from = was.current; was.current = to;
-    if (from && from !== to && !matchMedia("(prefers-reduced-motion: reduce)").matches)
+    if (from && from !== to && !still())
       el.animate([{ width: from + "px" }, { width: to + "px" }], { duration: 260, easing: "cubic-bezier(.34,1.36,.5,1)" });
     const lost = !document.activeElement || document.activeElement === document.body;
     const sel = rv.k === "ask" ? ".cd-keep" : rv.k === "done" ? ".cd-yes" : rv.k === "idle" && lost && from ? ".cd-rvb" : "";
@@ -127,7 +128,7 @@ function Revert({ f, r, rv, setRv }: { f: FileDiff; r: Range; rv: Rv; setRv(x: R
     { k: "undoing", undo }, () => ({ k: "idle" }), { k: "done", undo }, "That couldn't be put back.", "The app didn't answer, so nothing was put back.");
   const esc = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || rv.k !== "ask") return;
-    e.preventDefault(); e.stopPropagation(); setRv({ k: "idle" });
+    halt(e); setRv({ k: "idle" });
     requestAnimationFrame(() => me.current?.querySelector<HTMLButtonElement>(".cd-rvb")?.focus());
   };
   return (
@@ -157,7 +158,7 @@ function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolea
     }
     if (!foldShown) return;
     setFoldOpen(false);
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { setFoldShown(false); return; }
+    if (still()) { setFoldShown(false); return; }
     const t = window.setTimeout(() => setFoldShown(false), FOLD_MS);
     return () => clearTimeout(t);
   }, [open]);
@@ -170,7 +171,7 @@ function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolea
   return (
     <section class={"cd-file" + (open ? " open" : "") + (foldShown ? " shown" : "") + (reverted ? " reverted" : "")} id={id}>
       <div class={"cd-fhw" + (held ? " held" : "")}>
-        <button class="cd-fh" aria-expanded={open ? "true" : "false"} onClick={toggle} title={f.old ? `${f.old} → ${f.path}` : f.path}>
+        <button class="cd-fh" aria-expanded={open} onClick={toggle} title={f.old ? `${f.old} → ${f.path}` : f.path}>
           {stroke(10, 10, 1.6, "M3.5 2 6.5 5l-3 3", "cd-chev")}
           <span class={"cd-st s" + f.status} title={statusWord[f.status] || f.status}>{f.status}</span>
           <span class="cd-path">{f.old && <span class="cd-dir">{f.old} → </span>}<span class="cd-dir">{dir}</span><b>{name}</b></span>
@@ -202,7 +203,7 @@ export function ChangesSheet() {
 }
 
 function ChangesPanel({ path, chat }: { path: string; chat: string }) {
-  const projects = useStore((s) => s.projects),
+  const projects = useStore("projects"),
     st = useRepository(path);
   const name = projects.find((p) => p.path === path)?.name || baseName(path) || "This chat";
   const badge = projectBadgeFor(projects, path, name);
@@ -226,8 +227,7 @@ function ChangesPanel({ path, chat }: { path: string; chat: string }) {
       tabIndex={-1}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
-          e.preventDefault();
-          e.stopPropagation();
+          halt(e);
           changesClose();
         }
       }}

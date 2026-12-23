@@ -15,7 +15,7 @@ export function shortsCrumb(): string[] {
 }
 
 export function ShortsTools() {
-  const projects = useStore((s) => s.projects), here = useStore((s) => s.nav.proj);
+  const projects = useStore("projects"), here = useStore((s) => s.nav.proj);
   const home = projects.find((p) => p.path === here && p.shorts) || projects.find((p) => p.shorts);
   return (
     <div class="sh-tools">

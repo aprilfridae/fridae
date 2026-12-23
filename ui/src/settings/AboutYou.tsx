@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { at } from "../remote/route";
-import { post } from "../util";
+import { clamp, post } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { resolvePage, whenOpened } from "./state";
@@ -19,7 +19,7 @@ export function AboutYou({ machine = "" }: { machine?: string } = {}) {
   useEffect(() => {
     const ta = taRef.current; if (!ta) return;
     ta.style.height = "auto";
-    ta.style.height = Math.max(132, Math.min(ta.scrollHeight + 2, 320)) + "px";
+    ta.style.height = clamp(ta.scrollHeight + 2, 132, 320) + "px";
   }, [text]);
 
   const load = async (force?: boolean) => {

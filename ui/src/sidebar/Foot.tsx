@@ -16,7 +16,7 @@ const SetupIcon = <svg aria-hidden="true" width="16" height="16" viewBox="1 1 98
 const PromosIcon = <svg aria-hidden="true" width="16" height="16" viewBox="8.33 8.33 83.34 83.34" fill="currentColor"><path fill-rule="evenodd" d="m63.336 13.543c3.4453 0 6.2227-0.003907 8.4609 0.17969 2.2773 0.18359 4.2773 0.58203 6.1289 1.5234 2.9414 1.5 5.3281 3.8867 6.8281 6.8281 0.94141 1.8516 1.3398 3.8516 1.5234 6.1289 0.18359 2.2383 0.17969 5.0156 0.17969 8.4609v26.672c0 3.4453 0.003907 6.2227-0.17969 8.4609-0.18359 2.2773-0.58203 4.2773-1.5234 6.1289-1.5 2.9414-3.8867 5.3281-6.8281 6.8281-1.8516 0.94141-3.8516 1.3398-6.1289 1.5234-2.2383 0.18359-5.0156 0.17969-8.4609 0.17969h-26.672c-3.4453 0-6.2227 0.003907-8.4609-0.17969-2.2773-0.18359-4.2773-0.58203-6.1289-1.5234-2.9414-1.5-5.3281-3.8867-6.8281-6.8281-0.94141-1.8516-1.3398-3.8516-1.5234-6.1289-0.18359-2.2383-0.17969-5.0156-0.17969-8.4609v-26.672c0-3.4453-0.003907-6.2227 0.17969-8.4609 0.18359-2.2773 0.58203-4.2773 1.5234-6.1289 1.5-2.9414 3.8867-5.3281 6.8281-6.8281 1.8516-0.94141 3.8516-1.3398 6.1289-1.5234 2.2383-0.18359 5.0156-0.17969 8.4609-0.17969zm-19.883 21.184c-1.207 0.085938-2.3164 0.69141-3.0391 1.6602-0.83203 1.1094-0.83203 3.0977-0.83203 7.0742v13.078c0 3.9766 0 5.9648 0.83203 7.0742 0.72266 0.96875 1.832 1.5742 3.0391 1.6602 1.3828 0.10156 3.0547-0.97656 6.3984-3.1289l10.176-6.5391c2.9023-1.8633 4.3555-2.7969 4.8555-3.9805 0.44141-1.0391 0.44141-2.2109 0-3.25-0.5-1.1836-1.9531-2.1172-4.8555-3.9805l-10.176-6.5391c-3.3438-2.1523-5.0156-3.2305-6.3984-3.1289z" /></svg>;
 
 function Update() {
-  const u = useStore((s) => s.status?.update || null) || {}, polls = useStore((s) => s.polls);
+  const u = useStore((s) => s.status?.update || null) || {}, polls = useStore("polls");
   const [sure, setSure] = useState(false), [going, setGoing] = useState(false);
   const t = useRef(0), tip = useRef<string | undefined>(undefined), said = useRef("");
   const ready = u.status === "ready", busy = u.status === "downloading";
@@ -41,7 +41,7 @@ const NavBtn = ({ id, label, title, active, show = true, onClick, children }: {
 }) => (
   <button
     class={(active ? "on" : "") + (show ? "" : " gone")} id={id} aria-label={label} title={title}
-    aria-pressed={active ? "true" : "false"} aria-hidden={show ? undefined : "true"} tabIndex={show ? undefined : -1}
+    aria-pressed={active} aria-hidden={show ? undefined : "true"} tabIndex={show ? undefined : -1}
     onClick={onClick}
   >
     {children}
@@ -50,7 +50,7 @@ const NavBtn = ({ id, label, title, active, show = true, onClick, children }: {
 
 export function Foot() {
   const welcome = useStore((s) => !!(s.status as any)?.first_run);
-  const off = useStore((s) => s.notConnected), usage = useStore((s) => s.usageOpen);
+  const off = useStore("notConnected"), usage = useStore("usageOpen");
   const setup = useStore((s) => s.settings.open);
   const view = useStore((s) => s.nav.view), available = installs.use().shorts === "on", shorts = useStore(s => available && shortsEnabled(s.status, s.projects.find(p => p.path === (s.nav.proj ?? s.nav.home))));
   const said = off ? `Not connected: ${off.join(", ")}. Press to see how to fix it.` : undefined;

@@ -71,7 +71,7 @@ pub(crate) struct KeptTree {
 
 #[cfg(test)]
 impl CleanupReport {
-    pub(crate) fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> serde_json::Value {
         json!({
             "removed": self.removed.iter().map(|r| json!({
                 "path": r.path, "branch": r.branch, "base": r.base, "chats": r.chat_ids, "reason": r.reason

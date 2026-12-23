@@ -109,7 +109,7 @@ function IconPicker({ pr, initials, activeBg }: { pr: Project; initials: string;
                   class={"pd-swatch" + (on ? " on" : "")}
                   style={{ background: hex }}
                   aria-label={"Color " + hex}
-                  aria-pressed={on ? "true" : "false"}
+                  aria-pressed={on}
                   disabled={p.iconBusy}
                   onClick={() => void saveIcon({ color: hex })}
                 >
@@ -209,9 +209,9 @@ export function ProjectStrip() {
   const [showIssues, setShowIssues] = useState(false);
   const openWith = apps.use();
   const local = installs.use();
-  const projectsList = useStore((s) => s.projects);
+  const projectsList = useStore("projects");
   const navChat = useStore((s) => s.nav.chat);
-  const chats = useStore((s) => s.chats);
+  const chats = useStore("chats");
   const bodyRef = useRef<HTMLDivElement>(null);
 
   const pr: Project = projOf(p.path) || { path: p.path, name: p.name };
@@ -286,7 +286,7 @@ export function ProjectStrip() {
           id="pd-icon-btn"
           title="Change project icon"
           aria-label="Change project icon"
-          aria-expanded={p.iconOpen ? "true" : "false"}
+          aria-expanded={p.iconOpen}
           onClick={toggleIconPicker}
         >
           <ProjectBadgeMark badge={badge} size="xl" />
@@ -418,7 +418,7 @@ export function ProjectStrip() {
 
 export function ProjectPanel() {
   const p = pd.use(),
-    projects = useStore((s) => s.projects);
+    projects = useStore("projects");
   const inline = stripOpen.use(),
     active = p.open && !inline;
   useEffect(() => {

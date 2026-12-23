@@ -8,6 +8,7 @@ import { store } from "../store";
 import { zoom } from "./zoom";
 import { isClip, mediaUrl, useKept, type Answer, type Kept, type Thing } from "./model";
 import { stroke } from "../ui/icons";
+import { halt } from "../util";
 
 const Tick = stroke(14, 14, 2, <path d="M2.5 7.4 5.6 10.4 11.5 3.8" pathLength="1" />, "b-ico tick");
 const Pencil = stroke(14, 14, 1.5, <><path d="M9.6 2.2a1.4 1.4 0 0 1 2 2L5 10.8l-2.8.8.8-2.8z" /><path d="M8.4 3.4l2 2" /></>, "b-ico pen");
@@ -39,7 +40,7 @@ function Decide({ thing, kept, keep, onAnswered }: { thing: Thing; kept: Kept; k
       <h4 title={it.summary || ""}>{title}</h4>
       <div class="act">
         <button class="pill main rv-yes" disabled={kept.busy} onClick={() => decide({ action: "approve" }, "Approved: " + title)}>{Tick}<span>Approve</span></button>
-        <button class="pill rv-ask" aria-expanded={kept.open ? "true" : "false"} ref={ask} onClick={toggle}>{Pencil}<span>Ask for changes</span></button>
+        <button class="pill rv-ask" aria-expanded={kept.open} ref={ask} onClick={toggle}>{Pencil}<span>Ask for changes</span></button>
         <button class="pill quiet rv-later" disabled={kept.busy} title="The AI carries on without it, says what it assumed, and doesn't ask again" onClick={() => decide({ action: "not_now" }, "Not right now: " + title)}>Not right now</button>
       </div>
       <div class="rv-change" hidden={!kept.open}>
@@ -47,7 +48,7 @@ function Decide({ thing, kept, keep, onAnswered }: { thing: Thing; kept: Kept; k
           onInput={(e) => keep({ note: (e.target as HTMLInputElement).value, err: "" })}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); sendChange(); }
-            else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); ask.current!.focus(); keep({ note: "", open: false }); }
+            else if (e.key === "Escape") { halt(e); ask.current!.focus(); keep({ note: "", open: false }); }
           }} />
         <button class="pill" disabled={kept.busy || !kept.note.trim()} onClick={sendChange}>Send</button>
       </div>

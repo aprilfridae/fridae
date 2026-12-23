@@ -20,6 +20,7 @@ import {
   reloadReview, reloadSaved, runState, rvAnswered, savePlace, say, sayTop, select, setView, showAll,
   showDraft, showNewProject, showProject, sideToStore, statusToStore,
 } from "./nav";
+import { listen } from "../util";
 
 function overviewNote(e: any) {
   if (!e.agent || (e.kind !== "tool" && e.kind !== "user")) return;
@@ -89,10 +90,8 @@ function scheduleLiveUiReload(hash: string) {
   /* User is actively typing a message: wait until a 2s typing pause or blur so we never interrupt mid-word */
   if (uiReloadBound) { uiReloadBound(); uiReloadBound = null; }
   const bump = () => { clearTimeout(uiReloadTimer); uiReloadTimer = setTimeout(fire, 2000); };
-  const onBlur = () => fire();
-  b.addEventListener("input", bump);
-  b.addEventListener("blur", onBlur);
-  uiReloadBound = () => { b.removeEventListener("input", bump); b.removeEventListener("blur", onBlur); };
+  const offs = [listen(b, "input", bump), listen(b, "blur", () => fire())];
+  uiReloadBound = () => offs.forEach((off) => off());
   bump();
 }
 

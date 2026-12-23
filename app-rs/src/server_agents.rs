@@ -1414,7 +1414,7 @@ fn build_agent_from_body(
 
 /// Give an agent a standing chat, as saved agents may have: the app itself makes none any more.
 #[cfg(test)]
-pub(crate) fn give_standing_chat(agent_id: &str) -> Arc<agents::Agent> {
+pub(crate) fn give_standing_chat(agent_id: &str) -> std::sync::Arc<agents::Agent> {
     let agent = get(agent_id).expect("agent");
     let chat = agents::new_routine_chat(&agent.name, agent.projects.first().cloned(), agent.ai.clone(), agent.model.clone()).expect("chat");
     chat.set_agent_owner(Some(&agent.id));
@@ -2031,7 +2031,7 @@ mod tests {
         assert!(!unlimited.daily_cap_reached(now));
     }
 
-    fn chat_of(agent_id: &str, name: &str) -> Arc<agents::Agent> {
+    fn chat_of(agent_id: &str, name: &str) -> std::sync::Arc<agents::Agent> {
         let chat = agents::new_routine_chat(name, None, None, None).expect("chat");
         assert_eq!(handle_post(&json!({"action": "attach_chat", "id": agent_id, "chat_id": chat.id}))["ok"], true);
         chat

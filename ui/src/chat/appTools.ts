@@ -4,6 +4,7 @@ import { machineOf, nameOf, SEP } from "../remote/route";
 import { api } from "../api";
 import { host } from "../host";
 import { store } from "../store";
+import { halt } from "../util";
 
 export const OUTCOME: Record<string, string> = { allowed: "allowed", declined: "declined", cancelled: "closed", timed_out: "timed out" };
 export type Link = { kind: "chat" | "project"; id: string; title: string };
@@ -44,11 +45,11 @@ export function wireChips(root: HTMLElement, from: string) {
     if (!known(kind, id, from)) {
       const s = document.createElement("span"); s.className = "app-link plain"; s.textContent = a.textContent; a.replaceWith(s); return;
     }
-    a.onclick = (ev) => { ev.preventDefault(); ev.stopPropagation(); openLink(kind, id, from); };
+    a.onclick = (ev) => { halt(ev); openLink(kind, id, from); };
   });
   root.querySelectorAll<HTMLAnchorElement>("a.ext-link").forEach((a) => {
     a.onclick = (ev) => {
-      ev.preventDefault(); ev.stopPropagation();
+      halt(ev);
       const url = a.getAttribute("href") || "";
       const openTab = () => window.open(url, "_blank", "noopener,noreferrer");
       if (!ownWindow()) { openTab(); return; }
@@ -66,7 +67,7 @@ export function wireChips(root: HTMLElement, from: string) {
       return;
     }
     a.onclick = (ev) => {
-      ev.preventDefault(); ev.stopPropagation();
+      halt(ev);
       api("/api/reveal", { path: a.dataset.path || "" }).then((r) => {
         if (!r?.ok) host.say("That file isn't there any more, or can't be shown here.");
       }, () => {});

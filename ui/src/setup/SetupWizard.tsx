@@ -21,7 +21,7 @@ const Back = ({ back, busy }: { back: () => void; busy?: boolean }) =>
   <button class="ob-link" disabled={busy} onClick={back}>{Chevron}Back</button>;
 
 function Workspace({ next, back }: Move) {
-  const st = useStore(s => s.status), { primary } = useHeadlessServers();
+  const st = useStore("status"), { primary } = useHeadlessServers();
   const roblox = installs.use().roblox;
   const headless = !!(st.web_mode || st.always_on_capable);
   return <>
@@ -59,7 +59,7 @@ function ProjectStep({ back, complete, draft, patch, busy, setBusy }: {
   draft: ProjectDraft; patch: (change: Partial<ProjectDraft>) => void;
   busy: boolean; setBusy: (on: boolean) => void;
 }) {
-  const web = useStore(s => !!s.status.web_mode), reply = useStore(s => s.projReply);
+  const web = useStore(s => !!s.status.web_mode), reply = useStore("projReply");
   const roblox = installs.use().roblox === "on";
   const { name, folder, git, existing, path } = draft;
   const kind = roblox ? draft.kind : "plain";
@@ -183,6 +183,6 @@ function Wizard({ preview }: { preview: boolean }) {
 }
 
 export function SetupWizard() {
-  const first = useStore(s => !!s.status.first_run), preview = useStore(s => s.wizardPreview);
+  const first = useStore(s => !!s.status.first_run), preview = useStore("wizardPreview");
   return first || preview ? <Wizard preview={preview && !first} /> : null;
 }

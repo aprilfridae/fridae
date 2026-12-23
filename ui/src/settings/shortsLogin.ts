@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { at } from "../remote/route";
 import { store } from "../store";
+import { quiet } from "../util";
 
 const origins:Record<string,string> = {
   youtube: "https://accounts.google.com", instagram: "https://www.facebook.com",
@@ -18,7 +19,7 @@ export function useShortsLogin(machine:string, refresh:()=>unknown) {
   const [notice,show] = useState<Notice>();
   const [working,lock] = useState(false);
   const alive = useRef(true);
-  const send = (body:object) => api(at(machine,"/api/shorts/login"),body).catch(()=>null);
+  const send = (body:object) => quiet(at(machine,"/api/shorts/login"),body);
   function update(result:any) { set(result?.ok && result.version===1 ? result : null); }
   const reload = async () => update(await send({action:"status"}));
   useEffect(()=>{ alive.current=true; void reload(); return ()=>{alive.current=false;}; },[]);
@@ -73,7 +74,7 @@ export function useShortsLogin(machine:string, refresh:()=>unknown) {
       if (!alive.current) { tab?.close(); void send({action:"cancel",attempt:r.attempt}); return; }
       wait({platform,attempt:r.attempt,url:r.url});
       if (tab && !tab.closed) tab.location.replace(r.url);
-      else if (!browser) await api("/api/open-url",{url:r.url}).catch(()=>null);
+      else if (!browser) await quiet("/api/open-url",{url:r.url});
     } catch {
       tab?.close();
       show({platform,text:"Could not open sign-in. Check the server setup and try again."});

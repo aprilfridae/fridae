@@ -24,6 +24,7 @@ import { openProject } from "../project/strip";
 import { needsCount, needsStrong } from "../review/model";
 import { isHome, machineOf, nameOf, troubleOf } from "../remote/route";
 import { solid, stroke } from "../ui/icons";
+import { halt, listen } from "../util";
 
 export type ProjectGroup = {
   key: string; name: string; primary: any; paths: string[]; badge: ProjectBadge; where: string;
@@ -100,12 +101,12 @@ async function moveProjectBox(path: string, box: string, label: string) {
 }
 
 export function ProjectBar() {
-  const projects = useStore((s) => s.projects);
-  const machines = useStore((s) => s.machines);
-  const chats = useStore((s) => s.chats);
-  const nav = useStore((s) => s.nav);
-  const review = useStore((s) => s.review);
-  const reviewDone = useStore((s) => s.reviewDone);
+  const projects = useStore("projects");
+  const machines = useStore("machines");
+  const chats = useStore("chats");
+  const nav = useStore("nav");
+  const review = useStore("review");
+  const reviewDone = useStore("reviewDone");
   const openWith = apps.use();
 
   const query = sidebarSearch.use();
@@ -189,11 +190,11 @@ export function ProjectBar() {
       if (ev.key !== "Escape") return;
       if (document.querySelector(".dlg-wrap:not([hidden]), #proj-menu.on")) return;
       if (renaming) {
-        ev.preventDefault(); ev.stopPropagation();
+        halt(ev);
         setRenaming(false);
         return;
       }
-      ev.preventDefault(); ev.stopPropagation();
+      halt(ev);
       if (trayRef.current === "actions") {
         openSidebarTray("projects");
       } else {
@@ -202,12 +203,8 @@ export function ProjectBar() {
         document.getElementById(wasNew ? "t3-new-chat" : "t3-proj-btn")?.focus();
       }
     };
-    document.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey, true);
-    };
+    const offs = [listen(document, "mousedown", onDown), listen(window, "keydown", onKey, true)];
+    return () => offs.forEach((off) => off());
   }, [tray, renaming]);
 
   const open = tray !== "closed";
@@ -281,7 +278,7 @@ export function ProjectBar() {
         <div class="pm-top-row">
           <button
             type="button" id="t3-all-projs" class={"pm-all-btn" + (isAll ? " on" : "")}
-            role="option" aria-selected={isAll ? "true" : "false"}
+            role="option" aria-selected={isAll}
             title="All projects"
             onClick={() => { setProjectScope(ALL_PROJECTS); closeSidebarTray(); }}
           >
@@ -308,7 +305,7 @@ export function ProjectBar() {
               >
                 <button
                   type="button" class="pm-row"
-                  role="option" aria-selected={on ? "true" : "false"}
+                  role="option" aria-selected={on}
                   title={g.paths.length > 1 ? `${g.name} · ${[...new Set(g.paths.map((p) => nameOf(machineOf(p))))].join(", ")}` : g.where ? `${g.primary.path} (${g.where})` : g.primary.path}
                   onClick={() => pickProject(g)}
                 >
@@ -413,7 +410,7 @@ export function ProjectBar() {
                 key={b}
                 type="button"
                 class={hereBox === b ? "on" : ""}
-                aria-pressed={hereBox === b ? "true" : "false"}
+                aria-pressed={hereBox === b}
                 onClick={() => { if (hereBox !== b) void moveProjectBox(path, b, label); }}
               >
                 {label}
@@ -495,7 +492,7 @@ export function ProjectBar() {
                 type="button"
                 id="t3-proj-btn"
                 class={"sb-btn" + (projOn ? " on" : "")}
-                aria-expanded={projOn ? "true" : "false"}
+                aria-expanded={projOn}
                 aria-haspopup="dialog"
                 title={activeGroup ? `Project: ${activeGroup.name}` : "All projects"}
                 aria-label={activeGroup ? `Switch project (${activeGroup.name})` : "Switch project (All projects)"}

@@ -59,7 +59,7 @@ function Handoff({ provider: [id, name], ai, busy, act, back, error }: {
 }
 
 export function ProviderStep({ preview, next }: { preview: boolean; next: () => void }) {
-  const ai = useStore(s => s.status.ai), mine = useStore(s => s.ais);
+  const ai = useStore(s => s.status.ai), mine = useStore("ais");
   const providers = setupChoices(ai, mine), ready = readyProviders(ai || {});
   const [active, setActive] = useState(""), [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(""), [error, setError] = useState("");

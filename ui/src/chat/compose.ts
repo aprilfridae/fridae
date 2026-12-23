@@ -14,6 +14,7 @@ import { openRoutines, openSetup } from "../windows";
 import { onComposerSentOrCleared } from "./voice";
 import { canMultiModel, clearMultiTargets, multiTargets, setCompareMode } from "./multiModel";
 import { shortsSendOpts } from "./shortsPicks";
+import { quiet } from "../util";
 
 export const MODELS: [string, string, string][] = [["fable", "Fable", ""], ["opus", "Opus", ""], ["sonnet", "Sonnet", ""], ["haiku", "Haiku", ""]];
 const EFFORTS: [string, string][] = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra"], ["max", "Max"]];
@@ -58,7 +59,7 @@ export async function steerOldestQueued(p: any): Promise<boolean> {
 export async function editNewestQueued(p: any): Promise<boolean> {
   if (!p?.q?.items?.length || !C.box) return false;
   const last = p.q.items[p.q.items.length - 1];
-  const r = await api("/api/unqueue", { agent: p.id, qid: last.qid }).catch(() => null);
+  const r = await quiet("/api/unqueue", { agent: p.id, qid: last.qid });
   if (!r?.ok) return false;
   if (cur() !== p || !C.box) { note("Removed a queued message from " + p.name + ": " + last.text); return false; }
   const curText = text().trim();
@@ -178,7 +179,7 @@ export async function pickOpenCodeModel(id: string) {
   setChatPick("opencode", { model: id });
   if (H.status.ai?.default_models) H.status.ai.default_models.opencode = id;
   poke();
-  const r = await api("/api/opencode", { action: "model", model: id }).catch(() => null);
+  const r = await quiet("/api/opencode", { action: "model", model: id });
   if (!r?.ok) note(r?.error || "Could not save that pick. Try again.");
   H.refresh();
 }
@@ -189,7 +190,7 @@ export async function moveOpenCodePick() {
   if (ocPickMoving || !old || !oc || !list.length) return;
   ocPickMoving = true;
   let settled = !!oc.pick || !list.some((m) => m[0] === old), sent = false;
-  if (!settled) { const r = await api("/api/opencode", { action: "model", model: old }).catch(() => null); settled = sent = !!r?.ok; }
+  if (!settled) { const r = await quiet("/api/opencode", { action: "model", model: old }); settled = sent = !!r?.ok; }
   if (settled) { delete C.chosenModel.opencode; keep("models", JSON.stringify(C.chosenModel)); }
   ocPickMoving = false;
   if (sent) H.refresh();
@@ -522,7 +523,7 @@ async function sendMultiFromDraft(p?: any) {
   if ((!raw && !quotes.length && !ready.length) || C.pending.some((a) => !a.name && !a.failed)) return;
   const finalText = quotes.length ? formatQuotesForMessage(quotes, raw) : raw;
   const machine = boxMachine();
-  const r = await api(at(machine, "/api/multi-send"), {
+  const r = await quiet(at(machine, "/api/multi-send"), {
     project: bare(String(H.curProj)), method:workspaceFor(String(H.curProj)),
     text: finalText,
     attachments: ready.map((a) => a.name),
@@ -530,7 +531,7 @@ async function sendMultiFromDraft(p?: any) {
     self_test: C.selfTest,
     gemini_mode: C.geminiMode,
     client_request_id: reqId(),
-  }).catch(() => null);
+  });
   if (r?.ok && r.chats?.length) {
     C.box.value = ""; C.pending = []; clearQuotes(); fit();
     for (const a of ready) { if (a.blobUrl && a.preview) { try { URL.revokeObjectURL(a.preview); } catch {} a.blobUrl = false; } }
@@ -679,7 +680,7 @@ async function upload(a: Att, file: File) {
     // Generate a crisp <=2048px vision preview in parallel for huge images (>4 MB)
     // while streaming the untouched full-resolution file to disk in 8 MB chunks.
     const previewTask = makeVisionPreview(file);
-    const started = await api(at(target, "/api/attach/start"), { filename: file.name || "", size: file.size }).catch(() => null);
+    const started = await quiet(at(target, "/api/attach/start"), { filename: file.name || "", size: file.size });
     if (!C.pending.includes(a) || ac.signal.aborted) return;
 
     let res: any = null;

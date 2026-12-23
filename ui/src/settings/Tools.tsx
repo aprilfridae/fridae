@@ -13,7 +13,7 @@ import { CopyBtn, DotRow } from "../ui/controls";
 import { Switch } from "../ui/Switch";
 
 function GitHub() {
-  const gh = useStore((s) => s.gh), note = useStore((s) => s.ghNote), busy = useStore((s) => s.ghBusy);
+  const gh = useStore("gh"), note = useStore("ghNote"), busy = useStore("ghBusy");
   if (!gh) return <div class="sg-list" id="gh-row"><DotRow dot="" name="GitHub"><small>Checking…</small></DotRow></div>;
   const p = gh.pending, act = (label: string, f: () => void, off?: boolean) => <button class="pill sm" disabled={busy || off} onClick={f}>{label}</button>;
   return (
@@ -47,7 +47,7 @@ function pluginLine(pl: any, note: string) {
 const Need = ({ ok, name, what }: { ok: boolean; name: string; what: string }) => <DotRow dot={ok ? "ok" : ""} name={name}><small>{what}</small></DotRow>;
 
 export function Studio() {
-  const status = useStore((s) => s.status), polls = useStore((s) => s.polls), note = plugNote.use(), pl = status.plugin || {};
+  const status = useStore("status"), polls = useStore("polls"), note = plugNote.use(), pl = status.plugin || {};
   const known = status.studio !== undefined, said = (text: string) => plugNote.set({ text, at: store.get().polls });
   const blender = <div class="sg-list" id="needs-blender">{known && <Need ok={!!status.blender} name="Blender" what={status.blender ? "Found. Roblox projects use it for 3D models, icons and animations." : "For Roblox projects. Not found: install Blender, then open Settings again."} />}</div>;
   if (pl.studio_here === false) return (
@@ -74,7 +74,7 @@ export function Studio() {
 }
 
 export function Engine() {
-  const e = useStore((s) => s.engine) || { text: "Checking...", button: "", error: "", bar: -1, ready: false, running: false, title: undefined as string | undefined };
+  const e = useStore("engine") || { text: "Checking...", button: "", error: "", bar: -1, ready: false, running: false, title: undefined as string | undefined };
   const bar = useRef(-1); if (e.bar >= 0) bar.current = e.bar;
   return (
     <Group id="set-engine" find="shorts voice supertonic onnx caramel" title="Local engines">
@@ -88,7 +88,7 @@ export function Engine() {
 }
 
 function AgyFast({ open }: { open: boolean }) {
-  const polls = useStore((s) => s.polls);
+  const polls = useStore("polls");
   const [st, setSt] = useState<any>(null), [note, setNote] = useState(""), [busy, setBusy] = useState(false);
   const busyRef = useRef(false), reqRef = useRef(0);
 
@@ -135,7 +135,7 @@ function AgyFast({ open }: { open: boolean }) {
 }
 
 function Check() {
-  const out = useStore((s) => s.setupOut);
+  const out = useStore("setupOut");
   return (
     <Group id="set-check" title="Check everything">
       <SettingsRow id="set-full-check" title="Run a full check" desc="Finds every program the tools use and says how to fix what is missing."

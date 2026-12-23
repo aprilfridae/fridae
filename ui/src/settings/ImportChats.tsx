@@ -77,7 +77,7 @@ async function follow() {
 function Chat({ r, i, on, where, onTick }: { r: Row; i: number; on: boolean; where: string; onTick(e: MouseEvent): void }) {
   return (
     <li style={{ "--i": Math.min(i, 6) }}>
-      <button type="button" class="im-row" role="checkbox" aria-checked={on ? "true" : "false"} title={[r.origin, r.folder].filter(Boolean).join(" · ")} onClick={onTick}>
+      <button type="button" class="im-row" role="checkbox" aria-checked={on} title={[r.origin, r.folder].filter(Boolean).join(" · ")} onClick={onTick}>
         <span class="sh-box" aria-hidden="true">{on && Check}</span><b>{r.name}</b><small>{where}</small>
       </button>
     </li>
@@ -98,7 +98,7 @@ function Said({ job, list }: { job: Job; list?: Listed }) {
 
 function Chats({ id }: { id: string }) {
   const { looks, job } = page.use(), k = looks[id], list = k?.list, mine = job?.source === id ? job : null;
-  const projects = useStore((s) => s.projects).filter((p) => !machineOf(p.path));
+  const projects = useStore("projects").filter((p) => !machineOf(p.path));
   const [query, setQuery] = useState(""), [tab, setTab] = useState("all"), [picked, setPicked] = useState<Set<string>>(new Set()), last = useRef("");
   const [wish, setWish] = useState<Place>("own"), [one, setOne] = useState(""), [error, setError] = useState("");
   const rows = useMemo(() => fresh(list), [list]), folders = list?.folders || [], tabs = useMemo(() => tabsOf(rows, folders), [rows]);

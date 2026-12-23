@@ -1,6 +1,7 @@
 import { api } from "../api";
 import { H } from "./host";
 import { poke, tlOf } from "./chatStore";
+import { clamp } from "../util";
 
 export function tokens(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return "0";
@@ -40,7 +41,7 @@ export function cacheState(c: Ctx | null, nowSecs = Date.now() / 1000): CacheInf
 
 export function meterOf(c: Ctx) {
   const max = c.max && c.max > 0 ? c.max : null;
-  const pct = max ? Math.round(Math.max(0, Math.min(100, (c.used / max) * 100))) : null;
+  const pct = max ? Math.round(clamp((c.used / max) * 100, 0, 100)) : null;
   const th = c.threshold && c.threshold > 0 ? c.threshold : null;
   const tick = max && th && th < max ? (th / max) * 100 : null;
   const tone = pct === null ? "" : pct >= 90 ? "bad" : pct >= 80 ? "warn" : "";

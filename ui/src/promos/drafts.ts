@@ -4,6 +4,7 @@ import { api } from "../api";
 import { cell, store, type Project } from "../store";
 import { at, eventFrom, withM } from "../remote/route";
 import type { Card } from "./lib";
+import { quiet } from "../util";
 
 type Source = Pick<Project, "path" | "shorts"> & {
   projectId?: string; machine?: string; shorts_set?: boolean; plugin_access?: { shorts?: boolean };
@@ -131,7 +132,7 @@ async function readPages(onChange:()=>void) {
       if (!state.projects.some(x=>x.path===p.path && enabled(x))) break;
       if (machine && !state.machines.some(x=>x.id===machine && x.online)) break;
       const path="/api/chat-page?chat="+encodeURIComponent(agent)+"&before="+before+"&users="+users;
-      const page=await api(path).catch(()=>null);
+      const page=await quiet(path);
       if (!page?.ok || !Array.isArray(page.events) || earlier.get(agent)!==job) break;
       let next:Cursor | undefined;
       let changed=false;

@@ -22,6 +22,18 @@ export function daysAway(d: Date, now = new Date()) {
   return Math.round((day(d) - day(now)) / 86400000);
 }
 
+/** The reader asked their system for less motion. */
+export const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+export const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
+/** Has `fn` called for each of `events` (names with a space between) until the function this returns is called. */
+export function listen(target: EventTarget | null | undefined, events: string, fn: (e: any) => void, how?: AddEventListenerOptions | boolean) {
+  const names = events.split(" ");
+  for (const name of names) target?.addEventListener(name, fn, how);
+  return () => { for (const name of names) target?.removeEventListener(name, fn, how); };
+}
+/** The event is dealt with: nothing else reacts to it. */
+export const halt = (e: Event) => { halt(e); };
+
 export const cssZoom = () => parseFloat(document.documentElement.style.zoom) || 1;
 export function ago(ts: number) {
   const s = Date.now() / 1000 - ts;

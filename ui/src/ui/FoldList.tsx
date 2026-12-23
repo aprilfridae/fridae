@@ -72,7 +72,7 @@ export function FoldList<T>({ k, flow, items, cls, row, end, onKeyDown }: {
     </ul>
     {(items.length > FIRST || end) && (
       <div class="mem-more">
-        {items.length > FIRST && <button type="button" class="linkish mem-more-btn" aria-expanded={more ? "true" : "false"} onClick={more ? foldMore : openMore}>
+        {items.length > FIRST && <button type="button" class="linkish mem-more-btn" aria-expanded={more} onClick={more ? foldMore : openMore}>
           {more ? "Show fewer" : `Show ${(items.length - FIRST).toLocaleString("en-US")} more`}
         </button>}
         {end}

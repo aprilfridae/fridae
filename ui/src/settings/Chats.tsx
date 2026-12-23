@@ -47,7 +47,7 @@ function useSeen(machines: Machine[]) {
 }
 
 function LongChats() {
-  const own = compactionOf(useStore((s) => s.status)), machines = useStore((s) => s.machines), known = !!own;
+  const own = compactionOf(useStore("status")), machines = useStore("machines"), known = !!own;
   const [mine, setMine] = useState<Compaction>(own || { idle: "on_return", after: null }), [seen, told] = useSeen(machines);
   useEffect(() => { if (own) setMine(own); }, [own?.idle, own?.after]);
   const after = mine.after, idle = IDLE.some(([id]) => id === mine.idle) ? mine.idle : "on_return";
@@ -108,8 +108,8 @@ export async function unarchive(id: string, open: boolean) {
 }
 
 export function Chats() {
-  const saved = useStore((s) => s.saved), [open, setOpen] = useState(false), [word, setWord] = useState("");
-  useStore((s) => s.ais);
+  const saved = useStore("saved"), [open, setOpen] = useState(false), [word, setWord] = useState("");
+  useStore("ais");
   const all = (saved.chats || []).filter(isPlainChat), gone = (saved.deleted || []).filter(isPlainChat);
   const archived: any[] = ((saved as any).archived || []).filter(isPlainChat);
   const unlocked = word.trim().toLowerCase() === "delete";

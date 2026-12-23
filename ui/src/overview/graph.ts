@@ -4,11 +4,12 @@ import { host } from "../host";
 import { xpOld } from "../sidebar/fold";
 import { isChat, nameKey } from "../sidebar/model";
 import { bornAt, memberOf, splitExpert } from "../sidebar/team";
-import { g3, load3d, onEv, sharp, stepPaced, watchMotion } from "./load3d";
+import { g3, load3d, sharp, stepPaced, watchMotion } from "./load3d";
 import { ovMode } from "./mode";
 import { api } from "../api";
 import { bare, nameOf } from "../remote/route";
 import type { Layout, Space } from "../graph3d/index";
+import { listen } from "../util";
 
 type Node = { id: string; kind: "project" | "chat" | "expert" | "saved" | "step" | "code"; label: string;
   path?: string; remote?: boolean; lead?: string | null; busy?: boolean; weight?: number; pane?: string; swarm?: string; chat?: string; born?: number; of?: string; newest?: boolean };
@@ -233,7 +234,7 @@ export function watch() {
 export function attach(where: HTMLElement) {
   el = where;
   const off: (() => void)[] = [];
-  onEv(off, document, "visibilitychange", watch); onEv(off, window, "themechange", look); watch();
+  off.push(listen(document, "visibilitychange", watch), listen(window, "themechange", look)); watch();
   return () => {
     off.forEach((f) => f()); clearInterval(og.timer); og.timer = 0;
     og.space?.dispose(); og.space = null; og.layout = null; el = null;

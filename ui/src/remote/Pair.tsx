@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { cell, store, useStore, type Machine } from "../store";
 import { host } from "../host";
-import { post, quiet } from "../util";
+import { halt, post, quiet } from "../util";
 import { choose, forget, loadMachines, repaired } from "./remote";
 import { openSetup } from "../windows";
 import { Group } from "../ui/Group";
@@ -89,15 +89,15 @@ const forgetButton = (id: string) => setTimeout(() => (document.querySelector(`#
 const needsPairing = (id: string) => { const x = store.get().machines.find((m) => m.id === id); return !!x && (x.trouble === "unpaired" || x.trouble === "changed"); };
 
 export function PairGroup() {
-  const s = pair.use(), machines = useStore((st) => st.machines), [adding, setAdding] = useState(false);
+  const s = pair.use(), machines = useStore("machines"), [adding, setAdding] = useState(false);
   const addr = useRef<HTMLInputElement>(null), code = useRef<HTMLInputElement>(null);
   useEffect(() => { if (s.to && s.mode === "code") code.current?.focus(); }, [!!s.to, s.mode]);
   useEffect(() => { if (adding) setTimeout(() => addr.current?.focus(), 60); }, [adding]);
 
   const keys = (ev: KeyboardEvent) => {
     if (ev.key !== "Escape") return;
-    if (s.to) { ev.preventDefault(); ev.stopPropagation(); back(); }
-    else if (adding) { ev.preventDefault(); ev.stopPropagation(); setAdding(false); focusAdd(); }
+    if (s.to) { halt(ev); back(); }
+    else if (adding) { halt(ev); setAdding(false); focusAdd(); }
   };
   const byAddress = () => {
     const v = (addr.current?.value || "").trim(), m = /^([^:]+):(\d{1,5})$/.exec(v);

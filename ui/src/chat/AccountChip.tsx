@@ -50,7 +50,7 @@ export function AccountSection({ p, ai }: { p: any; ai: string }) {
         {list.map((a) => {
           const small = [a.who, usedLine(a.used)].filter(Boolean).join(" · ");
           return (
-            <button type="button" class="pk-er" role="radio" data-account={a.name} aria-checked={a.n === n ? "true" : "false"} title={(small ? small + ". " : "") + "From your next message."} onClick={() => choose(a)}>
+            <button type="button" class="pk-er" role="radio" data-account={a.name} aria-checked={a.n === n} title={(small ? small + ". " : "") + "From your next message."} onClick={() => choose(a)}>
               <span><b>{title(a.n).replace("Your own account", "Your account")}</b>{small && <small>{small}</small>}</span>{TICK}
             </button>
           );

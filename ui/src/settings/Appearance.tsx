@@ -4,7 +4,7 @@ import { useEffect, useState } from "preact/hooks";
 import { useAgain, useStore } from "../store";
 import { host } from "../host";
 import { api } from "../api";
-import { post } from "../util";
+import { listen, post } from "../util";
 import { BASE, MIN, setSideW } from "../sidebar/width";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
@@ -39,7 +39,7 @@ const syncUtObj = (r: any): UserThemeState => ({
 });
 
 export function Appearance() {
-  const again = useAgain(), theme = useStore((s) => s.theme), scale = useStore((s) => s.scale), sideW = useStore((s) => s.sideW), t = host.themes();
+  const again = useAgain(), theme = useStore("theme"), scale = useStore("scale"), sideW = useStore("sideW"), t = host.themes();
   useEffect(() => { const fn = (window as any).loadExtraThemes; if (typeof fn === "function") void fn().then(() => again()); }, []);
   const [ut, setUt] = useState<UserThemeState | null>(null), [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ where: "css" | "transparent" | "frameless"; text: string } | null>(null);
@@ -47,9 +47,7 @@ export function Appearance() {
   const syncUt = (r: any) => { if (r?.ok) setUt(syncUtObj(r)); };
   useEffect(() => {
     api("/api/user-theme").then(syncUt, () => {});
-    const onLive = (ev: Event) => syncUt((ev as CustomEvent).detail);
-    window.addEventListener("usertheme", onLive);
-    return () => window.removeEventListener("usertheme", onLive);
+    return listen(window, "usertheme", (ev: CustomEvent) => syncUt(ev.detail));
   }, []);
 
   const act = async (body: Record<string, any>, note?: string, where: "css" | "transparent" | "frameless" = "css") => {
@@ -127,8 +125,8 @@ export function Appearance() {
             {ut && ut.themes.length > 0 && (
               <SettingsRow id="set-user-themes" find="custom theme css dotfiles rice matugen pywal wallust" title="Drop-in theme" desc="CSS files found in your themes/ folder. Applied before theme.css."
                 after={<div class="ut-picks" role="group" aria-label="Drop-in user themes">
-                  <button type="button" class={"pill sm" + (!ut.active ? " on" : "")} aria-pressed={!ut.active ? "true" : "false"} disabled={busy} onClick={() => act({ action: "set", active: "" })}>None</button>
-                  {ut.themes.map((item) => <button key={item.id} type="button" class={"pill sm" + (ut.active === item.id ? " on" : "")} aria-pressed={ut.active === item.id ? "true" : "false"} disabled={busy} title={item.file} onClick={() => act({ action: "set", active: item.id })}>{item.name}</button>)}
+                  <button type="button" class={"pill sm" + (!ut.active ? " on" : "")} aria-pressed={!ut.active} disabled={busy} onClick={() => act({ action: "set", active: "" })}>None</button>
+                  {ut.themes.map((item) => <button key={item.id} type="button" class={"pill sm" + (ut.active === item.id ? " on" : "")} aria-pressed={ut.active === item.id} disabled={busy} title={item.file} onClick={() => act({ action: "set", active: item.id })}>{item.name}</button>)}
                 </div>} />
             )}
             <SettingsRow id="set-user-css" find="custom css theme.css dotfiles rice matugen pywal wallust hyprland niri" title="Live stylesheets"

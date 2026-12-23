@@ -13,6 +13,7 @@ import { RowBody } from "./Rows";
 import { keep } from "./keep";
 import { H } from "./host";
 import { SelectionBar } from "./SelectionBar";
+import { clamp, listen } from "../util";
 
 /* OVER: how far past the view, each way, rows are drawn ready. A fast flick scrolls on ahead of the page's own drawing
    (the window moves what is already drawn by itself), so this must be more than a flick covers before the next rows
@@ -372,7 +373,7 @@ function List({ tl }: { tl: Tl }) {
           let prevFollow = 0, carry = 0;
           const tickFollow = (now: number) => {
             followRaf.current = 0;
-            const dt = prevFollow && now > prevFollow ? Math.min(50, Math.max(1, now - prevFollow)) : 8.333;
+            const dt = prevFollow && now > prevFollow ? clamp(now - prevFollow, 1, 50) : 8.333;
             prevFollow = now;
             const elem = col.current?.parentElement as HTMLElement | null;
             if (!elem || !tl.follow || gliding) { followTop.current = -1; return; }
@@ -564,10 +565,7 @@ function List({ tl }: { tl: Tl }) {
       const r = sc.getBoundingClientRect();
       if (e.clientX >= r.right - 18 && !(e.target as HTMLElement | null)?.closest?.("button,a,input,textarea")) leave();
     };
-    sc.addEventListener("scroll", onScroll, { passive: true });
-    sc.addEventListener("wheel", onWheel, { passive: true });
-    sc.addEventListener("keydown", onKey);
-    sc.addEventListener("pointerdown", onDown);
+    const offs = [listen(sc, "scroll", onScroll, { passive: true }), listen(sc, "wheel", onWheel, { passive: true }), listen(sc, "keydown", onKey), listen(sc, "pointerdown", onDown)];
     const ro = new ResizeObserver(() => {
       if (c.offsetHeight === seenColH.current && sc.clientHeight === seenScH.current) return;
       if (!tl.follow && seenMaxTop.current >= 0 && sc.scrollHeight - sc.clientHeight > seenMaxTop.current) {
@@ -639,10 +637,7 @@ function List({ tl }: { tl: Tl }) {
       if (scrollRaf.current) { cancelAnimationFrame(scrollRaf.current); scrollRaf.current = 0; }
       unglide();
       tl.subs.delete(onChange);
-      sc.removeEventListener("scroll", onScroll);
-      sc.removeEventListener("wheel", onWheel);
-      sc.removeEventListener("keydown", onKey);
-      sc.removeEventListener("pointerdown", onDown);
+      offs.forEach((off) => off());
       scrollCtls.delete(sc);
       ro.disconnect();
       for (let i = 0; i < tl.rows.length; i++) (tl.rows[i] as any).el = undefined;

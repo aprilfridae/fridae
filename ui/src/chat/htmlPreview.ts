@@ -2,7 +2,7 @@
    BrowserDocumentFrame (MIT, see THIRD_PARTY.md). */
 import "./htmlPreview.css";
 import { previewDocument, standaloneHtml, viewportLayout } from "./htmlDocument";
-import { copyText } from "../util";
+import { clamp, copyText } from "../util";
 import { relayout } from "./Timeline";
 
 const limit = 4 * 1024 * 1024;
@@ -78,7 +78,7 @@ function mount(anchor: HTMLElement, pre: HTMLPreElement, title: string, url?: st
     if (fixed || expanded || e.data?.type !== "preview-height") return;
     const h = e.data.height;
     if (!Number.isFinite(h) || h <= 0) return;
-    const height = Math.min(640, Math.max(96, Math.ceil(h))) + "px";
+    const height = clamp(Math.ceil(h), 96, 640) + "px";
     if (frame.style.height === height) return;
     frame.style.height = height;
     relayout();

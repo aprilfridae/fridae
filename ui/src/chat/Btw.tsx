@@ -9,6 +9,7 @@ import { wireChips } from "./appTools";
 import { Sprout } from "./Sprout";
 import { stroke } from "../ui/icons";
 import { canMark, mark } from "./marks";
+import { halt, listen } from "../util";
 
 type Item = { bid: string; question: string; state: "asking" | "done" | "failed"; answer?: string; error?: string; quote?: string };
 export type BtwQuoteSource = { range?: Range | null; rowKey?: string };
@@ -332,8 +333,7 @@ export function BtwCard({ p, hide }: { p: any; hide: boolean }) {
       const c = document.querySelector(".composer");
       if (c && !path.includes(c)) closeBtw(p);
     };
-    document.addEventListener("mousedown", away, true);
-    return () => document.removeEventListener("mousedown", away, true);
+    return listen(document, "mousedown", away, true);
   }, [armed, p?.id]);
 
   useEffect(() => {
@@ -344,10 +344,9 @@ export function BtwCard({ p, hide }: { p: any; hide: boolean }) {
       if (cl.contains("setup") || cl.contains("usage") || cl.contains("pd-open")) return;
       if (C.pop || document.querySelector("#slash-wrap.on .slash, .menu.on")) return;
       if (t?.closest?.("input, select, [contenteditable]") && !c?.contains(t)) return;
-      if (closeBtw(p)) { ev.preventDefault(); ev.stopPropagation(); }
+      if (closeBtw(p)) { halt(ev); }
     };
-    document.addEventListener("keydown", esc, true);
-    return () => document.removeEventListener("keydown", esc, true);
+    return listen(document, "keydown", esc, true);
   }, [open, p?.id]);
 
   return (

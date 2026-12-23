@@ -1,8 +1,9 @@
 /* 3D Knowledge map renderer: clustered categories/sections, rest-position persistence, camera-driven labels. */
 import { store } from "../store";
-import { load3d, onEv, sharp, stepPaced, watchMotion, type Mod } from "./load3d";
+import { load3d, sharp, stepPaced, watchMotion, type Mod } from "./load3d";
 import { ovMode } from "./mode";
 import type { Label, Layout, Space } from "../graph3d/index";
+import { clamp, listen } from "../util";
 
 export type Note = { id: number; title: string; group: string; category?: string; section?: string; sectionKind?: string; kind?: string; shelf: string; path: string; madeBy?: string | null; uses?: number; state?: string };
 export type Graph = { notes: Note[]; links: [number, number][]; categories?: string[] };
@@ -46,7 +47,7 @@ function ring(radii: number[], gap: number) {
   });
   return { at };
 }
-const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const smooth = (a: number, b: number, x: number) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
 const short = (s: string) => (s.length > 40 ? s.slice(0, 39) + "…" : s);
 
 export class KnowledgeMap {
@@ -123,7 +124,7 @@ export class KnowledgeMap {
     if (hits === n) { this.layout.asleep = true; this.kept = true; }
     else if (hits >= n * 0.8) { this.layout.age = 1e9; this.layout.heat = 0.12; }
     this.catAt = new Float64Array(this.cats.length * 3); this.catR = new Float64Array(this.cats.length); this.catTight = new Float64Array(this.cats.length);
-    this.grow = Float64Array.from(this.catSecs, (list) => Math.min(4, Math.max(1, Math.sqrt(200 / Math.max(1, list.reduce((t, s) => t + this.secs[s].notes.length, 0))))));
+    this.grow = Float64Array.from(this.catSecs, (list) => clamp(Math.sqrt(200 / Math.max(1, list.reduce((t, s) => t + this.secs[s].notes.length, 0))), 1, 4));
     this.grown = Float64Array.from(this.grow);
     this.secAt = new Float64Array(this.secs.length * 3); this.secR = new Float64Array(this.secs.length);
     this.clock = { last: 0, acc: 0 };
@@ -135,8 +136,7 @@ export class KnowledgeMap {
       });
     } catch { return false; }
     this.space.setNodes(this.layout.pos, n); this.space.setLinks(flat); this.look();
-    onEv(this.off, window, "themechange", () => this.look());
-    onEv(this.off, document, "visibilitychange", () => this.wake());
+    this.off.push(listen(window, "themechange", () => this.look()), listen(document, "visibilitychange", () => this.wake()));
     this.space.need(); return true;
   }
 
@@ -235,7 +235,7 @@ export class KnowledgeMap {
     const n = this.g.notes.length, lit = m.light(), h = this.hover, near = new Set<number>(h >= 0 ? [h, ...this.near[h]] : []);
     const accent = m.accentColor(), cols = this.secs.map(() => accent);
     sp.setClouds(this.catOf, this.cats.map(() => accent));
-    const dens = this.catSecs.map((list) => lit ? 1 : Math.min(1, Math.max(0.3, Math.sqrt(160 / Math.max(1, list.reduce((t, s) => t + this.secs[s].notes.length, 0))))));
+    const dens = this.catSecs.map((list) => lit ? 1 : clamp(Math.sqrt(160 / Math.max(1, list.reduce((t, s) => t + this.secs[s].notes.length, 0))), 0.3, 1));
     for (let i = 0; i < n; i++) {
       sp.col.set(cols[this.secOf[i]], i * 3);
       const x = this.g.notes[i], on = i === this.picked, mine = learned(x);

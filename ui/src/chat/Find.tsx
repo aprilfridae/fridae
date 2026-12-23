@@ -7,6 +7,7 @@ import { canMark, mark } from "./marks";
 import { MAC, label, labelOf } from "../palette/keys";
 import { stroke } from "../ui/icons";
 import "./find.css";
+import { halt, listen } from "../util";
 
 function lower(s: string) {
   const l = s.toLowerCase();
@@ -109,8 +110,8 @@ export function FindBar() {
     const sc = document.getElementById("scroll");
     const paint = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => markHits(sc, q, cur)); };
     paint(); const t = setTimeout(paint, 120);
-    sc?.addEventListener("scroll", paint, { passive: true });
-    return () => { clearTimeout(t); cancelAnimationFrame(raf); sc?.removeEventListener("scroll", paint); };
+    const off = listen(sc, "scroll", paint, { passive: true });
+    return () => { clearTimeout(t); cancelAnimationFrame(raf); off(); };
   }, [f.open, q, cur, v]);
   useEffect(() => () => unmark(), []);
 
@@ -119,7 +120,7 @@ export function FindBar() {
   const key = (e: KeyboardEvent) => {
     if (e.isComposing) return;
     if (e.key === "Enter") { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
-    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); findClose(); }
+    else if (e.key === "Escape") { halt(e); findClose(); }
   };
   const none = q.trim() && !hits.length;
   return (

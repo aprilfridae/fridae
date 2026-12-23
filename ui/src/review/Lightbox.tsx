@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { solid, X } from "../ui/icons";
 import { store, useStore, type Light } from "../store";
+import { halt, listen } from "../util";
 export { zoom } from "./zoom";
 
 function close() {
@@ -12,7 +13,7 @@ function close() {
 }
 
 export function Lightbox() {
-  const light = useStore((s) => s.light), last = useRef<Light | null>(null), dismiss = useRef<HTMLButtonElement>(null);
+  const light = useStore("light"), last = useRef<Light | null>(null), dismiss = useRef<HTMLButtonElement>(null);
   const [kept, setKept] = useState(false);
   if (light) { last.current = light; if (!kept) setKept(true); }
   useEffect(() => {
@@ -29,18 +30,17 @@ export function Lightbox() {
       const l = store.get().light;
       if (!l) return;
       if (e.key === "Tab") {
-        e.preventDefault(); e.stopPropagation();
+        halt(e);
         const save = dismiss.current?.parentElement?.querySelector<HTMLAnchorElement>("a[download]");
         (document.activeElement === dismiss.current && save ? save : dismiss.current)?.focus();
         return;
       }
       if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-        e.preventDefault(); e.stopPropagation();
+        halt(e);
         if (l.list.length > 1) store.set({ light: { ...l, at: (l.at + (e.key === "ArrowRight" ? 1 : l.list.length - 1)) % l.list.length } });
       } else if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); close(); }
     };
-    document.addEventListener("keydown", onKey, true);
-    return () => document.removeEventListener("keydown", onKey, true);
+    return listen(document, "keydown", onKey, true);
   }, []);
   const l = light || (kept ? last.current : null);
   const src = l?.list[l.at] || "";

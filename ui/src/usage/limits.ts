@@ -1,5 +1,5 @@
 /* Plan limits merged across local and paired computers (pace math after T3 Code, MIT; THIRD_PARTY.md). */
-import { ago, clockTime, daysAway } from "../util";
+import { ago, clamp, clockTime, daysAway } from "../util";
 import { caps } from "../ai";
 import { AI_ORDER, usageId } from "./usage";
 
@@ -9,7 +9,6 @@ export type LimitSource = { machineId: string; machineName: string; status: any 
 export type MergedAccount = Account & { key: string; aiId: string; who: string; sources: string[]; tightest: Win | null; remaining: number | null; pending?: boolean };
 
 const LIMIT_AIS = new Set(["claude", "gemini", "chatgpt"]);
-const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
 
 function limitName(key: any) {
   if (key === "five_hour") return "Session";
@@ -21,7 +20,7 @@ function limitName(key: any) {
 
 function limitAccounts(status: any): Account[] {
   const L = status?.limits || {};
-  const one = (w: any, id = ""): Win => ({ id: String(w.id || id || ""), label: String(w.label || limitName(w.id || id || "")), used: clamp01(Number(w.used) || 0), resets: Number(w.resets) || 0, length: Number(w.length) || 0 });
+  const one = (w: any, id = ""): Win => ({ id: String(w.id || id || ""), label: String(w.label || limitName(w.id || id || "")), used: clamp(Number(w.used) || 0), resets: Number(w.resets) || 0, length: Number(w.length) || 0 });
   if (Array.isArray(L.accounts)) {
     return L.accounts.filter((a: any) => a && typeof a === "object").map((a: any) => ({
       ai: String(a.ai || ""), account: String(a.account || ""), label: String(a.label || a.ai || "Account"),
@@ -41,7 +40,7 @@ function limitAccounts(status: any): Account[] {
   }];
 }
 
-export const remainingPercent = (w: Win) => Math.round(100 - clamp01(w.used) * 100);
+export const remainingPercent = (w: Win) => Math.round(100 - clamp(w.used) * 100);
 export function isSecondaryQuotaWindow(aiId: string, w: Win): boolean {
   if (aiId === "gemini") {
     return /(?:^|_)(?:claude|gpt)(?:$|_)/i.test(w.id) || /\b(?:claude|gpt)\b/i.test(w.label);
@@ -62,7 +61,7 @@ function orderWindows(aiId: string, windows: Win[]): Win[] {
 function tightestWindow(windows: Win[]): Win | null {
   if (!windows.length) return null;
   return windows.reduce((best, w) => {
-    const bu = clamp01(best.used), wu = clamp01(w.used);
+    const bu = clamp(best.used), wu = clamp(w.used);
     if (wu !== bu) return wu > bu ? w : best;
     return (w.length || Infinity) < (best.length || Infinity) ? w : best;
   });
@@ -157,7 +156,7 @@ export function overallLeft(accounts: Account[], id: string, idOf: (ai: string) 
     .map((ws) => Math.min(...ws.map(remainingPercent)));
   return each.length ? Math.round(each.reduce((x, y) => x + y, 0) / each.length) : null;
 }
-const elapsedShare = (w: Win, now: number) => (!w.resets || !(w.length > 0) ? null : clamp01((w.length - (w.resets - now)) / w.length));
+const elapsedShare = (w: Win, now: number) => (!w.resets || !(w.length > 0) ? null : clamp((w.length - (w.resets - now)) / w.length));
 export const paceRemainingPercent = (w: Win, now: number) => { const e = elapsedShare(w, now); return e === null ? null : Math.round((1 - e) * 100); };
 export function paceOf(w: Win, now: number) {
   const e = elapsedShare(w, now); if (e === null) return null;

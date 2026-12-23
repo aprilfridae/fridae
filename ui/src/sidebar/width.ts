@@ -1,11 +1,12 @@
 import { store } from "../store";
+import { clamp, still } from "../util";
 
 export const MIN = 200, MAX = 480, BASE = 260;
 const SIDE_ANIM_MS = 260;
 let w = BASE, drawnW = BASE, animRaf = 0, rootSyncTimer: any = 0;
 export const sideW = () => w;
 
-const clampW = (v: number) => Math.max(MIN, Math.min(MAX, Math.round(v)));
+const clampW = (v: number) => clamp(Math.round(v), MIN, MAX);
 const fmtPx = (px: number) => (Math.round(px * 100) / 100) + "px";
 
 function setLiveEl(el: HTMLElement | null, val: string) {
@@ -80,7 +81,7 @@ export function setSideW(v: number, keep?: boolean, smooth?: boolean, deferRoot?
       else localStorage.setItem("side-w", String(w));
     } catch {}
   }
-  const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reduced = still();
   if (!smooth || reduced || Math.abs(w - prev) < 0.5 || typeof requestAnimationFrame !== "function") {
     commitRootW(w, !!deferRoot);
     return;

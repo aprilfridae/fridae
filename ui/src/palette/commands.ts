@@ -9,6 +9,7 @@ import { findOpen } from "../chat/finder";
 import { changesToggle } from "../changes/state";
 import { noteFindOpen, ovMode, setMode } from "../overview/mode";
 import { exportChat } from "../chat/convo";
+import { halt } from "../util";
 
 export const exportCurrent = () => { closePalette(); exportChat(H.view === "chat" && H.current ? H.agents.get(H.current) : null); };
 export const projectChats = () => (H.projectChats ? H.projectChats(H.curProj || "") : []).map((p: any) => ({ id: p.id, name: p.name }));
@@ -45,7 +46,7 @@ export function installKeys() {
     const m = match(e); if (!m) return;
     const b = document.body.classList;
     if ((b.contains("setup") || b.contains("usage") || store.get().settings.open) && !OVER_OK.has(m.cmd)) return;
-    e.preventDefault(); e.stopPropagation();
+    halt(e);
     run(m.cmd, m.n);
   });
 }

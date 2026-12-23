@@ -44,9 +44,9 @@ async function probeMachine(id: string): Promise<void> {
 
 /** The server this page's always-on things run on, if there is one. */
 export function useHeadlessServers(): { primary: { id: string; name: string } | null; loading: boolean } {
-  const status = useStore((s) => s.status);
-  const here = useStore((s) => s.here);
-  const machines = useStore((s) => s.machines);
+  const status = useStore("status");
+  const here = useStore("here");
+  const machines = useStore("machines");
   const [ver, bump] = useReducer((n: number) => n + 1, 0);
 
   const localHeadless = status?.web_mode === true || status?.always_on_capable === true;

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import "./compact.css";
+import { halt, listen } from "../util";
 
 // The dock stays in #side while Settings, Usage and Agents supply their own nav.
 const destinations = [
@@ -42,8 +43,7 @@ export function CompactNav() {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (document.querySelector(".menu.on, .sb-morph.open")) return;
       if (event.target instanceof Element && event.target.closest(".sf-nav")?.querySelector<HTMLInputElement>(".sb-search input")?.value) return;
-      event.preventDefault();
-      event.stopPropagation();
+      halt(event);
       close();
     };
     const choose = (event: MouseEvent) => {
@@ -52,13 +52,11 @@ export function CompactNav() {
       if (el.closest(".s-more, .t3-xp-btn")) return;
       if (el.closest(destinations) || (event.shiftKey && el.closest("#t3-new-chat"))) close();
     };
-    document.addEventListener("keydown", key, true);
-    document.addEventListener("click", choose, true);
+    const offs = [listen(document, "keydown", key, true), listen(document, "click", choose, true)];
     return () => {
       panes.forEach(pane => pane.inert = false);
       document.body.classList.remove("nav-open");
-      document.removeEventListener("keydown", key, true);
-      document.removeEventListener("click", choose, true);
+      offs.forEach((off) => off());
     };
   }, [open]);
   return <>

@@ -2,6 +2,7 @@
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { cancelVoice, finishVoice, voiceLevel, type VoiceState } from "./voiceNote";
 import { Sprout } from "./Sprout";
+import { halt, listen } from "../util";
 
 export function VoiceDraft({ v }: { v: VoiceState }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -13,12 +14,11 @@ export function VoiceDraft({ v }: { v: VoiceState }) {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || (e.key !== "Escape" && e.key !== "Enter")) return;
       if (e.target !== document.body && !(e.target instanceof Element && e.target.closest(".c-mic, #box"))) return;
-      e.preventDefault(); e.stopPropagation();
+      halt(e);
       if (e.key === "Escape") cancelVoice();
       else if (!e.repeat) void finishVoice();
     };
-    document.addEventListener("keydown", onKey, true);
-    return () => document.removeEventListener("keydown", onKey, true);
+    return listen(document, "keydown", onKey, true);
   }, []);
   // Keep stable words mounted as the recognizer revises the last phrase.
   // The caret travels with the incoming word, including during its fade.
@@ -69,12 +69,10 @@ function Meter() {
     };
     const restart = () => { cancelAnimationFrame(frame); draw(performance.now()); };
     restart();
-    still.addEventListener("change", restart);
-    window.addEventListener("themechange", restart);
+    const offs = [listen(still, "change", restart), listen(window, "themechange", restart)];
     return () => {
       cancelAnimationFrame(frame);
-      still.removeEventListener("change", restart);
-      window.removeEventListener("themechange", restart);
+      offs.forEach((off) => off());
     };
   }, []);
   return <canvas ref={ref} width="720" height="114" aria-hidden="true" />;

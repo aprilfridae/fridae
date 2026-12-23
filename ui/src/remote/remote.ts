@@ -7,6 +7,7 @@ import { C, moveAttachments } from "../chat/compose";
 import { store, type Machine } from "../store";
 import { sayChip } from "./notice";
 import { at, bare, eventFrom, isHome, machineOf, markOnline, nameOf, troubleOf, troubleSaid, withM } from "./route";
+import { quiet } from "../util";
 
 const cursor: Record<string, number> = {}, boots: Record<string, string> = {}, following = new Set<string>();
 const projs: Record<string, any[]> = {}, hist: Record<string, { chats: any[]; deleted: any[] }> = {};
@@ -260,7 +261,7 @@ export async function prepareDraftProject(key: string, wantAi: string): Promise<
   if (dt.from && troubleOf(dt.from)) return fail(`${nameOf(dt.from)} isn't reachable right now, so ${dt.projectName}'s files can't be copied to ${nameOf(dt.to)}.`);
 
   draftCopy = { from: dt.from, to: dt.to, projectName: dt.projectName, stage: "check" }; poke();
-  let ok: any = await api(at(dt.to, "/api/chat-move"), { action: "check", ai: wantAi }).catch(() => null);
+  let ok: any = await quiet(at(dt.to, "/api/chat-move"), { action: "check", ai: wantAi });
   if (ok && !ok.ok && ok.error === "Unknown action.") ok = { ok: true, room: true, installed: true };
   const why = !ok || !ok.ok ? "Couldn't reach " + nameOf(dt.to) + "."
     : !ok.room ? nameOf(dt.to) + " has as many chats open as it can. Close one there first."
@@ -271,10 +272,10 @@ export async function prepareDraftProject(key: string, wantAi: string): Promise<
   draftCopy = { from: dt.from, to: dt.to, projectName: dt.projectName, stage: "copy" }; poke();
   const job = newJobId();
   const ask = setInterval(async () => {
-    const r = await api("/api/project-copy", { action: "progress", job }).catch(() => null);
+    const r = await quiet("/api/project-copy", { action: "progress", job });
     if (draftCopy && draftCopy.stage === "copy" && r && r.ok) { draftCopy = { ...draftCopy, copied: [r.done, r.total] }; poke(); }
   }, 1000);
-  const c = await api("/api/project-copy", { action: "copy", from: dt.from, path: bare(dt.sourcePath), to: dt.to, job }).catch(() => null);
+  const c = await quiet("/api/project-copy", { action: "copy", from: dt.from, path: bare(dt.sourcePath), to: dt.to, job });
   clearInterval(ask);
   if (!c || !c.ok || !c.path) return fail((c && c.error) || `Couldn't copy ${dt.projectName}'s files to ${nameOf(dt.to)}.`);
 

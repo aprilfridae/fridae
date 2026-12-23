@@ -5,6 +5,7 @@ import { H } from "../chat/host";
 import { poke } from "../chat/chatStore";
 import { sayChip } from "./notice";
 import { at, bare, machineOf, nameOf, withM } from "./route";
+import { quiet } from "../util";
 
 export type Stage = "wait" | "copy" | "go";
 type Pending = { to: string; stage: Stage; move: string; source?: string; copied?: [number, number]; held?: boolean; going?: boolean };
@@ -14,7 +15,7 @@ export const movingTo = (id: string): string | null => (id in pending ? pending[
 export const stageOf = (id: string): Stage | null => (id in pending ? pending[id].stage : null);
 export const copiedOf = (id: string): [number, number] | null => (pending[id]?.stage === "copy" && pending[id].copied) || null;
 
-const call = (m: string, body: any) => api(at(m, "/api/chat-move"), body).catch(() => null);
+const call = (m: string, body: any) => quiet(at(m, "/api/chat-move"), body);
 const cut = (id: string) => { delete pending[id]; poke(); };
 const newMove = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -75,10 +76,10 @@ async function go(id: string, tries = 0) {
     const renew = setInterval(hold, 60000);
     const job = newMove();
     const ask = setInterval(async () => {
-      const r = await api("/api/project-copy", { action: "progress", job }).catch(() => null);
+      const r = await quiet("/api/project-copy", { action: "progress", job });
       if (pending[id] === want && want.stage === "copy" && r?.ok) { want.copied = [r.done, r.total]; poke(); }
     }, 1000);
-    const c = await api("/api/project-copy", { action: "copy", from, path: want.source || bare(proj), to, job }).catch(() => null);
+    const c = await quiet("/api/project-copy", { action: "copy", from, path: want.source || bare(proj), to, job });
     clearInterval(renew); clearInterval(ask);
     if (pending[id] !== want) return;
     if (!c?.ok) return abortMove(id, `${c?.error || `Couldn't copy the project's files to ${nameOf(to)}.`} The chat stays on ${nameOf(from)}.`);

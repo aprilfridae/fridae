@@ -41,7 +41,7 @@ export const MoreRowView = memo(function MoreRowView({ id, text, open, tip }: Om
     <div class="s-x">
       <button
         class="s-more" data-k={"m:" + id} data-of={"c:" + id}
-        aria-controls={"old-" + id} aria-expanded={open ? "true" : "false"} title={tip}
+        aria-controls={"old-" + id} aria-expanded={open} title={tip}
         onClick={() => foldSide("o:" + id, xpOld.has(id), () => { if (!xpOld.delete(id)) xpOld.add(id); })}
       >
         {CHEVRON}<span>{text}</span>
@@ -56,7 +56,7 @@ export const SecRowView = memo(function SecRowView({ id, label, n, open, grp, fi
   return (
     <button
       type="button" class={"s-more s-sec-h" + (grp ? " grp" : "") + (first ? " first" : "")} data-k={"h:" + id}
-      aria-controls={dom} aria-expanded={open ? "true" : "false"} title={tip}
+      aria-controls={dom} aria-expanded={open} title={tip}
       onClick={() => foldSide(key, open, () => setSecOpen(id, !open))}
     >
       {CHEVRON}<span class="s-sec-l">{label}</span><span class="s-sec-n">{n}</span>
@@ -119,7 +119,7 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
             {count > 0 && (
               <span
                 class="t3-xp-btn" role="button" tabIndex={0}
-                aria-controls={"kids-" + id} aria-expanded={open ? "true" : "false"}
+                aria-controls={"kids-" + id} aria-expanded={open}
                 aria-label={`${open ? "Hide" : "Show"} the ${many} of ${name}`}
                 title={`${open ? "Hide" : "Show"} ${many}`}
                 onClick={toggleExperts}

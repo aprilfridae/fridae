@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { drawerPaths } from "./tab";
-import { TAB_W, TAB_H, SWAP_FADE, still, setClipPath, stepSpring } from "./PullBar";
+import { TAB_W, TAB_H, SWAP_FADE, setClipPath, stepSpring } from "./PullBar";
+import { clamp, still } from "../util";
 
 const STIFF_OPEN = 340, DAMP_OPEN = 25.0, STIFF_CLOSE = 380, DAMP_CLOSE = 37, STIFF_P = 420, DAMP_P = 34;
 const END = 24;
@@ -154,14 +155,14 @@ export function Sprout({ open, id, cls, kind = "", children }: { open: boolean; 
     }
     const there = kindNow !== null && arrived.current;
     const rawK = (S.h - TAB_H) / Math.max(1, (live.current.open ? t.h : peak.current) - TAB_H);
-    const k = there ? 1 : Math.max(0, Math.min(1, rawK));
-    const reveal = there ? 1 : Math.max(0, Math.min(1, live.current.open && swapped.current ? near : (k - 0.16) / 0.68));
+    const k = there ? 1 : clamp(rawK);
+    const reveal = there ? 1 : clamp(live.current.open && swapped.current ? near : (k - 0.16) / 0.68);
     const op = reveal * Math.min(1, out);
     const b = body.current!, bw = goal.current.w - 2 * FOOT;
     const mid = (v: number) => (room - v) / 2 - x;
     b.style.left = mid(bw).toFixed(2) + "px"; b.style.opacity = String(op); opNow.current = op;
     if (running.current && !still()) {
-      const kC = Math.max(0, Math.min(1.08, rawK)), dyNum = (1 - kC) * 12, scNum = 0.965 + 0.035 * Math.min(1.025, kC);
+      const kC = clamp(rawK, 0, 1.08), dyNum = (1 - kC) * 12, scNum = 0.965 + 0.035 * Math.min(1.025, kC);
       if (Math.abs(dyNum) < 0.05 && Math.abs(scNum - 1) < 0.0005) { b.style.transform = b.style.transformOrigin = ""; }
       else { b.style.transformOrigin = "bottom center"; b.style.transform = `translate3d(0, ${dyNum.toFixed(2)}px, 0) scale(${scNum.toFixed(4)})`; }
     } else if (b.style.transform) b.style.transform = b.style.transformOrigin = "";
@@ -200,7 +201,7 @@ export function Sprout({ open, id, cls, kind = "", children }: { open: boolean; 
     let then = performance.now();
     const step = (now: number) => {
       raf.current = 0;
-      let left = Math.min(1 / 30, Math.max(0.001, (now - then) / 1000)); then = now;
+      let left = clamp((now - then) / 1000, 0.001, 1 / 30); then = now;
       // A tall picker collapsing to a single line must not bounce below the text.
       const t = want(), opening = live.current.open, morph = opening && feedbackSwap.current;
       const k = morph ? 625 : opening ? STIFF_OPEN : STIFF_CLOSE;

@@ -3,11 +3,11 @@ import { cell } from "../store";
 import { pal, palView, closePalette } from "../palette/state";
 import { TabShape, drawerPaths, drawerRadius } from "./tab";
 import { stroke } from "../ui/icons";
+import { clamp, listen, still } from "../util";
 
 export const TAB_W = 148, TAB_H = 16, STIFF = 380, DAMP = 30, SWAP_FADE = 140;
 const TOP = 48, FOOT_W = 64, FOOT_H = 16, SHEET_STIFF = 580, SHEET_DAMP = 48.2;
 
-export const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 const noHover = () => typeof matchMedia === "function" && matchMedia("(hover: none)").matches;
 export const setClipPath = (el: HTMLElement, cut: string) => { el.style.clipPath = cut; (el.style as any).webkitClipPath = cut; };
 export function stepSpring(
@@ -114,9 +114,9 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
     const d = live.current, W = layout.current.width || 800;
     if (!d) {
       const p = sayRef.current || (!hideTab && (outRef.current || hov.current || keys.current || noHover())) ? 1 : 0;
-      return { w: sayRef.current && sayEl.current ? Math.max(TAB_W, Math.min(W - 32, sayEl.current.offsetWidth + 44)) : TAB_W, h: TAB_H, p };
+      return { w: sayRef.current && sayEl.current ? clamp(sayEl.current.offsetWidth + 44, TAB_W, W - 32) : TAB_W, h: TAB_H, p };
     }
-    const tw = Math.max(TAB_W, Math.min(d.w, W - 32));
+    const tw = clamp(d.w, TAB_W, W - 32);
     if (d.lockWidth) lockedW.current = tw;
     let h = d.h as number;
     if (d.h === "fit") {
@@ -148,9 +148,9 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
       const sd = Math.abs(dh - t.h) < 0.5 ? 0 : Math.sign(dh - t.h);
       if (sd === 0 || (side.current && sd !== side.current)) arrived.current = true; else side.current = sd;
     }
-    const there = !!kind && arrived.current, k = there ? 1 : Math.max(0, Math.min(1, (dh - TAB_H) / Math.max(1, peak.current - TAB_H)));
+    const there = !!kind && arrived.current, k = there ? 1 : clamp((dh - TAB_H) / Math.max(1, peak.current - TAB_H));
     if (live.current) menu.current = !!live.current.dismiss && !live.current.noFoot;
-    const f = menu.current && dw >= FOOT_W + 60 ? Math.max(0, Math.min(1, (k - 0.6) / 0.4)) * outP : 0, r = drawerRadius(dw, dh);
+    const f = menu.current && dw >= FOOT_W + 60 ? clamp((k - 0.6) / 0.4) * outP : 0, r = drawerRadius(dw, dh);
     const p = withFoot(dw, dh, { dx: x, k: outP }, f);
     edge.current?.setAttribute("d", `M0 0.5H${x}L${p.line.slice(1)}H${w.toFixed(2)}`);
     // Keep the frosted-glass backing box stable while animating so the GPU
@@ -174,7 +174,7 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
     if (box.current) {
       const boxW = live.current ? t.w : lockedW.current;
       const fadeIn = activeD?.lockWidth ? (boxW > 0 && boxW <= 360 ? (k - 0.30) / 0.45 : (k - 0.62) / 0.38) : (k - 0.55) / 0.45;
-      const op = (there ? 1 : Math.max(0, Math.min(fadeIn, live.current ? 1 - Math.max(0, dh - t.h) / 40 : 1)));
+      const op = (there ? 1 : clamp(fadeIn, 0, live.current ? 1 - Math.max(0, dh - t.h) / 40 : 1));
       Object.assign(box.current.style, boxStyle, { opacity: String(op), clipPath: walls(activeD) }); opNow.current = op;
       const kid = box.current.firstElementChild as HTMLElement | null;
       if (kid && activeD) applyKid(kid, activeD, boxW);
@@ -206,7 +206,7 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
     running.current = true;
     let then = performance.now();
     const step = (now: number) => {
-      let left = Math.min(1 / 30, Math.max(0, (now - then) / 1000)); then = now;
+      let left = clamp((now - then) / 1000, 0, 1 / 30); then = now;
       const t = want();
       const crisp = !!(live.current?.lockWidth || (!live.current && shownRef.current?.lockWidth));
       const stiff = crisp ? SHEET_STIFF : STIFF, damp = crisp ? SHEET_DAMP : DAMP;
@@ -239,8 +239,8 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
     };
     const ro = new ResizeObserver(onResize), el = me.current!, main = el.parentElement, dock = main?.querySelector(":scope > .dock");
     ro.observe(el); if (main) ro.observe(main); if (dock) ro.observe(dock);
-    window.addEventListener("resize", onResize, { passive: true });
-    return () => { ro.disconnect(); window.removeEventListener("resize", onResize); cancelAnimationFrame(raf.current); running.current = false; if (me.current) reaches.delete(me.current); clearTimeout(foldT.current); };
+    const off = listen(window, "resize", onResize, { passive: true });
+    return () => { ro.disconnect(); off(); cancelAnimationFrame(raf.current); running.current = false; if (me.current) reaches.delete(me.current); clearTimeout(foldT.current); };
   }, []);
 
   useEffect(() => {
@@ -258,10 +258,8 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
       set(ev.clientX >= b.left && ev.clientX <= b.right && ev.clientY >= b.top - TOP && ev.clientY <= footY);
     };
     const away = () => set(false);
-    document.addEventListener("pointermove", move, { passive: true });
-    document.documentElement.addEventListener("mouseleave", away);
-    window.addEventListener("blur", away);
-    return () => { clearTimeout(leaveT.current); document.removeEventListener("pointermove", move); document.documentElement.removeEventListener("mouseleave", away); window.removeEventListener("blur", away); };
+    const offs = [listen(document, "pointermove", move, { passive: true }), listen(document.documentElement, "mouseleave", away), listen(window, "blur", away)];
+    return () => { clearTimeout(leaveT.current); offs.forEach((off) => off()); };
   }, []);
 
   useEffect(() => {
@@ -272,8 +270,7 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
       if (el.contains(t) || (overlay && !overlay.contains(el)) || t.closest(".menu, .ctx, [role=menu], .toast, [data-opens-drawer]") || (d.stay && t.closest(d.stay))) return;
       d.dismiss();
     };
-    document.addEventListener("pointerdown", down, true);
-    return () => document.removeEventListener("pointerdown", down, true);
+    return listen(document, "pointerdown", down, true);
   }, []);
 
   const onKeys = (on: boolean) => { const v = on && !!tab.current?.matches(":focus-visible"); if (v !== keys.current) { keys.current = v; runRef.current(); } };

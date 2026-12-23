@@ -1,8 +1,8 @@
 /* Shared height-morphing pane (MorphPane), grid accordion (Grow), and avatar hue helpers. */
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { still } from "../util";
 
-const reduced = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 const HUES = ["a1", "a2", "a3", "a4"];
 export const hueOf = (k: string) => HUES[[...k].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % HUES.length];
 export const initialOf = (who: string) => (who.match(/[a-z0-9]/i) || ["?"])[0].toUpperCase();
@@ -17,7 +17,7 @@ export function morphHeight(b: HTMLElement, from: number) {
   // transition switch-off (which would also cut short any other fade running on the block).
   b.style.height = "";
   const to = b.offsetHeight;
-  if (reduced() || !from || Math.abs(from - to) < 0.5) { b.classList.remove("is-morphing"); return; }
+  if (still() || !from || Math.abs(from - to) < 0.5) { b.classList.remove("is-morphing"); return; }
   b.style.height = from + "px"; b.classList.add("is-morphing"); void b.offsetHeight;
   b.style.height = to + "px";
   let t = 0;
@@ -37,7 +37,7 @@ export function morphHeight(b: HTMLElement, from: number) {
 export function foldHeight(b: HTMLElement, to: number, then: () => void) {
   const from = b.offsetHeight;
   morphs.get(b)?.();
-  if (reduced() || Math.abs(from - to) < 0.5) { then(); return; }
+  if (still() || Math.abs(from - to) < 0.5) { then(); return; }
   b.style.height = from + "px"; b.classList.add("is-morphing"); void b.offsetHeight;
   b.style.height = to + "px";
   let t = 0;
@@ -55,7 +55,7 @@ export function Grow({ open, cls, children }: { open?: boolean; cls?: string; ch
   const has = open !== undefined ? open : children !== null && children !== undefined && children !== false;
   const kept = useRef<any>(null), [, redo] = useState(0);
   if (has) kept.current = children;
-  else if (kept.current && reduced()) kept.current = null; // No transitionend will clear a folded form.
+  else if (kept.current && still()) kept.current = null; // No transitionend will clear a folded form.
   const shut = (e: Event) => { if (e.target === e.currentTarget && !has && kept.current) { kept.current = null; redo((n) => n + 1); } };
   return (
     <div class={"wg-grow" + (cls ? " " + cls : "") + (has ? " open" : "")} onTransitionEnd={shut}>
@@ -79,7 +79,7 @@ export function MorphPane({ k, flow, cls, role = "region", always, children }: {
     if (allow && b.style.height && Math.abs(parseFloat(b.style.height) - to) < 0.5) { last.current = to; return; }
     const from = b.style.height ? b.getBoundingClientRect().height : last.current;
     last.current = to;
-    if (!allow || !from || Math.abs(from - to) < 0.5 || reduced()) { free(); return; }
+    if (!allow || !from || Math.abs(from - to) < 0.5 || still()) { free(); return; }
     b.style.transition = "none"; b.style.height = from + "px"; void b.offsetHeight;
     b.style.transition = ""; b.style.height = to + "px";
     clearTimeout(t.current); t.current = setTimeout(free, always ? 700 : 360) as unknown as number;
@@ -98,7 +98,7 @@ export function MorphPane({ k, flow, cls, role = "region", always, children }: {
     const keyOf = (r: HTMLElement, n: number) => r.dataset.k || r.dataset.ai || r.className + ":" + n;
     const switched = was.current !== null && was.current !== k;
     if (switched || flowed.current !== flow || (prevCount.current !== null && prevCount.current !== rows.length)) morphUntil.current = performance.now() + 260;
-    if (switched && !reduced()) {
+    if (switched && !still()) {
       rows.forEach((r, n) => {
         if (seen.current.get(keyOf(r, n)) === r.textContent) return;
         r.classList.remove("wg-fresh"); void r.offsetWidth; r.classList.add("wg-fresh");

@@ -18,9 +18,9 @@ const STAGE_LINE: Record<string, string> = { wait: "Switches here when this repl
 const size = (n: number) => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + " KB" : n < 1e9 ? (n < 1e7 ? (n / 1e6).toFixed(1) : String(Math.round(n / 1e6))) + " MB" : (n / 1e9).toFixed(1) + " GB";
 
 function useMachine(p: any) {
-  const machines = useStore((s) => s.machines);
-  const projects = useStore((s) => s.projects);
-  useStore((s) => s.here);
+  const machines = useStore("machines");
+  const projects = useStore("projects");
+  useStore("here");
   const m = boxMachine(), started = !!p?.started;
   const dc = !started ? draftCopyState() : null;
   const dt = !started ? draftTargetFor() : null;
@@ -47,7 +47,7 @@ export function MachineChip({ p }: { p: any }) {
       : `Runs on ${name}. Press to run this chat on another of your computers.`;
   return (
     <span class="pick">
-      <button class={"chip mc" + (to !== null ? " moving" : "")} id="machine" aria-haspopup="menu" aria-expanded={open ? "true" : "false"} aria-controls="machine-menu" title={title}
+      <button class={"chip mc" + (to !== null ? " moving" : "")} id="machine" aria-haspopup="menu" aria-expanded={open} aria-controls="machine-menu" title={title}
         onClick={(ev) => { ev.stopPropagation(); togglePop("machine"); }}>
         {MONITOR}<span class="chip-word">{name}</span>{to !== null && <>{ARROW}<span class="chip-word">{nameOf(to)}</span>{pct !== null && <span class="mc-pct">{pct + "%"}</span>}</>}
       </button>
@@ -74,7 +74,7 @@ export function MachineMenu({ p }: { p: any }) {
       : !started && dt && id === dt.to ? `Copies from ${nameOf(dt.from)} when you send`
       : "";
     return (
-      <button class="opt" role="menuitemradio" data-m={id} aria-checked={id === m ? "true" : "false"} onClick={() => pick(id)}>
+      <button class="opt" role="menuitemradio" data-m={id} aria-checked={id === m} onClick={() => pick(id)}>
         {TICK}<span class="mc-row"><span class="mc-t"><b>{label}</b>{line && <small>{line}</small>}</span>{x && <span class={"dot" + (x.online ? " ok" : "")} title={x.online ? "Online" : TROUBLE_LINE[t] || "Offline"} />}</span>
       </button>
     );

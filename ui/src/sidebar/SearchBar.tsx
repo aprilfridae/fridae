@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useRef } from "preact/hooks";
 import { stroke } from "../ui/icons";
+import { halt } from "../util";
 
 const SearchIcon = stroke(14, 16, 1.5, <><circle cx="7" cy="7" r="4.6" /><path d="M10.5 10.5 14 14" /></>);
 
@@ -18,8 +19,7 @@ export function SearchBar(p: Props) {
   const keyDown = (event: KeyboardEvent) => {
     p.onKeyDown?.(event);
     if (event.key === "Escape" && p.value && !event.isComposing && !event.defaultPrevented && !event.cancelBubble) {
-      event.preventDefault();
-      event.stopPropagation();
+      halt(event);
       p.onValue("");
     }
   };

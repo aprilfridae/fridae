@@ -6,6 +6,7 @@ import { addQuote } from "./quotes";
 import { openBtwWithQuote } from "./Btw";
 import { stroke } from "../ui/icons";
 import "./selectionBar.css";
+import { clamp, listen, still } from "../util";
 
 type Picked = { text: string; rowKey?: string; col: HTMLElement; range: Range; canAsk: boolean };
 
@@ -65,7 +66,7 @@ export function jumpToQuoteSource(rowKey?: string) {
   if (!el) return;
   const sr = sc.getBoundingClientRect(), er = el.getBoundingClientRect();
   const target = sc.scrollTop + (er.top - sr.top) - (sc.clientHeight - er.height) / 2;
-  const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const smooth = !still();
   try { sc.scrollTo({ top: Math.max(0, target), behavior: smooth ? "smooth" : "auto" }); }
   catch { sc.scrollTop = Math.max(0, target); }
   el.classList.remove("quote-flash");
@@ -154,7 +155,7 @@ export function SelectionBar({ p }: { p?: any }) {
     const left = Math.max(minLeft, colRect.left - bw - gap);
     const minTop = Math.max(56, sr.top + 8);
     const maxTop = Math.min(window.innerHeight - bh - 12, sr.bottom - bh - 8);
-    const top = Math.max(minTop, Math.min(maxTop, start.top - 3));
+    const top = clamp(start.top - 3, minTop, maxTop);
 
     el.style.left = Math.round(left) + "px";
     el.style.top = Math.round(top) + "px";
@@ -199,23 +200,16 @@ export function SelectionBar({ p }: { p?: any }) {
         if (!place(el, cur)) hide();
       });
     };
-    document.addEventListener("mousedown", onMouseDown, true);
-    window.addEventListener("mouseup", onMouseUp, true);
-    document.addEventListener("keyup", schedule, true);
-    document.addEventListener("selectionchange", onSelectionChange);
-    window.addEventListener("resize", syncPosition);
-    const sc = document.getElementById("scroll");
-    sc?.addEventListener("scroll", syncPosition, { passive: true });
+    const offs = [
+      listen(document, "mousedown", onMouseDown, true), listen(window, "mouseup", onMouseUp, true), listen(document, "keyup", schedule, true),
+      listen(document, "selectionchange", onSelectionChange), listen(window, "resize", syncPosition),
+      listen(document.getElementById("scroll"), "scroll", syncPosition, { passive: true }),
+    ];
     return () => {
       if (raf.current) { cancelAnimationFrame(raf.current); raf.current = 0; }
       if (scrollRaf.current) { cancelAnimationFrame(scrollRaf.current); scrollRaf.current = 0; }
       if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = 0; }
-      document.removeEventListener("mousedown", onMouseDown, true);
-      window.removeEventListener("mouseup", onMouseUp, true);
-      document.removeEventListener("keyup", schedule, true);
-      document.removeEventListener("selectionchange", onSelectionChange);
-      window.removeEventListener("resize", syncPosition);
-      sc?.removeEventListener("scroll", syncPosition);
+      offs.forEach((off) => off());
     };
   }, []);
 

@@ -5,6 +5,7 @@ import { eligibleDrafts, pairedCard, restoreDrafts, type Delivery } from "./draf
 import { cell, store } from "../store";
 import type { Schedule } from "./model";
 import { baseName } from "../project/kind";
+import { quiet } from "../util";
 
 type Quality = { passed?: boolean; ok?: boolean; notes?: string[]; problems?: string[] };
 export type CardBeat = { id?: string; time: number; label: string };
@@ -104,7 +105,7 @@ export async function loadPaired() {
   prune(c=>!keep.has(c.remote!.machine));
   syncDrafts();
   await Promise.all(active.map(async m=>{
-    const result=await api(at(m.id,"/api/shorts")).catch(()=>null);
+    const result=await quiet(at(m.id,"/api/shorts"));
     if (seq!==peerLoad || !Array.isArray(result?.cards)) return;
     const ids=new Set<string>();
     for (const raw of result.cards) {

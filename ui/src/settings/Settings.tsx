@@ -20,6 +20,7 @@ import { Marketplace, PluginPage, Workspaces, PluginNotice } from "./Plugins";
 import { General } from "./General";
 import { useHeadlessServers } from "../agents/servers";
 import "./sheet.css";
+import { halt, listen, still } from "../util";
 
 /* `asks`: the page has to ask what it shows, and says itself when that is there. */
 function lazyPage(load: () => Promise<ComponentType<any>>, asks?: boolean): ComponentType<{ onReady?: () => void }> {
@@ -113,7 +114,7 @@ function reveal(body: HTMLElement, id: string) {
     item.tabIndex = -1;
     item.focus({ preventScroll: true });
     item.scrollIntoView({ block: "nearest", inline: "nearest" });
-    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (!still()) {
       item.animate([{ background: "var(--press)" }, { background: "transparent" }], { duration: 750, easing: "ease-out" });
     }
   };
@@ -122,7 +123,7 @@ function reveal(body: HTMLElement, id: string) {
 }
 
 export function Settings() {
-  const s = useStore(s => s.settings), status = useStore(s => s.status), waiting = skillsWaiting.use();
+  const s = useStore("settings"), status = useStore("status"), waiting = skillsWaiting.use();
   const { open, n } = s;
   const body = useRef<HTMLDivElement>(null), nav = useRef<HTMLDivElement>(null), navPill = useRef<HTMLSpanElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -168,8 +169,8 @@ export function Settings() {
         frame = requestAnimationFrame(() => search.current?.select());
       } else search.current?.select();
     };
-    window.addEventListener("keydown", find, true);
-    return () => { window.removeEventListener("keydown", find, true); cancelAnimationFrame(frame); };
+    const off = listen(window, "keydown", find, true);
+    return () => { off(); cancelAnimationFrame(frame); };
   }, [open]);
   if (!open) return null;
 
@@ -177,7 +178,7 @@ export function Settings() {
   const Page = VIEWS[here.id] || General;
   const keys = (e: KeyboardEvent) => {
     if (e.isComposing || e.defaultPrevented) return;
-    if (e.key === "Escape" && query) { e.preventDefault(); e.stopPropagation(); setQuery(""); search.current?.focus(); }
+    if (e.key === "Escape" && query) { halt(e); setQuery(""); search.current?.focus(); }
   };
   const searchKey = (e: KeyboardEvent) => {
     if (e.isComposing || e.altKey || e.metaKey || e.ctrlKey || !results.length) return;

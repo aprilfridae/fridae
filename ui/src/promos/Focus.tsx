@@ -1,8 +1,8 @@
 import type { ComponentChildren, RefObject } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { still } from "../chat/PullBar";
 import { shortsOpen } from "./library";
 import { stroke } from "../ui/icons";
+import { clamp, halt, still } from "../util";
 
 type Props = {
   id: string;
@@ -110,7 +110,7 @@ function changeFace(d: HTMLDialogElement, origin: Origin, details: boolean) {
   };
   run(node(".sh-surface"), [frameAt(progress), frameAt(target)]);
   const smooth = (p: number) => {
-    const q = Math.min(1, Math.max(0, p));
+    const q = clamp(p);
     return q*q*(3-2*q);
   };
   const left = (p: number) => lerp(player.frame.left, panel.frame.left, p);
@@ -283,7 +283,7 @@ export function Focus({ id, root, step, notice, children }: Props) {
   const keyboard = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.isComposing) return;
     if (e.key === "Escape") {
-      e.preventDefault(); e.stopPropagation();
+      halt(e);
       if (details) showDetails(false); else close();
     } else if (step && !closing.current && !(e.target as Element).closest(".sh-capsule.open, [role=slider]")) {
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {

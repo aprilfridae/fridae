@@ -57,7 +57,7 @@ function AccountRow({ acc, tot, metric, winDays, showService, expanded, onToggle
   );
   return (
     <div class={"us-item" + (expanded ? " open" : "")} data-k={id}>
-      <button type="button" class="us-row" aria-expanded={expanded ? "true" : "false"} title={[name + " " + who(acc), sub].join("\n")} onClick={onToggle}>
+      <button type="button" class="us-row" aria-expanded={expanded} title={[name + " " + who(acc), sub].join("\n")} onClick={onToggle}>
         {identity}
         <span class="us-right"><span class="us-pct">{count(tot[metric], metric)}</span>{ROW_CHEV}</span>
       </button>
@@ -159,7 +159,7 @@ export function SocialsBody({ platform, winDays }: { platform: string; winDays: 
               </button>
             );
           })}
-          {tops.length > TOP && <button type="button" class="us-row ss-more" data-k="more" aria-expanded={more ? "true" : "false"} onClick={() => setMore(!more)}>
+          {tops.length > TOP && <button type="button" class="us-row ss-more" data-k="more" aria-expanded={more} onClick={() => setMore(!more)}>
             {more ? "Show fewer" : `Show ${tops.length - TOP} more`}
           </button>}
         </MorphPane>

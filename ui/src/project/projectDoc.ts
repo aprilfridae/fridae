@@ -6,7 +6,7 @@ import "./projectDoc.css";
 import { api } from "../api";
 import { md } from "../chat/md";
 import { wireChips } from "../chat/appTools";
-import { copyText } from "../util";
+import { copyText, halt, quiet } from "../util";
 
 let shown: HTMLDialogElement | null = null;
 
@@ -85,8 +85,7 @@ export function openProjectDoc(path: string, project: string) {
   // Escape closes the reader only: the page's own Escape (app/board.ts) also closes Project details under it
   card.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.isComposing) return;
-    e.preventDefault();
-    e.stopPropagation();
+    halt(e);
     leave();
   });
   card.oncancel = (e) => { e.preventDefault(); leave(); };
@@ -99,7 +98,7 @@ export function openProjectDoc(path: string, project: string) {
   scroll.focus({ preventScroll: true });
 
   void (async () => {
-    const r = await api("/api/project", { action: "read", path }).catch(() => null);
+    const r = await quiet("/api/project", { action: "read", path });
     if (gone) return;
     if (r?.ok && typeof r.text === "string") {
       text = r.text;
@@ -113,7 +112,7 @@ export function openProjectDoc(path: string, project: string) {
     }
     if (r?.error === "Unknown action.") {
       // a Fridae from before this reader, on the project's computer: open it there, the old way
-      const o = await api("/api/project", { action: "open", path, what: "bible" }).catch(() => null);
+      const o = await quiet("/api/project", { action: "open", path, what: "bible" });
       if (gone) return;
       if (o?.ok) { leave(); return; }
       say("The Fridae on this project's computer is too old to show PROJECT.md here. It will once that Fridae updates.");

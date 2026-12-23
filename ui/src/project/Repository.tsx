@@ -138,8 +138,8 @@ function aheadBehind(st: Git) {
 
 function RemoteCard({ st, pr, remote, showRemote }: { st: Git; pr: Project; remote: boolean; showRemote: () => void }) {
   const p = pd.use();
-  const gh = useStore((s) => s.gh) || {};
-  const busy = useStore((s) => s.ghBusy);
+  const gh = useStore("gh") || {};
+  const busy = useStore("ghBusy");
   const at = ghProj.use();
   const priv = useRef<HTMLInputElement>(null);
   const remoteField = useRef<HTMLInputElement>(null);
@@ -285,7 +285,7 @@ function RemoteCard({ st, pr, remote, showRemote }: { st: Git; pr: Project; remo
                 type="button"
                 class="pd-disclosure"
                 id="pd-remote-toggle"
-                aria-expanded={urlExpanded ? "true" : "false"}
+                aria-expanded={urlExpanded}
                 onClick={() => set({ remoteOpen: !p.remoteOpen })}
               >
                 <span>{hasGhRepo ? "Edit remote URL" : "Or paste a custom remote URL"}</span>
@@ -391,7 +391,7 @@ function BranchControls({ st }: { st: Git }) {
         type="button"
         class={"pd-branch-btn" + (p.br === "switch" ? " on" : "")}
         id="pd-switch"
-        aria-expanded={p.br === "switch" ? "true" : "false"}
+        aria-expanded={p.br === "switch"}
         aria-controls="pd-branches"
         disabled={!others.length}
         title={others.length ? "Switch branch" : "Only one branch in this repository"}
@@ -405,7 +405,7 @@ function BranchControls({ st }: { st: Git }) {
         type="button"
         class={"pd-btn sm" + (p.br === "new" ? " soft-accent" : "")}
         id="pd-new-branch"
-        aria-expanded={p.br === "new" ? "true" : "false"}
+        aria-expanded={p.br === "new"}
         aria-controls="pd-branch-new"
         onClick={() => toggle("new")}
       >

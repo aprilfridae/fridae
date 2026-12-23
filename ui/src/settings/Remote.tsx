@@ -4,7 +4,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, useStore } from "../store";
 import { shown } from "./state";
-import { ago } from "../util";
+import { ago, halt } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Switch } from "../ui/Switch";
@@ -56,13 +56,13 @@ function NameRow({ h }: { h: Host }) {
       desc={sys ? `How this computer shows here and on your other computers. Leave it empty to use its own name, ${sys}.` : "How this computer shows here and on your other computers."}
       ctl={<input class="field" id="remote-name" type="text" autocomplete="off" spellcheck={false} maxLength={60} placeholder={sys || "Name"} value={text}
         onInput={(e) => { setTyping(true); setText((e.target as HTMLInputElement).value); }}
-        onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setText(given); setTyping(false); } }}
+        onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") { halt(e); setText(given); setTyping(false); } }}
         onBlur={save} />} />
   );
 }
 
 export function Remote() {
-  const _s = useStore((st) => st.settings), h = host.use();
+  const _s = useStore("settings"), h = host.use();
   const headlessHost = useStore((st) => !!st.status?.web_mode || !!st.status?.always_on_capable);
   const here = !!_s && shown("remote");
   const [pairing, setPairing] = useState(false);

@@ -18,7 +18,7 @@ import { voiceLine } from "../chat/shortsPicks";
 import { PostForm } from "./PostForm";
 import { PlatformIcon } from "./platforms";
 import { tts } from "./voice";
-import { ago } from "../util";
+import { ago, clamp, halt, listen, quiet } from "../util";
 import { solid, stroke } from "../ui/icons";
 
 const IcoPlay = solid(10, 16, "M4 2.6Q4 1.4 5.1 2L14 7.3Q15 8 14 8.7L5.1 14Q4 14.6 4 13.4Z");
@@ -48,8 +48,8 @@ function Player({ c }: { c: Card }) {
   const video = useRef<HTMLVideoElement>(null), track = useRef<HTMLDivElement>(null), scrubbing = useRef(false);
   useEffect(() => { setCur(0); setPlaying(false); setDur(Number(c.duration) || 0); }, [c.id, c.mtime]);
   const toggle = () => { const v = video.current; if (!v) return; if (v.paused) void v.play().catch(() => {}); else v.pause(); };
-  const seek = (secs: number) => { const v = video.current; if (!v) return; v.currentTime = Math.max(0, Math.min(secs, dur || secs)); setCur(v.currentTime); };
-  const scrubAt = (x: number) => { const b = track.current?.getBoundingClientRect(); if (b?.width && dur) seek(Math.max(0, Math.min(1, (x - b.left) / b.width)) * dur); };
+  const seek = (secs: number) => { const v = video.current; if (!v) return; v.currentTime = clamp(secs, 0, dur || secs); setCur(v.currentTime); };
+  const scrubAt = (x: number) => { const b = track.current?.getBoundingClientRect(); if (b?.width && dur) seek(clamp((x - b.left) / b.width) * dur); };
   const key = (e: KeyboardEvent) => {
     if (!dur) return;
     const step = e.shiftKey ? 5 : 2;
@@ -59,7 +59,7 @@ function Player({ c }: { c: Card }) {
     else if (e.key === "End") { e.preventDefault(); seek(dur); }
     else if (e.key === " " || e.key === "Enter") { e.preventDefault(); toggle(); }
   };
-  const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0;
+  const pct = dur > 0 ? clamp((cur / dur) * 100, 0, 100) : 0;
   return (
     <div class="movie sh-movie">
       <video ref={video} key={c.id} playsInline loop preload="metadata" src={movie.url || undefined} poster={promoSrc(c, "cover") || undefined} muted={muted}
@@ -77,7 +77,7 @@ function Player({ c }: { c: Card }) {
           onPointerUp={(e: PointerEvent) => { scrubbing.current = false; const t = e.currentTarget as HTMLElement; if (t.hasPointerCapture?.(e.pointerId)) t.releasePointerCapture(e.pointerId); }}>
           <i style={{ width: pct + "%" }} />
         </div>
-        <button type="button" class="tr-btn" aria-label={muted ? "Turn sound on" : "Mute"} aria-pressed={muted ? "true" : "false"} onClick={() => setMuted((m) => !m)}>{muted ? IcoMute : IcoVol}</button>
+        <button type="button" class="tr-btn" aria-label={muted ? "Turn sound on" : "Mute"} aria-pressed={muted} onClick={() => setMuted((m) => !m)}>{muted ? IcoMute : IcoVol}</button>
       </div>
     </div>
   );
@@ -147,12 +147,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
       if (e.type === "focusin" && e.target === moreBtn.current?.closest("dialog")) return;
       if (!(e.target as Element).closest?.("#sh-menu, #sh-more")) setTray("closed");
     };
-    document.addEventListener("pointerdown", away, true);
-    document.addEventListener("focusin", away, true);
-    return () => {
-      document.removeEventListener("pointerdown", away, true);
-      document.removeEventListener("focusin", away, true);
-    };
+    return listen(document, "pointerdown focusin", away, true);
   }, [menu]);
   useEffect(() => {
     if (!menu || renderedTray !== tray) return;
@@ -166,7 +161,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
   const menuKey = (e: KeyboardEvent) => {
     if (!menu) return;
     const all = [...(trayInnerRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled)") || [])], i = all.indexOf(e.target as HTMLElement);
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenu(); }
+    if (e.key === "Escape") { halt(e); closeMenu(); }
     else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); all[(i + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus(); }
     else if (e.key === "Home" || e.key === "End") { e.preventDefault(); all[e.key === "Home" ? 0 : all.length - 1]?.focus(); }
   };
@@ -182,10 +177,10 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
       link.href=promoSrc(c,"video"); link.download=c.delivery?.relative.split("/").pop() || name+".mp4";
       document.body.append(link); link.click(); link.remove(); return;
     }
-    const r = await api("/api/promo", { action: "save", id: c.id }).catch(() => null);
+    const r = await quiet("/api/promo", { action: "save", id: c.id });
     if (r?.ok) say(r.path ? "Saved to " + r.path : "Saved"); else if (!r?.cancelled) setNote(r?.error || "Could not save the short.");
   };
-  const reveal = async () => { closeMenu(); const r = await api("/api/promo", { action: "reveal", id: c.id }).catch(() => null); if (!r?.ok) setNote(r?.error || "The video is no longer there."); };
+  const reveal = async () => { closeMenu(); const r = await quiet("/api/promo", { action: "reveal", id: c.id }); if (!r?.ok) setNote(r?.error || "The video is no longer there."); };
   const another = () => { closeMenu(false); showDetails(true); setMore(true); requestAnimationFrame(() => formEl.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })); };
   const remove = async () => {
     if (deleting) return;
@@ -198,7 +193,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
       say("Removed “"+name+"” from this device",()=>{if(hideLocal(c,false)) shortsOpen.set(c.id);});
       return;
     }
-    const r = await api("/api/promo", { action: "delete", id: c.id }).catch(() => null);
+    const r = await quiet("/api/promo", { action: "delete", id: c.id });
     if (r?.ok === false && r.error === "Unknown action.") {
       const current = await schedule.request();
       setDeleting(false);
@@ -220,7 +215,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
     lib.get().delete(c.id); libRev.set(libRev.get() + 1); lib.poke(); schedule.refresh();
     if (shortsOpen.get() === c.id) shortsOpen.set("");
     say(`Deleted “${name}”`, async () => {
-      const back = await api("/api/promo", { action: "restore", id: c.id }).catch(() => null);
+      const back = await quiet("/api/promo", { action: "restore", id: c.id });
       if (back?.ok) { lib.get().set(c.id, back.card || c); libRev.set(libRev.get() + 1); lib.poke(); schedule.refresh(); shortsOpen.set(c.id); say(`Restored “${name}”`); }
       else say("Could not restore the short.");
     });
@@ -252,7 +247,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
             <div class="sb-acts">
               <div class={"sb-act-hi" + (menu ? " on" : "")} aria-hidden="true" />
               <button type="button" class={"sb-btn" + (menu ? " on" : "")} id="sh-more" ref={moreBtn} aria-label="More actions" title="More actions"
-                aria-haspopup="menu" aria-controls="sh-menu" aria-expanded={menu ? "true" : "false"} onClick={() => menu ? closeMenu() : setTray("actions")}>{IcoMore}</button>
+                aria-haspopup="menu" aria-controls="sh-menu" aria-expanded={menu} onClick={() => menu ? closeMenu() : setTray("actions")}>{IcoMore}</button>
             </div>
             <button type="button" class="icon sh-close" aria-label="Close short" title="Close short" onClick={close}>{IcoClose}</button>
           </div>

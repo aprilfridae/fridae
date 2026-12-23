@@ -24,9 +24,9 @@ import { Banners, FormField, usePending } from "./shared";
 const owned = (ids?: string[] | null, id?: string | null) => !!id || ids?.length === 1;
 
 export function IntegrationsTab({ machine }: { machine: string }) {
-  const status = useStore((s) => s.status);
-  const machines = useStore((s) => s.machines);
-  const projects = useStore((s) => s.projects);
+  const status = useStore("status");
+  const machines = useStore("machines");
+  const projects = useStore("projects");
   const machineProjects = useMemo(() => projects.filter((p) => (machine ? p.machine === machine : !p.machine)).map((p) => ({ path: bare(p.path), name: p.name })), [projects, machine]);
   const { pending, run: runPending, isBusy } = usePending();
 

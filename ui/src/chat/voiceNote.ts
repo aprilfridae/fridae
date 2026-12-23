@@ -5,6 +5,7 @@ import { cell } from "../store";
 import { C, note, setText } from "./compose";
 import { H } from "./host";
 import { Dictation, dictationPrefix } from "./dictation";
+import { clamp } from "../util";
 
 export type VoiceState = { on: boolean; prefix: string; phase: "idle" | "starting" | "listening" | "finishing"; text: string; status: string };
 const idle: VoiceState = { on: false, prefix: "", phase: "idle", text: "", status: "" };
@@ -41,7 +42,7 @@ function toWav(parts: Float32Array[], sampleRate: number): Blob {
   v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sampleRate, true);
   v.setUint32(28, sampleRate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * 2, true);
   let o = 44;
-  for (const p of parts) for (let i = 0; i < p.length; i++, o += 2) { const s = Math.max(-1, Math.min(1, p[i])); v.setInt16(o, s < 0 ? s * 32768 : s * 32767, true); }
+  for (const p of parts) for (let i = 0; i < p.length; i++, o += 2) { const s = clamp(p[i], -1, 1); v.setInt16(o, s < 0 ? s * 32768 : s * 32767, true); }
   return new Blob([buf], { type: "audio/wav" });
 }
 

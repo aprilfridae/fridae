@@ -44,6 +44,7 @@ import { openRoutines, openSetup } from "../windows";
 import { speakReplyIfWanted, stopVoice, toggleVoice, toggleVoiceMode, toggleVoiceSpeak, voice } from "./voice";
 import { ShortsChips, StyleMenu, VoiceMenu } from "./ShortsMenus";
 import { solid, stroke } from "../ui/icons";
+import { halt, listen } from "../util";
 
 const byId = (id: string) => document.getElementById(id);
 export const effortWord = (id: string) => wayName(id);
@@ -225,7 +226,7 @@ export const Picker = keep(function PickerBody({ p }: { p: any }) {
         {ais.map(([id, name]) => {
           const picked = selected.filter((t) => t.ai === id).length, missing = have[id] === false;
           return (
-            <button type="button" key={id} class={"pk-ai" + (missing ? " missing" : "")} role="radio" aria-checked={id === ai ? "true" : "false"}
+            <button type="button" key={id} class={"pk-ai" + (missing ? " missing" : "")} role="radio" aria-checked={id === ai}
               aria-label={name + (picked ? `, ${picked} selected to compare` : "") + (missing ? ", not installed" : "")} onClick={() => switchAi(id, () => byId("model")?.focus())}
               title={(id === ai ? `This chat uses ${name}.` : p?.started ? `Carry on this chat with ${name}. It is handed the chat so far.` : `Use ${name} for this chat.`) + (missing ? ` ${name} is not set up on this computer yet: Settings, Connections says how.` : "")}>
               <AiLogo ai={id} size={20} />
@@ -239,7 +240,7 @@ export const Picker = keep(function PickerBody({ p }: { p: any }) {
         <Notice ai={ai} />
         {multi && (
           <div class="pk-multi-bar" role="group" aria-label="Compare models">
-            <button type="button" class={"pk-cmp" + (comparing ? " on" : "")} aria-pressed={comparing ? "true" : "false"}
+            <button type="button" class={"pk-cmp" + (comparing ? " on" : "")} aria-pressed={comparing}
               title="Pick several models to send one prompt to each, side by side in separate worktrees."
               onClick={() => setCompareMode(!compareMode())}>
               {stroke(12, 12, 1.4, <><rect x="1.5" y="1.5" width="3.5" height="9" rx="1" /><rect x="7" y="1.5" width="3.5" height="9" rx="1" /></>)}
@@ -266,7 +267,7 @@ export const Picker = keep(function PickerBody({ p }: { p: any }) {
               const inMulti = selected.some((t) => t.ai === ai && (t.model === id || holds(t.model)));
               return (
                 <Fragment key={id}>{head}
-                  <button type="button" class={"pk-m" + (inMulti ? " multi-on" : "")} role="option" aria-selected={inMulti || (!comparing && holds(chosen)) ? "true" : "false"}
+                  <button type="button" class={"pk-m" + (inMulti ? " multi-on" : "")} role="option" aria-selected={inMulti || (!comparing && holds(chosen))}
                     title={comparing || inMulti ? `${rest} · Click to ${inMulti ? "remove" : "compare"}` : note && note !== id ? `${rest} · ${note}` : rest}
                     onClick={(e) => {
                       if (multi && (e.shiftKey || comparing)) { e.preventDefault(); toggleTarget(targetForRow(r), primaryTarget()); return; }
@@ -285,7 +286,7 @@ export const Picker = keep(function PickerBody({ p }: { p: any }) {
         {eff && <>
           <div class="pk-eh"><span>Effort</span><em>{effortWord(eff.on)}</em></div>
           <div class="pk-er-list" id="effort" role="radiogroup" aria-label="Effort">
-            {eff.levels.map(([id, name]) => <button type="button" key={id} class="pk-er" role="radio" aria-checked={id === eff.on ? "true" : "false"} title={wayTip(id)} onClick={() => void Promise.resolve(eff.pick(id)).then(() => tellPick(p))}><span>{name}</span>{TICK}</button>)}
+            {eff.levels.map(([id, name]) => <button type="button" key={id} class="pk-er" role="radio" aria-checked={id === eff.on} title={wayTip(id)} onClick={() => void Promise.resolve(eff.pick(id)).then(() => tellPick(p))}><span>{name}</span>{TICK}</button>)}
           </div>
         </>}
       </div>
@@ -348,14 +349,14 @@ function QuoteChip({ q }: { q: ReplyQuote }) {
             onBlur={save}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); save(); }
-              else if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); e.stopPropagation(); cancel(); }
+              else if (e.key === "Escape" && !e.isComposing) { halt(e); cancel(); }
             }} />
         ) : q.comment ? (
           <div class="cq-comment">{q.comment}</div>
         ) : null}
       </div>
       <span class="cq-acts">
-        <button type="button" class="cq-btn" aria-label={q.comment ? "Edit comment" : "Add comment"} title={q.comment ? "Edit comment" : "Add comment"} aria-pressed={editing ? "true" : "false"}
+        <button type="button" class="cq-btn" aria-label={q.comment ? "Edit comment" : "Add comment"} title={q.comment ? "Edit comment" : "Add comment"} aria-pressed={editing}
           onMouseDown={(e) => e.preventDefault()} onClick={() => { if (editing) cancel(); else startEdit(); }}>
           {stroke(12, 16, 1.5, "M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L6 12.2l-2.8.6.6-2.8 7.5-7.3Z")}
         </button>
@@ -420,7 +421,7 @@ function QuotesTray({ quotes }: { quotes: ReplyQuote[] }) {
 
 export function Dock() {
   useTick();
-  const followUp = useStore((s) => s.followUp), p = H.agents.get(H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
+  const followUp = useStore("followUp"), p = H.agents.get(H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
   const v = voice.use();
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
   const inlinePaste = useRef(false);
@@ -436,8 +437,7 @@ export function Dock() {
         stopVoice();
       }
     };
-    window.addEventListener("keydown", onGlobalKey);
-    return () => window.removeEventListener("keydown", onGlobalKey);
+    return listen(window, "keydown", onGlobalKey);
   }, []);
 
   // Optional Voice Reply: when a turn finishes and Speak is toggled on, read the latest reply aloud.
@@ -493,9 +493,9 @@ export function Dock() {
     });
     ro.observe(d); ro.observe(field); fit();
     const out = (ev: MouseEvent) => { if (!ev.composedPath().some((n: any) => n.classList?.contains("pick") || n.id === "pop-wrap")) closePops(); };
-    document.addEventListener("click", out);
+    const off = listen(document, "click", out);
     return () => {
-      cancelAnimationFrame(fitFrame); ro.disconnect(); document.removeEventListener("click", out);
+      cancelAnimationFrame(fitFrame); ro.disconnect(); off();
       C.box = null;
     };
   }, []);
@@ -528,10 +528,7 @@ export function Dock() {
     cancelVoice();
     if (voice.get().on || voice.get().phase === "transcribing") stopVoice(true);
   }, [H.current, H.curProj, H.view]);
-  useEffect(() => {
-    window.addEventListener("pagehide", cancelVoice);
-    return () => window.removeEventListener("pagehide", cancelVoice);
-  }, []);
+  useEffect(() => listen(window, "pagehide", cancelVoice), []);
   const extras = [C.selfTest ? "Self-test" : "", C.geminiMode ? "Gemini textures" : ""].filter(Boolean);
   const gap = (C.fullAuto && st.ai?.gaps?.[ai]?.full) || "";
 
@@ -569,14 +566,14 @@ export function Dock() {
     if (slash.on && hits.length && !e.isComposing) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); slash.sel = (slash.sel + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length; poke(); return; }
       if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickSlash(hits[slash.sel]); return; }
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); slash.on = false; slash.stash = false; poke(); return; }
+      if (e.key === "Escape") { halt(e); slash.on = false; slash.stash = false; poke(); return; }
     }
-    if (e.key === "Escape" && closeBtw(p)) { e.preventDefault(); e.stopPropagation(); return; }
+    if (e.key === "Escape" && closeBtw(p)) { halt(e); return; }
     const mod = MAC ? e.metaKey : e.ctrlKey;
     if (e.isComposing || e.keyCode === 229) return;
     const bare = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
     if (sug && bare && (e.key === "Tab" || e.key === "ArrowRight")) { e.preventDefault(); acceptSuggestion(p); poke(); return; }
-    if (sug && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); dismissSuggestion(p); return; }
+    if (sug && e.key === "Escape") { halt(e); dismissSuggestion(p); return; }
     if (bare && (e.key === "ArrowUp" || e.key === "ArrowDown") && recallKey(p, e.key === "ArrowUp")) { e.preventDefault(); poke(); return; }
     if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") { e.preventDefault(); stashKey(); return; }
     if (e.key === "Enter" && mod && e.shiftKey && !e.altKey && p?.q?.items?.length && !p.q.paused) { e.preventDefault(); void steerOldestQueued(p); return; }
@@ -633,8 +630,8 @@ export function Dock() {
     if (which === "sh-style") return <StyleMenu project={shortsProj} />;
     if (which === "mode") return (
       <div class="menu" id="mode-menu" role="menu" aria-label="Turn options">
-        <button class="switch" id="selftest" role="switch" aria-checked={C.selfTest ? "true" : "false"} title="It checks its work with screenshots and playtests and fixes what it finds, up to five rounds." onClick={() => setSelfTest(!C.selfTest)}><span class="track"><span class="knob" /></span><span><span class="swl">Self-test</span><small>Checks its own work and fixes it.</small></span></button>
-        <button class="switch" id="gemini" role="switch" aria-checked={C.geminiMode ? "true" : "false"} title="For each texture it shows you a prompt to run in Gemini and waits for the image, instead of drawing its own." onClick={() => setGeminiMode(!C.geminiMode)}><span class="track"><span class="knob" /></span><span><span class="swl">Gemini textures</span><small>Asks you for each texture through Gemini.</small></span></button>
+        <button class="switch" id="selftest" role="switch" aria-checked={C.selfTest} title="It checks its work with screenshots and playtests and fixes what it finds, up to five rounds." onClick={() => setSelfTest(!C.selfTest)}><span class="track"><span class="knob" /></span><span><span class="swl">Self-test</span><small>Checks its own work and fixes it.</small></span></button>
+        <button class="switch" id="gemini" role="switch" aria-checked={C.geminiMode} title="For each texture it shows you a prompt to run in Gemini and waits for the image, instead of drawing its own." onClick={() => setGeminiMode(!C.geminiMode)}><span class="track"><span class="knob" /></span><span><span class="swl">Gemini textures</span><small>Asks you for each texture through Gemini.</small></span></button>
       </div>
     );
     return null;
@@ -647,11 +644,11 @@ export function Dock() {
         <div class="cm-glass" aria-hidden="true" />
         <div class="c-bar" onWheel={scrollFromBar}>
           <span class="c-picks">
-            <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add" ? "true" : "false"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title={`Add images, documents or video clips. You can also paste them or drop them on the window. Long text becomes a .txt file; ${MAC ? "⌘⇧V" : "Ctrl+Shift+V"} pastes it inline.`} onClick={pop("add")}>{stroke(16, 16, 1.5, "M8 3.5v9M3.5 8h9")}</button></span>
+            <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title={`Add images, documents or video clips. You can also paste them or drop them on the window. Long text becomes a .txt file; ${MAC ? "⌘⇧V" : "Ctrl+Shift+V"} pastes it inline.`} onClick={pop("add")}>{stroke(16, 16, 1.5, "M8 3.5v9M3.5 8h9")}</button></span>
             <MachineChip p={p} />
             <TreeChip p={p} />
             <span class="pick">
-              <button class="chip" id="model" aria-haspopup="dialog" aria-expanded={C.pop === "model" ? "true" : "false"} aria-controls={C.pop === "model" ? "settings-panel" : undefined} onClick={pop("model")}
+              <button class="chip" id="model" aria-haspopup="dialog" aria-expanded={C.pop === "model"} aria-controls={C.pop === "model" ? "settings-panel" : undefined} onClick={pop("model")}
                 title={multiActive
                   ? `${targets.map((t) => t.label).join(" · ")}. Each runs in its own worktree. Press to change.`
                   : [H.aiName(ai), cur?.name || "", eff?.on ? EFFORT_NAMES[eff.on] || wayName(eff.on) : ""].filter(Boolean).join(" · ") + ". Press to change the AI, its model or the effort, from your next message."}>
@@ -669,7 +666,7 @@ export function Dock() {
             </span>
             {shortsProj && <ShortsChips project={shortsProj} />}
             <span class="pick">
-              <button class="chip" id="mode" aria-haspopup="menu" aria-expanded={C.pop === "mode" ? "true" : "false"} aria-controls={C.pop === "mode" ? "mode-menu" : undefined} onClick={pop("mode")}
+              <button class="chip" id="mode" aria-haspopup="menu" aria-expanded={C.pop === "mode"} aria-controls={C.pop === "mode" ? "mode-menu" : undefined} onClick={pop("mode")}
                 aria-label="Turn options" title={extras.length ? extras.join(", ") : "Turn options"}>
                 {stroke(15, 16, 1.4, <><path d="M2 5h6m3 0h3M2 11h2m3 0h7"/><circle cx="9.5" cy="5" r="1.5"/><circle cx="5.5" cy="11" r="1.5"/></>)}{extras.length > 0 && <span class="extra">{"+" + extras.length}</span>}
               </button>
@@ -753,9 +750,9 @@ export function Dock() {
                 : v.mode === "handsfree" ? "Listening — auto-sends on pause"
                 : "Listening — say “send it” or press Enter"}
             </span>
-            <button type="button" class={"v-pill" + (v.mode === "handsfree" ? " on" : "")} aria-pressed={v.mode === "handsfree" ? "true" : "false"}
+            <button type="button" class={"v-pill" + (v.mode === "handsfree" ? " on" : "")} aria-pressed={v.mode === "handsfree"}
               title="Automatically send after a short pause so you can talk hands-free" onClick={() => toggleVoiceMode()}>Auto-send</button>
-            <button type="button" class={"v-ico" + (v.speak ? " on" : "")} aria-pressed={v.speak ? "true" : "false"}
+            <button type="button" class={"v-ico" + (v.speak ? " on" : "")} aria-pressed={v.speak}
               aria-label={v.speak ? "Turn off voice replies" : "Read replies aloud"} title={v.speak ? "Voice replies on" : "Read replies aloud"}
               onClick={() => toggleVoiceSpeak()}>
               {solid(14, 24, <>{v.speak
@@ -772,7 +769,7 @@ export function Dock() {
               {hits.map((h, i) => (
                 <Fragment key={h.key}>
                   {(i === 0 ? hits.some((x) => x.group !== h.group) : hits[i - 1].group !== h.group) && <p class="sl-h" aria-hidden="true">{h.group}</p>}
-                  <button class={i === slash.sel ? "sel" : ""} role="option" aria-selected={i === slash.sel ? "true" : "false"} tabIndex={-1} title={h.tip}
+                  <button class={i === slash.sel ? "sel" : ""} role="option" aria-selected={i === slash.sel} tabIndex={-1} title={h.tip}
                     onMouseDown={(ev) => ev.preventDefault()} onClick={() => pickSlash(h)}
                     onMouseMove={(ev) => { if (pointerMoved(ev) && slash.sel !== i) { slash.sel = i; poke(); } }}>
                     <code class={h.note ? "nt" : undefined}>{h.code}</code><span>{h.what}</span>
@@ -797,10 +794,7 @@ function ComposerPopup({ blocked, kind, children }: { blocked: boolean; kind: st
   const target = useRef<HTMLSpanElement>(null);
   const [message, setMessage] = useState<Feedback | null>(null);
   useLayoutEffect(() => {
-    const node = target.current!;
-    const show = (e: Event) => setMessage((e as CustomEvent<Feedback>).detail);
-    node.addEventListener("feedback", show);
-    return () => node.removeEventListener("feedback", show);
+    return listen(target.current, "feedback", (e: CustomEvent<Feedback>) => setMessage(e.detail));
   }, []);
   useEffect(() => {
     if (!message || blocked || kind) return;

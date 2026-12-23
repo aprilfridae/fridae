@@ -90,7 +90,7 @@ export function IntegrationsAdvanced({ capable, machineProjects, inbound, postHo
 
   return (
     <div class={"st-adv cn-adv" + (advOpen ? " open" : "")}>
-      <button type="button" class="st-adv-head" aria-expanded={advOpen ? "true" : "false"} onClick={() => setAdvOpen((v) => !v)}>
+      <button type="button" class="st-adv-head" aria-expanded={advOpen} onClick={() => setAdvOpen((v) => !v)}>
         <span>Advanced (Custom MCP &amp; Inbound Webhooks)</span>
         <span class="st-adv-toggle">{advOpen ? "Hide" : "Show"}</span>
       </button>

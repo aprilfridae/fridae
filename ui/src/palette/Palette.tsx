@@ -7,7 +7,7 @@ import { store, useStore } from "../store";
 import { host } from "../host";
 import { H } from "../chat/host";
 import { api } from "../api";
-import { ago } from "../util";
+import { ago, halt, still } from "../util";
 import { openSetup } from "../windows";
 import { PAGES } from "../settings/nav";
 import { OLDER, SHORTCUTS, label, labelOf, type Cmd } from "./keys";
@@ -160,10 +160,9 @@ function Marked({ text, q }: { text: string; q: string }) {
 }
 
 const PLACE: Record<Mode, string> = { all: "Go to a chat, project, setting or action", messages: "Search every chat", keys: "Find a shortcut" };
-const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export function PaletteBody({ drawer }: { drawer?: boolean }) {
-  const st = pal.use(), projects = useStore((s) => s.projects), machines = useStore((s) => s.machines), saved = useStore((s) => s.saved), open = useStore((s) => s.chats);
+  const st = pal.use(), projects = useStore("projects"), machines = useStore("machines"), saved = useStore("saved"), open = useStore("chats");
   const [q, setQ] = useState(""), [at, setAt] = useState(0), [hits, setHits] = useState<Hit[]>([]), [looking, setLooking] = useState(false), [picked, setPicked] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null), pill = useRef<HTMLDivElement>(null), chip = useRef<HTMLButtonElement>(null), asked = useRef(0);
   const slide = useSlide(list, pill, ".pal-row.on");
@@ -218,7 +217,7 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
     if (e.key === "ArrowDown" || (e.key === "n" && e.ctrlKey)) { e.preventDefault(); move((sel + 1) % Math.max(1, flat.length)); }
     else if (e.key === "ArrowUp" || (e.key === "p" && e.ctrlKey)) { e.preventDefault(); move((sel - 1 + flat.length) % Math.max(1, flat.length)); }
     else if (e.key === "Enter") { e.preventDefault(); go(flat[sel]); }
-    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (!e.repeat) { if (st.mode !== "all" && !q) openPalette("all"); else closePalette(true); } }
+    else if (e.key === "Escape") { halt(e); if (!e.repeat) { if (st.mode !== "all" && !q) openPalette("all"); else closePalette(true); } }
     else if (e.key === "Backspace" && !q && st.mode !== "all") { e.preventDefault(); openPalette("all"); }
     else if (e.key === "Tab") e.preventDefault();
   };
@@ -241,7 +240,7 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
               {g.items.map((it) => {
                 const me = ++i, s = it.said;
                 return (
-                  <button type="button" class={"pal-row" + (me === sel ? " on" : "") + (picked === it.key ? " chosen" : "") + (s?.more ? " opens" : "")} id={"pal-" + me} role="option" aria-selected={me === sel ? "true" : "false"} tabIndex={-1} key={it.key} onMouseMove={(ev) => { if (pointerMoved(ev) && me !== sel) move(me); }} onClick={() => go(it)}>
+                  <button type="button" class={"pal-row" + (me === sel ? " on" : "") + (picked === it.key ? " chosen" : "") + (s?.more ? " opens" : "")} id={"pal-" + me} role="option" aria-selected={me === sel} tabIndex={-1} key={it.key} onMouseMove={(ev) => { if (pointerMoved(ev) && me !== sel) move(me); }} onClick={() => go(it)}>
                     <span class={"pal-ico g-" + g.group.split(" ")[0].toLowerCase()}>{it.icon}</span>
                     <span class="pal-txt"><b><Marked text={it.title} q={q} /></b>
                       {s ? (s.more ? <span class="pal-said-x"><small class="pal-said one"><i>{s.who}:</i> <Marked text={s.text} q={qq} /></small><small class="pal-said full"><span><i>{s.who}:</i> <Marked text={s.more} q={qq} /></span><em>Opens the chat at this message</em></small></span>

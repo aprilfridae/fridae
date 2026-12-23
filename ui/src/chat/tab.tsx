@@ -1,3 +1,4 @@
+import { clamp } from "../util";
 const K = 0.5523;
 
 export function drawerRadius(w: number, h: number) {
@@ -44,14 +45,14 @@ function sideTabBump(edgeX: number, fy0: number, fy1: number, tw: number, fr: nu
 }
 
 export function sideDrawerPaths(w: number, h: number, H: number, boxW: number, foot?: { h: number; w: number; f: number }) {
-  const clampedH = Math.max(16, Math.min(H, h)), y0 = Math.max(0, (H - clampedH) / 2), y1 = Math.min(H, y0 + clampedH);
+  const clampedH = clamp(h, 16, H), y0 = Math.max(0, (H - clampedH) / 2), y1 = Math.min(H, y0 + clampedH);
   const room = Math.max(0, y0), r = Math.max(2, Math.min(7 + (w - 16) * 0.2, 12, w / 2 - 0.5, clampedH / 4));
   const rf = Math.min(r, room), rc = Math.min(r, Math.max(0, room * 1.5));
   const X = (v: number) => +(boxW - v).toFixed(2), Y = (v: number) => +v.toFixed(2);
 
   const leftEdge = (edgeX: number, yTop: number, yBot: number) => {
     if (!foot || foot.f < 0.01 || yBot - yTop < foot.h + 24) return `V${Y(yBot)}`;
-    const f = Math.max(0, Math.min(1, foot.f)), fy0 = (H - foot.h) / 2, fy1 = fy0 + foot.h;
+    const f = clamp(foot.f), fy0 = (H - foot.h) / 2, fy1 = fy0 + foot.h;
     const fr = Math.max(2, Math.min(7, foot.w / 2 - 0.5, foot.h / 4));
     return `V${Y(fy0)}${sideTabBump(edgeX, fy0, fy1, foot.w, fr, f, X, Y)}V${Y(yBot)}`;
   };

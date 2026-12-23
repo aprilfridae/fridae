@@ -12,6 +12,9 @@ use std::{
 };
 
 #[cfg(test)]
+use {regex::Regex, std::sync::LazyLock};
+
+#[cfg(test)]
 pub const MODELS: [&str; 3] = crate::opencode::WRITERS;
 
 /// Wall-clock time budgets for a writer run.

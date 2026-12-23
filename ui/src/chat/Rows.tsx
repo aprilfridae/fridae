@@ -24,7 +24,6 @@ import { Question } from "./Question";
 import { counted, known, openLink, wireChips, type Link } from "./appTools";
 import { compactWords } from "./compact";
 import { SHRINK } from "./Context";
-import { still } from "./PullBar";
 import { NowLine } from "./Twinkle";
 import { PastChats, isPastChats } from "./PastChats";
 import { LearnedChip } from "./Learned";
@@ -32,6 +31,7 @@ import { openRoutines } from "../windows";
 import { draftTargetFor } from "../remote/remote";
 import { machineOf, nameOf } from "../remote/route";
 import { stroke } from "../ui/icons";
+import { clamp, halt, quiet, still } from "../util";
 
 function queueCall(ev: Event, path: string, agent: string, qid: string, what: string) {
   const b = ev.currentTarget as HTMLButtonElement;
@@ -114,7 +114,7 @@ function Prose({ pt, from, v, streaming }: { pt: Part; from: string; v: number; 
       if (!el || !streamingRef.current) return;
       const target = targetRef.current;
       if (!isProseVisible(el)) { lastStepRef.current = 0; shownLenRef.current = pt.shownLen = target.length; patchStreamingProse(el, target, null, false); return; }
-      const t = typeof now === "number" ? now : performance.now(), dt = lastStepRef.current ? Math.min(50, Math.max(1, t - lastStepRef.current)) : 16.667;
+      const t = typeof now === "number" ? now : performance.now(), dt = lastStepRef.current ? clamp(t - lastStepRef.current, 1, 50) : 16.667;
       lastStepRef.current = t;
       const lag = target.length - shownLenRef.current;
       if (lag <= 0) { lastStepRef.current = 0; return; }
@@ -307,7 +307,7 @@ function Turn({ row }: { row: Row }) {
   const undo = async () => {
     if (u.said || u.working) return;
     u.working = true; u.text = "Undoing..."; touch(row);
-    const r = await api("/api/plugin", { action: "revert", agent: p.id }).catch(() => null);
+    const r = await quiet("/api/plugin", { action: "revert", agent: p.id });
     u.text = r?.text || "Could not undo."; u.said = true; u.working = false; touch(row);
   };
   return (
@@ -407,7 +407,7 @@ function You({ row }: { row: Row }) {
       {edit ? (
         <div class="you-edit">
           <textarea ref={box} rows={1} aria-label="Your message, to send again" onInput={fit}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); void go(); } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEdit(false); } }} />
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); void go(); } else if (e.key === "Escape") { halt(e); setEdit(false); } }} />
           <p class="you-note">The chat goes back to here and starts a fresh conversation with what came before. Files changed after this message stay as they are.</p>
           <div class="act"><button class="pill" disabled={going} onClick={() => setEdit(false)}>Cancel</button><button class="pill main" disabled={going} onClick={() => void go()}>{going ? "Sending..." : "Resend from here"}</button></div>
         </div>
@@ -442,7 +442,7 @@ function NightAsk({ row }: { row: Row }) {
     if (p.nightUndoing) return;
     if (!nightOpen(p) || !H.agents.has(p.id)) { drop(tl, row); return; }
     row.busy = filesOnly ? "files" : "go"; touch(row); p.nightUndoing = true; paintNightTag(p);
-    const r = await api("/api/undo-night", { agent: p.id, files_only: filesOnly }).catch(() => null);
+    const r = await quiet("/api/undo-night", { agent: p.id, files_only: filesOnly });
     p.nightUndoing = false;
     if (r?.ok) { drop(tl, row); p.nightUndone = true; paintNightTag(p); return; }
     paintNightTag(p); row.busy = "";

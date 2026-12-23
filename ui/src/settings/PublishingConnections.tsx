@@ -13,6 +13,7 @@ import { useShortsLogin, type Login } from "./shortsLogin";
 import { useStore } from "../store";
 import { at, nameOf } from "../remote/route";
 import { loadVoice, tts, type Tts } from "../promos/voice";
+import { quiet, still } from "../util";
 
 /* How each service takes a scheduled post, said once under its name. */
 const SERVICE: Record<string, string> = { youtube: "YouTube", instagram: "Instagram Reels", tiktok: "TikTok" };
@@ -46,7 +47,7 @@ function AccountAction({ linked, name, busy, open, toggle }: {
   useLayoutEffect(() => {
     const button = ref.current!;
     const from = width.current, to = width.current = button.offsetWidth;
-    if (!from || from === to || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!from || from === to || still()) return;
     const motion = { duration: 220, easing: "cubic-bezier(.2,.8,.2,1)" };
     const resize = button.animate([{ width: from + "px" }, { width: to + "px" }], motion);
     const reveal = button.firstElementChild!.animate([{ opacity: 0, transform: "translateY(3px)" }, { opacity: 1, transform: "none" }], motion);
@@ -124,7 +125,7 @@ function ElevenLabsRow({login,machine}: {login:Login;machine:string}) {
   const [err, setErr] = useState("");
 
   const load = async () => {
-    if (machine) setRemote(await api(at(machine,"/api/tts")).catch(()=>null));
+    if (machine) setRemote(await quiet(at(machine,"/api/tts")));
     else await loadVoice();
   };
   useEffect(() => { if (machine || !tts.get()) void load(); }, []);
@@ -224,7 +225,7 @@ function ElevenLabsRow({login,machine}: {login:Login;machine:string}) {
 }
 
 export function PublishingConnections() {
-  const machines = useStore(s=>s.machines);
+  const machines = useStore("machines");
   const [machine, select] = useState("");
   const devices = machines.filter(m=>m.online && m.paired!==false);
   return <>

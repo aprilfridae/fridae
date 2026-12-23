@@ -1,6 +1,6 @@
 import { useLayoutEffect, useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
-import { clockTime, cssZoom } from "../util";
+import { clockTime, cssZoom, halt, listen } from "../util";
 import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { closePops, rowOf, modelOf } from "./compose";
@@ -86,8 +86,8 @@ export function TopBar() {
   const mode = ovMode.use(),
     actOpen = stripOpen.use(),
     csOpen = changesShown(sheet.use());
-  const nav = useStore((s) => s.nav),
-    projectsList = useStore((s) => s.projects);
+  const nav = useStore("nav"),
+    projectsList = useStore("projects");
   const view = H.view,
     curProj = H.curProj,
     page = H.isPage(view),
@@ -238,8 +238,7 @@ function ChatActions({ p, label }: { p: any; label: string }) {
         }}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
+            halt(e);
             edit(false);
           }
         }}
@@ -362,8 +361,7 @@ export function ChatHead() {
       changesClose();
       showJobs();
     };
-    window.addEventListener("fridae-chat-jobs", jobs);
-    return () => window.removeEventListener("fridae-chat-jobs", jobs);
+    return listen(window, "fridae-chat-jobs", jobs);
   }, [p]);
   /* one of the bar's own drawers, or another view, sends the message back up for good */
   const taken = actOpen || cs || !!(fo && H.current) || palOpen || H.view !== "chat";

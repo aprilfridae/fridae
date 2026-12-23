@@ -12,6 +12,7 @@ import { boxStatus as remoteBoxStatus, clearDraftTarget, draftTargetFor, prepare
 import { bare } from "../remote/route";
 import {acceptPlugins,installs} from "../settings/catalog";
 import { startTreeDraft, wantsTree, workspaceFor } from "../chat/treePref";
+import { quiet } from "../util";
 
 export const chatPoke = () => fridaeApp().chat.poke();
 export const closePops = () => fridaeApp().chat.closePops();
@@ -181,7 +182,7 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
     // The receiving host validates Git and the first commit before accepting a worktree.
     let tree = !!there && wantTree, selected=workspace;
     if(tree) {
-      const cap=await api("/api/chat-tree",{project:there}).catch(()=>null);
+      const cap=await quiet("/api/chat-tree",{project:there});
       if(!cap?.ok) {sayTop(cap?.error || "Could not check the project workspace. Try again.");return null;}
       if(workspace==="jj" && cap.jjError===undefined) {sayTop("Update the computer running this project to use jj.");return null;}
       const why=workspace==="git" ? cap.gitError : workspace==="jj" ? cap.jjError : cap.why;
@@ -204,7 +205,7 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
       q.ai = wantAi;
       if (createdProject) applyProject(q, createdProject);
       else if (there) {
-        const pr = await api("/api/project", { agent: id, action: "use", path: targetKey }).catch(() => null);
+        const pr = await quiet("/api/project", { agent: id, action: "use", path: targetKey });
         if (pr?.ok && pr.project) applyProject(q, pr.project);
         else projErr = (pr && pr.error) || "Could not open that project.";
       }
@@ -212,7 +213,7 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
     } else {
       const ops: Promise<any>[] = [];
       if (chatAi(q) !== wantAi) {
-        const changed = await api("/api/ai", { agent:id, choice:wantAi }).catch(()=>null);
+        const changed = await quiet("/api/ai", { agent:id, choice:wantAi });
         if (!changed?.ok) { sayTop(changed?.error || "Could not switch AI."); return null; }
         q.ai = wantAi;
       }
@@ -223,13 +224,13 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
 
       if (ops.length) await Promise.all(ops);
       if (tree && !projErr) {
-        const result=await api("/api/chat-tree",{agent:id,action:"want",method:selected}).catch(()=>null);
+        const result=await quiet("/api/chat-tree",{agent:id,action:"want",method:selected});
         if(!result?.ok) projErr=result?.error || "Could not select the requested workspace.";
       }
     }
     if (projErr) { sayTop(projErr); return null; }
     if (account !== undefined && (reuse || !createdAccount)) {
-      const picked = await api("/api/chat-account", {agent:id, account}).catch(()=>null);
+      const picked = await quiet("/api/chat-account", {agent:id, account});
       if (!picked?.ok) { sayTop(picked?.error || "Could not select that account."); return null; }
       q.accountPick = picked.account;
     }
@@ -371,7 +372,7 @@ export async function loadReview(only?: string) {
   const started = Date.now(), all = projList(), list = only ? all.filter((x: any) => x.path === only) : all;
   let moved = false;
   /* this computer's projects come in one answer; another computer's are asked for one by one */
-  const here: any[] = only ? [] : (await api("/api/reviews").catch(() => null))?.reviews || [];
+  const here: any[] = only ? [] : (await quiet("/api/reviews"))?.reviews || [];
   await Promise.all(list.map(async (x: any) => {
     try {
       const r = here.find((one) => one.project === x.path) || await api("/api/review?path=" + encodeURIComponent(x.path));

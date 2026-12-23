@@ -67,7 +67,11 @@ export const store = {
   subscribe(f: () => void) { subs.add(f); return () => { subs.delete(f); }; },
 };
 
-export function useStore<T>(select: (s: State) => T): T {
+/** A field of the store, or what `by` makes of it; draws the component again when that changes. */
+export function useStore<K extends keyof State>(by: K): State[K];
+export function useStore<T>(by: (s: State) => T): T;
+export function useStore(by: any) {
+  const select = typeof by === "string" ? (s: any) => s[by] : by;
   const [, again] = useReducer((n: number) => n + 1, 0);
   const value = select(state), last = useRef(value), sel = useRef(select);
   last.current = value; sel.current = select;
