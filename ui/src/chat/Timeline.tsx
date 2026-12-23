@@ -10,6 +10,7 @@ import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { useAgain } from "../store";
 import { frontTl, useTick, type Row, type Timeline as Tl } from "./chatStore";
 import { RowBody } from "./Rows";
+import { byBrowser } from "./atEnd";
 import { keep } from "./keep";
 import { H } from "./host";
 import { SelectionBar } from "./SelectionBar";
@@ -497,7 +498,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
       if (shrankMax) shrinkAt.current = performance.now();
       const recentShrink = shrinkAt.current > 0 && performance.now() - shrinkAt.current < 180;
       const recentUp = userLeftAt.current > 0 && performance.now() - userLeftAt.current < 300;
-      const bottomClamp = tl.follow && !recentUp && (gap <= 2 || ((grewView || shrankMax || recentShrink) && gap <= 4));
+      const bottomClamp = byBrowser({ following: tl.follow, readerUp: recentUp, sliding: gliding && !standalone, resized: grewView || shrankMax || recentShrink, gap });
       if (pace.on) {
         ours.current = -1;
         if (bottomClamp) {
