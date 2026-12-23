@@ -1206,8 +1206,9 @@ mod tests {
         let expected = format!("{}|{}|{}|{}", worktree.display(), dir.display(), "fridae/setup-test", "chat-setup");
         assert_eq!(env.trim_end(), expected);
         // The asynchronous script runs in the background.
-        assert!(wait_until(6000, || worktree.join("boot-marker.txt").is_file()), "async setup script wrote its marker");
-        assert_eq!(fs::read_to_string(worktree.join("boot-marker.txt")).unwrap().trim(), "booted");
+        // (the file is there a moment before its words are)
+        let said = || fs::read_to_string(worktree.join("boot-marker.txt")).unwrap_or_default();
+        assert!(wait_until(6000, || said().trim() == "booted"), "async setup script wrote its marker: {:?}", said());
         // A script without runOnWorktreeCreate did not run.
         thread::sleep(Duration::from_millis(150));
         assert!(!worktree.join("never-marker.txt").exists());
