@@ -4,6 +4,7 @@ import { cell, useStore, type Project } from "../store";
 import { openSetup } from "../windows";
 import { ghAct, ghProj, loadGithub, setPanelPath } from "./github";
 import { projOf, baseName } from "./kind";
+import { Pulls } from "./Pulls";
 type Git = {
   installed: boolean;
   repo: boolean;
@@ -797,6 +798,7 @@ export function Repository({ path, tab, select }: { path: string; tab: ChangeTab
       ) : (
         <>
           <div hidden={tab !== "git" && st.repo}>
+            {st.repo && tab === "git" && <Pulls path={path} merged={() => refreshRepository(path)} />}
             <SourceControlCard st={st} history={() => select("history")} />
           </div>
           {st.repo && (

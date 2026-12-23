@@ -13,6 +13,7 @@ import { eventFrom } from "../remote/route";
 import { readStatus } from "../remote/remote";
 import { extractSnapshotEvents } from "../agents/servers";
 import { onProjectScriptsEvent } from "../project/ProjectScripts";
+import { pullsChanged } from "../project/Pulls";
 import { addClips, attachedHere, bindBoardAndGlobalListeners, paintBoard, panelClosed, panelOpened, stepsSoon, swarmPrime, swarmSoon } from "./board";
 import {
   allowCommands, chatPoke, closePops, closeProject, closeWindows, ensureChat, helloNeeds,
@@ -124,6 +125,7 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects
   alert_open: (e, live) => { if (live && e.chat) { closeWindows(); openChatById(e.chat); } },
   routines_changed: (_e, live) => { if (live) { fridaeApp().routines.soon(); refreshAgents(); } },
   server_agents_changed: (_e, live) => { if (live) refreshAgents(); },
+  pulls: (e, live) => { if (live) pullsChanged(e.project); },
   tasks_changed: (_e, live) => { if (live) refreshAgents(); },
   official_plugins: (_,live) => { if(live) void refresh(); },
   vault_sync: (_e, live) => { if (live) window.dispatchEvent(new Event("vault_sync")); },

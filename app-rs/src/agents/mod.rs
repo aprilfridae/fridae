@@ -77,23 +77,45 @@ fn pr_title(name: &str, branch: &str) -> String {
     if title.trim().is_empty() { format!("Changes from {branch}") } else { title.trim().to_string() }
 }
 
-fn tree_prompt(tree: &crate::chat_tree::ChatTree, project: &str) -> String {
+/// `lead`: the user's own chat, not a helper, whose work goes into its lead's request.
+fn tree_prompt(tree: &crate::chat_tree::ChatTree, project: &str, lead: bool, by_request: bool) -> String {
     if tree.is_jj(){return format!("\n\nThis chat works in its own Jujutsu workspace {} at {}. Its starting revision is {}. Work here only. Leave the original project and other workspaces untouched. Use jj diff for review. Do not push or merge unless asked.",tree.branch,tree.folder().display(),tree.base)}
     format!(
-        "\n\nTHIS CHAT HAS ITS OWN GIT WORKTREE: a copy of the project's repository on a branch of its own, so other chats can change the project at the same time. Work only in {} (branch `{}`, made from `{}`); the project's own folder, {project}, belongs to other chats: leave it as it is. The user turns this chat's work into a pull request from the chat's branch menu, which commits what is not committed yet, so commit only when the user asks.",
+        "\n\nTHIS CHAT HAS ITS OWN GIT WORKTREE: a copy of the project's repository on a branch of its own, so other chats can change the project at the same time. Work only in {} (branch `{}`, made from `{}`); the project's own folder, {project}, belongs to other chats: leave it as it is.{}",
         tree.folder().display(),
         tree.branch,
-        tree.base
+        tree.base,
+        match (lead, by_request) {
+            (true, true) => format!("\n{}", PULL_REQUEST_PROMPT.replace("{base}", &tree.base)),
+            (false, true) => " Your lead commits this work and opens its pull request: don't commit, push or merge it yourself.".to_string(),
+            _ => " The user turns this chat's work into a pull request from the chat's branch menu, which commits what is not committed yet, so commit only when the user asks.".to_string(),
+        }
     )
 }
 
-fn project_prompt(prompt: String, path: &str, roblox: bool) -> String {
+/// A queued or scheduled job in the checkout Fridae made for it: its branch ends in a pull request too.
+fn job_prompt(folder: &Path) -> Option<String> {
+    let (project, branch, base) = crate::pulls::job_tree(folder)?;
+    Some(format!(
+        "\n\nTHIS JOB HAS ITS OWN GIT WORKTREE: your working directory is a copy of {} on the branch `{branch}`, made from `{base}`. Work only in it.\n{}",
+        project.display(),
+        PULL_REQUEST_PROMPT.replace("{base}", &base)
+    ))
+}
+
+/// `git`: what a project that isn't a Roblox one says of commits.
+fn project_prompt(prompt: String, path: &str, roblox: bool, git: &str) -> String {
     if roblox {
         prompt + &ROBLOX_PROMPT + &PROJECT_PROMPT.replace("{path}", path)
     } else {
-        prompt + &PLAIN_PROJECT_PROMPT.replace("{path}", path)
+        prompt + &PLAIN_PROJECT_PROMPT.replace("{path}", path).replace(" {git}", &if git.is_empty() { String::new() } else { format!(" {git}") })
     }
 }
+
+/// Commits in the project's own folder, which other chats share.
+const COMMIT_ASKED: &str = "Commit to git only when the user asks.";
+const COMMIT_BY_REQUEST: &str = "Commit to git only when the user asks, and then on\n  a branch of its own: work reaches the main branch through a pull request (the Fridae tool `pull_request`), never by\n  pushing to it or merging into it directly.";
+const PULL_REQUEST_PROMPT: &str = include_str!("../text/pull_request.txt");
 
 const SELF_TEST_PROMPT: &str = include_str!("../text/selftest.txt");
 const GEMINI_PROMPT: &str = include_str!("../text/gemini.txt");
@@ -1233,7 +1255,8 @@ fn state_in_use(st: &State) -> bool {
         || st.pid.is_some()
         || st.moving
         || st.compact_then.is_some()
-        || !st.retiring.is_empty()
+        // (one that has ended stays on the list until the chat's next turn: it holds nothing any more)
+        || st.retiring.iter().any(|l| !l.reaped())
 }
 
 pub(crate) fn open_tree_snapshots() -> Vec<OpenTreeSnapshot> {
@@ -1298,9 +1321,10 @@ pub(crate) fn with_idle_open_trees<T>(
     }
     let result = work()?;
     for (_, st) in locked.iter_mut() {
+        // the chat goes on in a fresh one at its next message, never in the project's own folder
+        st.tree_wanted = crate::pulls::on() && !st.tree_borrowed;
         st.tree = None;
         st.tree_borrowed = false;
-        st.tree_wanted = false;
     }
     let cleared = locked.len();
     let agents_cleared: Vec<Arc<Agent>> = locked.iter().map(|(a, _)| a.clone()).collect();
@@ -1310,6 +1334,57 @@ pub(crate) fn with_idle_open_trees<T>(
         a.save();
     }
     Ok((result, cleared))
+}
+
+/// The open chats that work on `branch` of `project` in a worktree of their own.
+fn on_pull(project: &str, branch: &str) -> Vec<(Arc<Agent>, crate::chat_tree::ChatTree)> {
+    agents().into_iter().filter_map(|a| {
+        let tree = {
+            let st = a.lock();
+            let here = st.project.as_deref().is_some_and(|p| projects::same(p, project));
+            st.tree.clone().filter(|t| here && t.branch == branch && !t.is_jj())
+        }?;
+        Some((a, tree))
+    }).collect()
+}
+
+/// A chat's branch goes by another name now (`chat_tree::rename_branch`): the chat and its helpers follow.
+pub(crate) fn branch_renamed(project: &str, was: &str, name: &str) {
+    for (a, _) in on_pull(project, was) {
+        if let Some(t) = a.lock().tree.as_mut() { t.branch = name.to_string(); }
+        a.put_tree();
+        a.save();
+    }
+}
+
+/// A request changed: the branch chip of the chat it is from follows.
+pub(crate) fn pull_changed(project: &str, branch: &str) {
+    for (a, _) in on_pull(project, branch) { a.put_tree(); }
+}
+
+/// A request was merged. The chat it is from goes on from there: its branch moves to the merged base when it is idle with
+/// nothing left over, and its AI is told at its next message (`by`: the chat whose AI merged it knows).
+/// `tip`: the base's commit with the merge in it, empty while this computer doesn't have it.
+pub(crate) fn pull_merged(p: &crate::pulls::Pull, tip: &str, by: Option<&str>) {
+    for (a, tree) in on_pull(&p.project, &p.branch) {
+        let asked = by == Some(a.id.as_str());
+        let helped = !working_helpers_of(&a.id).is_empty();
+        let moved = {
+            let st = a.lock(); // (held, so no turn starts in the copy meanwhile)
+            if st.tree_borrowed { continue; }
+            !helped && tip.len() >= 40 && (asked || !working(&st)) && crate::chat_tree::move_on(&tree, &p.head, tip)
+        };
+        // (told once, however the news came: from Merge here, or from GitHub a moment later)
+        let told = format!("merged pull request #{} into {}.", p.number, p.base);
+        a.lock().notes.retain(|n| !n.contains(&told));
+        if !asked {
+            let from = if moved { format!(" Your branch now starts from the merged {}.", tree.base) } else { String::new() };
+            a.note(&format!("The user {told}{from} What comes next goes into a new pull request."));
+        }
+        a.put_tree();
+    }
+    #[cfg(not(test))]
+    crate::worktree_cleanup::wake();
 }
 
 fn working_helper_of(st: &State, lead: &str) -> bool {
@@ -1978,7 +2053,8 @@ fn work_of(st: &State) -> Option<String> {
 
 /// What the page knows of a chat's worktree.
 fn tree_state(st: &State) -> Value {
-    json!({"wanted": st.tree_wanted, "method":st.workspace_method, "tree": st.tree.as_ref().map(crate::chat_tree::ChatTree::json), "borrowed": st.tree_borrowed})
+    let pull = st.tree.as_ref().zip(st.project.as_deref()).map(|(t, p)| crate::pulls::brief(p, &t.branch));
+    json!({"pull": pull, "wanted": st.tree_wanted, "method":st.workspace_method, "tree": st.tree.as_ref().map(crate::chat_tree::ChatTree::json), "borrowed": st.tree_borrowed})
 }
 
 impl Writer {
@@ -2274,6 +2350,8 @@ const CLAUDE_COMPACT_RESERVE: u64 = 33_000;
 
 pub const COMPACT_BUSY: &str = "Wait for the reply to finish, then compact.";
 pub const COMPACT_EMPTY: &str = "Start a conversation before compacting this chat.";
+/// Its last worktree went with its merged request: the folder its session ran in is gone.
+const COMPACT_FRESH: &str = "This chat's next message starts fresh from a summary, so there is nothing to compact.";
 pub const COMPACT_NOT_HERE: &str = "This AI can't compact its chat here.";
 const COMPACT_LOST: &str = "The AI closed before it could compact this chat. Try again in a moment.";
 
@@ -3591,6 +3669,13 @@ impl Agent {
     pub fn project(&self) -> Option<String> { self.lock().project.clone() }
     /// The chat's own worktree, when it works in one.
     pub fn tree(&self) -> Option<crate::chat_tree::ChatTree> { self.lock().tree.clone() }
+    /// As the cleanup leaves a chat whose merged worktree went.
+    #[cfg(test)]
+    pub fn wait_for_fresh_tree_for_test(&self, session: &str) {
+        let mut st = self.lock();
+        (st.tree_wanted, st.session) = (true, Some(session.to_string()));
+        st.log.push(json!({"kind": "user", "text": "Hi"}));
+    }
     #[cfg(test)]
     pub fn set_tree_for_test(&self, tree: Option<crate::chat_tree::ChatTree>, borrowed: bool) {
         let mut st = self.lock();
@@ -3884,6 +3969,12 @@ impl Agent {
         a
     }
 
+    /// The instructions its AI would start its next turn with.
+    #[cfg(test)]
+    pub fn prompt_for_test(&self, project: &str) -> String {
+        self.build_turn_prompt(&Ask::default(), "claude", "", Some(project), self.role().as_deref(), None, None, &mut json!({}), Path::new(project), false)
+    }
+
     pub fn parent(&self) -> Option<String> { self.lock().parent.clone() }
     pub fn note(&self, text: &str) { self.lock().notes.push(text.to_string()); }
 
@@ -3923,12 +4014,14 @@ impl Agent {
     pub fn want_workspace(&self,on:bool, choice: Option<&str>) -> Result<(),String>{
         let mut selected=None;
         const LATE: &str = "A chat's folder is chosen before its first message.";
+        // (one that waits for a fresh worktree, its last one's request merged, can still go to the project's folder)
+        let chosen = |st: &State| st.tree.is_some() || working(st) || (!st.tree_wanted && (st.session.is_some() || st.log.iter().any(is_user)));
         let project = {
             let st = self.lock();
             if is_helper(&st) {
                 return Err("A helper works where its lead does.".into());
             }
-            if st.tree.is_some() || st.session.is_some() || (!st.tree_wanted && st.log.iter().any(is_user)) || working(&st) {
+            if chosen(&st) {
                 return Err(LATE.into());
             }
             st.project.clone().filter(|p| Path::new(p).is_dir())
@@ -3940,7 +4033,7 @@ impl Agent {
         }
         {
             let mut st = self.lock();
-            if st.tree.is_some() || st.session.is_some() || (!st.tree_wanted && st.log.iter().any(is_user)) || working(&st) || project!=st.project {
+            if chosen(&st) || project!=st.project {
                 return Err(LATE.into());
             }
             if st.tree_wanted == on && st.workspace_method==selected {
@@ -3966,10 +4059,22 @@ impl Agent {
         let note = match tree {
             None if wanted => match crate::chat_tree::create_using(Path::new(&project), words,&method) {
                 Ok(t) => {
-                    {
+                    let left = {
                         let mut st = self.lock();
                         (st.tree, st.tree_wanted) = (Some(t.clone()), false);
-                    }
+                        // the chat's last worktree went with its merged request: the conversation goes on in this one
+                        if st.session.is_some() {
+                            let ai = st.ai.clone().unwrap_or_else(paths::default_ai);
+                            handover_before_last_user(&mut st, ai_label(&ai), true, false);
+                            let note = format!("[This chat's last pull request was merged, so this message starts a new worktree at {}. Earlier absolute paths may refer to the old one.]\n\n", t.folder().display());
+                            st.handover = Some(note + &st.handover.take().unwrap_or_default());
+                            (st.session, st.carry, st.carry_fallback) = (None, None, None);
+                            take_live(&mut st)
+                        } else {
+                            None
+                        }
+                    };
+                    spawn_close(left);
                     // deleted while git made it: the folder goes as the chat's would have
                     if !chat_exists(&self.id) && crate::chat_db::ChatDb::shared().exists_in_state(&self.id, "deleted") {
                         let name = self.name();
@@ -3992,7 +4097,11 @@ impl Agent {
                 Ok(())=>None,
                 Err(why)=>{self.put("tree_note",json!({"text":why}));return false;}
             },
-            _ => return true,
+            Some(t) => {
+                if !self.lock().tree_borrowed && working_helpers_of(&self.id).is_empty() { crate::pulls::settle(&project, &t); }
+                return true;
+            }
+            None => return true,
         };
         self.put_tree();
         if let Some(text) = note {self.put("tree_note", json!({"text": text}));}
@@ -4095,48 +4204,82 @@ impl Agent {
         v
     }
 
-    fn tree_pull_request(&self) -> Value {
-        let fail = |e: &str| json!({"ok": false, "error": e});
-        let (tree, project, name, borrowed) = {
+    /// The branch this chat's pull request is from and where it is checked out: its own worktree, the checkout of the job
+    /// it runs, or a branch checked out in the project's folder.
+    pub(crate) fn pull_work(&self) -> Result<crate::pulls::Work, String> {
+        let (tree, project, name, helper) = {
             let st = self.lock();
-            (st.tree.clone(), st.project.clone().filter(|p| Path::new(p).is_dir()), st.name.clone(), st.tree_borrowed)
+            (st.tree.clone(), st.project.clone().filter(|p| Path::new(p).is_dir()), st.name.clone(), st.tree_borrowed || is_helper(&st))
         };
-        let Some(tree) = tree else { return fail("This chat works in the project's folder, not on a branch of its own.") };
-        if tree.is_jj(){return fail("Review this change in jj. This workspace has no Git branch.");}
-        if borrowed {
-            return fail("A helper's work goes into its lead's pull request.");
-        }
-        let Some(project) = project else { return fail("The chat's project folder is gone.") };
-        if self.busy() {
-            return fail("Wait until this chat has finished its turn.");
-        }
-        if !tree.present() {
-            return fail("The chat's worktree is not there. Send the chat a message to make it again.");
-        }
-        if !crate::chat_tree::on_branch(&tree) {
-            return fail(&format!(
-                "Nothing was sent: the chat's copy of the project is not on its branch ({}) right now. Ask the chat to finish what it was doing in git (a rebase, a merge or a checkout) and go back to its branch, then try again.",
-                tree.branch
-            ));
-        }
-        let title = pr_title(&name, &tree.branch);
-        if let Err(e) = crate::chat_tree::commit_all(&tree, &title) {
-            return fail(&e);
-        }
-        match crate::chat_tree::secret_files(&tree) {
-            Err(e) => return fail(&e),
-            Ok(secrets) if !secrets.is_empty() => {
-                return fail(&format!(
-                    "Nothing was sent. The branch has files that may hold secrets: {}. Ask the chat to take them out of the branch's history and list them in .gitignore, then try again.",
-                    secrets.join(", ")
+        if tree.as_ref().is_some_and(|t| t.is_jj()) { return Err("Review this change in jj. This workspace has no Git branch.".into()); }
+        if helper { return Err("A helper's work goes into its lead's pull request.".into()); }
+        let project = project.ok_or("This chat has no project folder to open a pull request from.")?;
+        let work = |project: String, dir: PathBuf, branch: String, base: String, own: bool| crate::pulls::Work { project, dir, branch, base, own, chat: self.id.clone(), name };
+        if let Some(tree) = tree {
+            if !tree.present() {
+                return Err("The chat's worktree is not there. Send the chat a message to make it again.".into());
+            }
+            if !crate::chat_tree::on_branch(&tree) {
+                return Err(format!(
+                    "Nothing was sent: the chat's copy of the project is not on its branch ({}) right now. Finish what it was doing in git (a rebase, a merge or a checkout) and go back to its branch, then try again.",
+                    tree.branch
                 ));
             }
-            Ok(_) => {}
+            // (made from a commit, not a branch: it goes where the project's work goes)
+            let base = if crate::turns::is_sha(&tree.base) { crate::pulls::default_branch(Path::new(&project)).ok_or("The project has no main branch to propose this to.")? } else { tree.base.clone() };
+            return Ok(work(project, PathBuf::from(&tree.path), tree.branch, base, true));
         }
-        let (listed, commits) = projects::git_in(Path::new(&tree.path), &["log", "--format=- %s", &format!("{}..HEAD", tree.base)]);
-        let commits = if listed { commits } else { String::new() };
-        let body = format!("Made in the Fridae chat \u{201c}{title}\u{201d}, on its own branch.\n\n{}", commits.trim());
-        let mut r = crate::github::pull_request(&project, &tree.branch, &tree.base, &title, body.trim());
+        let dir = PathBuf::from(&project);
+        if let Some((top, branch, base)) = crate::pulls::job_tree(&dir) {
+            return Ok(work(top.display().to_string(), dir, branch, base, true)); // (the job's checkout is its own)
+        }
+        let (on, branch) = projects::git_in(&dir, &["symbolic-ref", "--short", "-q", "HEAD"]);
+        let (branch, base) = (branch.trim().to_string(), crate::pulls::default_branch(&dir));
+        match base {
+            Some(base) if on && branch != base => Ok(work(project, dir, branch, base, false)),
+            Some(base) if on => Err(format!(
+                "This chat works in the project's own folder, on {base}, which other chats share. Put the work on a branch of its own first: `git switch -c <name>`, commit your files there, call this again, then `git switch {base}`."
+            )),
+            _ => Err("The project's folder is not on a branch that can go into its main branch.".into()),
+        }
+    }
+
+    /// The branch menu's pull request: `pull` opens or updates it, `pull_state` reads it, and the rest act on it.
+    pub fn pull_api(&self, action: &str, body: &Value) -> Value {
+        use crate::pulls::{self, Which};
+        let done = |r: Result<Value, String>| match r {
+            Ok(v) => json!({"ok": true, "pull": v, "state": tree_state(&self.lock())}),
+            Err(why) => json!({"ok": false, "error": why, "state": tree_state(&self.lock())}),
+        };
+        if action == "pull_state" {
+            let mut v = self.tree_status();
+            let at = { let st = self.lock(); st.project.clone().zip(st.tree.as_ref().filter(|t| !t.is_jj()).map(|t| t.branch.clone())) };
+            v["pull"] = at.and_then(|(p, b)| pulls::look(&p, &Which::Branch(&b), body["fresh"] == true).ok()).into();
+            v["by_request"] = json!(pulls::on());
+            return v;
+        }
+        if action == "pull" && self.busy() { return done(Err("Wait until this chat has finished its turn.".into())); }
+        done(self.pull_work().and_then(|w| match action {
+            "pull" => pulls::open(&w, "", "", true),
+            "pull_merge" => pulls::merge(&w.project, &Which::Branch(&w.branch), pulls::how(body), None),
+            "pull_close" => pulls::close(&w.project, &Which::Branch(&w.branch)),
+            "pull_wait_no_more" => pulls::wait_no_more(&w.project, &Which::Branch(&w.branch)),
+            _ => Err("Unknown action.".into()),
+        }))
+    }
+
+    /// The same for pages from before requests had a state in Fridae: answered at once, the end read from the project's
+    /// GitHub job.
+    fn tree_pull_request(&self) -> Value {
+        let fail = |e: &str| json!({"ok": false, "error": e});
+        if self.lock().tree.is_none() { return fail("This chat works in the project's folder, not on a branch of its own."); }
+        if self.busy() { return fail("Wait until this chat has finished its turn."); }
+        let work = match self.pull_work() { Ok(w) => w, Err(why) => return fail(&why) };
+        let project = work.project.clone();
+        let mut r = crate::github::start_linked_job(&project, "Opening a pull request...", move || match crate::pulls::open(&work, "", "", true) {
+            Ok(v) => (true, v["said"].as_str().unwrap_or("").to_string(), v["url"].as_str().filter(|u| !u.is_empty()).map(str::to_string)),
+            Err(why) => (false, why, None),
+        });
         r["project"] = json!(project);
         r
     }
@@ -5432,6 +5575,9 @@ impl Agent {
         if st.session.is_none() || st.handover.is_some() || !st.log.iter().any(is_user) {
             return Err(COMPACT_EMPTY);
         }
+        if st.tree.is_none() && st.tree_wanted {
+            return Err(COMPACT_FRESH);
+        }
         let ask = Ask { compact: Some(why.to_string()), shown: true, attachments: Vec::new(), kickoff: None, resend: None, wake: false, app: false, typed: None, from: Sender::App, ..st.last_ask.clone() };
         claim(&mut st);
         Ok((command, ask))
@@ -5637,10 +5783,18 @@ impl Agent {
         // the folder the AI works in: the project's folder in the chat's worktree when it has one
         let here = project.and(self.work_folder()).filter(|h| Path::new(h).is_dir());
         if let Some(p) = project {
-            prompt = project_prompt(prompt, here.as_deref().unwrap_or(p), roblox);
-            if let Some(t) = self.tree().filter(|_| here.is_some()) {
-                prompt += &tree_prompt(&t, p);
+            let (tree, by_request) = (self.tree().filter(|_| here.is_some()), crate::pulls::on());
+            let job = (tree.is_none() && by_request && role.is_none()).then(|| job_prompt(Path::new(p))).flatten();
+            let git = match (tree.is_some() || job.is_some(), by_request) {
+                (true, true) => "", // the worktree's own part says it
+                (false, true) => COMMIT_BY_REQUEST,
+                _ => COMMIT_ASKED,
+            };
+            prompt = project_prompt(prompt, here.as_deref().unwrap_or(p), roblox, git);
+            if let Some(t) = tree {
+                prompt += &tree_prompt(&t, p, role.is_none() && !self.is_subagent(), by_request);
             }
+            prompt += &job.unwrap_or_default();
         }
         match role {
             Some("critic") => prompt += CRITIC_PROMPT,

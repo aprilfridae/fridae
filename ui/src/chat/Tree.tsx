@@ -2,17 +2,17 @@
    move into a private copy. Once there, the branch menu handles its pull request. */
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
-import { store } from "../store";
 import { method } from "../settings/catalog";
 import { openSetup } from "../windows";
 import { workspaceFor } from "./treePref";
-import { C, closePops, togglePop } from "./compose";
+import { C, closePops, sendApp, togglePop } from "./compose";
 import { H } from "./host";
 import { poke } from "./chatStore";
 import { TICK } from "./AccountChip";
 import { isHome } from "../remote/route";
 import { setTreePref, wantsTree } from "./treePref";
 import { multiTargets, registerTreeProbe } from "./multiModel";
+import { askOf, mergeOf, openPage, plural, sayOf, sizeOf, toneOf, unsettled, type Pull } from "./pull";
 
 const BRANCH = (
   <svg class="mc-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -21,6 +21,12 @@ const BRANCH = (
   </svg>
 );
 
+const PULL = (
+  <svg class="mc-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M4.3 5.2v5.6M7.6 4.2h2.2a1.9 1.9 0 0 1 1.9 1.9v4.7M9.5 2.2l-2 2 2 2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    <g fill="currentColor"><circle cx="4.3" cy="3.6" r="2" /><circle cx="4.3" cy="12.4" r="2" /><circle cx="11.7" cy="12.4" r="2" /></g>
+  </svg>
+);
 
 /* Whether a project can give a chat a worktree (git there, a repository, a first commit), asked once a minute. */
 const able = new Map<string, { can: boolean; why: string; at: number; method?:string; gitError?:string; jjError?:string; localOnly?:boolean; pref?:string }>();
@@ -70,11 +76,14 @@ export function TreeChip({ p }: { p: any }) {
   method.use();
   const t = treeOf(p), open = C.pop === "tree";
   if (!t) return null;
+  const pull: Pull | null = t.made && p?.tree?.pull?.state === "open" ? p.tree.pull : null;
   const workspace=t.made?.method || p?.tree?.method || workspaceFor(t.proj) || canOf(t.proj).method || method.get();
   const multi = !p?.started ? multiTargets().length : 0;
-  const label = multi >= 2 ? `${multi} workspaces` : t.made ? (workspace==="jj"?"jj workspace":leaf(t.made.branch)) : t.on ? (workspace==="jj"?"jj workspace":"Git worktree") : "Project folder";
+  const label = multi >= 2 ? `${multi} workspaces` : pull ? `#${pull.number}` : t.made ? (workspace==="jj"?"jj workspace":leaf(t.made.branch)) : t.on ? (workspace==="jj"?"jj workspace":"Git worktree") : "Project folder";
   const title = multi >= 2
     ? `Sends to ${multi} models, each in its own workspace. Press to change.`
+    : pull
+      ? `Pull request #${pull.number} into ${pull.base}. ${sayOf(pull).replace(/\.$/, "")}. Press to see it.`
     : t.made
       ? workspace==="jj" ? "Inspect this Jujutsu workspace." : `Works on its own branch, ${t.made.branch}, in a copy of the project. Press to open its pull request.`
       : t.on
@@ -82,9 +91,9 @@ export function TreeChip({ p }: { p: any }) {
         : "Works in the project's own folder. Press to give this chat a worktree of its own.";
   return (
     <span class="pick">
-      <button class={"chip mc tree" + (t.made ? " made" : "")} id="tree" aria-label={label} aria-haspopup="menu" aria-expanded={open ? "true" : "false"} aria-controls={open ? "tree-menu" : undefined} title={title}
+      <button class={"chip mc tree" + (t.made ? " made" : "") + (pull ? " pull " + toneOf(pull) : "")} id="tree" aria-label={pull ? `Pull request ${label}, ${sayOf(pull)}` : label} aria-haspopup="menu" aria-expanded={open ? "true" : "false"} aria-controls={open ? "tree-menu" : undefined} title={title}
         onClick={(ev) => { ev.stopPropagation(); togglePop("tree"); }}>
-        {BRANCH}<span>{label}</span>
+        {pull ? PULL : BRANCH}<span>{label}</span>
       </button>
     </span>
   );
@@ -197,67 +206,89 @@ function JjMenu({p,made}:{p:any;made:any}){
   </div>
 }
 
-/* A pull request being opened or opened, per chat, for as long as the page is open. */
-const prs = new Map<string, { state: "running" | "ok" | "error"; text: string; url: string }>();
+/* What the menu is doing for a chat, and how it ended: kept while the menu is closed. */
+type Work = { act: string; error?: string; said?: string };
+const work = new Map<string, Work>();
+const NO_ANSWER = "Could not reach the app. Try again.";
 
-async function watchJob(id: string, proj: string) {
-  for (let i = 0; i < 240; i++) {
-    await new Promise((r) => setTimeout(r, 1500));
-    const r = await api("/api/github/status?project=" + encodeURIComponent(proj)).catch(() => null);
-    const last = r?.project?.last_push;
-    if (last && last.state !== "running") {
-      prs.set(id, { state: last.ok ? "ok" : "error", text: last.text || "", url: last.url || "" });
-      poke();
-      return;
-    }
-  }
-  prs.set(id, { state: "error", text: "GitHub is taking long. Look at the project's GitHub page in a moment.", url: "" });
+async function act(p: any, action: string, send?: object) {
+  if (work.get(p.id)?.act) return;
+  work.set(p.id, { act: action }); poke();
+  const r = await api("/api/chat-tree", { agent: p.id, action, ...send }).catch(() => null);
+  if (r?.state && p.tree) p.tree = { ...p.tree, pull: r.state.pull };
+  work.set(p.id, { act: "", error: r?.ok ? "" : r?.error || NO_ANSWER, said: r?.ok ? [r.pull?.said, r.pull?.note].filter(Boolean).join(" ") : "" });
   poke();
 }
 
-function openPage(url: string) {
-  const tab = () => window.open(url, "_blank", "noopener,noreferrer");
-  const own = !store.get().status?.web_mode && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
-  if (!own) { tab(); return; }
-  api("/api/open-url", { url }).then((r) => { if (!r?.ok) tab(); }, tab);
+/* A computer whose app is older than this page: it opens a request and says how that went, nothing more. */
+async function actOld(p: any, proj: string) {
+  work.set(p.id, { act: "pull" }); poke();
+  const end = (w: Omit<Work, "act">) => { work.set(p.id, { act: "", ...w }); poke(); };
+  const r = await api("/api/chat-tree", { agent: p.id, action: "pr" }).catch(() => null);
+  if (!r?.ok) return end({ error: r?.error || r?.text || NO_ANSWER });
+  for (let i = 0; i < 240; i++) {
+    await new Promise((next) => setTimeout(next, 1500));
+    const last = (await api("/api/github/status?project=" + encodeURIComponent(proj)).catch(() => null))?.project?.last_push;
+    if (last && last.state !== "running") return end(last.ok ? { said: last.text } : { error: last.text });
+  }
+  end({ error: "GitHub is taking long. Look at the project's GitHub page in a moment." });
 }
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
 function BranchMenu({ p, proj, made }: { p: any; proj: string; made: any }) {
-  const [st, setSt] = useState<any>(null);
+  const [got, setGot] = useState<any>(null), old = got?.error === "Unknown action.";
+  const now = work.get(p.id), doing = now?.act || "", brief: Pull | null = p.tree?.pull || null;
+  const read = async (fresh?: boolean) => {
+    let r = await api("/api/chat-tree", { agent: p.id, action: "pull_state", fresh }).catch(() => null);
+    if (r?.error === "Unknown action.") r = { ...await api("/api/chat-tree", { agent: p.id, action: "status" }).catch(() => null), error: r.error };
+    return r;
+  };
   useEffect(() => {
     let live = true;
-    api("/api/chat-tree", { agent: p.id, action: "status" }).then((r) => { if (live && r?.ok) setSt(r.status || null); }, () => {});
-    return () => { live = false; };
-  }, [p.id, p.busy]);
-  const pr = prs.get(p.id), sending = pr?.state === "running";
-  const go = async () => {
-    prs.set(p.id, { state: "running", text: "", url: "" });
-    poke();
-    const r = await api("/api/chat-tree", { agent: p.id, action: "pr" }).catch(() => null);
-    if (!r?.ok) { prs.set(p.id, { state: "error", text: r?.error || r?.text || "Could not reach the app. Try again.", url: "" }); poke(); return; }
-    watchJob(p.id, proj);
-  };
-  const facts = st && st.present !== false
-    ? [st.ahead ? `${plural(st.ahead, "commit", "commits")} ahead of ${made.base}` : `Nothing committed on it yet`, st.changes ? `${plural(st.changes, "file", "files")} changed` : ""].filter(Boolean).join(" · ")
-    : "";
+    const look = () => read().then((r) => { if (live && r?.status) setGot(r); });
+    void look();
+    const again = unsettled(brief) ? setInterval(look, 10_000) : 0;
+    return () => { live = false; clearInterval(again); };
+  }, [p.id, p.busy, doing, brief?.number, brief?.step, brief?.state]);
+
+  const st = got?.status, seen: Pull | null = got?.pull && got.pull.number === brief?.number ? { ...got.pull, auto: brief!.auto, held: brief!.held } : null;
+  const pull = seen || brief, open = pull?.state === "open" ? pull : null;
+  const base = open?.base || made.base, here = !!st && st.present !== false;
+  // work the request doesn't have yet: not committed, or committed since it was sent
+  const fresh = here && (open ? st.changes > 0 || (!!st.head && !!open.head && st.head !== open.head) : st.changes > 0 || st.ahead > 0);
+  const merge = open && mergeOf(open), ask = open && askOf(open);
+  const later = p.busy ? "When this reply is over." : "";
+  const row = (name: string, hint: string, on: () => void, off?: boolean, going?: string) => (
+    <button class="opt" role="menuitem" disabled={!!doing || off} onClick={on}>
+      <span class="tick" />
+      <span class="mc-t"><b>{going || name}</b>{hint && <small>{hint}</small>}</span>
+    </button>
+  );
+  const facts = !here ? "" : fresh || !pull
+    ? [st.ahead ? `${plural(st.ahead, "commit")} ahead of ${made.base}` : "", st.changes ? `${plural(st.changes, "file")} changed` : ""].filter(Boolean).join(" · ") || "Nothing on it yet"
+    : pull.say;
   return (
-    <div class="menu" id="tree-menu" role="menu" aria-label="This chat's branch">
-      {pr && pr.state !== "running" && (
-        <div class="mc-note" role="status">
-          <p>{pr.text}</p>
-          {pr.url && <button class="linkish" onClick={() => openPage(pr.url)}>View pull request</button>}
-        </div>
+    <div class="menu" id="tree-menu" role="menu" aria-label={open ? `Pull request #${open.number}` : "This chat's branch"}>
+      {(now?.error || now?.said) && (
+        <div class={"mc-note" + (now.error ? " bad" : "")} role={now.error ? "alert" : "status"}><p>{now.error || now.said}</p></div>
       )}
-      <p class="mc-q"><span class="tr-branch">{made.branch}</span>{` from ${made.base}`}{facts && <><br />{facts}</>}</p>
-      <button class="opt" role="menuitem" disabled={sending || !!p.busy} onClick={go}>
-        <span class="tick" />
-        <span class="mc-t">
-          <b>{sending ? "Opening the pull request…" : "Commit, push & PR"}</b>
-          <small>{p.busy ? "When this reply is over." : st?.title ? `Commits remaining changes and opens “${st.title}” on GitHub.` : "Commits remaining changes and opens a pull request on GitHub."}</small>
-        </span>
-      </button>
+      {open ? (
+        <p class="mc-q">
+          <span class="tr-branch">{open.title}</span><br />
+          {[`#${open.number} into ${open.base}`, sizeOf(open)].filter(Boolean).join(" · ")}<br />
+          <span class={"tr-say " + toneOf(open)}>{sayOf(open)}</span>
+        </p>
+      ) : (
+        <p class="mc-q"><span class="tr-branch">{made.branch}</span>{` from ${made.base}`}{facts && !now?.said && <><br />{facts}</>}</p>
+      )}
+      {!open && row(old ? "Commit, push & PR" : "Open pull request",
+        later || (here && !fresh ? `Nothing here that ${base} doesn’t have.` : got?.by_request ? "The chat opens it by itself when its work is done." : `Proposes this work for ${base}.`),
+        () => void (old ? actOld(p, proj) : act(p, "pull")), !!p.busy || (here && !fresh), doing === "pull" ? "Opening the pull request…" : "")}
+      {open && fresh && row("Update pull request", later || (st.changes ? `${plural(st.changes, "file")} changed since.` : "New commits since."), () => void act(p, "pull"), !!p.busy, doing === "pull" ? "Updating the pull request…" : "")}
+      {ask && row(ask.name, later || ask.hint, () => { sendApp(p, ask.text); closePops(); }, !!p.busy)}
+      {merge && row(merge.name, "", () => void act(p, "pull_merge", merge.send), false, doing === "pull_merge" ? "Merging…" : "")}
+      {open?.auto && row("Don’t merge by itself", "", () => void act(p, "pull_wait_no_more"))}
+      {open?.url && row("Open on GitHub", "", () => { closePops(); openPage(open.url); })}
+      {open && row("Close without merging", "The branch and its work stay.", () => void act(p, "pull_close"), false, doing === "pull_close" ? "Closing…" : "")}
     </div>
   );
 }

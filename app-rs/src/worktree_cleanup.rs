@@ -829,6 +829,7 @@ fn sweep_in(root: &Path, only_repo: Option<&Path>) -> CleanupReport {
                                 && db.clear_tree_pointer(
                                     &rec.id,
                                     rec.tree_json.as_deref().unwrap_or_default(),
+                                    crate::pulls::on(),
                                 )
                             {
                                 cleared_saved += 1;
@@ -979,8 +980,12 @@ mod tests {
         );
         let meta = ChatDb::shared().read_meta(&id).unwrap();
         assert!(
-            meta.tree_json.is_none() && !meta.tree_borrowed && !meta.tree_wanted,
+            meta.tree_json.is_none() && !meta.tree_borrowed,
             "stale saved pointer is cleared"
+        );
+        assert!(
+            meta.tree_wanted,
+            "the chat's next message gets a fresh worktree, not the project's folder"
         );
         assert!(report.cleared_saved >= 1);
         ChatDb::shared().purge_chat(&id);

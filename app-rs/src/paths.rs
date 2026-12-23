@@ -967,7 +967,7 @@ pub const GUARDED: &[&str] = &[
     "projects", "plugin_token", "expert_ai", "lead_picks_ai",
     "rag_mode", crate::opencode::PICK_KEY,
     crate::opencode::PICK_SIGNED_KEY, crate::accounts::SETTING, "remote_listen",
-    "learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge",
+    "learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge", "finished_work",
 ];
 
 /// A guarded setting's human-readable name (Setup wording).
@@ -990,6 +990,7 @@ pub fn setting_name(key: &str) -> &'static str {
         "learning_models" => "Reviewer models",
         "skills_cleanup" => "Clean up unused skills",
         "skills_merge" => "Merge overlapping skills",
+        "finished_work" => "Finished work",
         "opencode_model" | "opencode_model_signed_in" => "OpenCode's model",
         _ => "a setting",
     }
@@ -1194,6 +1195,7 @@ fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
         "rag_mode" => v.as_str().filter(|m| crate::rag::MODES.contains(m)).map(Value::from),
         "learning" | "skills_cleanup" | "skills_merge" => v.as_str().filter(|m| matches!(*m, "on" | "off")).map(Value::from),
         "learning_save" => v.as_str().filter(|m| matches!(*m, "now" | "ask")).map(Value::from),
+        "finished_work" => v.as_str().filter(|m| matches!(*m, "pull" | "direct")).map(Value::from),
         "learning_models" => v.as_object().filter(|m| m.iter().all(|(ai, model)| matches!(ai.as_str(), "claude" | "gemini" | "cursor" | "opencode" | "chatgpt") && model.as_str().is_some_and(|m| m.is_empty() || crate::expert_ai::model_id_ok(m)))).map(|_| v.clone()),
         "expert_ai" => v.as_object().map(|_| v.clone()),
         "second_accounts" => crate::accounts::checked_setting(v),
@@ -1279,7 +1281,7 @@ fn describe_change(key: &str, file: Option<&Value>, kept: Option<&Value>) -> Str
             }
             format!("{name}: {}", parts.join("; "))
         }
-        "opencode_model" | "rag_mode" | "learning" | "learning_save" | "skills_cleanup" | "skills_merge" => {
+        "opencode_model" | "rag_mode" | "learning" | "learning_save" | "skills_cleanup" | "skills_merge" | "finished_work" => {
             let show = |v: Option<&Value>| v.and_then(Value::as_str).map(shown_name).unwrap_or_else(|| "not set".into());
             format!("{name}: the file said {}, put back to {}", show(file), show(kept))
         }
@@ -2934,6 +2936,19 @@ pub fn set_compact_settings(body: &Value) -> Value {
         }
     });
     json!({"ok": true, "compact_idle": compact_idle(), "compact_after": compact_after()})
+}
+
+// ------------------------------------------------------------ how finished work reaches the main branch
+cfg_str_cmp!(pulls_on, pulls_on_of, "finished_work", false, "direct", "Whether finished work goes into the main branch through a pull request (`pulls`), the default.");
+
+pub fn finished_work() -> &'static str { if pulls_on() { "pull" } else { "direct" } }
+
+pub fn set_finished_work(body: &Value) -> Value {
+    let Some(v) = checked("finished_work", &body["to"]).0 else {
+        return json!({"ok": false, "error": "Pick how finished work reaches the main branch: a pull request, or direct."});
+    };
+    update_config(|cfg| cfg.insert("finished_work".into(), v));
+    json!({"ok": true, "finished_work": finished_work()})
 }
 
 pub fn rag_mode() -> String {

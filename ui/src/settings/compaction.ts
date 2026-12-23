@@ -14,14 +14,17 @@ export const compactionOf = (s: any): Compaction | null =>
   s && ("compact_idle" in s || "compact_after" in s)
     ? { idle: s.compact_idle || "on_return", after: typeof s.compact_after === "number" ? s.compact_after : null } : null;
 
-/* Resolves to what that computer now uses. One that stops answering counts as missed, so it never holds the page up. */
-export function saveOn(id: string, change: Partial<Compaction>): Promise<Compaction | null> {
+/* A setting saved on another computer: its answer, or null. One that stops answering counts as missed, so it never holds
+   the page up. */
+export function tell(id: string, path: string, change: object): Promise<any> {
   return new Promise((done) => {
     const late = setTimeout(() => done(null), ANSWER_WAIT);
-    api(at(id, "/api/compact-settings"), change).then((r) => (r?.ok ? compactionOf(r) : null), () => null)
-      .then((now) => { clearTimeout(late); done(now); });
+    api(at(id, path), change).then((r) => (r?.ok ? r : null), () => null).then((r) => { clearTimeout(late); done(r); });
   });
 }
+
+/* Resolves to what that computer now uses. */
+export const saveOn = (id: string, change: Partial<Compaction>): Promise<Compaction | null> => tell(id, "/api/compact-settings", change).then(compactionOf);
 
 export async function saveCompaction(change: Partial<Compaction>, machines: Machine[]): Promise<Saved> {
   const r = await post("/api/compact-settings", change), out: Saved = { error: "", saved: {}, missed: [] };

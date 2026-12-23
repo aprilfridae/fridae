@@ -72,6 +72,7 @@ mod project_scripts;
 mod projects;
 mod promo;
 mod promo_tab;
+mod pulls;
 mod shorts_guides;
 mod shorts_publish;
 mod shorts_login;
@@ -189,6 +190,7 @@ fn app_start() -> Option<String> {
     if let Err(err) = chat_db::ChatDb::shared().release_legacy_chats() { eprintln!("Could not migrate saved chats: {err}"); }
     agents::restore_open();
     worktree_cleanup::start_watcher();
+    pulls::start_watcher();
     memory::migrate::ensure_migrated();
     // the knowledge index chosen in Setup (Off / Light / Heavy): its service starts in the background, and is ended
     // on quit (`agents::shut_down` -> `rag::shut_down`)

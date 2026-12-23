@@ -76,11 +76,21 @@ pub(crate) fn api_base() -> String {
     "https://api.github.com".to_string()
 }
 
-fn known_project(path: &str) -> bool {
+pub(crate) fn known_project(path: &str) -> bool {
     #[cfg(test)]
     return STAND_IN.lock().unwrap().as_ref().is_some_and(|s| s.projects.iter().any(|p| p == path)) && Path::new(path).is_dir();
     #[allow(unreachable_code)]
     { crate::projects::known(path) && Path::new(path).is_dir() }
+}
+
+/// The registered project at a repository's top folder (its real path), or else in it, by the path it is registered under.
+pub(crate) fn project_at(top: &Path) -> Option<String> {
+    #[cfg(test)]
+    let all = STAND_IN.lock().unwrap().as_ref().map(|s| s.projects.clone()).unwrap_or_default();
+    #[cfg(not(test))]
+    let all: Vec<String> = crate::projects::list().iter().filter_map(|p| p["path"].as_str().map(str::to_string)).collect();
+    let real = |p: &str| crate::chat_tree::canon(Path::new(p));
+    all.iter().find(|p| real(p) == top).or_else(|| all.iter().find(|p| real(p).starts_with(top))).cloned()
 }
 
 pub fn folder() -> PathBuf {
@@ -269,6 +279,7 @@ pub(crate) fn api(method: &str, path: &str, token: &str, body: Option<Value>) ->
     let resp = match method {
         "POST" => gh_headers!(agent.post(&url)).send_json(body.unwrap_or(json!({}))),
         "PATCH" => gh_headers!(agent.patch(&url)).send_json(body.unwrap_or(json!({}))),
+        "PUT" => gh_headers!(agent.put(&url)).send_json(body.unwrap_or(json!({}))),
         _ => gh_headers!(agent.get(&url)).call(),
     };
     answer(resp)
@@ -276,7 +287,8 @@ pub(crate) fn api(method: &str, path: &str, token: &str, body: Option<Value>) ->
 
 pub(crate) fn said(v: &Value) -> String {
     let text = v["error_description"].as_str().or(v["message"].as_str()).or(v["error"].as_str()).unwrap_or("");
-    crate::store_util::sanitize_single_line(text, 200)
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    crate::store_util::sanitize_single_line(&lines.join("\n").replace(".\n", ". ").replace('\n', ". "), 200)
 }
 
 #[derive(Debug, PartialEq)]
@@ -473,11 +485,18 @@ fn target_of(path: &str) -> Option<(String, String)> {
     (repo_ok(&repo) && matches!(remote.as_str(), "origin" | "github")).then_some((repo, remote))
 }
 
-fn pin(path: &str, repo: &str, remote: &str) -> bool {
+fn pin(path: &str, repo: &str, remote: &str) -> bool { pin_as(path, repo, remote, false) }
+
+/// `chosen`: the repository is someone else's (an organisation's, say) and the user sent work there with their own press.
+fn pin_as(path: &str, repo: &str, remote: &str, chosen: bool) -> bool {
     let mut all = targets();
-    all.insert(path.to_string(), json!({"repo": repo, "remote": remote}));
+    let mut entry = json!({"repo": repo, "remote": remote});
+    if chosen { entry["chosen"] = json!(true); }
+    all.insert(path.to_string(), entry);
     write_private(&targets_file(), &Value::Object(all).to_string()).is_ok()
 }
+
+fn chosen(path: &str, repo: &str) -> bool { targets().get(path).is_some_and(|t| t["chosen"] == true && t["repo"] == repo) }
 
 fn project_info(path: &str) -> Value {
     let target = target_of(path);
@@ -544,14 +563,13 @@ fn check_target(dir: &Path, repo: &str, remote: &str) -> Result<(), String> {
 fn check_owner(dir: &Path, repo: &str, remote: &str, who: &Value) -> Result<(), String> {
     let login = who["login"].as_str().ok_or("Fridae doesn't know yet which GitHub account is connected. Try again in a moment.")?;
     let owner = repo.split('/').next().unwrap_or("");
-    if !owner.eq_ignore_ascii_case(login) {
+    if !owner.eq_ignore_ascii_case(login) && !chosen(&dir.display().to_string(), repo) {
         return Err(format!("This project's GitHub copy ({repo}) belongs to {owner}, not to the connected account ({login}), so Fridae won't push it."));
     }
     if let Some(why) = config_problem(dir, remote) { return Err(why); }
     let (ok, url) = git_out(dir, &["remote", "get-url", "--push", "--all", remote]);
-    let want = format!("{}/{repo}", web_base());
     let lines: Vec<&str> = url.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    if !ok || lines.len() != 1 || !(lines[0] == want || lines[0] == format!("{want}.git")) {
+    if !ok || lines.len() != 1 || !repo_of_url(lines[0]).is_some_and(|r| r.eq_ignore_ascii_case(repo)) {
         return Err(format!("The project's \"{remote}\" remote no longer points at {repo} on GitHub, so Fridae won't push there. Press Put on GitHub to make a new copy, or set the address back."));
     }
     Ok(())
@@ -597,6 +615,17 @@ fn shallow_text(path: &Path, meta: &fs::Metadata) -> Option<String> {
     ok.then_some(text)
 }
 
+/// How the names of the branches Fridae makes begin (`chat_tree::make`, queued and scheduled jobs).
+pub(crate) const OWN_BRANCHES: &str = "fridae/";
+
+/// Notes the commit Fridae last sent to one of its own branches on GitHub. No fetch moves it, unlike the remote branch.
+pub(crate) fn sent_ref(remote: &str, branch: &str) -> String { format!("refs/fridae/sent/{remote}/{branch}") }
+
+/// GitHub has a branch of that name which was never sent from here: another computer's chat that began with the same words.
+pub(crate) fn taken(branch: &str) -> String { format!("GitHub already has a branch called {branch} with other work on it.") }
+
+fn turned_away(out: &str) -> bool { ["rejected", "fetch first", "non-fast-forward", "stale info"].iter().any(|p| out.to_lowercase().contains(p)) }
+
 fn push_branch(dir: &Path, repo: &str, remote: &str, branch: &str, token: String) -> (bool, String) {
     let (ok, sha) = git_out(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}^{{commit}}")]);
     let sha = sha.trim().to_string();
@@ -604,22 +633,39 @@ fn push_branch(dir: &Path, repo: &str, remote: &str, branch: &str, token: String
         return (false, "Fridae could not read the branch to send.".to_string());
     }
     let Some(own) = push_repo(dir, &sha) else { return (false, "Fridae could not get the commits ready to send.".to_string()) };
-    let Some(trade) = open_trade(token) else { return (false, "Fridae could not get ready to hand git the sign-in.".to_string()) };
     let (url, spec) = (format!("{}/{repo}.git", web_base()), format!("{sha}:refs/heads/{branch}"));
-    let (ok, out) = git(&own.0, &["push", "--", &url, &spec], Some(&trade.env));
-    drop(trade);
+    let send = |lease: Option<&str>| {
+        let Some(trade) = open_trade(token.clone()) else { return (false, "Fridae could not get ready to hand git the sign-in.".to_string()) };
+        let mut args = vec!["push"];
+        args.extend(lease);
+        args.extend(["--", url.as_str(), spec.as_str()]);
+        git(&own.0, &args, Some(&trade.env))
+    };
+    let ours = branch.starts_with(OWN_BRANCHES);
+    let last = git_out(dir, &["rev-parse", "--verify", "--quiet", &sent_ref(remote, branch)]).1.trim().to_string();
+    let (mut ok, mut out) = send(None);
+    // A chat's branch may have been rewritten here since it was last sent (a rebase, an amended commit). It goes over
+    // exactly that commit, so nothing anyone else put there is ever replaced. No other branch is forced.
+    if !ok && ours && !last.is_empty() && turned_away(&out) {
+        (ok, out) = send(Some(&format!("--force-with-lease=refs/heads/{branch}:{last}")));
+    }
     drop(own);
     let low = out.to_lowercase();
     if ok {
         git(dir, &["config", "--", &format!("branch.{branch}.remote"), remote], None);
         git(dir, &["config", "--", &format!("branch.{branch}.merge"), &format!("refs/heads/{branch}")], None);
         git(dir, &["update-ref", &format!("refs/remotes/{remote}/{branch}"), &sha], None);
+        if ours { git(dir, &["update-ref", &sent_ref(remote, branch), &sha], None); }
         return (true, if low.contains("everything up-to-date") { "GitHub already had everything.".into() } else { "Sent your latest commits to GitHub.".into() });
     }
     let has = |ps: &[&str]| ps.iter().any(|p| low.contains(p));
     let line = if has(&["authentication failed", "could not read username", "could not read password", " 403", "permission to"]) {
         REFUSED.to_string()
-    } else if has(&["rejected", "fetch first", "non-fast-forward"]) {
+    } else if ours && turned_away(&out) && last.is_empty() {
+        taken(branch)
+    } else if ours && turned_away(&out) {
+        format!("GitHub has commits on {branch} that this copy doesn't have. Bring them in first (git fetch, then merge them), then send it again.")
+    } else if turned_away(&out) {
         "GitHub has changes this computer doesn't have yet. Press Pull first, then push again.".to_string()
     } else if has(&["could not resolve host", "unable to access", "timed out"]) {
         OFFLINE.to_string()
@@ -638,7 +684,7 @@ fn start_job(path: &str, first: &str, work: impl FnOnce() -> (bool, String) + Se
 }
 
 /// A job that may end with a page to show, such as the pull request it opened.
-fn start_linked_job(path: &str, first: &str, work: impl FnOnce() -> (bool, String, Option<String>) + Send + 'static) -> Value {
+pub(crate) fn start_linked_job(path: &str, first: &str, work: impl FnOnce() -> (bool, String, Option<String>) + Send + 'static) -> Value {
     let started = with(|s| {
         if s.jobs.get(path).is_some_and(|j| j.state == "running") { return false; }
         s.jobs.insert(path.to_string(), Job { state: "running", at: now(), text: first.to_string(), url: None });
@@ -787,70 +833,307 @@ pub fn pull_request(path: &str, branch: &str, base: &str, title: &str, body: &st
     let shared = oauth.is_none();
     let Some(token) = oauth.or_else(crate::shared_env::shared_github_token) else { return fail(NOT_CONNECTED) };
     let Some((repo, remote)) = target_of(path) else { return fail(NOT_PUT) };
-    if !branch_ok(branch) || !branch_ok(base) { return fail("Fridae won't send a branch with that name."); }
-    if branch == base {
-        return fail("This chat works on the project's own branch, so there is nothing to propose. Start a chat in its own worktree to open a pull request from it.");
-    }
     let dir = PathBuf::from(path);
     if !shared && let Err(why) = check_target(&dir, &repo, &remote) { return fail(&why); }
-    let title = match crate::store_util::sanitize_single_line(title, 200) {
-        t if t.trim().is_empty() => format!("Changes from {branch}"),
-        t => t,
-    };
-    let (branch, base, body) = (branch.to_string(), base.to_string(), crate::store_util::clamp_chars(body, 60_000));
-    start_linked_job(path, &format!("Opening a pull request on {repo}..."), move || {
-        let who = if shared {
-            match api("GET", "/user", &token, None) {
-                Ok((200, who)) => who,
-                _ => return (false, "Could not verify the shared GitHub account. Nothing was pushed.".into(), None),
-            }
-        } else { user() };
-        if let Err(why) = check_owner(&dir, &repo, &remote, &who) { return (false, why, None); }
-        let base = match pr_base(&dir, &repo, &branch, &base, &token) {
-            Ok(name) => name,
-            Err(why) => return (false, why, None),
-        };
-        let (sent, line) = push_branch(&dir, &repo, &remote, &branch, token.clone());
-        if !sent { return (false, line, None); }
-        open_pull(&repo, &branch, &base, &title, &body, &token)
+    let place = Place { repo, remote, token, shared };
+    if let Err(why) = can_propose(branch, base) { return fail(&why); }
+    let (branch, base, title, body) = (branch.to_string(), base.to_string(), title.to_string(), body.to_string());
+    start_linked_job(path, &format!("Opening a pull request on {}...", place.repo), move || {
+        match place.request(&dir, &branch, &base, (&title, &body), ("", "")) {
+            Ok(o) => (true, o.text, o.url),
+            Err(why) => (false, why, None),
+        }
     })
 }
 
-fn open_pull(repo: &str, branch: &str, base: &str, title: &str, body: &str, token: &str) -> (bool, String, Option<String>) {
-    let ask = json!({"title": title, "head": branch, "base": base, "body": body});
-    let (code, v) = match api("POST", &format!("/repos/{repo}/pulls"), token, Some(ask)) {
-        Ok(got) => got,
-        Err(e) => return (false, e, None),
+fn can_propose(branch: &str, base: &str) -> Result<(), String> {
+    if !branch_ok(branch) || !branch_ok(base) { return Err("Fridae won't send a branch with that name.".into()); }
+    if branch == base {
+        return Err("This chat works on the project's own branch, so there is nothing to propose. Start a chat in its own worktree to open a pull request from it.".into());
+    }
+    Ok(())
+}
+
+/// "owner/name" of an address on GitHub (https, ssh or git@), None for any other host.
+fn repo_of_url(url: &str) -> Option<String> {
+    let web = web_base();
+    let (scheme, host) = web.split_once("://")?;
+    let rest = match url.strip_prefix(&format!("{scheme}://")) {
+        // (a name before the host is only who signs in)
+        Some(r) => r.split_once('/').filter(|(h, _)| h.rsplit('@').next().is_some_and(|h| h.eq_ignore_ascii_case(host)))?.1,
+        None => url.strip_prefix(&format!("ssh://git@{host}/")).or_else(|| url.strip_prefix(&format!("git@{host}:")))?,
     };
-    let number = |v: &Value| v["number"].as_u64().map(|n| format!("#{n}")).unwrap_or_default();
-    match code {
-        201 => (true, format!("Opened pull request {} on {repo}.", number(&v)), page_on_github(&v)),
-        422 => {
-            let why = validation(&v);
-            if why.contains("already exists") {
-                let owner = repo.split('/').next().unwrap_or("");
-                let open = format!("/repos/{repo}/pulls?state=open&head={}", query_value(&format!("{owner}:{branch}")));
-                match api("GET", &open, token, None) {
-                    Ok((200, list)) if list.as_array().is_some_and(|l| !l.is_empty()) => {
-                        let found = &list[0];
-                        (true, format!("Pull request {} was already open. It has the new commits now.", number(found)), page_on_github(found))
-                    }
-                    Err(e) => (false, e, None),
-                    Ok(_) => (false, "GitHub says this branch already has a pull request, but Fridae couldn't find it.".to_string(), None),
-                }
-            } else if why.contains("no commits between") {
-                (false, format!("There is nothing on this branch that {base} doesn't have yet."), None)
-            } else if why.contains("base") {
-                (false, format!("GitHub doesn't have the {base} branch yet. Push the project, then try again."), None)
-            } else {
-                (false, format!("GitHub didn't open the pull request: {}", said(&v)), None)
+    let rest = rest.trim_end_matches('/');
+    let repo = rest.strip_suffix(".git").unwrap_or(rest);
+    repo_ok(repo).then(|| repo.to_string())
+}
+
+/// The project's own remote when it is a repository on GitHub, for one that was never put there from Fridae.
+fn remote_on_github(dir: &Path) -> Option<(String, String)> {
+    ["origin", "github"].into_iter().find_map(|remote| {
+        let (ok, url) = git_out(dir, &["remote", "get-url", remote]);
+        ok.then(|| repo_of_url(url.trim())).flatten().map(|repo| (repo, remote.to_string()))
+    })
+}
+
+/// The remote a project's requests go to: the one it is linked by, else its own on GitHub. `dir` may be a chat's copy.
+pub(crate) fn remote_for(dir: &Path) -> Option<String> {
+    let linked = target_of(&dir.display().to_string()).or_else(|| {
+        let (ok, common) = git_out(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        let top = ok.then(|| crate::chat_tree::canon(Path::new(common.trim())))?;
+        target_of(&project_at(top.parent()?)?)
+    });
+    linked.or_else(|| remote_on_github(dir)).map(|(_, remote)| remote)
+}
+
+/// Where a project's pull requests are.
+pub(crate) enum Home {
+    GitHub(Place),
+    /// Kept in Fridae, and why when the project does have a repository on GitHub.
+    Here(String),
+}
+
+/// Where `path`'s requests go. A project put on GitHub from Fridae: there. One whose own remote is a repository there:
+/// there too when it is the user's; when it is someone else's, only once the user has sent a request themselves
+/// (`by_user`), since a request there is seen by other people. Anything else is kept in Fridae, and so is one whose history
+/// that repository doesn't hold.
+pub(crate) fn home_of(path: &str, branch: &str, by_user: bool) -> Result<Home, String> {
+    Ok(match linked_home(path, by_user)? {
+        Home::GitHub(place) if !place.knows(Path::new(path), &format!("refs/heads/{branch}"))? => Home::Here(place.stranger()),
+        home => home,
+    })
+}
+
+fn linked_home(path: &str, by_user: bool) -> Result<Home, String> {
+    if !known_project(path) { return Err("That folder is not one of your projects.".into()); }
+    let oauth = read_token();
+    let shared = oauth.is_none();
+    let token = oauth.or_else(crate::shared_env::shared_github_token);
+    if let Some((repo, remote)) = target_of(path) {
+        return Ok(Home::GitHub(Place { repo, remote, token: token.ok_or(NOT_CONNECTED)?, shared }));
+    }
+    let Some((repo, remote)) = remote_on_github(Path::new(path)) else { return Ok(Home::Here(String::new())) };
+    let Some(token) = token else {
+        return Ok(Home::Here(format!("Connect GitHub in Settings, Connections to open requests on {repo}.")));
+    };
+    let place = Place { repo, remote, token, shared };
+    let (code, v) = api("GET", &format!("/repos/{}", place.repo), &place.token, None)?;
+    if code == 401 { return Err(REFUSED.into()); }
+    if code != 200 || v["permissions"]["push"] != true {
+        return Ok(Home::Here(format!("The connected GitHub account can't send branches to {}.", place.repo)));
+    }
+    let who = place.who()?;
+    let owner = place.owner();
+    let own = who["login"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(owner));
+    if !own && !by_user {
+        return Err(format!("{} belongs to {owner}, so the first pull request there is the user's to send: from the branch menu under the message box, Open pull request. After that, yours go there too.", place.repo));
+    }
+    if !pin_as(path, &place.repo, &place.remote, !own) { return Err("Fridae could not note this project's repository on this computer.".into()); }
+    Ok(Home::GitHub(place))
+}
+
+/// The repository to read a project's requests from, when there is one and a sign-in for it. Asks GitHub nothing.
+pub(crate) fn place_of(path: &str) -> Option<Place> {
+    if !known_project(path) { return None; }
+    let (repo, remote) = target_of(path).or_else(|| remote_on_github(Path::new(path)))?;
+    let oauth = read_token();
+    let shared = oauth.is_none();
+    Some(Place { repo, remote, token: oauth.or_else(crate::shared_env::shared_github_token)?, shared })
+}
+
+/// A project's repository on GitHub and the sign-in that reaches it.
+#[derive(Clone)]
+pub(crate) struct Place {
+    pub repo: String,
+    pub remote: String,
+    token: String,
+    /// The sign-in is the one shared with the agents (`shared.env`), not Connect GitHub's.
+    shared: bool,
+}
+
+pub(crate) struct Opened {
+    pub number: u64,
+    pub url: Option<String>,
+    /// The branch it goes into there (GitHub's `main` for a project whose own is still called `master`).
+    pub base: String,
+    pub text: String,
+}
+
+impl Place {
+    fn owner(&self) -> &str { self.repo.split('/').next().unwrap_or("") }
+
+    /// Why nothing of a project goes to the repository it is linked to (`knows`).
+    fn stranger(&self) -> String { format!("{} on GitHub doesn't hold this project's history, so its pull requests stay in Fridae.", self.repo) }
+
+    fn who(&self) -> Result<Value, String> {
+        if !self.shared && !user()["login"].is_null() { return Ok(user()); }
+        match api("GET", "/user", &self.token, None) {
+            Ok((200, who)) => Ok(who),
+            _ if self.shared => Err("Could not verify the shared GitHub account. Nothing was pushed.".into()),
+            Ok((401, _)) => Err(REFUSED.into()),
+            Err(why) => Err(why),
+            _ => Err("Fridae doesn't know yet which GitHub account is connected. Try again in a moment.".into()),
+        }
+    }
+
+    /// Whether what `rev` is built on is in this repository already: GitHub has every first commit of its history (or
+    /// has nothing yet). A folder can be linked to a repository that holds something else, such as a project's notes linked
+    /// to its public source. A new branch goes up whatever its history, and all of the folder's would be there to read.
+    pub(crate) fn knows(&self, dir: &Path, rev: &str) -> Result<bool, String> {
+        static KNOWN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+        let (ok, roots) = git_out(dir, &["rev-list", "--max-parents=0", rev, "--"]);
+        if !ok || roots.trim().is_empty() { return Err("Fridae could not read the branch to send.".into()); }
+        for root in roots.split_whitespace() {
+            let key = (self.repo.clone(), root.to_string());
+            if KNOWN.lock().unwrap_or_else(|e| e.into_inner()).contains(&key) { continue; }
+            match api("GET", &format!("/repos/{}/commits/{root}", self.repo), &self.token, None)? {
+                (200, _) => KNOWN.lock().unwrap_or_else(|e| e.into_inner()).push(key),
+                (409, _) => return Ok(true), // an empty repository
+                (404 | 422, _) => return Ok(false),
+                (401, _) => return Err(REFUSED.into()),
+                (code, _) => return Err(format!("GitHub answered {code} when asked about this project's history. Nothing was sent.")),
             }
         }
-        401 => (false, REFUSED.to_string(), None),
-        403 | 404 => (false, format!("The connected GitHub account can't open pull requests on {repo}."), None),
-        _ => (false, format!("GitHub answered {code} to the pull request."), None),
+        Ok(true)
+    }
+
+    /// Sends `branch` and opens its request into `base` with the title and description in `new`, or adds the commits to the
+    /// one already open, which takes over what `reword` has of them (an empty one leaves its own).
+    pub(crate) fn request(&self, dir: &Path, branch: &str, base: &str, new: (&str, &str), reword: (&str, &str)) -> Result<Opened, String> {
+        can_propose(branch, base)?;
+        check_owner(dir, &self.repo, &self.remote, &self.who()?)?;
+        if !self.knows(dir, &format!("refs/heads/{branch}"))? { return Err(format!("Nothing was sent. {}", self.stranger())); }
+        let base = pr_base(dir, &self.repo, branch, base, &self.token)?;
+        let (sent, line) = push_branch(dir, &self.repo, &self.remote, branch, self.token.clone());
+        if !sent { return Err(line); }
+        self.open(branch, &base, new, reword)
+    }
+
+    fn open(&self, branch: &str, base: &str, new: (&str, &str), reword: (&str, &str)) -> Result<Opened, String> {
+        let (repo, token) = (&self.repo, &self.token);
+        let title = match crate::store_util::sanitize_single_line(new.0, 200) { t if t.is_empty() => format!("Changes from {branch}"), t => t };
+        let ask = json!({"title": title, "head": branch, "base": base, "body": crate::store_util::clamp_chars(new.1, 60_000)});
+        let (code, v) = api("POST", &format!("/repos/{repo}/pulls"), token, Some(ask))?;
+        let of = |v: &Value, text: String| Opened { number: v["number"].as_u64().unwrap_or(0), url: page_on_github(v), base: base.to_string(), text };
+        let number = |v: &Value| v["number"].as_u64().map(|n| format!("#{n}")).unwrap_or_default();
+        match code {
+            201 => Ok(of(&v, format!("Opened pull request {} on {repo}.", number(&v)))),
+            422 => {
+                let why = validation(&v);
+                if why.contains("already exists") {
+                    let open = format!("/repos/{repo}/pulls?state=open&head={}", query_value(&format!("{}:{branch}", self.owner())));
+                    let found = match api("GET", &open, token, None)? {
+                        (200, list) => list.as_array().and_then(|l| l.first().cloned()),
+                        _ => None,
+                    }.ok_or("GitHub says this branch already has a pull request, but Fridae couldn't find it.")?;
+                    let words: Map<String, Value> = [("title", reword.0), ("body", reword.1)].into_iter().filter(|(_, t)| !t.trim().is_empty()).map(|(k, t)| (k.to_string(), json!(t))).collect();
+                    if !words.is_empty() {
+                        // (its commits are there either way: a description that didn't change is not a failure)
+                        let _ = api("PATCH", &format!("/repos/{repo}/pulls/{}", found["number"].as_u64().unwrap_or(0)), token, Some(Value::Object(words)));
+                    }
+                    Ok(of(&found, format!("Pull request {} was already open. It has the new commits now.", number(&found))))
+                } else if why.contains("no commits between") {
+                    Err(format!("There is nothing on this branch that {base} doesn't have yet."))
+                } else if why.contains("base") {
+                    Err(format!("GitHub doesn't have the {base} branch yet. Push the project, then try again."))
+                } else {
+                    Err(format!("GitHub didn't open the pull request: {}", said(&v)))
+                }
+            }
+            401 => Err(REFUSED.to_string()),
+            403 | 404 => Err(format!("The connected GitHub account can't open pull requests on {repo}.")),
+            _ => Err(format!("GitHub answered {code} to the pull request.")),
+        }
+    }
+
+    /// The repository's open requests (the newest `OPEN_MOST`) and those numbered in `also`, open or not, as GitHub's
+    /// GraphQL gives them, with how the repository merges.
+    pub(crate) fn pulls(&self, also: &[u64]) -> Result<Value, String> {
+        let one: String = also.iter().map(|n| format!(" p{n}: pullRequest(number:{n}){{...P}}")).collect();
+        let query = format!("{PULLS_QUERY_HEAD}{one}}}}}{PULLS_QUERY_PART}");
+        let (owner, name) = self.repo.split_once('/').unwrap_or(("", ""));
+        let ask = json!({"query": query, "variables": {"owner": owner, "name": name, "most": OPEN_MOST}});
+        let (code, v) = api("POST", "/graphql", &self.token, Some(ask))?;
+        // (GitHub sends what a sign-in may read beside errors for what it may not, such as checks)
+        match v["data"]["repository"].as_object() {
+            Some(_) if code == 200 => {
+                let mut repo = v["data"]["repository"].clone();
+                let unread = |e: &Value| e["path"].as_array().is_some_and(|p| p.iter().any(|k| k == "statusCheckRollup"));
+                repo["checksUnread"] = json!(v["errors"].as_array().is_some_and(|all| all.iter().any(unread)));
+                Ok(repo)
+            }
+            _ if code == 401 => Err(REFUSED.to_string()),
+            _ => Err(match v["errors"][0]["message"].as_str().or(v["message"].as_str()) {
+                Some(why) => format!("GitHub could not list the pull requests: {}", crate::store_util::sanitize_single_line(why, 200)),
+                None => format!("GitHub answered {code} when asked for the pull requests."),
+            }),
+        }
+    }
+
+    /// Merges a request at `head` (GitHub refuses when it has moved on since). The commit it made.
+    pub(crate) fn merge(&self, number: u64, head: &str, method: &str) -> Result<String, String> {
+        let ask = json!({"sha": head, "merge_method": method});
+        let (code, v) = api("PUT", &format!("/repos/{}/pulls/{number}/merge", self.repo), &self.token, Some(ask))?;
+        match code {
+            200 => Ok(v["sha"].as_str().unwrap_or("").to_string()),
+            401 => Err(REFUSED.to_string()),
+            403 | 404 => Err(format!("The connected GitHub account can't merge on {}.", self.repo)),
+            409 => Err("New commits reached the request a moment ago. Look at it again, then merge.".into()),
+            405 | 422 => Err(format!("GitHub didn't merge it: {}", said(&v))),
+            _ => Err(format!("GitHub answered {code} to the merge.")),
+        }
+    }
+
+    /// Closes a request without merging it. When that was, as GitHub writes times.
+    pub(crate) fn close(&self, number: u64) -> Result<String, String> {
+        match api("PATCH", &format!("/repos/{}/pulls/{number}", self.repo), &self.token, Some(json!({"state": "closed"})))? {
+            (200, v) => Ok(v["closed_at"].as_str().unwrap_or("").to_string()),
+            (401, _) => Err(REFUSED.to_string()),
+            (code, v) => Err(format!("GitHub didn't close the request ({code}): {}", said(&v))),
+        }
+    }
+
+    /// A merged request's own branch goes from GitHub when nothing is lost with it: it is still at the commit that was
+    /// `merged`, and that is in the base now (`tip`), or is the very one sent from here (a squashed request's). Someone may
+    /// have gone on from it. Left alone when GitHub says no (it may have removed it by itself).
+    pub(crate) fn drop_branch(&self, dir: &Path, branch: &str, merged: &str, tip: &str) {
+        let sent = || git_out(dir, &["rev-parse", "--verify", "--quiet", &sent_ref(&self.remote, branch)]).1.trim() == merged;
+        if !branch_ok(branch) || !matches!(merged.len(), 40 | 64) || !(git(dir, &["merge-base", "--is-ancestor", merged, tip], None).0 || sent()) { return; }
+        let (Some(own), Some(trade)) = (push_repo(dir, merged), open_trade(self.token.clone())) else { return };
+        let lease = format!("--force-with-lease=refs/heads/{branch}:{merged}");
+        let (gone, _) = git(&own.0, &["push", &lease, "--", &format!("{}/{}.git", web_base(), self.repo), &format!(":refs/heads/{branch}")], Some(&trade.env));
+        if gone {
+            for note in [format!("refs/remotes/{}/{branch}", self.remote), sent_ref(&self.remote, branch)] { git(dir, &["update-ref", "-d", &note], None); }
+        }
+    }
+
+    /// Brings GitHub's `branch` into the project's repository as its remote branch, touching nothing else there. The
+    /// sign-in stays in a repository of Fridae's own, as for a push. The commit it is at.
+    pub(crate) fn fetch(&self, dir: &Path, branch: &str) -> Result<String, String> {
+        if !branch_ok(branch) { return Err("Fridae won't ask for a branch with that name.".into()); }
+        let (ok, head) = git_out(dir, &["rev-parse", "HEAD"]);
+        let own = push_repo(dir, head.trim()).filter(|_| ok).ok_or("Fridae could not get ready to ask GitHub.")?;
+        let trade = open_trade(self.token.clone()).ok_or("Fridae could not get ready to hand git the sign-in.")?;
+        let url = format!("{}/{}.git", web_base(), self.repo);
+        let (got, why) = git(&own.0, &["fetch", "--quiet", "--no-tags", "--", &url, &format!("+refs/heads/{branch}:refs/heads/{FETCHED}")], Some(&trade.env));
+        drop(trade);
+        if !got {
+            let low = why.to_lowercase();
+            return Err(if low.contains("could not resolve host") || low.contains("timed out") { OFFLINE.to_string() } else { format!("Could not get {branch} from GitHub.") });
+        }
+        let from = own.0.display().to_string();
+        let (kept, _) = git(dir, &["fetch", "--quiet", "--no-tags", "--", &from, &format!("+refs/heads/{FETCHED}:refs/remotes/{}/{branch}", self.remote)], None);
+        let (read, sha) = git_out(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{}/{branch}", self.remote)]);
+        if kept && read { Ok(sha.trim().to_string()) } else { Err(format!("Could not keep {branch} from GitHub in this project.")) }
     }
 }
+
+/// The branch a fetch passes through in Fridae's own repository.
+const FETCHED: &str = "fetched";
+/// How many open requests a project's list holds.
+const OPEN_MOST: u32 = 50;
+const PULLS_QUERY_HEAD: &str = "query($owner:String!,$name:String!,$most:Int!){repository(owner:$owner,name:$name){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerPermission defaultBranchRef{target{... on Commit{statusCheckRollup{state}}}} pullRequests(states:OPEN,first:$most,orderBy:{field:CREATED_AT,direction:DESC}){totalCount nodes{...P}}";
+const PULLS_QUERY_PART: &str = " fragment P on PullRequest{number title body url state isDraft isCrossRepository createdAt updatedAt mergedAt closedAt additions deletions changedFiles headRefName headRefOid baseRefName mergeable reviewDecision author{login} commits(last:1){totalCount nodes{commit{statusCheckRollup{contexts(first:100){totalCount nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}";
 
 /// A request's page, only when it is on GitHub's own site (the page is opened for the user).
 fn page_on_github(v: &Value) -> Option<String> {
@@ -926,7 +1209,7 @@ pub(crate) mod tests {
         cmd.env("HOME", &home).env("XDG_CONFIG_HOME", &home).env("GIT_CONFIG_GLOBAL", &global).env("GIT_CONFIG_NOSYSTEM", "1");
     }
 
-    fn git_ok(dir: &Path, args: &[&str]) -> bool {
+    pub(crate) fn git_ok(dir: &Path, args: &[&str]) -> bool {
         let mut cmd = Command::new("git");
         cmd.args(args).current_dir(dir);
         isolate(&mut cmd);
@@ -949,7 +1232,7 @@ pub(crate) mod tests {
         String::from_utf8_lossy(&out).to_string()
     }
 
-    fn sh_git(dir: &Path, args: &[&str]) -> String {
+    pub(crate) fn sh_git(dir: &Path, args: &[&str]) -> String {
         let mut cmd = Command::new("git");
         cmd.args(args).current_dir(dir);
         isolate(&mut cmd);
@@ -959,22 +1242,79 @@ pub(crate) mod tests {
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     }
 
-    const TOKEN: &str = "gho_testtoken0123456789";
+    pub(crate) const TOKEN: &str = "gho_testtoken0123456789";
 
     /// Each request the stand-in had: (when, path, body).
     type Log = Arc<Mutex<Vec<(Instant, String, String)>>>;
 
+    /// A pull request on the stand-in, in the repository `at` ("tester/my-game").
+    #[derive(Clone, Default)]
+    pub(crate) struct StubPull {
+        pub at: String,
+        pub head: String,
+        pub base: String,
+        pub n: u64,
+        pub title: String,
+        pub body: String,
+        /// OPEN, MERGED or CLOSED, as GraphQL says it
+        pub state: String,
+        pub by: String,
+        pub fork: bool,
+        /// the commit that was merged
+        pub merged: String,
+        /// when it last changed, when that matters
+        pub updated: String,
+    }
+
     /// A stand-in for GitHub on 127.0.0.1: the device sign-in, the API, and git over HTTP (git http-backend) behind
     /// the token as a password.
-    struct Stub {
-        url: String,
+    pub(crate) struct Stub {
+        pub url: String,
         /// the answers to "was it approved?", in order (then: still pending); {"__status": 502} answers that status
         /// with a page that is not JSON
         answers: Arc<Mutex<VecDeque<Value>>>,
-        log: Log,
-        repos: PathBuf,
+        pub log: Log,
+        pub repos: PathBuf,
         /// how long the device code takes to come, in ms
         delay: Arc<AtomicU64>,
+        pub pulls: Arc<Mutex<Vec<StubPull>>>,
+        /// the checks every request has, as GraphQL's rollup lists them
+        pub checks: Arc<Mutex<Vec<Value>>>,
+        /// why no request merges there, when none does
+        pub refuses: Arc<Mutex<String>>,
+    }
+
+    /// GitHub's answer for one request, its facts read from the repository.
+    fn stub_node(root: &Path, base_url: &str, p: &StubPull, checks: &[Value]) -> Value {
+        let bare = root.join(format!("{}.git", p.at));
+        let rev = |b: &str| if git_ok(&bare, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{b}")]) { sh_git(&bare, &["rev-parse", &format!("refs/heads/{b}")]) } else { String::new() };
+        let head = if p.merged.is_empty() { rev(&p.head) } else { p.merged.clone() };
+        let clean = head.is_empty() || git_ok(&bare, &["merge-tree", "--write-tree", &format!("refs/heads/{}", p.base), &head]);
+        json!({
+            "number": p.n, "title": p.title, "body": p.body, "url": format!("{base_url}/{}/pull/{}", p.at, p.n), "state": p.state, "isDraft": false, "isCrossRepository": p.fork,
+            "createdAt": "2026-12-22T08:31:20Z", "updatedAt": if p.updated.is_empty() { "2026-12-22T09:14:19Z" } else { &p.updated }, "mergedAt": if p.state == "MERGED" { json!("2026-12-22T09:14:19Z") } else { Value::Null }, "closedAt": Value::Null,
+            "additions": 3, "deletions": 1, "changedFiles": 1, "headRefName": p.head, "headRefOid": head, "baseRefName": p.base,
+            "mergeable": if clean { "MERGEABLE" } else { "CONFLICTING" }, "reviewDecision": Value::Null, "author": {"login": p.by},
+            "commits": {"totalCount": 1, "nodes": [{"commit": {"statusCheckRollup": if checks.is_empty() { Value::Null } else { json!({"contexts": {"totalCount": checks.len(), "nodes": checks}}) }}}]},
+        })
+    }
+
+    /// Merges a request in the stand-in's repository with a merge commit, as GitHub does.
+    fn stub_merge(root: &Path, p: &mut StubPull) -> String {
+        let bare = root.join(format!("{}.git", p.at));
+        let (onto, head) = (format!("refs/heads/{}", p.base), format!("refs/heads/{}", p.head));
+        let tree = sh_git(&bare, &["merge-tree", "--write-tree", &onto, &head]);
+        let made = sh_git(&bare, &["commit-tree", &tree, "-p", &onto, "-p", &head, "-m", &format!("Merge pull request #{}", p.n)]);
+        sh_git(&bare, &["update-ref", &onto, &made]);
+        (p.state, p.merged) = ("MERGED".into(), sh_git(&bare, &["rev-parse", &head]));
+        made
+    }
+
+    impl Stub {
+        pub(crate) fn bare(&self, at: &str) -> PathBuf { self.repos.join(format!("{at}.git")) }
+        /// Merged on GitHub's own page.
+        pub(crate) fn merge_there(&self, n: u64) { stub_merge(&self.repos, self.pulls.lock().unwrap().iter_mut().find(|p| p.n == n).unwrap()); }
+        pub(crate) fn asked(&self, path: &str) -> Vec<Value> { self.log.lock().unwrap().iter().filter(|(_, p, b)| p == path && !b.is_empty()).map(|(_, _, b)| serde_json::from_str(b).unwrap_or(Value::Null)).collect() }
     }
 
     fn respond(req: tiny_http::Request, code: u16, body: &str, headers: &[(&str, &str)]) {
@@ -993,11 +1333,12 @@ pub(crate) mod tests {
         let answers: Arc<Mutex<VecDeque<Value>>> = Default::default();
         let log: Log = Default::default();
         let delay: Arc<AtomicU64> = Default::default();
+        let (pulls, checks): (Arc<Mutex<Vec<StubPull>>>, Arc<Mutex<Vec<Value>>>) = Default::default();
+        let refuses: Arc<Mutex<String>> = Default::default();
+        let (all_pulls, all_checks, refusal) = (pulls.clone(), checks.clone(), refuses.clone());
         let (a, l, root, base, d) = (answers.clone(), log.clone(), repos.clone(), url.clone(), delay.clone());
         let existing: Vec<String> = existing.iter().map(|s| s.to_string()).collect();
         std::thread::spawn(move || {
-            // the pull requests opened so far: (repository, head branch, number)
-            let mut pulls: Vec<(String, String, u64)> = Vec::new();
             for mut req in server.incoming_requests() {
                 let full = req.url().to_string();
                 let path = full.split('?').next().unwrap_or("").to_string();
@@ -1035,37 +1376,88 @@ pub(crate) mod tests {
                         respond(req, 201, &json!({"full_name": format!("tester/{name}"), "private": v["private"], "html_url": format!("{base}/tester/{name}"), "clone_url": format!("{base}/tester/{name}.git")}).to_string(), &[]);
                     }
                     "/user" | "/user/repos" => respond(req, 401, r#"{"message":"Bad credentials"}"#, &[]),
-                    p if bearer && p.starts_with("/repos/tester/") && p.ends_with("/pulls") => {
-                        let name = p["/repos/tester/".len()..p.len() - "/pulls".len()].to_string();
-                        let bare = root.join("tester").join(format!("{name}.git"));
-                        let page = |n: u64| json!({"number": n, "html_url": format!("{base}/tester/{name}/pull/{n}")});
-                        if req.method().as_str() == "GET" {
-                            let query = full.split_once('?').map(|x| x.1).unwrap_or("");
-                            let head = query.split('&').find_map(|kv| kv.strip_prefix("head=")).map(decode).unwrap_or_default();
-                            let found: Vec<Value> = pulls.iter().filter(|(r, h, _)| *r == name && format!("tester:{h}") == head).map(|(_, _, n)| page(*n)).collect();
-                            respond(req, 200, &Value::Array(found).to_string(), &[]);
-                            continue;
-                        }
+                    "/graphql" if bearer => {
                         let v: Value = serde_json::from_slice(&raw).unwrap_or_default();
-                        let (head, onto) = (v["head"].as_str().unwrap_or("").to_string(), v["base"].as_str().unwrap_or("").to_string());
+                        let at = format!("{}/{}", v["variables"]["owner"].as_str().unwrap_or(""), v["variables"]["name"].as_str().unwrap_or(""));
+                        let (pulls, checks) = (all_pulls.lock().unwrap(), all_checks.lock().unwrap());
+                        let node = |p: &StubPull| stub_node(&root, &base, p, &checks);
+                        let open: Vec<Value> = pulls.iter().rev().filter(|p| p.at == at && p.state == "OPEN").map(node).collect();
+                        let mut repo = json!({"mergeCommitAllowed": true, "squashMergeAllowed": true, "rebaseMergeAllowed": true, "viewerPermission": if at.starts_with("stranger/") { "READ" } else { "ADMIN" }, "pullRequests": {"totalCount": open.len(), "nodes": open}});
+                        for p in pulls.iter().filter(|p| p.at == at && v["query"].as_str().unwrap_or("").contains(&format!("p{0}: pullRequest(number:{0})", p.n))) { repo[format!("p{}", p.n)] = node(p); }
+                        // a sign-in that may not read checks gets the rest, and an error for each
+                        let hidden = checks.first().is_some_and(|c| c["hidden"] == true);
+                        if hidden { for n in repo["pullRequests"]["nodes"].as_array_mut().into_iter().flatten() { n["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = Value::Null; } }
+                        let errors = if hidden { json!([{"type": "FORBIDDEN", "path": ["repository", "pullRequests", "nodes", 0, "commits", "nodes", 0, "commit", "statusCheckRollup"], "message": "Resource not accessible by personal access token"}]) } else { json!([]) };
+                        respond(req, 200, &json!({"data": {"repository": repo}, "errors": errors}).to_string(), &[]);
+                    }
+                    p if bearer && p.starts_with("/repos/") => {
+                        let mut parts = p["/repos/".len()..].splitn(3, '/');
+                        let at = format!("{}/{}", parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                        let rest = parts.next().unwrap_or("").to_string();
+                        let bare = root.join(format!("{at}.git"));
+                        let v: Value = serde_json::from_slice(&raw).unwrap_or_default();
+                        let page = |n: u64| json!({"number": n, "html_url": format!("{base}/{at}/pull/{n}")});
+                        let mut pulls = all_pulls.lock().unwrap();
                         let has = |b: &str| git_ok(&bare, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{b}")]);
+                        let one = rest.strip_prefix("pulls/").and_then(|r| r.split('/').next()).and_then(|n| n.parse::<u64>().ok());
                         let invalid = |field: &str| json!({"message": "Validation Failed", "errors": [{"resource": "PullRequest", "field": field, "code": "invalid"}]}).to_string();
                         let custom = |m: String| json!({"message": "Validation Failed", "errors": [{"resource": "PullRequest", "code": "custom", "message": m}]}).to_string();
-                        if !has(&onto) {
-                            respond(req, 422, &invalid("base"), &[]);
-                        } else if !has(&head) {
-                            respond(req, 422, &invalid("head"), &[]);
-                        } else if pulls.iter().any(|(r, h, _)| *r == name && *h == head) {
-                            respond(req, 422, &custom(format!("A pull request already exists for tester:{head}.")), &[]);
-                        } else if git_ok(&bare, &["merge-base", "--is-ancestor", &head, &onto]) {
-                            respond(req, 422, &custom(format!("No commits between {onto} and {head}")), &[]);
-                        } else {
-                            let n = pulls.len() as u64 + 1;
-                            pulls.push((name.clone(), head, n));
-                            respond(req, 201, &page(n).to_string(), &[]);
-                        }
+                        let (code, body) = match (req.method().as_str(), rest.as_str()) {
+                            (_, "") if !bare.is_dir() => (404, r#"{"message":"Not Found"}"#.to_string()),
+                            // someone else's repository can be read, and only a team's can be pushed to
+                            ("GET", "") => (200, json!({"full_name": at, "permissions": {"pull": true, "push": !at.starts_with("stranger/")}}).to_string()),
+                            ("GET", r) if r.starts_with("commits/") => match r["commits/".len()..].to_string() {
+                                _ if !git_ok(&bare, &["show-ref", "--quiet"]) => (409, r#"{"message":"Git Repository is empty."}"#.to_string()),
+                                sha if git_ok(&bare, &["cat-file", "-e", &format!("{sha}^{{commit}}")]) => (200, json!({"sha": sha}).to_string()),
+                                sha => (422, json!({"message": format!("No commit found for SHA: {sha}")}).to_string()),
+                            },
+                            ("GET", "pulls") => {
+                                let query = full.split_once('?').map(|x| x.1).unwrap_or("");
+                                let head = query.split('&').find_map(|kv| kv.strip_prefix("head=")).map(decode).unwrap_or_default();
+                                let owner = at.split('/').next().unwrap_or("");
+                                (200, Value::Array(pulls.iter().filter(|p| p.at == at && p.state == "OPEN" && format!("{owner}:{}", p.head) == head).map(|p| page(p.n)).collect()).to_string())
+                            }
+                            ("POST", "pulls") => {
+                                let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+                                let (head, onto) = (s("head"), s("base"));
+                                if !has(&onto) {
+                                    (422, invalid("base"))
+                                } else if !has(&head) {
+                                    (422, invalid("head"))
+                                } else if pulls.iter().any(|p| p.at == at && p.head == head && p.state == "OPEN") {
+                                    (422, custom(format!("A pull request already exists for tester:{head}.")))
+                                } else if git_ok(&bare, &["merge-base", "--is-ancestor", &head, &onto]) {
+                                    (422, custom(format!("No commits between {onto} and {head}")))
+                                } else {
+                                    let n = pulls.len() as u64 + 1;
+                                    pulls.push(StubPull { at: at.clone(), head, base: onto, n, title: s("title"), body: s("body"), state: "OPEN".into(), by: "tester".into(), ..StubPull::default() });
+                                    (201, page(n).to_string())
+                                }
+                            }
+                            ("PATCH", _) if one.is_some() => {
+                                let p = pulls.iter_mut().find(|p| Some(p.n) == one).unwrap();
+                                if let Some(t) = v["title"].as_str() { p.title = t.into(); }
+                                if let Some(t) = v["body"].as_str() { p.body = t.into(); }
+                                if v["state"] == "closed" { p.state = "CLOSED".into(); }
+                                let mut one = page(p.n);
+                                one["closed_at"] = if p.state == "CLOSED" { json!("2026-12-22T09:20:00Z") } else { Value::Null };
+                                (200, one.to_string())
+                            }
+                            ("PUT", r) if r.ends_with("/merge") && !refusal.lock().unwrap().is_empty() => (405, json!({"message": *refusal.lock().unwrap()}).to_string()),
+                            ("PUT", r) if one.is_some() && r.ends_with("/merge") => {
+                                let p = pulls.iter_mut().find(|p| Some(p.n) == one).unwrap();
+                                if v["sha"] == sh_git(&bare, &["rev-parse", &format!("refs/heads/{}", p.head)]).as_str() {
+                                    (200, json!({"sha": stub_merge(&root, p), "merged": true}).to_string())
+                                } else {
+                                    (409, r#"{"message":"Head branch was modified. Review and try the merge again."}"#.to_string())
+                                }
+                            }
+                            _ => (404, r#"{"message":"Not Found"}"#.to_string()),
+                        };
+                        drop(pulls);
+                        respond(req, code, &body, &[]);
                     }
-                    p if p.starts_with("/tester/") => {
+                    p if p.starts_with("/tester/") || p.starts_with("/team/") => {
                         use base64::Engine;
                         let want = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{USERNAME}:{TOKEN}")));
                         if auth != want {
@@ -1105,11 +1497,11 @@ pub(crate) mod tests {
                 }
             }
         });
-        Stub { url, answers, log, repos, delay }
+        Stub { url, answers, log, repos, delay, pulls, checks, refuses }
     }
 
     /// Held for a test: one GitHub stand-in, a clean state and no sign-in kept.
-    fn setup(existing: &[&str], projects: Vec<String>) -> (MutexGuard<'static, ()>, Stub) {
+    pub(crate) fn setup(existing: &[&str], projects: Vec<String>) -> (MutexGuard<'static, ()>, Stub) {
         let held = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let s = stub(existing);
         *STAND_IN.lock().unwrap() = Some(StandIn { web: s.url.clone(), api: s.url.clone(), client_id: None, projects });
@@ -1136,7 +1528,7 @@ pub(crate) mod tests {
     }
 
     /// A job's end, as the page sees it: `last_push`.
-    fn finished(path: &str) -> Value {
+    pub(crate) fn finished(path: &str) -> Value {
         let until = Instant::now() + Duration::from_secs(30);
         loop {
             let last = status(Some(path))["project"]["last_push"].clone();
@@ -1157,7 +1549,7 @@ pub(crate) mod tests {
     }
 
     /// Signed in as the stand-in's user, as a finished sign-in leaves it.
-    fn signed_in() {
+    pub(crate) fn signed_in() {
         save_token(TOKEN).unwrap();
         write_private(&user_file(), r#"{"login":"tester","avatar_url":""}"#).unwrap();
     }
@@ -1348,10 +1740,12 @@ pub(crate) mod tests {
     }
 
     /// A project with one commit, as a known project.
-    fn project(s: &Stub) -> String {
+    pub(crate) fn project(s: &Stub) -> String {
         let dir = s.repos.parent().unwrap().join(format!("game-{}", paths::random_hex(1)));
         fs::create_dir_all(&dir).unwrap();
         sh_git(&dir, &["init", "-q", "-b", "main"]);
+        // the tests' git reads no settings of the computer's, the app's does: on Windows it would turn line ends around
+        sh_git(&dir, &["config", "core.autocrlf", "false"]);
         fs::write(dir.join("GAME.md"), "# A game\n").unwrap();
         sh_git(&dir, &["add", "-A"]);
         sh_git(&dir, &["commit", "-q", "-m", "first"]);
@@ -1666,6 +2060,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_address_names_its_repository_only_when_it_is_on_github() {
+        let (_held, s) = setup(&[], vec![]);
+        let host = s.url.split_once("://").unwrap().1;
+        for good in [format!("{}/team/site", s.url), format!("{}/team/site.git", s.url), format!("{}/team/site/", s.url), format!("http://someone@{host}/team/site.git"), format!("git@{host}:team/site.git"), format!("ssh://git@{host}/team/site")] {
+            assert_eq!(repo_of_url(&good).as_deref(), Some("team/site"), "{good}");
+        }
+        for bad in ["https://gitlab.example.com/team/site.git".to_string(), format!("http://{host}.example.com/team/site"), format!("http://x.example.com/{host}/team/site"), format!("{}/team", s.url), format!("{}/team/site/tree/main", s.url), "../site".into(), String::new()] {
+            assert_eq!(repo_of_url(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn a_chat_branch_goes_up_and_becomes_one_pull_request() {
         let (_held, s) = setup(&[], vec![]);
         let path = project(&s);
@@ -1721,7 +2127,8 @@ pub(crate) mod tests {
         let asked = s.log.lock().unwrap().iter().find(|(_, p, b)| p == "/repos/tester/my-game/pulls" && !b.is_empty()).map(|x| x.2.clone()).unwrap();
         let asked: Value = serde_json::from_str(&asked).unwrap();
         assert_eq!((asked["head"].as_str(), asked["base"].as_str(), asked["title"].as_str()), (Some("fridae/make-the-sword-shine"), Some("main"), Some("Lead")), "{asked}");
-        assert!(asked["body"].as_str().unwrap().ends_with("\n\n- Lead"), "its commits are listed: {asked}");
+        assert_eq!(asked["body"], "- Lead", "its commits are listed");
+        assert_eq!(chat.pull_api("pull_state", &json!({}))["pull"]["number"], 1, "and Fridae knows the request, opened by an older page or not");
         assert!(!Path::new(&path).join("sword.luau").exists(), "the project's own folder never saw it");
         crate::chat_tree::release(Path::new(&path), &tree, "x").unwrap();
     }

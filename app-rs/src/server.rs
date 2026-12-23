@@ -472,7 +472,7 @@ pub(crate) fn status() -> Value {
         },
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
         "busy": any_busy, "max_agents": Value::Null, "slots_used": slots_used, "models": MODELS,
-        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": guarded.gemini, "gemini_api": guarded.gemini_api, "gemini_images": guarded.gemini_images, "compact_idle": paths::compact_idle_in(&cfg), "compact_after": paths::compact_after_in(&cfg), "env_keys": guarded.env_keys, "settings_put_back": guarded.put_back, "alerts": paths::cfg_bool_in(&cfg, crate::alerts::KEY, true), "background_mode": paths::background_mode_on_in(&cfg), "version": VERSION, "update": update::state(), "ui_sync": crate::ui_sync::state(), "commands": guarded.commands, "remote_asks": crate::remote_host::asks_waiting(),
+        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": guarded.gemini, "gemini_api": guarded.gemini_api, "gemini_images": guarded.gemini_images, "compact_idle": paths::compact_idle_in(&cfg), "compact_after": paths::compact_after_in(&cfg), "finished_work": paths::finished_work(), "env_keys": guarded.env_keys, "settings_put_back": guarded.put_back, "alerts": paths::cfg_bool_in(&cfg, crate::alerts::KEY, true), "background_mode": paths::background_mode_on_in(&cfg), "version": VERSION, "update": update::state(), "ui_sync": crate::ui_sync::state(), "commands": guarded.commands, "remote_asks": crate::remote_host::asks_waiting(),
         // a brand-new install: the empty start shows the welcome card (server/first_run.rs)
         "first_run": first_run_open,
         "prompt_suggestions": paths::prompt_suggestions_on_in(&cfg),
@@ -929,6 +929,7 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/issues" => return send_json(crate::issues::handle(&body)),
         "/api/vault-sync" => return send_json(crate::vault_sync::handle(&body)),
         "/api/compact-settings" => return send_json(paths::set_compact_settings(&body)),
+        "/api/finished-work" => return send_json(paths::set_finished_work(&body)),
         "/api/theme-now" => return send_json(crate::app_mcp::events::report_theme(&body)),
         "/api/user-theme" => return send_json(crate::user_theme::handle_post(&body)),
         "/api/memory" => return send_json(crate::memory::api_post(&body)),
@@ -1032,7 +1033,10 @@ fn post(path: &str, body: Value) -> Reply {
             None => send_json(json!({"ok": false, "text": "That chat is gone."})),
         },
         "/api/chat-tree" => match (target, body["project"].as_str().filter(|p| !p.is_empty())) {
-            (Some(a), _) => send_json(a.workspace_api(body["action"].as_str().unwrap_or(""),body["method"].as_str())),
+            (Some(a), _) => send_json(match body["action"].as_str().unwrap_or("") {
+                pull if pull.starts_with("pull") => a.pull_api(pull, &body),
+                action => a.workspace_api(action,body["method"].as_str()),
+            }),
             // before a chat is made: whether its project can give it a worktree, and if not, why not
             (None, Some(p)) if projects::known(p) => {
                 send_json(crate::jj::probe(Path::new(p)))
@@ -1293,6 +1297,7 @@ fn post(path: &str, body: Value) -> Reply {
         }
         "/api/settings-start" => json_bool(paths::answer_start_note(flag("take_file"))),
         "/api/run-once" => json_bool(opencode::approve_once(&text_of("agent"), &text_of("command"))),
+        "/api/pulls" => send_json(crate::pulls::api(&body)),
         "/api/git" => send_json(projects::git(&text_of("path"), &text_of("action"), &body)),
         "/api/pick-files" => send_json(json!({"paths": promo::pick_files(&text_of("kind"))})),
         "/api/copy" => json_bool(textures::set_clipboard_text(&text_of("text"))),
@@ -1992,6 +1997,7 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/pick-files"
             | "/api/chat-import"
             | "/api/chat-tree"
+            | "/api/pulls"
             | "/api/issues"
             | "/api/vault-sync"
             | "/api/official-plugins"

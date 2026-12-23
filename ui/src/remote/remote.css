@@ -7,6 +7,10 @@
 #machine-menu { width: 260px; }
 #tree-menu { width: 272px; }
 #tree-menu .tr-branch { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
+/* where a pull request stands, in the branch chip's icon and in words in its menu */
+.chip.mc.pull > span { font-variant-numeric: tabular-nums; }
+.chip.mc.pull.good .mc-icon, .tr-say.good { color: var(--pd-git-a); }
+.chip.mc.pull.bad .mc-icon, .tr-say.bad, #tree-menu .mc-note.bad p { color: var(--bad-ink); }
 #machine-menu .mc-q, #tree-menu .mc-q { margin: 0; padding: 6px 8px 8px; font-size: 12px; line-height: 1.45; color: var(--dim); text-wrap: pretty; }
 .chip.mc.moving { color: var(--text); }
 .chip.mc .mc-to { flex: none; color: var(--dim); }
