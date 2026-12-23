@@ -22,6 +22,11 @@ export function daysAway(d: Date, now = new Date()) {
   return Math.round((day(d) - day(now)) / 86400000);
 }
 
+/** 16 random hex digits, to know one job from another. */
+export const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+export const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+/** A folder's path without the slashes it may end in. */
+export const noSlash = (path: string) => path.replace(/[\\/]+$/, "");
 /** The reader asked their system for less motion. */
 export const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 export const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));

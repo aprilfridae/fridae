@@ -30,6 +30,7 @@ import { FeedbackText, feedbackClass, type Feedback } from "./Feedback";
 import { ProjectStrip, stripOpen, closeProject, openProject } from "../project/strip";
 import { RunningServersPill } from "../project/scripts";
 import { later } from "../ui/later";
+import { make } from "../ui/dom";
 
 // Keep the current drawer through pointerdown. The click swaps its body in place.
 const headerTriggers = "#b-proj, #b-chat-settings, #chat-changes";
@@ -63,9 +64,8 @@ export function showTopNote(text: string, more?: HTMLElement): boolean {
   const bar = document.querySelector<HTMLElement>('.headfold[data-keep="headout"]'), b = document.body.classList;
   if (H.view !== "chat" || !bar?.offsetParent || b.contains("setup") || b.contains("usage") || barTaken()) return false;
   /* the drawer hugs the words as the message box's message does: one line up to about 52ch, then they wrap */
-  const probe = document.createElement("div"), msg = probe.appendChild(document.createElement("div"));
-  probe.className = "top-note"; msg.className = feedbackClass(text); msg.textContent = text;
-  if (more) msg.appendChild(document.createElement("span")).appendChild(more.cloneNode(true));
+  const probe = make("div", "top-note"), msg = probe.appendChild(make("div", feedbackClass(text), text));
+  if (more) msg.appendChild(make("span")).appendChild(more.cloneNode(true));
   probe.style.cssText = "position:absolute;left:0;top:0;width:max-content;visibility:hidden;pointer-events:none";
   bar.appendChild(probe);
   const note = { text, more, w: Math.ceil(probe.getBoundingClientRect().width / cssZoom()) };

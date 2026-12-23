@@ -1,7 +1,8 @@
 import { ALL_AIS } from "../providerSetup";
 import { api as apiCall } from "../api";
 import { SW, splitExpert, swTip } from "../sidebar/team";
-import { clamp } from "../util";
+import { cap, clamp } from "../util";
+import { remember, remembered, rememberedObject } from "../saved";
 
 export { SW, splitExpert, swTip };
 
@@ -67,23 +68,15 @@ export const hooks = {
   setView: (_v: string) => {},
 };
 
-try {
-  const saved0 = JSON.parse(localStorage.getItem("place") || "null");
-  if (saved0 && typeof saved0.proj === "string") {
-    app.curProj = saved0.proj;
-    app.view = saved0.view || "chat";
-  }
-} catch {}
-try { app.scale = clamp(parseInt(localStorage.getItem("scale") || "100", 10) || 100, 70, 200); } catch {}
-try {
-  const w = parseInt(localStorage.getItem("side-w") || "", 10);
-  document.documentElement.style.setProperty("--side-w", (w ? clamp(w, 200, 480) : 260) + "px");
-} catch {}
+const place = rememberedObject("place");
+if (typeof place.proj === "string") {
+  app.curProj = place.proj;
+  app.view = place.view || "chat";
+}
+app.scale = clamp(parseInt(remembered("scale") || "100", 10) || 100, 70, 200);
 
 export const fridaeApp = () => window.fridae;
 export const api = (path: string, body?: unknown) => apiCall(path, body);
-export const esc = (s: string) =>
-  String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 export function el(tag: string, cls?: string, html?: string): any {
   const e = document.createElement(tag);
@@ -138,7 +131,7 @@ export function setScale(v: number) {
   } else {
     document.documentElement.style.zoom = String(app.scale / 100);
   }
-  try { localStorage.setItem("scale", String(app.scale)); } catch {}
+  remember("scale", app.scale);
   fridaeApp()?.store.set({ scale: app.scale });
 }
 
@@ -224,7 +217,6 @@ export function xpState(h: any): [string, string] {
   return [words, h.busy ? " live" : h.started && h.last !== "Stopped" && h.last !== "Needs attention" ? " ok" : ""];
 }
 
-export const cap = (s: string) => (s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : s);
 export const prName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() || p;
 const normPath = (x: string) => String(x || "").replace(/\\/g, "/").replace(/\/+$/, "");
 export const samePath = (a: string, b: string) => normPath(a) === normPath(b);

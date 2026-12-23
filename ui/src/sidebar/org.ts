@@ -7,6 +7,7 @@ import { host } from "../host";
 import { machineOf } from "../remote/route";
 import { redraw } from "./fold";
 import { clockTime, dayMonth, daysAway } from "../util";
+import { remember, rememberedObject } from "../saved";
 
 export type Org = { unread?: boolean; snooze?: number; group?: string | null; root?: string | null };
 export type SecId = "pinned" | "active" | "working" | "snoozed" | "settled";
@@ -44,15 +45,11 @@ export function withOrgEvent(saved: any, e: any): any {
 
 /* Which sections and groups are folded: kept between visits. Snoozed and Settled start folded. */
 const SHUT_FIRST: Record<string, boolean> = { snoozed: true, settled: true };
-let folds: Record<string, boolean> = {};
-try {
-  const f = JSON.parse(localStorage.getItem("side-sections") || "{}");
-  if (f && typeof f === "object") folds = f;
-} catch {}
+const folds: Record<string, boolean> = rememberedObject("side-sections");
 export const secOpen = (key: string) => (key in folds ? folds[key] : !SHUT_FIRST[key]);
 export function setSecOpen(key: string, on: boolean) {
   if (on === !SHUT_FIRST[key]) delete folds[key]; else folds[key] = on;
-  try { localStorage.setItem("side-sections", JSON.stringify(folds)); } catch {}
+  remember("side-sections", folds);
 }
 export const settledAll = { on: false };
 

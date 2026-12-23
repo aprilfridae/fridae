@@ -1,10 +1,6 @@
-import { highlight, langOf } from "./highlight";
+import { esc, highlight, langOf } from "./highlight";
 import { withToken } from "../api";
 
-const ESC_TEST = /[&<>"]/;
-const ESC_RE = /[&<>"]/g;
-const ESC_MAP: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
-export const esc = (s: string) => (ESC_TEST.test(s) ? s.replace(ESC_RE, (c) => ESC_MAP[c]) : s);
 
 const LINK = /`[^`]+`|(!?)\[((?:\\.|[^\]\\])*)\]\((?:<([^>\n]+)>|([^)\s]+))\)/g;
 const BULLET = /^\s*[-*•]\s+/;
@@ -262,7 +258,6 @@ export function md(src: string, depth = 0, shows?: Record<string, string> | null
   try { return renderMdDirect(src, depth); } finally { pics = was; }
 }
 
-export const cap = (s: string) => (s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : s);
 export const extOf = (name: string) => (/\.([A-Za-z0-9]{1,5})$/.exec(name || "")?.[1].toLowerCase() || "file");
 
 const types: [RegExp, string, string][] = [

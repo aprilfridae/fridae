@@ -4,6 +4,7 @@ import { cell } from "../store";
 import { C, fit, note, send, setText, text } from "./compose";
 import { H } from "./host";
 import { poke } from "./chatStore";
+import { remember, remembered } from "../saved";
 
 export type VoiceMode = "dictate" | "handsfree";
 export type VoicePhase = "idle" | "listening" | "transcribing" | "speaking" | "error";
@@ -20,15 +21,13 @@ export type VoiceState = {
   engine: "none" | "speech" | "recorder";
 };
 
-const lsGet = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
-const lsSet = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch {} };
 
 const IDLE_BARS = [0.16, 0.16, 0.16, 0.16, 0.16];
 
 export const voice = cell<VoiceState>({
   on: false,
-  mode: lsGet("fridae_voice_mode") === "handsfree" ? "handsfree" : "dictate",
-  speak: lsGet("fridae_voice_speak") === "1",
+  mode: remembered("fridae_voice_mode") === "handsfree" ? "handsfree" : "dictate",
+  speak: remembered("fridae_voice_speak") === "1",
   phase: "idle",
   bars: IDLE_BARS,
   interim: "",
@@ -396,7 +395,7 @@ export function toggleVoice() {
 }
 
 export function setVoiceMode(mode: VoiceMode) {
-  lsSet("fridae_voice_mode", mode);
+  remember("fridae_voice_mode", mode);
   patch({ mode });
   clearSilenceTimer();
   if (mode === "handsfree" && voice.get().on) flashStatus("Hands-free: sends on pause");
@@ -409,7 +408,7 @@ export function toggleVoiceMode() {
 
 export function toggleVoiceSpeak() {
   const next = !voice.get().speak;
-  lsSet("fridae_voice_speak", next ? "1" : "0");
+  remember("fridae_voice_speak", next ? "1" : "0");
   patch({ speak: next });
   if (!next && typeof window !== "undefined" && "speechSynthesis" in window) {
     try { window.speechSynthesis.cancel(); } catch {}

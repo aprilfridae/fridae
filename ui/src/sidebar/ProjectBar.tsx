@@ -24,16 +24,15 @@ import { openProject } from "../project/strip";
 import { needsCount, needsStrong } from "../review/model";
 import { isHome, machineOf, nameOf, troubleOf } from "../remote/route";
 import { solid, stroke } from "../ui/icons";
-import { halt, listen } from "../util";
+import { halt, listen, noSlash } from "../util";
 
 export type ProjectGroup = {
   key: string; name: string; primary: any; paths: string[]; badge: ProjectBadge; where: string;
 };
 
 export function projectBadgeFor(projects: any[], projPath?: string | null, fallbackName?: string | null): ProjectBadge {
-  const norm = (p: string) => p.replace(/[\\/]+$/, "");
   const list = projects || [];
-  const hit = projPath ? list.find((x: any) => x.path === projPath || norm(x.path) === norm(projPath)) : null;
+  const hit = projPath ? list.find((x: any) => x.path === projPath || noSlash(x.path) === noSlash(projPath)) : null;
   const rawName = (hit?.name || fallbackName || "").trim();
   const key = hit ? nameKey(hit) : rawName.toLowerCase();
   const siblings = key ? list.filter((x: any) => nameKey(x) === key) : hit ? [hit] : [];

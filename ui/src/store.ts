@@ -1,5 +1,6 @@
 /* Shared reactive store and local cell primitives for Preact screens. */
 import { useEffect, useReducer, useRef } from "preact/hooks";
+import { remembered } from "./saved";
 
 export type Project = { plugin_access?:{roblox:boolean; shorts:boolean}; shorts?: boolean; path: string; name: string; type?: string; kind?: string; bible?: boolean; kind_set?: boolean; machine?: string; box?: string; box_set?: boolean; icon?: string; icon_color?: string };
 export type Machine = { id: string; name: string; addr: string; port: number; fp: string; online: boolean; last_seen?: number; paired?: boolean; trouble?: string };
@@ -43,7 +44,7 @@ export type State = {
   wizardPreview: boolean;
 };
 
-const readFollowUp = (): FollowUp => { try { return localStorage.getItem("followup") === "steer" ? "steer" : "queue"; } catch { return "queue"; } };
+const readFollowUp = (): FollowUp => remembered("followup") === "steer" ? "steer" : "queue";
 let state: State = {
   projects: [], projReply: { projects: [] }, review: {}, reviewDone: {}, reviewJump: null, light: null,
   status: {}, polls: 0, ais: [], curProj: "", settings: { open: false, page: "general", n: 0 },

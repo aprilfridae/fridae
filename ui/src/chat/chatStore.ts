@@ -6,7 +6,6 @@ import { changesPeek } from "../changes/state";
 import { btwEvent } from "./Btw";
 import { useEffect, useLayoutEffect, useReducer } from "preact/hooks";
 import { H } from "./host";
-import { cap } from "./md";
 import { api } from "../api";
 import { at as machinePath, machineOf, eventFrom } from "../remote/route";
 import { C } from "./compose";
@@ -16,7 +15,7 @@ import { foldAppTools } from "./appTools";
 import { store } from "../store";
 import { forget, markReview, things } from "../review/model";
 import { learnedEvent, learnedItem } from "./Learned";
-import { still } from "../util";
+import { cap, still } from "../util";
 
 const START_LABELS: Record<string, (ai: string) => string> = {
   plugins: (ai) => `Loading ${ai} plugins`, mcp: (ai) => `Starting ${ai} MCP servers`,

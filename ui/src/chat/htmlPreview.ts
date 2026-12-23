@@ -2,48 +2,31 @@
    BrowserDocumentFrame (MIT, see THIRD_PARTY.md). */
 import "./htmlPreview.css";
 import { previewDocument, standaloneHtml, viewportLayout } from "./htmlDocument";
-import { clamp, copyText } from "../util";
+import { clamp } from "../util";
 import { relayout } from "./Timeline";
+import { barButton, copyButton, make } from "../ui/dom";
 
 const limit = 4 * 1024 * 1024;
 
 function mount(anchor: HTMLElement, pre: HTMLPreElement, title: string, url?: string) {
-  const card = document.createElement("dialog");
-  card.className = "html-preview";
+  const card = make("dialog", "html-preview");
   card.setAttribute("aria-label", title);
   card.open = true;
-  const bar = document.createElement("div");
-  bar.className = "html-bar";
-  const label = document.createElement("span");
-  label.textContent = title;
-  bar.append(label);
-  function action(name: string, run: () => void) {
-    const b = document.createElement("button");
-    b.className = "pill sm";
-    b.type = "button";
-    b.textContent = name;
-    b.onclick = run;
-    bar.append(b);
-    return b;
-  }
-
-  const frame = document.createElement("iframe");
+  const bar = make("div", "html-bar"), frame = make("iframe");
+  bar.append(make("span", "", title));
   frame.title = title;
   frame.sandbox.add("allow-scripts");
   frame.referrerPolicy = "no-referrer";
   frame.allow = "microphone 'none'; camera 'none'; geolocation 'none'; display-capture 'none'";
   frame.loading = "lazy";
-  const toggle = action("Code", () => {
+  const toggle = barButton(bar, "Code", () => {
     frame.hidden = !frame.hidden;
     pre.hidden = !frame.hidden;
     toggle.textContent = frame.hidden ? "Preview" : "Code";
     relayout();
   });
-  const copy = action("Copy", async () => {
-    copy.textContent = await copyText(pre.textContent || "") ? "Copied" : "Copy failed";
-    setTimeout(() => { copy.textContent = "Copy"; }, 1300);
-  });
-  const expand = action("Expand", () => {
+  const copy = copyButton(bar, () => pre.textContent || "");
+  const expand = barButton(bar, "Expand", () => {
     card.close();
     if (expanded) card.open = true;
     else card.showModal();
@@ -90,9 +73,7 @@ function mount(anchor: HTMLElement, pre: HTMLPreElement, title: string, url?: st
       if (!res.ok || Number(res.headers.get("content-length")) > limit) throw Error();
       const source = await res.text();
       if (signal.aborted) return;
-      const code = document.createElement("code");
-      code.textContent = source;
-      pre.append(code);
+      pre.append(make("code", "", source));
     }
     const source = pre.textContent || "";
     if (source.length > limit || !source.trim()) throw Error();
@@ -123,8 +104,7 @@ function mount(anchor: HTMLElement, pre: HTMLPreElement, title: string, url?: st
 export function wireHtmlPreviews(root: HTMLElement, text: string) {
   const cleanups: (() => void)[] = [];
   if (standaloneHtml(text)) {
-    const pre = document.createElement("pre");
-    pre.textContent = text;
+    const pre = make("pre", "", text);
     root.replaceChildren(pre);
     cleanups.push(mount(pre, pre, "HTML preview"));
   } else {
@@ -133,7 +113,7 @@ export function wireHtmlPreviews(root: HTMLElement, text: string) {
     }
     for (const link of root.querySelectorAll<HTMLAnchorElement>(".file-card a.output-download[download]")) {
       if (!/\.html?$/i.test(link.download) || link.origin !== location.origin || !/^\/(m\/[^/]+\/)?att\//.test(link.pathname)) continue;
-      cleanups.push(mount(link.closest<HTMLElement>(".file-card")!, document.createElement("pre"), link.download, link.href));
+      cleanups.push(mount(link.closest<HTMLElement>(".file-card")!, make("pre"), link.download, link.href));
     }
   }
   if (cleanups.length) return () => cleanups.forEach(dispose => dispose());

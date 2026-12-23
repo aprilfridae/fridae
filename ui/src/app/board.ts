@@ -1,10 +1,12 @@
 import {
-  SW, aiName, api, app, bdName, composerEl, docEl, el, esc, fridaeApp, hasOpenModal, hooks,
+  SW, aiName, api, app, bdName, composerEl, docEl, el, fridaeApp, hasOpenModal, hooks,
   isHelper, projKey, putAttr, putText, putTitle, setScale, swTip, swarmOf, thingOf,
 } from "./state";
 import { TAB_W, TAB_H, setClipPath } from "../chat/PullBar";
 import { sideDrawerPaths } from "../chat/tab";
 import { clamp, clockTime, halt, still } from "../util";
+import { remember, remembered } from "../saved";
+import { esc } from "../chat/highlight";
 
 export function teamsToStore() {
   const teams: Record<string, any> = {};
@@ -80,7 +82,7 @@ export function swarmFocus(p: any) {
 }
 
 let bdShut = false, bdNarrow = false, bdNarrowOpen = false;
-try { bdShut = localStorage.getItem("board-shut") === "1"; } catch {}
+bdShut = remembered("board-shut") === "1";
 const BD_FOOT_H = 64, BD_FOOT_W = 16, BD_OPEN_MS = 260, BD_CLOSE_MS = 220;
 const bdEase = (u: number) => (u >= 1 ? 1 : u <= 0 ? 0 : 1 - Math.pow(1 - u, 2.1));
 let bdMetrics = { w: TAB_H, h: TAB_W, open: false, panelW: 340, tabW: TAB_H, H: 500, boxW: 360 };
@@ -448,7 +450,7 @@ export function paintBoard(animate = false) {
 
 function bdOpen(on: boolean) {
   if (bdNarrow) bdNarrowOpen = on;
-  else { bdShut = !on; try { localStorage.setItem("board-shut", on ? "0" : "1"); } catch {} }
+  else { bdShut = !on; remember("board-shut", on ? "0" : "1"); }
   paintBoard(true);
   if (on) {
     docEl("bd-panel")?.removeAttribute("inert");

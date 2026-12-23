@@ -6,6 +6,7 @@ import { cell, store } from "../store";
 import type { Schedule } from "./model";
 import { baseName } from "../project/kind";
 import { quiet } from "../util";
+import { remember, remembered } from "../saved";
 
 type Quality = { passed?: boolean; ok?: boolean; notes?: string[]; problems?: string[] };
 export type CardBeat = { id?: string; time: number; label: string };
@@ -48,12 +49,10 @@ const hideKey = (c: Card) => "shorts-hidden:" + c.id;
 const version = (c: Card) => c.delivery?.url || JSON.stringify([c.created, c.mtime, c.revision]);
 export function hideLocal(c: Card, hide: boolean) {
   if (lib.get().get(c.id) !== c) return false;
-  try {
-    if (hide) { localStorage.setItem(hideKey(c), version(c)); hidden.add(c); }
-    else { localStorage.removeItem(hideKey(c)); hidden.delete(c); }
-    lib.poke();
-    return true;
-  } catch { return false; }
+  if (!remember(hideKey(c), hide ? version(c) : null)) return false;
+  if (hide) hidden.add(c); else hidden.delete(c);
+  lib.poke();
+  return true;
 }
 
 export function useGallery(items: Schedule[]) {
@@ -71,7 +70,7 @@ export function upsert(card: Card | null | undefined, batch=false) {
   if (!card?.id) return false;
   const had = lib.get().get(card.id);
   if (had && (card.delivery ? had.delivery?.url === card.delivery.url : (had.mtime || 0) >= (card.mtime || 0))) return false;
-  try { if (localStorage.getItem(hideKey(card)) === version(card)) hidden.add(card); } catch {}
+  if (remembered(hideKey(card)) === version(card)) hidden.add(card);
   lib.get().set(card.id, card);
   if (!batch && !card.delivery) syncDrafts();
   libRev.set(libRev.get() + 1);

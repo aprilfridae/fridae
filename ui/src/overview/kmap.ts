@@ -4,6 +4,7 @@ import { load3d, sharp, stepPaced, watchMotion, type Mod } from "./load3d";
 import { ovMode } from "./mode";
 import type { Label, Layout, Space } from "../graph3d/index";
 import { clamp, listen } from "../util";
+import { remember, rememberedObject } from "../saved";
 
 export type Note = { id: number; title: string; group: string; category?: string; section?: string; sectionKind?: string; kind?: string; shelf: string; path: string; madeBy?: string | null; uses?: number; state?: string };
 export type Graph = { notes: Note[]; links: [number, number][]; categories?: string[] };
@@ -22,17 +23,15 @@ let rest: Map<string, [number, number, number]> | null = null;
 function restAt() {
   if (rest) return rest;
   rest = new Map();
-  try {
-    const j = JSON.parse(localStorage.getItem(REST_KEY) || "null");
-    if (j?.v === REST_V && j.at && typeof j.at === "object")
-      for (const k in j.at) { const a = j.at[k]; if (Array.isArray(a) && a.length === 3 && a.every((x: unknown) => typeof x === "number" && isFinite(x))) rest.set(k, a as [number, number, number]); }
-  } catch {}
+  const { v, at } = rememberedObject(REST_KEY);
+  if (v === REST_V && at && typeof at === "object")
+    for (const k in at) { const a = at[k]; if (Array.isArray(a) && a.length === 3 && a.every((x: unknown) => typeof x === "number" && isFinite(x))) rest.set(k, a as [number, number, number]); }
   return rest;
 }
 function keepRest(notes: Note[], pos: Float32Array) {
   const r = restAt(), at: Record<string, number[]> = {};
   notes.forEach((x, i) => { const v: [number, number, number] = [Math.round(pos[i * 3]), Math.round(pos[i * 3 + 1]), Math.round(pos[i * 3 + 2])]; r.set(x.path, v); at[x.path] = v; });
-  try { localStorage.setItem(REST_KEY, JSON.stringify({ v: REST_V, at })); } catch {}
+  remember(REST_KEY, { v: REST_V, at });
 }
 
 function ring(radii: number[], gap: number) {

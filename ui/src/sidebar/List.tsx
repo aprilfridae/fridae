@@ -12,7 +12,7 @@ import { closeMenu, openRowMenu } from "./ProjectMenu";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { ExpertRowView, FewRowView, MoreRowView, SecRowView, ThreadCardRowView } from "./rows";
 import { markRead, settling } from "./org";
-import { halt, listen } from "../util";
+import { halt, listen, noSlash } from "../util";
 
 const navNow = () => store.get().nav;
 
@@ -53,8 +53,7 @@ export function List() {
 
   useEffect(() => {
     if (scope === ALL_PROJECTS || !nav.proj || isHome(nav.proj) || nav.view !== "chat") return;
-    const norm = (p: string) => p.replace(/[\\/]+$/, "");
-    const hit = projects.find((p: any) => p.path === nav.proj || norm(p.path) === norm(nav.proj!));
+    const hit = projects.find((p: any) => p.path === nav.proj || noSlash(p.path) === noSlash(nav.proj!));
     if (hit) { const k = nameKey(hit); if (k !== scope) setProjectScope(k); }
   }, [nav.proj, nav.view, projects]);
 

@@ -4,6 +4,7 @@ import { pal, palView, closePalette } from "../palette/state";
 import { TabShape, drawerPaths, drawerRadius } from "./tab";
 import { stroke } from "../ui/icons";
 import { clamp, listen, still } from "../util";
+import { remember, remembered } from "../saved";
 
 export const TAB_W = 148, TAB_H = 16, STIFF = 380, DAMP = 30, SWAP_FADE = 140;
 const TOP = 48, FOOT_W = 64, FOOT_H = 16, SHEET_STIFF = 580, SHEET_DAMP = 48.2;
@@ -63,7 +64,7 @@ const bodyKey = (t: any) => {
 export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
   keep: string; what: string; bar: string; cls?: string; hideTab?: boolean; drawer?: Drawer; children: any;
 }) {
-  const [savedOut, setOut] = useState(() => { try { return localStorage.getItem(keep) === "1"; } catch { return false; } });
+  const [savedOut, setOut] = useState(() => remembered(keep) === "1");
   const out = !hideTab && savedOut;
   const [moving, setMoving] = useState(false);
   const outRef = useRef(out); outRef.current = out;
@@ -298,7 +299,7 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
   const fold = () => {
     const v = !out; outRef.current = v; setOut(v); setMoving(true);
     clearTimeout(foldT.current); foldT.current = window.setTimeout(() => setMoving(false), 320);
-    try { localStorage.setItem(keep, v ? "1" : "0"); } catch {}
+    remember(keep, v ? "1" : "0");
   };
 
   const now = drawer || shown, body = now?.body || null, bodyId = body ? bodyKey(body.type) : "";

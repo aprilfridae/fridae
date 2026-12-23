@@ -10,6 +10,7 @@ import { Sprout } from "./Sprout";
 import { stroke } from "../ui/icons";
 import { canMark, mark } from "./marks";
 import { halt, listen } from "../util";
+import { make } from "../ui/dom";
 
 type Item = { bid: string; question: string; state: "asking" | "done" | "failed"; answer?: string; error?: string; quote?: string };
 export type BtwQuoteSource = { range?: Range | null; rowKey?: string };
@@ -123,8 +124,7 @@ function wrapRangeFallback(range: Range) {
       const part = document.createRange();
       part.setStart(node, from);
       part.setEnd(node, to);
-      const mark = document.createElement("mark");
-      mark.className = "btw-hl";
+      const mark = make("mark", "btw-hl");
       mark.dataset.btwHl = "1";
       part.surroundContents(mark);
       fallbackMarks.push(mark);

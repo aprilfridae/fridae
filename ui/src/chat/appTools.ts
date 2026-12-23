@@ -5,6 +5,7 @@ import { api } from "../api";
 import { host } from "../host";
 import { store } from "../store";
 import { halt } from "../util";
+import { make } from "../ui/dom";
 
 export const OUTCOME: Record<string, string> = { allowed: "allowed", declined: "declined", cancelled: "closed", timed_out: "timed out" };
 export type Link = { kind: "chat" | "project"; id: string; title: string };
@@ -43,7 +44,7 @@ export function wireChips(root: HTMLElement, from: string) {
   root.querySelectorAll<HTMLAnchorElement>("a.app-link").forEach((a) => {
     const kind = a.dataset.chat !== undefined ? "chat" : "project", id = a.dataset.chat ?? a.dataset.project ?? "";
     if (!known(kind, id, from)) {
-      const s = document.createElement("span"); s.className = "app-link plain"; s.textContent = a.textContent; a.replaceWith(s); return;
+      a.replaceWith(make("span", "app-link plain", a.textContent!)); return;
     }
     a.onclick = (ev) => { halt(ev); openLink(kind, id, from); };
   });
@@ -59,8 +60,7 @@ export function wireChips(root: HTMLElement, from: string) {
   root.querySelectorAll<HTMLAnchorElement>("a.file-link").forEach((a) => {
     const m = machineOf(from);
     if (m) {
-      const s = document.createElement("span");
-      s.className = "file-link plain";
+      const s = make("span", "file-link plain");
       s.title = `${a.title} (on ${nameOf(m)})`;
       s.innerHTML = a.innerHTML;
       a.replaceWith(s);

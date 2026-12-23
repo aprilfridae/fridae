@@ -13,6 +13,7 @@ import { bare } from "../remote/route";
 import {acceptPlugins,installs} from "../settings/catalog";
 import { startTreeDraft, wantsTree, workspaceFor } from "../chat/treePref";
 import { quiet } from "../util";
+import { remember } from "../saved";
 
 export const chatPoke = () => fridaeApp().chat.poke();
 export const closePops = () => fridaeApp().chat.closePops();
@@ -81,10 +82,7 @@ export function savePlace() {
     app.homeProj = app.curProj;
     if (!isPage(app.view)) app.lastTab[app.curProj] = app.view;
   }
-  try {
-    const view = app.view === "all" ? "all" : isPage(app.view) ? "chat" : app.view;
-    localStorage.setItem("place", JSON.stringify({ proj: app.homeProj === null ? "" : app.homeProj, view }));
-  } catch {}
+  remember("place", { proj: app.homeProj === null ? "" : app.homeProj, view: app.view === "all" ? "all" : isPage(app.view) ? "chat" : app.view });
 }
 
 export function paintView() {

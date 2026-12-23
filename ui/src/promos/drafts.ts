@@ -5,6 +5,7 @@ import { cell, store, type Project } from "../store";
 import { at, eventFrom, withM } from "../remote/route";
 import type { Card } from "./lib";
 import { quiet } from "../util";
+import { remember, remembered, rememberedObject } from "../saved";
 
 type Source = Pick<Project, "path" | "shorts"> & {
   projectId?: string; machine?: string; shorts_set?: boolean; plugin_access?: { shorts?: boolean };
@@ -16,10 +17,8 @@ const claimed = new Set<string>();
 const claimKey = (url: string) => "shorts-exported:" + url;
 function claimedByExport(url: string, matches: boolean) {
   if (claimed.has(url)) return true;
-  try {
-    if (matches) localStorage.setItem(claimKey(url),"1");
-    else if (localStorage.getItem(claimKey(url)) !== "1") return false;
-  } catch { if (!matches) return false; }
+  if (matches) remember(claimKey(url), "1");
+  else if (remembered(claimKey(url)) !== "1") return false;
   claimed.add(url);
   return true;
 }
@@ -59,10 +58,8 @@ export function pairedCard(machine: string, c: Card): Card | undefined {
 // closing a chat don't make its deliveries disappear. Revalidate every field.
 type Saved = { machine:string; projectId:string; agent:string; key:string; url:string; mtime:number };
 function read(): Saved[] {
-  try {
-    const rows=JSON.parse(localStorage.getItem(cache) || "[]");
-    return Array.isArray(rows) ? rows.filter(v => v && typeof v.key==="string" && typeof v.agent==="string" && Number.isFinite(v.mtime)) : [];
-  } catch { return []; }
+  const rows = rememberedObject(cache);
+  return Array.isArray(rows) ? rows.filter(v => v && typeof v.key==="string" && typeof v.agent==="string" && Number.isFinite(v.mtime)) : [];
 }
 export function restoreDrafts(projects: Source[]) {
   const map=projectDrafts.get();
@@ -87,10 +84,8 @@ export function indexDeliveries(p: Source, agent: string, pics: Record<string,st
     changed.push({machine,projectId,agent,key,url,mtime:c.mtime});
   }
   if (!changed.length) return false;
-  try {
-    const old=read().filter(r=>!changed.some(x=>x.machine===r.machine && x.projectId===r.projectId && x.key===r.key));
-    localStorage.setItem(cache,JSON.stringify([...changed,...old].slice(0,1000)));
-  } catch { /* private browsing still has the current session */ }
+  const old = read().filter(r=>!changed.some(x=>x.machine===r.machine && x.projectId===r.projectId && x.key===r.key));
+  remember(cache, [...changed, ...old].slice(0, 1000)); // private browsing still has the current session
   projectDrafts.poke();
   return true;
 }

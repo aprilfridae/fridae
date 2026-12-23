@@ -1,6 +1,6 @@
 import type { Chat, Member, State } from "../store";
 import { needsCount, needsStrong } from "../review/model";
-import { ago } from "../util";
+import { ago, noSlash } from "../util";
 import { SW, bornAt, memberOf, splitExpert, swTip, thingOf } from "./team";
 import { TROUBLE_SHORT, bare, isHome, machineOf, troubleOf } from "../remote/route";
 import { movingTo } from "../remote/move";
@@ -132,17 +132,16 @@ export function rowsOf(s: Slice): Row[] {
 
   const groups = groupProjects(projects, s.machines);
   const activeScope = resolveActiveScope(s.scope || "", groups, nav.proj);
-  const normPath = (p: string) => p.replace(/[\\/]+$/, "");
   const pathMeta = new Map<string, { key: string; name: string; badge: ProjectBadge }>();
   for (const g of groups) {
     const meta = { key: g.key, name: g.name, badge: g.badge };
-    for (const p of g.paths) { pathMeta.set(p, meta); pathMeta.set(normPath(p), meta); }
+    for (const p of g.paths) { pathMeta.set(p, meta); pathMeta.set(noSlash(p), meta); }
   }
   const metaFor = (projPath: string) => {
     if (!projPath || isHome(projPath)) return { key: "__loose__", name: "No project", badge: projectBadge("") };
-    const hit = pathMeta.get(projPath) || pathMeta.get(normPath(projPath));
+    const hit = pathMeta.get(projPath) || pathMeta.get(noSlash(projPath));
     if (hit) return hit;
-    const pr = projects.find((x) => x.path === projPath || normPath(x.path) === normPath(projPath));
+    const pr = projects.find((x) => x.path === projPath || noSlash(x.path) === noSlash(projPath));
     const rawName = pr?.name || bare(projPath).split(/[\\/]/).filter(Boolean).pop() || "Project";
     return { key: rawName.trim().toLowerCase() || projPath, name: rawName, badge: projectBadgeFor(projects, projPath, rawName) };
   };

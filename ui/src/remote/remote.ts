@@ -7,7 +7,7 @@ import { C, moveAttachments } from "../chat/compose";
 import { store, type Machine } from "../store";
 import { sayChip } from "./notice";
 import { at, bare, eventFrom, isHome, machineOf, markOnline, nameOf, troubleOf, troubleSaid, withM } from "./route";
-import { quiet } from "../util";
+import { newId, noSlash, quiet } from "../util";
 
 const cursor: Record<string, number> = {}, boots: Record<string, string> = {}, following = new Set<string>();
 const projs: Record<string, any[]> = {}, hist: Record<string, { chats: any[]; deleted: any[] }> = {};
@@ -189,7 +189,7 @@ let preservingDraftTarget = false;
 const normProjName = (x: { name?: string; path: string }) => {
   const n = (x.name || "").trim().toLowerCase();
   if (n) return n;
-  const b = bare(x.path).replace(/[\\/]+$/, "");
+  const b = noSlash(bare(x.path));
   return (b.split(/[\\/]/).filter(Boolean).pop() || b).toLowerCase();
 };
 
@@ -249,7 +249,6 @@ export async function readStatus(m: string, force = false) {
   if (r?.ai) { poke(); window.dispatchEvent(new CustomEvent("fridae-remote-status", { detail: { machine: m, status: r } })); }
 }
 
-const newJobId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 export async function prepareDraftProject(key: string, wantAi: string): Promise<{ ok: boolean; key: string }> {
   const dt = draftTargetFor(key);
@@ -270,7 +269,7 @@ export async function prepareDraftProject(key: string, wantAi: string): Promise<
   if (why) return fail(why);
 
   draftCopy = { from: dt.from, to: dt.to, projectName: dt.projectName, stage: "copy" }; poke();
-  const job = newJobId();
+  const job = newId();
   const ask = setInterval(async () => {
     const r = await quiet("/api/project-copy", { action: "progress", job });
     if (draftCopy && draftCopy.stage === "copy" && r && r.ok) { draftCopy = { ...draftCopy, copied: [r.done, r.total] }; poke(); }

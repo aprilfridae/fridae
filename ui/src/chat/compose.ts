@@ -15,6 +15,7 @@ import { onComposerSentOrCleared } from "./voice";
 import { canMultiModel, clearMultiTargets, multiTargets, setCompareMode } from "./multiModel";
 import { shortsSendOpts } from "./shortsPicks";
 import { quiet } from "../util";
+import { remember, remembered, rememberedObject } from "../saved";
 
 export const MODELS: [string, string, string][] = [["fable", "Fable", ""], ["opus", "Opus", ""], ["sonnet", "Sonnet", ""], ["haiku", "Haiku", ""]];
 const EFFORTS: [string, string][] = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra"], ["max", "Max"]];
@@ -30,21 +31,17 @@ export type Att = {
   abort?: AbortController; uploadId?: string;
 };
 
-const get = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
-const keep = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch {} };
-const json = (k: string) => { try { return JSON.parse(localStorage.getItem(k) || "{}"); } catch { return {}; } };
-
 export const C = {
   runMode: "full", autoPilot: false, overNight: false, fullAuto: true,
-  selfTest: get("selftest") === "1", geminiMode: get("gemini") === "1",
-  chosenModel: json("models") as Record<string, string>, chosenEffort: json("efforts") as Record<string, string>,
+  selfTest: remembered("selftest") === "1", geminiMode: remembered("gemini") === "1",
+  chosenModel: rememberedObject("models") as Record<string, string>, chosenEffort: rememberedObject("efforts") as Record<string, string>,
   pending: [] as Att[], box: null as HTMLTextAreaElement | null,
   pop: "", draftAccount: null as { ai: string; name: string } | null,
-  followUp: (get("followup") === "steer" ? "steer" : "queue") as FollowUp,
+  followUp: (remembered("followup") === "steer" ? "steer" : "queue") as FollowUp,
 };
-export function setSelfTest(v: boolean) { C.selfTest = v; keep("selftest", v ? "1" : "0"); poke(); }
-export function setGeminiMode(v: boolean) { C.geminiMode = !!v; keep("gemini", C.geminiMode ? "1" : "0"); poke(); }
-export function setFollowUp(mode: FollowUp) { C.followUp = mode; keep("followup", mode); store.set({ followUp: mode }); poke(); }
+export function setSelfTest(v: boolean) { C.selfTest = v; remember("selftest", v ? "1" : "0"); poke(); }
+export function setGeminiMode(v: boolean) { C.geminiMode = !!v; remember("gemini", C.geminiMode ? "1" : "0"); poke(); }
+export function setFollowUp(mode: FollowUp) { C.followUp = mode; remember("followup", mode); store.set({ followUp: mode }); poke(); }
 
 export async function steerOldestQueued(p: any): Promise<boolean> {
   if (!p?.q?.items?.length || p.q.paused) return false;
@@ -133,12 +130,12 @@ function openCodeModels(listed: [string, string][], using?: string): [string, st
 // Each chat keeps its own model and effort. The app-wide pick (C.chosenModel) is only the default for chats
 // that have not picked one; a chat that has sent before falls back to the model its last message ran on.
 type ChatPick = { ai: string; model?: string; effort?: string; at: number };
-const chatPicks: Record<string, ChatPick> = json("chatPicks");
+const chatPicks: Record<string, ChatPick> = rememberedObject("chatPicks");
 const MAX_CHAT_PICKS = 400;
 function keepChatPicks() {
   const ids = Object.keys(chatPicks);
   if (ids.length > MAX_CHAT_PICKS) ids.sort((a, b) => chatPicks[a].at - chatPicks[b].at).slice(0, ids.length - MAX_CHAT_PICKS).forEach((id) => delete chatPicks[id]);
-  keep("chatPicks", JSON.stringify(chatPicks));
+  remember("chatPicks", chatPicks);
 }
 export function chatPickOf(p: any, ai: string): ChatPick | null {
   const own = p?.id ? chatPicks[p.id] : null;
@@ -172,8 +169,8 @@ export function modelOf(p: any): string {
   return list.some((m) => m[0] === dflt) ? dflt : list[0]?.[0] || "";
 }
 export const effortOf = (p: any): string => { const ai = H.chatAi(p); return chatPickOf(p, ai)?.effort || C.chosenEffort[ai] || "high"; };
-export function pickModel(ai: string, id: string) { setChatPick(ai, { model: id }); C.chosenModel[ai] = id; keep("models", JSON.stringify(C.chosenModel)); poke(); }
-export function pickEffort(ai: string, id: string) { setChatPick(ai, { effort: id }); C.chosenEffort[ai] = id; keep("efforts", JSON.stringify(C.chosenEffort)); poke(); }
+export function pickModel(ai: string, id: string) { setChatPick(ai, { model: id }); C.chosenModel[ai] = id; remember("models", C.chosenModel); poke(); }
+export function pickEffort(ai: string, id: string) { setChatPick(ai, { effort: id }); C.chosenEffort[ai] = id; remember("efforts", C.chosenEffort); poke(); }
 
 export async function pickOpenCodeModel(id: string) {
   setChatPick("opencode", { model: id });
@@ -191,7 +188,7 @@ export async function moveOpenCodePick() {
   ocPickMoving = true;
   let settled = !!oc.pick || !list.some((m) => m[0] === old), sent = false;
   if (!settled) { const r = await quiet("/api/opencode", { action: "model", model: old }); settled = sent = !!r?.ok; }
-  if (settled) { delete C.chosenModel.opencode; keep("models", JSON.stringify(C.chosenModel)); }
+  if (settled) { delete C.chosenModel.opencode; remember("models", C.chosenModel); }
   ocPickMoving = false;
   if (sent) H.refresh();
 }

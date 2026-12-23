@@ -9,7 +9,7 @@ import { MAC } from "../palette/keys";
 import { setText, text } from "../chat/compose";
 import { machineOf } from "../remote/route";
 import { highlight, langOf } from "../chat/highlight";
-import { esc as escHtml } from "../chat/md";
+import { esc as escHtml } from "../chat/highlight";
 import { Repository, useRepository, refreshRepository, type ChangeTab } from "../project/Repository";
 import { Skyline } from "../project/Skyline";
 import { baseName } from "../project/kind";
@@ -21,7 +21,7 @@ import {
   cacheGet, cacheUrl, changesClose, chatHasChanges, fetchDiff, listOf, missedNote, projectPath, sheet, type FileDiff, type FileStat, type Range, type TurnChanges,
 } from "./state";
 import "./changes.css";
-import { halt, still } from "../util";
+import { halt, noSlash, still } from "../util";
 
 type Line = { t: " " | "-" | "+" | "@" | "\\"; text: string; old?: number; neu?: number };
 function parse(diff: string): Line[] {
@@ -254,7 +254,7 @@ function ChatEdits() {
   const pick = s.pick >= list.length ? list.length - 1 : s.pick;
   const range = pick < 0 ? (list.length ? { before: list[0].before, after: list[list.length - 1].after } : null) : list[pick] ? { before: list[pick].before, after: list[pick].after } : null;
 
-  const pc = H.agents?.get(s.chat), where = !machineOf(s.chat) && pc?.project?.path ? String(pc.project.path).replace(/[\\/]+$/, "") : "";
+  const pc = H.agents?.get(s.chat), where = !machineOf(s.chat) && pc?.project?.path ? noSlash(String(pc.project.path)) : "";
   // Chat ticks can arrive on every token. The snapshot itself never streams.
   return useMemo(() => on && range
     ? <Snapshot key={JSON.stringify([s.chat, range.before, range.after])} s={s} list={list} pick={pick} range={range} where={where} />
