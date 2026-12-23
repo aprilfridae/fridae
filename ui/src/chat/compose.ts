@@ -416,7 +416,12 @@ export function setText(v: string, caretAtEnd?: boolean) {
   b.value = v; fit();
   if (caretAtEnd) { b.focus(); b.setSelectionRange(v.length, v.length); }
 }
-export const focusBox = () => C.box?.focus();
+/** With less motion everything has a 1 ms transition, so a chat coming back from behind a panel stays hidden for another
+    frame or two, and a hidden box takes no focus: it asks again unless something else took it. */
+export function focusBox(tries = 4) {
+  C.box?.focus();
+  if (tries && document.activeElement === document.body) requestAnimationFrame(() => focusBox(tries - 1));
+}
 
 export const sendOpts = (p: any) => {
   const model = modelOf(p) || null, effort = effortOf(p);

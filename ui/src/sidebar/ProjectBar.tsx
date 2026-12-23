@@ -93,7 +93,7 @@ const ExtIcon = stroke(13, 16, 1.4, <><path d="M6.5 3.5H3.8A1.3 1.3 0 0 0 2.5 4.
 const TrashIcon = stroke(13, 16, 1.4, "M2.8 4.5h10.4M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4.5 4.5l.6 8.2a1.2 1.2 0 0 0 1.2 1.1h3.4a1.2 1.2 0 0 0 1.2-1.1l.6-8.2");
 
 export async function moveProjectBox(path: string, box: string, label: string) {
-  const r: any = await api("/api/project", { action: "box", path, box }).catch(quiet);
+  const r = await quiet("/api/project", { action: "box", path, box });
   if (!r?.ok) { host.sayTop(r?.error || "Could not move the project to " + label + "."); return; }
   await host.loadProjects();
   return true;
