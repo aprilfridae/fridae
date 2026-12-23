@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { elapsed } from "../util";
 import { spell } from "./work";
 
 type Atom = { c: HTMLCanvasElement; w: number; h: number; variant: "full" | "mini" | "dots"; run: boolean; vis: boolean; drawn: boolean; born: number };
@@ -398,9 +399,8 @@ export function Stars({ run = true, size = 24, width, height, variant = "full" }
   return <canvas class="stars" ref={ref} style={{ width: w + "px", height: h + "px" }} aria-hidden="true" />;
 }
 
-const took = (since: number) => spell((Date.now() - since) / 1000);
 /** How long it has been since `since`, counted on screen every second while `on`. */
-export function useTook(on: boolean, since: number): string {
+export function useTook(on: boolean, since: number, say = spell): string {
   const [, again] = useState(0);
   useEffect(() => {
     if (!on || since <= 0) return;
@@ -411,13 +411,13 @@ export function useTook(on: boolean, since: number): string {
     start(); document.addEventListener("visibilitychange", vis);
     return () => { stop(); document.removeEventListener("visibilitychange", vis); };
   }, [on, since > 0]);
-  return since > 0 ? took(since) : "";
+  return since > 0 ? say((Date.now() - since) / 1000) : "";
 }
 export const FOLD = <svg class="now-fold" width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 1.5l3 3-3 3" /></svg>;
 const FADE = 300;
 /* `fold` opens what is under the line. */
 export function NowLine({ on, text, tip, since, fold }: { on: boolean; text: string; tip?: string; since: number; fold?: { open: boolean; id: string; toggle(): void } }) {
-  const [gone, setGone] = useState(!on), [, again] = useState(0), clock = useTook(on, since);
+  const [gone, setGone] = useState(!on), [, again] = useState(0), clock = useTook(on, since, elapsed);
   const words = useRef<{ t: string; k: number }[]>([]), n = useRef(0), list = words.current;
   if (on && (!list.length || list[list.length - 1].t !== text)) { list.push({ t: text, k: ++n.current }); if (list.length > 2) list.splice(0, list.length - 2); }
   useEffect(() => { if (list.length < 2) return; const t = setTimeout(() => { words.current = list.slice(-1); again((x) => x + 1); }, FADE); return () => clearTimeout(t); }, [list.length > 1 && list[list.length - 1].k]);

@@ -1,5 +1,7 @@
 /* What a turn did on its way to the answer, read from the turn's parts in the order it happened: its thoughts and the
    tools it used. WorkLog.tsx draws it. */
+import { elapsed } from "../util";
+
 export type Step = { t: string; d: string; call: string; out: string; bad?: boolean; app?: boolean; open: boolean };
 export type Entry = { key: string; k: "thought"; text: string } | { key: string; k: "step"; step: Step };
 type Parts = readonly { id: number; k: string; text?: string; list?: Step[]; [more: string]: any }[];
@@ -19,6 +21,7 @@ export function workOf(parts: Parts): Entry[] {
   return out;
 }
 
+/** The short form, for the bar over the chat: no seconds once there is an hour. */
 export function spell(secs: number): string {
   const s = Math.max(0, Math.floor(secs)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
   return h ? `${h}h ${m}m` : m ? `${m}m ${s % 60}s` : `${s}s`;
@@ -31,6 +34,6 @@ export function pastWords(parts: Parts, took: number): string {
   for (const p of parts) if (p.k === "steps") steps += p.list?.filter(own).length || 0;
   const thought = !steps && hasWork(parts);
   if (!steps && !thought && took <= 0) return "";
-  const verb = thought ? "Thought" : "Worked", time = took > 0 ? ` for ${spell(Math.max(1, took))}` : "";
+  const verb = thought ? "Thought" : "Worked", time = took > 0 ? ` for ${elapsed(Math.max(1, took))}` : "";
   return verb + time + (steps ? ` · ${steps} ${steps === 1 ? "step" : "steps"}` : "");
 }

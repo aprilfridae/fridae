@@ -20,6 +20,7 @@ test("a plain reply, an empty thought and the app's own lines are no work", () =
 test("a finished turn says how long it took and how many steps", () => {
   assert.equal(pastWords([steps(1, step("a"), step("b"))], 134.4), "Worked for 2m 14s · 2 steps");
   assert.equal(pastWords([steps(1, step("a"))], 0.3), "Worked for 1s · 1 step");
+  assert.equal(pastWords([steps(1, step("a"))], 72266), "Worked for 20h 4m 26s · 1 step");
   assert.equal(pastWords([steps(1, step("a"))], 0), "Worked · 1 step");
   assert.equal(pastWords([thought(1, "Hm")], 12), "Thought for 12s");
   assert.equal(pastWords([{ id: 1, k: "prose", text: "Hi" }], 7), "Worked for 7s");
