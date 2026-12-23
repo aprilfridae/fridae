@@ -1,0 +1,142 @@
+/* Layout after Apple's Human Interface Guidelines (developer.apple.com/design/human-interface-guidelines/layout).
+   Imported last. It owns where things sit: the margins every screen shares, the two window size classes, the safe areas,
+   and how controls stand apart from what scrolls under them. Colours, type and motion stay with each screen's own styles.
+
+   Size classes come from CompactNav: html[data-w] and html[data-h] are "compact" or "regular" by the room the window has. */
+
+/* ---------- guides and safe areas ---------- */
+:root {
+  --margin: 24px;                 /* from a pane's edge to its content */
+  --measure: 760px;               /* the one content column: chat, message box, settings, stats */
+  --pane: 8px;                    /* the sidebar floats this far inside the window */
+  --mark-h: 32px;
+  --edge: 20px;                   /* how far content fades out below a header */
+  --safe-l: env(safe-area-inset-left, 0px); --safe-r: env(safe-area-inset-right, 0px); --safe-b: env(safe-area-inset-bottom, 0px);
+  --lead-m: max(var(--margin), var(--safe-l)); --trail-m: max(var(--margin), var(--safe-r));
+}
+html[data-w="compact"] { --margin: 16px; --pane: 0px; --mark-h: 48px; }
+html[data-h="compact"] { --margin: 16px; --edge: 12px; }
+/* beside a sidebar the window's left safe area is the sidebar's to keep */
+html[data-w="regular"] {
+  --lead-m: var(--margin);
+  :is(.app, .modal) { padding-left: max(0px, var(--safe-l) - var(--pane)); }
+}
+
+/* ---------- one column, one margin ---------- */
+.scroll, .dock, .main > .dock, #promos, #newproj { padding-left: var(--lead-m); padding-right: var(--trail-m); }
+.col, .composer, .xp-bar, .aigap { max-width: var(--measure); }
+.hello { max-width: none; padding-top: 0; }
+.hello .start { max-width: none; }
+.stage > .top, .modal .st-main > :is(.st-head, .top) { padding-left: var(--lead-m); padding-right: calc(var(--trail-m) - 8px); }
+.st-page, .sf-main .st-page, .sf-panel .st-page, .us-main .us-page { max-width: calc(var(--measure) + 2 * var(--margin)); padding-left: var(--lead-m); padding-right: var(--trail-m); }
+.st-page.wide { max-width: calc(960px + 2 * var(--margin)); }
+.su-body { scrollbar-gutter: auto; }
+.dock, .main > .dock { padding-bottom: max(16px, var(--safe-b)); }
+
+/* group headings start where their rows' text starts, and read like the sidebar's */
+#sd .st-sec-head, #ud .st-sec-head { padding: 0 calc(var(--row-inset, 16px) + 1px); }
+#sd .sf-fold-in .st-sec-head { padding-inline: 0; }
+#sd .st-sec-head h2, #ud .st-sec-head h2 { font-size: 13px; letter-spacing: 0; text-transform: none; color: var(--dim); }
+#sd .st-sec > :is(.sub, .act, .st-note), #ud .st-sec > :is(.sub, .act, .st-note) { padding-inline: calc(var(--row-inset, 16px) + 1px); }
+/* more room between groups than inside one */
+.sf-main .st-page, .us-main .us-page { gap: 28px; }
+
+/* ---------- sidebar: a pane of its own, navigation first ---------- */
+.side { z-index: 6; margin: var(--pane) 0 var(--pane) var(--pane); border: 1px solid var(--side-line); border-radius: 18px; }
+.side > .mark { height: var(--mark-h); border-radius: 17px 17px 0 0; overflow: hidden; }
+.side-foot { padding: 8px 10px 10px; }
+.side-foot > .foot-row { order: -1; }
+.pr-side { top: calc(var(--mark-h) + var(--foot-h, 52px)); bottom: 0; }
+/* Settings and Stats put their own list in the same pane, under the same name and navigation */
+body:is(.setup, .usage, .routines) .side > .mark { visibility: visible; }
+.modal > .st-nav { margin: calc(var(--pane) + 1px + var(--mark-h) + var(--foot-h, 52px)) 1px calc(var(--pane) + 1px) calc(var(--pane) + 1px); }
+.modal > .st-nav > .side-head { display: none; }
+.modal > .st-nav > .side-grip { right: -6px; top: calc(-1 * (var(--mark-h) + var(--foot-h, 52px))); bottom: 0; }
+/* headings, rows and chats start on one line */
+.st-nav-in { padding: 4px 10px 24px; }
+.sf-nav .sf-search { margin: 0 9px 8px 10px; }
+.side-body-wrap { border-radius: 0 0 17px 17px; }
+.st-group h3 { padding: 0 10px; }
+
+/* ---------- content runs under the controls ---------- */
+/* the map fills the window; the sidebar floats over it */
+.app { position: relative; }
+html[data-w="regular"] body.all .stage :is(#allproj, .ov, .o-graph) { overflow: visible; }
+html[data-w="regular"] body.all #allproj { contain: none; container-type: normal; }
+html[data-w="regular"] #allproj .g3 { left: calc(-1 * var(--lead, 0px)); }
+html[data-w="regular"] body.all:not(.setup):not(.usage):not(.routines) .side { background: color-mix(in srgb, var(--side-bg) var(--glass-opacity), transparent); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); }
+
+/* headers: content fades out under them, no bar and no line. The glass and its line come with a menu pulled out of it. */
+.stage > .top, .st-head { border-bottom-color: transparent; }
+body:is(.promos, .newproj) .stage > .top::after, .stage:not(:has(.headfold)) > .top::after { display: none; }
+.stage > .top::before, .st-head::before {
+  inset: 0 0 calc(-1 * var(--edge)); background: linear-gradient(to bottom, var(--bg) 58%, color-mix(in srgb, var(--bg) 70%, transparent) 76%, transparent 100%);
+  -webkit-backdrop-filter: none; backdrop-filter: none; transition: opacity var(--t-mid) ease;
+}
+body.all .stage > .top::before { opacity: 0.7; }
+.st-head::after { opacity: 0; transition: opacity var(--t-mid) ease; }
+.st-head:has(> .sprout.on)::after { opacity: 1; }
+.headfold > :is(.hf-glass, .hf-edge) { opacity: 0; }
+.headfold.lit > :is(.hf-glass, .hf-edge) { opacity: 1; }
+.stage:has(.headfold.lit) > .top::before { opacity: 0; }
+/* and the same under the message box */
+.main > .dock::before { content: ""; position: absolute; z-index: -1; inset: 50% 0 0; pointer-events: none; background: linear-gradient(to top, var(--bg) 40%, transparent); }
+
+/* Stats keeps its title and its controls on one row however narrow the pane */
+@container usage (max-width: 520px) {
+  .us-main .st-head { height: 48px; flex-wrap: nowrap; gap: 8px; padding-block: 0; }
+  .us-main .st-crumb li:not([aria-current]), .us-main #us-checked { display: none; }
+  .us-tools { flex: 1 1 auto; }
+  .us-main .su-body { margin-top: -48px; --row-inset: 12px; }
+  .us-main .us-page { padding-top: 66px; }
+}
+
+/* ---------- compact width ---------- */
+html.compact-nav {
+  .side { margin: 0; border-width: 0 1px 0 0; border-radius: 0; }
+  .side > .mark { border-radius: 0; }
+  .modal > .st-nav { margin: 0; inset: calc(var(--mark-h) + var(--foot-h, 52px)) auto 0 0; }
+  .stage > #top, .modal .st-main > :is(.st-head, .top) { padding-left: calc(max(8px, var(--safe-l)) + 48px); }
+  #nav-toggle { left: max(8px, var(--safe-l)); }
+  .side-list, .st-nav-in { padding-bottom: calc(12px + var(--safe-b)); }
+  /* the message box keeps its buttons on one row: where it runs and its branch show their icon, and their menu says the rest */
+  .composer .c-picks :is(#machine, #tree:not(.pull)) > span { display: none; }
+}
+
+/* ---------- compact height: the window is short, so what you read gets the room ---------- */
+html[data-h="compact"] {
+  .hello { .sigil { display: none; } h1 { margin-top: 0; } .start { margin-bottom: 8px; } }
+  .dock, .main > .dock { padding-top: 4px; padding-bottom: max(8px, var(--safe-b)); }
+  .main:has(> .headfold) > .scroll-frame > .scroll { padding-top: 60px; scroll-padding-top: 60px; }
+  .sf-main .st-page { padding-top: 60px; padding-bottom: 24px; }
+  /* one row: its buttons, then what you write */
+  &[data-w="regular"] .composer {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: end;
+    > :not(.c-bar, .c-write, .cm-glass) { grid-column: 1 / -1; }
+    > .c-bar { grid-column: 1; padding: 4px 0 4px 6px; }
+    > .c-write { grid-column: 2; align-items: center; padding: 4px 6px 4px 0; }
+    > .c-write textarea { padding-block: 12px 6px; }
+    .c-picks :is(#machine, #tree:not(.pull)) > span, #now { display: none; }
+  }
+}
+
+/* ---------- touch: 44 px to press ---------- */
+@media (pointer: coarse) {
+  :root { --h-s: 44px; --h-m: 44px; }
+  .icon, #nav-toggle, html.compact-nav #nav-toggle { min-width: 44px; min-height: 44px; }
+  .pname, #b-proj, #b-chat-settings, .s-more { min-height: 44px; }
+  html.compact-nav #nav-toggle { top: 2px; left: max(4px, var(--safe-l)); }
+  .chip { min-width: 44px; justify-content: center; }
+  .foot-seg button, .st-menu button { min-height: 44px; }
+  .sb-bar { min-height: 50px; }
+  .side-list { padding-top: 64px; }
+  .sb-search { height: 44px; }
+  .sb-btn, .sb-act-hi { width: 40px; height: 44px; }
+  .send { width: 44px; height: 44px; }
+  /* a button in a row stays button-sized; the area that takes the press is 44 px */
+  .modal .pill, .modal .pill.sm, .pill, .pill.sm { position: relative; height: 32px; padding-inline: 14px; }
+  .pill::after { content: ""; position: absolute; inset: -7px 0; }
+  .modal .seg button, .wg-tabs .wg-tab, .wg-tabs.compact .wg-tab { height: 36px; }
+  .linkish { display: inline-flex; align-items: center; min-height: 44px; }
+  .prose .linkish, p .linkish { display: inline; min-height: 0; }
+}

@@ -150,6 +150,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, onPull, pullOpen,
     const t = prefit ?? want(), b = layout.current, w = b.width, h = b.height, s = size.current;
     const dw = Math.max(TAB_W * 0.6, s.w), dh = Math.max(TAB_H * 0.6, s.h);
     const { mode, closingSide, closingCenter } = closingState(live.current), closing = closingSide || closingCenter, flushLeft = mode === "left";
+    el.classList.toggle("lit", !!live.current || !!sayRef.current || (hideTab ? s.p > 0.02 && s.h > TAB_H + 1 : s.p > 0.02 || outRef.current));
     const x = flushLeft ? 0 : mode === "right" ? Math.max(8, +(w - dw - 12).toFixed(2)) : +((w - dw) / 2).toFixed(2);
     const outP = Math.max(0, s.p), oh = dh * outP;
     if (tab.current) Object.assign(tab.current.style, { left: x + "px", width: dw + "px", height: oh.toFixed(2) + "px" });

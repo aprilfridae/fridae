@@ -63,13 +63,13 @@ export function Sidebar() {
   return (
     <>
       <div class="mark" data-drag><SideHead /></div>
+      <Foot />
       <div class="side-body-wrap">
         <ProjectBar />
         <List />
         <SettleNotice />
       </div>
       {sideAlt && <div class="pr-side">{promos ? <LazyPromoNav /> : <LazyOvNav />}</div>}
-      <Foot />
       <RenameBox />
       <Grip id="side-grip" />
     </>

@@ -17,12 +17,19 @@ export function CompactNav() {
     const measure = () => {
       const compact = document.body.offsetWidth <= 640;
       root.classList.toggle("compact-nav", compact);
+      // the two size classes layout.css lays every screen out by
+      root.dataset.w = compact ? "compact" : "regular";
+      root.dataset.h = document.body.offsetHeight <= 480 ? "compact" : "regular";
+      // how far the 3D map reaches under the sidebar
+      document.getElementById("allproj")?.style.setProperty("--lead", (compact ? 0 : document.querySelector<HTMLElement>(".stage")?.offsetLeft ?? 0) + "px");
       root.style.setProperty("--window-h", document.body.offsetHeight + "px");
       if (!compact) setOpen(false);
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(document.body);
+    const side = document.getElementById("side");
+    if (side) observer.observe(side);
     return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => {
