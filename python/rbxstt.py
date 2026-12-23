@@ -220,7 +220,7 @@ def serve(data, pipe, emit):
 
 
 def _cmd_serve(a):
-    serve(a.data, sys.stdin.buffer, _say)
+    serve(a.data, sys.stdin.buffer, rbxpaths.say)
 
 
 def _cmd_transcribe(a):
