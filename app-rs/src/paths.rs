@@ -238,24 +238,18 @@ pub fn own_group(c: &mut Command) {
     let _ = c;
 }
 
-/// Lower the spawned process's scheduling priority so background indexing spares interactive work.
-pub fn low_priority(c: &mut Command) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: `libc::setpriority` is async-signal-safe between fork and exec.
-        unsafe {
-            c.pre_exec(|| {
-                libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-                Ok(())
-            });
-        }
-    }
+/// Start a process with a low scheduling priority, so background indexing spares interactive work.
+pub fn start_low(c: &mut Command) -> io::Result<Child> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(NO_WINDOW | 0x0000_4000);
     }
+    let child = c.start()?;
+    // (set from here: one that sets its own before it runs has to be started as a copy of this whole process first)
+    #[cfg(unix)]
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, child.id(), 10); }
+    Ok(child)
 }
 
 /// Signal leftovers in a finished turn's process group (SIGTERM now, SIGKILL after `STOP_GRACE` if members remain).

@@ -6,7 +6,7 @@ use std::{
 use regex::Regex;
 
 use crate::prelude::*;
-use super::{Found, Log, PEEK_MOST, Session, each_line, from_fridae, has, in_parallel, modified, name_or, time_of};
+use super::{Found, Log, PEEK_MOST, Session, Step, each_line, files_in, from_fridae, has, in_parallel, modified, name_or, time_of};
 
 const TAIL: u64 = 262_144;
 const PICTURES_MOST: usize = 8;
@@ -140,12 +140,7 @@ fn peek(path: &Path) -> Option<Found> {
 
 fn files(root: &Path) -> Vec<PathBuf> {
     let folders = fs::read_dir(root.join("projects")).into_iter().flatten().flatten().map(|d| d.path()).filter(|p| p.is_dir());
-    let mut out: Vec<PathBuf> = folders
-        .flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "jsonl") && p.name_text().is_some_and(|n| !n.starts_with("agent-")))
-        .collect();
-    out.sort();
-    out
+    files_in(folders, |name| name.ends_with(".jsonl") && !name.starts_with("agent-"))
 }
 
 pub fn file_of(root: &Path, session: &str) -> Option<PathBuf> {
@@ -163,14 +158,6 @@ struct Row {
     parent: Option<String>,
     human: bool,
     steps: Vec<Step>,
-}
-
-enum Step {
-    User(String, Vec<String>),
-    Text(String),
-    Tool(String, Value, String),
-    Out(String, Value, bool),
-    Error(String),
 }
 
 fn pictures(content: &Value) -> Vec<String> {
@@ -247,15 +234,7 @@ pub fn load(found: &Found) -> Result<Vec<Value>> {
     .context("Couldn't read it")?;
     let keep = kept(&rows);
     let mut log = Log::default();
-    for step in rows.into_iter().zip(keep).filter(|(_, k)| *k).flat_map(|(r, _)| r.steps) {
-        match step {
-            Step::User(text, images) => log.user(&text, images),
-            Step::Text(text) => log.text(&text),
-            Step::Tool(name, input, call) => log.tool(&name, &input, &call),
-            Step::Out(call, content, error) => log.tool_out(&call, &content, error),
-            Step::Error(text) => log.error(&text),
-        }
-    }
+    rows.into_iter().zip(keep).filter(|(_, k)| *k).flat_map(|(r, _)| r.steps).for_each(|step| log.step(step));
     Ok(log.finish())
 }
 

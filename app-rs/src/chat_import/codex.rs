@@ -1,8 +1,5 @@
 use crate::prelude::*;
-use super::{
-    Found, Log, PEEK_MOST, Session, by_id, each_line, from_fridae, has, in_parallel, modified, name_or, open_lines,
-    time_of,
-};
+use super::{Found, Log, PEEK_MOST, Session, Step, by_id, each_line, from_fridae, has, in_parallel, modified, name_or, open_lines, time_of};
 
 const BASES_MOST: usize = 8;
 
@@ -157,15 +154,6 @@ enum Style {
     Raw,
 }
 
-enum Step {
-    User(String),
-    Text(String),
-    Tool(String, Value, String),
-    Out(String, Value, bool),
-    Error(String),
-    Undo(u64),
-}
-
 fn item_steps(item: &Value, out: &mut Vec<(Style, Step)>) {
     let call = item.text("id").to_string();
     let failed = matches!(item.str("status"), Some("failed" | "declined"));
@@ -174,7 +162,7 @@ fn item_steps(item: &Value, out: &mut Vec<(Style, Step)>) {
         out.push((Style::Items, Step::Out(call.clone(), answer, error)));
     };
     match item.text("type") {
-        "UserMessage" => out.push((Style::Items, Step::User(words(&item["content"])))),
+        "UserMessage" => out.push((Style::Items, Step::User(words(&item["content"]), Vec::new()))),
         "AgentMessage" => {
             let text = item.items("content").filter_map(|p| p.str("text")).joined("\n\n");
             out.push((Style::Items, Step::Text(text)));
@@ -216,10 +204,10 @@ fn steps(row: &Value, out: &mut Vec<(Style, Step)>) {
     let call = p.text("call_id").to_string();
     match (row.str("type"), p.text("type")) {
         (Some("event_msg"), "item_completed") => item_steps(&p["item"], out),
-        (Some("event_msg"), "user_message") => out.push((Style::Events, Step::User(asked(p).unwrap_or_default()))),
+        (Some("event_msg"), "user_message") => out.push((Style::Events, Step::User(asked(p).unwrap_or_default(), Vec::new()))),
         (Some("event_msg"), "thread_rolled_back") => out.push((Style::Raw, Step::Undo(p.uint("num_turns")))),
         (Some("event_msg"), "error" | "stream_error") => out.push((Style::Raw, Step::Error(p.text("message").into()))),
-        (Some("response_item"), "message") if p["role"] == "user" => out.push((Style::Raw, Step::User(asked(p).unwrap_or_default()))),
+        (Some("response_item"), "message") if p["role"] == "user" => out.push((Style::Raw, Step::User(asked(p).unwrap_or_default(), Vec::new()))),
         (Some("response_item"), "message") if p["role"] == "assistant" => {
             let text = p.items("content").filter_map(|c| c.str("text")).joined("\n\n");
             out.push((Style::Raw, Step::Text(text)));
@@ -242,15 +230,15 @@ fn patched(patch: &str) -> Vec<String> {
 }
 
 fn asks(all: &[(Style, Step)], style: Style) -> bool {
-    all.iter().any(|(s, step)| *s == style && matches!(step, Step::User(t) if !t.is_empty()))
+    all.iter().any(|(s, step)| *s == style && matches!(step, Step::User(t, _) if !t.is_empty()))
 }
 
 fn chosen(mut all: Vec<(Style, Step)>, out: &mut Vec<Step>) {
-    let first = all.iter().position(|(s, step)| *s == Style::Items && matches!(step, Step::User(t) if !t.is_empty()));
+    let first = all.iter().position(|(s, step)| *s == Style::Items && matches!(step, Step::User(t, _) if !t.is_empty()));
     let newer = first.map(|i| all.split_off(i)).unwrap_or_default();
-    if let Some((_, Step::User(same))) = newer.first() {
-        while let Some(i) = all.iter().rposition(|(_, s)| matches!(s, Step::User(t) if !t.is_empty()))
-            && matches!(&all[i].1, Step::User(t) if t == same)
+    if let Some((_, Step::User(same, _))) = newer.first() {
+        while let Some(i) = all.iter().rposition(|(_, s)| matches!(s, Step::User(t, _) if !t.is_empty()))
+            && matches!(&all[i].1, Step::User(t, _) if t == same)
             && !all[i..].iter().any(|(_, s)| matches!(s, Step::Text(_) | Step::Tool(..)))
         {
             // (only the old-style copies of this message: the same words with an answer after them were said before)
@@ -264,8 +252,8 @@ fn chosen(mut all: Vec<(Style, Step)>, out: &mut Vec<Step>) {
     let older = all.into_iter().filter(|(style, step)| match (step, style) {
         (Step::Error(_) | Step::Undo(_), _) => true,
         (_, Style::Items) => false,
-        (Step::User(_), Style::Events) => events,
-        (Step::User(_), Style::Raw) => !events,
+        (Step::User(..), Style::Events) => events,
+        (Step::User(..), Style::Raw) => !events,
         _ => true,
     });
     out.extend(older.map(|(_, step)| step));
@@ -304,16 +292,7 @@ pub fn load(root: &Path, found: &Found) -> Result<Vec<Value>> {
     let mut all = Vec::new();
     read(root, path, usize::MAX, 0, &mut all)?;
     let mut log = Log::default();
-    for step in all {
-        match step {
-            Step::User(text) => log.user(&text, Vec::new()),
-            Step::Text(text) => log.text(&text),
-            Step::Tool(name, input, call) => log.tool(&name, &input, &call),
-            Step::Out(call, content, error) => log.tool_out(&call, &content, error),
-            Step::Error(text) => log.error(&text),
-            Step::Undo(turns) => log.undo(turns),
-        }
-    }
+    for step in all { log.step(step); }
     Ok(log.finish())
 }
 

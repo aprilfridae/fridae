@@ -8,7 +8,7 @@
 use crate::prelude::*;
 use crate::app_mcp::card::CardSpec;
 use crate::app_mcp::{
-    Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, fail, obj_schema, prop_bool, prop_enum,
+    Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, invalid, obj_schema, prop_bool, prop_enum,
     prop_int, prop_str, prop_str_arr, prop_str_max, tool_def, trim_opt_str,
 };
 use super::{check_ok, need, opt_bool, opt_choice, opt_int, opt_text, put_opt, text, words};
@@ -124,19 +124,19 @@ fn opt_str_list(args: &Object, key: &str) -> Result<Option<Vec<String>>, Failure
         Some(Value::Array(arr)) => {
             let mut out = Vec::with_capacity(arr.len());
             for item in arr {
-                let s = item.as_str().ok_or_else(|| fail("invalid_request", format!("`{key}` must be an array of strings.")))?;
+                let s = item.as_str().ok_or_else(|| invalid(format!("`{key}` must be an array of strings.")))?;
                 let t = s.trim();
                 if !t.is_empty() { out.push(t.to_string()); }
             }
             Ok(Some(out))
         }
-        Some(_) => Err(fail("invalid_request", format!("`{key}` must be an array of strings."))),
+        Some(_) => Err(invalid(format!("`{key}` must be an array of strings."))),
     }
 }
 
 fn resolve_job(id_or_name: &str) -> Result<crate::routines::Routine, Failure> {
     crate::routines::find_by_id_or_name(id_or_name)
-        .ok_or_else(|| fail("invalid_request", format!("No scheduled job matching `{id_or_name}`.")))
+        .ok_or_else(|| invalid(format!("No scheduled job matching `{id_or_name}`.")))
 }
 
 fn find_in_snapshot(snap: &Value, id: Option<&str>) -> Value {
@@ -160,7 +160,7 @@ fn sent(args: &Object) -> Result<Object, Failure> {
 
 fn run_cronjob(call: &Call, args: &Object) -> Outcome {
     let action = opt_choice(args, "action", &ACTIONS)?
-        .ok_or_else(|| fail("invalid_request", "Pass `action` (list, get, create, update, pause, resume, run, cancel, or remove)."))?;
+        .ok_or_else(|| invalid("Pass `action` (list, get, create, update, pause, resume, run, cancel, or remove)."))?;
 
     let job = |missing: &str| resolve_job(need(args, "id", missing)?);
     let change = |body: Value, failed: &str| {
@@ -231,7 +231,7 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
             check_ok(crate::routines::api_post(&json!({"action": "delete", "id": existing.id})), "Could not remove cronjob.")?;
             Ok(json!({"ok": true, "removed_id": existing.id}))
         }
-        _ => Err(fail("invalid_request", "Unsupported `action`.")),
+        _ => Err(invalid("Unsupported `action`.")),
     }
 }
 

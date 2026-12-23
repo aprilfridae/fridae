@@ -751,6 +751,10 @@ fn linear_resolve_issue(
     Ok(issue_id)
 }
 
+fn did(value: Value, what: &str, failed: &str) -> Result<Value> {
+    if value["data"][what]["success"] == true { Ok(ok_value()) } else { Err(failed.into()) }
+}
+
 fn linear_request(
     scope: &str,
     token: &str,
@@ -761,6 +765,7 @@ fn linear_request(
     let endpoint = base_override.unwrap_or(LINEAR_API);
     let team_key = linear_scope(scope)?;
     let secrets = secret_list(&[token, &linear_auth(token)]);
+    let ask = |query: &str, variables: Value| linear_graphql(endpoint, token, query, variables, &secrets);
 
     match action {
         "list" => {
@@ -772,13 +777,7 @@ fn linear_request(
                     {"description": {"containsIgnoreCase": q}}
                 ]);
             }
-            let value = linear_graphql(
-                endpoint,
-                token,
-                LINEAR_LIST_QUERY,
-                json!({"team": team_key, "first": 50, "filter": filter}),
-                &secrets,
-            )?;
+            let value = ask(LINEAR_LIST_QUERY, json!({"team": team_key, "first": 50, "filter": filter}))?;
             let mut issues = Vec::new();
             if let Some(nodes) = value["data"]["issues"]["nodes"].as_array() {
                 for node in nodes {
@@ -831,33 +830,13 @@ fn linear_request(
             if let Some(description) = description {
                 input["description"] = Value::String(description);
             }
-            let value = linear_graphql(
-                endpoint,
-                token,
-                LINEAR_CREATE_QUERY,
-                json!({"input": input}),
-                &secrets,
-            )?;
-            if value["data"]["issueCreate"]["success"].as_bool() != Some(true) {
-                bail!("Linear did not create the issue.");
-            }
-            Ok(ok_value())
+            did(ask(LINEAR_CREATE_QUERY, json!({"input": input}))?, "issueCreate", "Linear did not create the issue.")
         }
         "comment" => {
             let id = linear_issue_id(body)?;
             let comment = required_text(body, "comment", "Comment is required.", MAX_INPUT_TEXT)?;
             let issue_id = linear_resolve_issue(endpoint, token, &id, &secrets)?;
-            let value = linear_graphql(
-                endpoint,
-                token,
-                LINEAR_COMMENT_MUTATION,
-                json!({"input": {"issueId": issue_id, "body": comment}}),
-                &secrets,
-            )?;
-            if value["data"]["commentCreate"]["success"].as_bool() != Some(true) {
-                bail!("Linear did not add the comment.");
-            }
-            Ok(ok_value())
+            did(ask(LINEAR_COMMENT_MUTATION, json!({"input": {"issueId": issue_id, "body": comment}}))?, "commentCreate", "Linear did not add the comment.")
         }
         "status" => {
             let Some(want) = state_text(body)? else {
@@ -865,13 +844,7 @@ fn linear_request(
                 return Ok(states_value(states));
             };
             let id = linear_issue_id(body)?;
-            let value = linear_graphql(
-                endpoint,
-                token,
-                LINEAR_ISSUE_STATES_QUERY,
-                json!({"issue": id, "team": team_key}),
-                &secrets,
-            )?;
+            let value = ask(LINEAR_ISSUE_STATES_QUERY, json!({"issue": id, "team": team_key}))?;
             let issue_id = id_string(&value["data"]["issue"]["id"]);
             if issue_id.is_empty() {
                 bail!("Linear issue was not found.");
@@ -890,17 +863,7 @@ fn linear_request(
             if state_id.is_empty() {
                 bail!("Linear state is invalid.");
             }
-            let value = linear_graphql(
-                endpoint,
-                token,
-                LINEAR_UPDATE_MUTATION,
-                json!({"id": issue_id, "input": {"stateId": state_id}}),
-                &secrets,
-            )?;
-            if value["data"]["issueUpdate"]["success"].as_bool() != Some(true) {
-                bail!("Linear did not update the issue.");
-            }
-            Ok(ok_value())
+            did(ask(LINEAR_UPDATE_MUTATION, json!({"id": issue_id, "input": {"stateId": state_id}}))?, "issueUpdate", "Linear did not update the issue.")
         }
         _ => Err("Unsupported issue tracker action.".into()),
     }

@@ -1,14 +1,9 @@
 use crate::prelude::*;
-use super::{Found, Log, by_id, from_fridae, in_parallel, modified, name_or, time_of};
+use super::{Found, Log, by_id, files_in, from_fridae, in_parallel, modified, name_or, time_of};
 
 fn files(root: &Path) -> Vec<PathBuf> {
     let folders = fs::read_dir(root.join("tmp")).into_iter().flatten().flatten().map(|d| d.path().join("chats"));
-    let mut out: Vec<PathBuf> = folders
-        .flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path()))
-        .filter(|p| p.name_text().is_some_and(|n| n.starts_with("session-") && (n.ends_with(".json") || n.ends_with(".jsonl"))))
-        .collect();
-    out.sort();
-    out
+    files_in(folders, |name| name.starts_with("session-") && (name.ends_with(".json") || name.ends_with(".jsonl")))
 }
 
 pub fn any(root: &Path) -> bool {

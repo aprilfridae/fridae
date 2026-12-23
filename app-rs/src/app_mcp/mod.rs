@@ -149,6 +149,9 @@ pub struct Failure { pub code: &'static str, pub message: String }
 
 pub type Outcome = Result<Value, Failure>;
 
+/// The refusal of something that was asked for in a way no tool takes.
+pub(crate) fn invalid(why: impl Into<String>) -> Failure { fail("invalid_request", why) }
+
 pub fn fail(code: &'static str, message: impl Into<String>) -> Failure {
     debug_assert!(CODES.contains(&code), "undeclared failure code {code}");
     Failure { code, message: message.into() }

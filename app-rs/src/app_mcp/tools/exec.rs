@@ -9,7 +9,7 @@ use std::{
 
 use crate::prelude::*;
 use crate::app_mcp::{
-    Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, call_tool, exposure, fail, keys, listable,
+    Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, call_tool, exposure, fail, invalid, keys, listable,
     obj_schema, prop_int, prop_str_max, registry, tool_def,
 };
 use super::{max_len, opt_int, text, words, writes_threads};
@@ -321,7 +321,7 @@ fn spawn_python(port: u16, token: &str, cwd: &PathBuf) -> Result<Child, Failure>
 
 fn run_exec(call: &Call, args: &Object) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
-    let code = text(args, "code").ok_or_else(|| fail("invalid_request", "`code` is required and cannot be empty."))?;
+    let code = text(args, "code").ok_or_else(|| invalid("`code` is required and cannot be empty."))?;
     max_len("code", code, MAX_CODE_CHARS)?;
     let timeout_secs = opt_int(args, "timeoutSec", MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS)?.unwrap_or(DEFAULT_TIMEOUT_SECS);
     let timeout = secs(timeout_secs as u64);

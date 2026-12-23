@@ -15,7 +15,7 @@ pub(super) use swarm::failure_label as swarm_failure_label;
 
 use crate::prelude::*;
 
-use super::{Access, Failure, Hints, Labels, Summary, ToolDef, fail};
+use super::{Access, Failure, Hints, Labels, Summary, ToolDef, invalid};
 
 /// Every tool, in the order tools/list shows them.
 pub fn defs() -> Vec<ToolDef> {
@@ -174,13 +174,13 @@ pub(crate) fn opt_text(args: &Object, key: &str) -> Result<Option<String>, Failu
     match args.get(key) {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
-        Some(_) => Err(fail("invalid_request", format!("`{key}` must be a string."))),
+        Some(_) => Err(invalid(format!("`{key}` must be a string."))),
     }
 }
 
 /// The text that `key` must hold; `missing` says so.
 pub(crate) fn need<'a>(args: &'a Object, key: &str, missing: &str) -> Result<&'a str, Failure> {
-    text(args, key).ok_or_else(|| fail("invalid_request", missing))
+    text(args, key).ok_or_else(|| invalid(missing))
 }
 
 pub(crate) fn put_opt<T: serde::Serialize>(body: &mut Object, key: &str, val: Option<T>) {
@@ -189,7 +189,7 @@ pub(crate) fn put_opt<T: serde::Serialize>(body: &mut Object, key: &str, val: Op
 
 /// An answer of the app's own API, or its error (`fallback` when it gives none).
 pub(crate) fn check_ok(res: Value, fallback: &str) -> Result<Value, Failure> {
-    if res["ok"] == true { Ok(res) } else { Err(fail("invalid_request", res.str("error").unwrap_or(fallback))) }
+    if res["ok"] == true { Ok(res) } else { Err(invalid(res.str("error").unwrap_or(fallback))) }
 }
 
 /// A true/false argument that must be one when given.
@@ -197,7 +197,7 @@ pub(crate) fn opt_bool(args: &Object, key: &str) -> Result<Option<bool>, Failure
     match args.get(key) {
         None => Ok(None),
         Some(Value::Bool(b)) => Ok(Some(*b)),
-        Some(_) => Err(fail("invalid_request", format!("`{key}` must be true or false."))),
+        Some(_) => Err(invalid(format!("`{key}` must be true or false."))),
     }
 }
 
@@ -207,7 +207,7 @@ pub(crate) fn opt_int(args: &Object, key: &str, lo: i64, hi: i64) -> Result<Opti
         None => Ok(None),
         Some(v) => match v.as_i64() {
             Some(n) if (lo..=hi).contains(&n) => Ok(Some(n)),
-            _ => Err(fail("invalid_request", format!("`{key}` must be a whole number from {lo} to {hi}."))),
+            _ => Err(invalid(format!("`{key}` must be a whole number from {lo} to {hi}."))),
         },
     }
 }
@@ -217,14 +217,14 @@ pub(crate) fn opt_choice(args: &Object, key: &str, allowed: &[&str]) -> Result<O
     match opt_text(args, key)? {
         None => Ok(None),
         Some(s) if allowed.contains(&s.trim()) => Ok(Some(s.trim().to_string())),
-        Some(s) => Err(fail("invalid_request", format!("Unknown {key} \"{}\". Use {}.", cut(&s, 64), allowed.join(", ")))),
+        Some(s) => Err(invalid(format!("Unknown {key} \"{}\". Use {}.", cut(&s, 64), allowed.join(", ")))),
     }
 }
 
 /// A string that is at most `max` characters long (T3's maxLength).
 pub(crate) fn max_len(key: &str, s: &str, max: usize) -> Result<(), Failure> {
     if s.chars().count() > max {
-        return Err(fail("invalid_request", format!("`{key}` is longer than {max} characters.")));
+        return Err(invalid(format!("`{key}` is longer than {max} characters.")));
     }
     Ok(())
 }
@@ -233,7 +233,7 @@ pub(crate) fn max_len(key: &str, s: &str, max: usize) -> Result<(), Failure> {
 pub(crate) fn cursor_of(args: &Object) -> Result<usize, Failure> {
     match text(args, "cursor") {
         None => Ok(0),
-        Some(c) => c.parse::<usize>().map_err(|_| fail("invalid_request", "That cursor is not one this tool gave. Start again without `cursor`.")),
+        Some(c) => c.parse::<usize>().map_err(|_| invalid("That cursor is not one this tool gave. Start again without `cursor`.")),
     }
 }
 

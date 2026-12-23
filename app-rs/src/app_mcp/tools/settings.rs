@@ -3,7 +3,7 @@
 
 use crate::prelude::*;
 use crate::app_mcp::{
-    Call, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, empty_schema, events, fail, tool_def,
+    Call, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, empty_schema, events, invalid, tool_def,
 };
 use super::{ai_name, opt_bool, opt_text, reads, words, writes_environment};
 
@@ -118,7 +118,7 @@ fn update(call: &Call, args: &Object) -> Outcome {
             let ai = opt_text(args, arg)?.unwrap_or_default();
             let ai = ai.trim();
             if !paths::AIS.contains(&ai) {
-                return Err(fail("invalid_request", format!("That AI is not one Fridae offers here. Use one of: {}.", paths::AIS.join(", "))));
+                return Err(invalid(format!("That AI is not one Fridae offers here. Use one of: {}.", paths::AIS.join(", "))));
             }
             changes.push(Change::Ai(ai.to_string()));
             applied = true;
@@ -133,7 +133,7 @@ fn update(call: &Call, args: &Object) -> Outcome {
         }
     }
     if changes.is_empty() {
-        return Err(fail("invalid_request", "Pass at least one setting to change. settings_read lists them."));
+        return Err(invalid("Pass at least one setting to change. settings_read lists them."));
     }
     let caller = access::writing_caller(call.scope)?;
     access::environment_gate(call, &caller, card_for(&changes), always)?;

@@ -3,7 +3,7 @@
 use crate::prelude::*;
 use crate::agents::{Agent, Ask, Sender};
 use crate::app_mcp::{
-    Call, Failure, Hints, Outcome, ToolDef, access, fail, obj_schema, prop_enum, prop_int, prop_str_max, tool_def,
+    Call, Failure, Hints, Outcome, ToolDef, access, fail, invalid, obj_schema, prop_enum, prop_int, prop_str_max, tool_def,
     uuid_v4,
 };
 use crate::chat_tree;
@@ -101,9 +101,6 @@ pub(in crate::app_mcp) fn failure_label(f: &Failure) -> &'static str {
     }
 }
 
-fn invalid(msg: impl Into<String>) -> Failure {
-    fail("invalid_request", msg)
-}
 fn run(call: &Call, args: &Args) -> Outcome {
     let lead = access::writing_caller(call.scope)?.agent;
     if call.scope.subagent || lead.is_subagent() {

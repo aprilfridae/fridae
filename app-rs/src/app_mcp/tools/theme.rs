@@ -4,7 +4,7 @@
 use crate::prelude::*;
 use crate::app_mcp::events::{MODES, THEMES};
 use crate::app_mcp::{
-    Call, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, empty_schema, events, fail, obj_schema,
+    Call, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, empty_schema, events, invalid, obj_schema,
     prop_enum, tool_def,
 };
 use super::{opt_choice, reads, words, writes_environment};
@@ -46,7 +46,7 @@ fn set(call: &Call, args: &Object) -> Outcome {
     let theme = opt_choice(args, "themeId", &ids)?;
     let mode = opt_choice(args, "appearance", &MODES)?;
     if theme.is_none() && mode.is_none() {
-        return Err(fail("invalid_request", "Pass themeId or appearance."));
+        return Err(invalid("Pass themeId or appearance."));
     }
     let caller = access::writing_caller(call.scope)?;
     let card = CardSpec { title: "Change the look".into(), text: sentence(theme.as_deref(), mode.as_deref()), allow: "Change it".into() };

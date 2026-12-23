@@ -557,6 +557,15 @@ pub fn turn(
     host.out(Out::Model("ChatGPT".to_string()));
     let mut stream = StreamTurn::default();
     let mut active_turn: Option<String> = None;
+    let begun = |turn: &Value, host: &mut dyn Host, active_turn: &mut Option<String>| {
+        if let Some(tid) = turn.str("id").nonempty() {
+            *active_turn = Some(tid.to_string());
+            lock(&state.inner).active_turn_id = Some(tid.to_string());
+        }
+        host.began();
+        host.heard();
+        host.taken();
+    };
     let mut prev_totals = lock(&state.inner).prev_totals;
     let mut ended = false;
     let mut completed = false;
@@ -584,13 +593,7 @@ pub fn turn(
                         completed = true;
                         break;
                     }
-                    if let Some(tid) = msg["result"]["turn"].str("id").nonempty() {
-                        active_turn = Some(tid.to_string());
-                        lock(&state.inner).active_turn_id = Some(tid.to_string());
-                    }
-                    host.began();
-                    host.heard();
-                    host.taken();
+                    begun(&msg["result"]["turn"], host, &mut active_turn);
                     continue;
                 }
 
@@ -615,13 +618,7 @@ pub fn turn(
                     continue;
                 }
                 if method == "turn/started" {
-                    if let Some(tid) = params["turn"].str("id").nonempty() {
-                        active_turn = Some(tid.to_string());
-                        lock(&state.inner).active_turn_id = Some(tid.to_string());
-                    }
-                    host.began();
-                    host.heard();
-                    host.taken();
+                    begun(&params["turn"], host, &mut active_turn);
                     continue;
                 }
                 if method == "turn/completed"

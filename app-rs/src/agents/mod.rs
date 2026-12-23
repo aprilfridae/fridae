@@ -4159,12 +4159,7 @@ impl Agent {
         let (left, had_tree) = left;
         if let Some((tree, project)) = gone_tree {
             let name = self.name();
-            let release = move || {
-                if let Err(e) = crate::chat_tree::release(Path::new(&project), &tree, &name) {
-                    eprintln!("[chat_tree] a moved chat's worktree stays: {e}");
-                }
-            };
-            if cfg!(test) { release() } else { thread::spawn(release); }
+            aside(move || let_go(&project, &tree, &name, "moved"));
         }
         if had_tree {
             self.put_tree();
@@ -7798,6 +7793,15 @@ impl Agent {
     }
 
     /// Stop this chat's turn: the agent's process and everything it started end (see `paths::end_trees`).
+    /// Ends a turn that is under way, giving its AI a moment to let go, so that a new one can start; false when none was.
+    pub(crate) fn stopped_first(&self) -> bool {
+        if !self.is_working() { return false; }
+        self.stop();
+        let end = Instant::now() + secs(5);
+        while self.is_working() && Instant::now() < end { sleep(millis(50)); }
+        true
+    }
+
     pub fn stop(&self) {
         self.cancel_ahead();
         if self.ai() == "opencode" {
@@ -9221,21 +9225,27 @@ pub fn delete_chat(chat_id: &str) -> bool {
     if ok && let Some((tree, project, name)) = tree {
         // the folder goes with the chat and its branch stays: put back, the chat makes the folder again from it
         let id = chat_id.clone();
-        let release = move || {
+        aside(move || {
             if !cfg!(test) {
                 sleep(secs(2)); // the chat's AI, stopped, lets go of the folder first
             }
             if chat_exists(&id) || get(&id).is_some() {
                 return; // put back meanwhile: it goes on in its folder
             }
-            if let Err(e) = crate::chat_tree::release(Path::new(&project), &tree, &name) {
-                eprintln!("[chat_tree] a deleted chat's worktree stays: {e}");
-            }
-        };
-        if cfg!(test) { release() } else { thread::spawn(release); }
+            let_go(&project, &tree, &name, "deleted");
+        });
     }
     crate::chat_relay::notify();
     ok
+}
+
+/// Does something slow without holding anyone up; a test waits for it.
+fn aside(work: impl FnOnce() + Send + 'static) {
+    if cfg!(test) { work() } else { thread::spawn(work); }
+}
+
+fn let_go(project: &str, tree: &crate::chat_tree::ChatTree, name: &str, how: &str) {
+    if let Err(e) = crate::chat_tree::release(Path::new(project), tree, name) { eprintln!("[chat_tree] a {how} chat's worktree stays: {e}"); }
 }
 
 /// A chat's own worktree (not its lead's), with its project and name, from the open chat or SQLite.

@@ -3,7 +3,7 @@
 
 use crate::prelude::*;
 use crate::app_mcp::{
-    Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, chat_link, events, fail,
+    Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, chat_link, events, fail, invalid,
     obj_schema, project_id, project_link, prop_bool, prop_enum, prop_int, prop_str, prop_str_max, tool_def,
     trim_opt_str,
 };
@@ -63,11 +63,11 @@ pub(crate) fn path_of(id: &str) -> Option<String> {
 }
 
 pub(crate) fn not_found() -> Failure {
-    fail("invalid_request", "That project was not found. project_list names them.")
+    invalid("That project was not found. project_list names them.")
 }
 
 fn found(args: &Object) -> Result<String, Failure> {
-    let id = text(args, "projectId").ok_or_else(|| fail("invalid_request", "Pass projectId."))?;
+    let id = text(args, "projectId").ok_or_else(|| invalid("Pass projectId."))?;
     path_of(id).ok_or_else(not_found)
 }
 
@@ -127,7 +127,7 @@ fn quote(s: &str) -> String {
 }
 
 fn create(call: &Call, args: &Object) -> Outcome {
-    let title = text(args, "title").ok_or_else(|| fail("invalid_request", "Pass a title."))?.to_string();
+    let title = text(args, "title").ok_or_else(|| invalid("Pass a title."))?.to_string();
     max_len("title", &title, 80)?;
     let kind = opt_choice(args, "kind", &["roblox", "plain"])?;
     let git = opt_bool(args, "git")?.unwrap_or(true);
@@ -144,10 +144,10 @@ fn create(call: &Call, args: &Object) -> Outcome {
         Some(root) => {
             let dir = Path::new(&root);
             if !dir.is_absolute() || !paths::on_local_disk(&root) {
-                return Err(fail("invalid_request", "workspaceRoot must be a full path on a local disk."));
+                return Err(invalid("workspaceRoot must be a full path on a local disk."));
             }
             if projects::known(&root) {
-                return Err(fail("invalid_request", "That folder is already a project."));
+                return Err(invalid("That folder is already a project."));
             }
             if dir.is_dir() {
                 // an existing folder is always asked about: its files become the AIs' to work in
@@ -156,11 +156,11 @@ fn create(call: &Call, args: &Object) -> Outcome {
                 projects::add(&root, kind.as_deref())
             } else if make_missing {
                 let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
-                    return Err(fail("invalid_request", "workspaceRoot must name a folder inside another."));
+                    return Err(invalid("workspaceRoot must name a folder inside another."));
                 };
                 let parent_str = parent.shown();
                 if !paths::on_local_disk(&parent_str) {
-                    return Err(fail("invalid_request", "workspaceRoot must name a folder on a local disk."));
+                    return Err(invalid("workspaceRoot must name a folder on a local disk."));
                 }
                 let name = name.shown();
                 let card = CardSpec { title: "Make a project".into(), text: format!("Make a new project folder {} in {}.", quote(&name), parent.display()), allow: "Make it".into() };
@@ -170,11 +170,11 @@ fn create(call: &Call, args: &Object) -> Outcome {
                 access::environment_gate(call, &caller, card, !usual)?;
                 projects::create(&name, Some(&parent.shown()), git, kind.as_deref())
             } else {
-                return Err(fail("invalid_request", "That folder does not exist. Pass createWorkspaceRootIfMissing: true to make it."));
+                return Err(invalid("That folder does not exist. Pass createWorkspaceRootIfMissing: true to make it."));
             }
         }
     };
-    let d = made.map_err(|e| fail("invalid_request", e))?;
+    let d = made.map_err(|e| invalid(e))?;
     let path = d.text("path").to_string();
     if projects::describe(&path).str("name") != Some(title.as_str()) {
         let _ = projects::rename(&path, &title);
@@ -190,14 +190,14 @@ fn update(call: &Call, args: &Object) -> Outcome {
     let path = found(args)?;
     let title = opt_text(args, "title")?.map(|t| flat_ws(&t));
     if title.as_deref() == Some("") {
-        return Err(fail("invalid_request", "Give the project a name."));
+        return Err(invalid("Give the project a name."));
     }
     if let Some(t) = &title {
         max_len("title", t, 80)?;
     }
     let kind = opt_choice(args, "kind", &["roblox", "plain", "auto"])?;
     if title.is_none() && kind.is_none() {
-        return Err(fail("invalid_request", "Pass title or kind."));
+        return Err(invalid("Pass title or kind."));
     }
     let caller = access::writing_caller(call.scope)?;
     let old = projects::describe(&path).text("name").to_string();
@@ -211,14 +211,14 @@ fn update(call: &Call, args: &Object) -> Outcome {
         (Some(r), None) => CardSpec { title: "Rename project".into(), text: r, allow: "Rename it".into() },
         (None, Some(k)) => CardSpec { title: "Change project type".into(), text: k, allow: "Change it".into() },
         (Some(r), Some(k)) => CardSpec { title: "Update project".into(), text: format!("{r} {k}"), allow: "Change it".into() },
-        (None, None) => return Err(fail("invalid_request", "Pass title or kind.")),
+        (None, None) => return Err(invalid("Pass title or kind.")),
     };
     access::environment_gate(call, &caller, card, false)?;
     if let Some(t) = &title {
-        projects::rename(&path, t).map_err(|e| fail("invalid_request", e))?;
+        projects::rename(&path, t).map_err(|e| invalid(e))?;
     }
     if let Some(k) = &kind {
-        projects::set_kind(&path, k).map_err(|e| fail("invalid_request", e))?;
+        projects::set_kind(&path, k).map_err(|e| invalid(e))?;
     }
     Ok(changed(call, &projects::describe(&path)))
 }
@@ -231,7 +231,7 @@ fn delete(call: &Call, args: &Object) -> Outcome {
         return Err(fail("thread_not_sendable", "A chat is working in this project. Stop it first."));
     }
     if !force && !chats_in(&path).is_empty() {
-        return Err(fail("invalid_request", "This project has chats. Pass force: true to remove it anyway; its folder and chats stay."));
+        return Err(invalid("This project has chats. Pass force: true to remove it anyway; its folder and chats stay."));
     }
     let name = projects::describe(&path).text("name").to_string();
     let card = CardSpec { title: "Remove project".into(), text: format!("Take {} off your projects. The folder and its chats stay.", quote(&name)), allow: "Remove it".into() };

@@ -62,7 +62,6 @@ fn serve_command(mode: &str, data: &Path, token_file: &Path, qdrant_url: Option<
     if let Some(url) = qdrant_url { args.extend(["--qdrant-url", url, "--qdrant-key-file", &token_file]); }
     let mut c = paths::cli(&args);
     c.env("HF_HUB_OFFLINE", "1");
-    paths::low_priority(&mut c);
     c
 }
 
@@ -255,7 +254,7 @@ fn spawn(mut cmd: Command, owner: &str, listen: bool) -> Result<(Proc, Option<mp
     let mut child = {
         let mut s = lock(&STATE);
         if s.stopping { bail!("Fridae is closing."); }
-        let child = cmd.start().context("Could not start the knowledge index")?;
+        let child = if listen { paths::start_low(&mut cmd) } else { cmd.start() }.context("Could not start the knowledge index")?;
         s.starting_pids.push(child.id());
         child
     };

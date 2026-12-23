@@ -165,9 +165,8 @@ fn build(project: &str) {
     // the same map from the same code every time (Graphify groups files with a hash-ordered method)
     c.env("PYTHONHASHSEED", "0");
     paths::own_group(&mut c);
-    paths::low_priority(&mut c);
     c.silent();
-    let Ok(mut child) = c.start() else { return };
+    let Ok(mut child) = paths::start_low(&mut c) else { return };
     let pid = child.id();
     crate::procs::record("codemap", pid); // ended at the next start if the app stops meanwhile
     let until = Instant::now() + LIMIT;

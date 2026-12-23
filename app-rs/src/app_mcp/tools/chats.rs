@@ -4,7 +4,7 @@
 use crate::prelude::*;
 use crate::agents::{Agent, Ask, Sender};
 use crate::app_mcp::{
-    Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, chat_link, fail, obj_schema, project_id,
+    Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, chat_link, fail, invalid, obj_schema, project_id,
     prop_bool, prop_enum, prop_int, prop_str, prop_str_max, run_id, tool_def, trim_opt_str,
 };
 use crate::chat_index;
@@ -209,7 +209,7 @@ fn list_inner(call: &Call, args: &Object, cached_remote: bool) -> Outcome {
     let statuses: Vec<String> = match args.get("statuses") {
         None => vec!["working".into(), "idle".into(), "closed".into()],
         Some(Value::Array(v)) if v.len() <= 3 && v.iter().all(|s| matches!(s.as_str(), Some("working" | "idle" | "closed"))) => v.iter().filter_map(|s| s.as_str().owned()).collect(),
-        Some(_) => return Err(fail("invalid_request", "`statuses` takes up to 3 of working, idle, closed.")),
+        Some(_) => return Err(invalid("`statuses` takes up to 3 of working, idle, closed.")),
     };
     let title_has = trim_opt_str(args, "titleContains")?.map(|t| t.to_lowercase());
     let subagents = opt_bool(args, "includeSubagents")?.unwrap_or(false);
@@ -248,7 +248,7 @@ fn date_of(secs: u64) -> String {
 
 fn date_arg(args: &Object, key: &str, end: bool) -> Result<Option<u64>, Failure> {
     let Some(t) = opt_text(args, key)? else { return Ok(None) };
-    let bad = || fail("invalid_request", format!("`{key}` takes a date, YYYY-MM-DD."));
+    let bad = || invalid(format!("`{key}` takes a date, YYYY-MM-DD."));
     let parts: Vec<i64> = t.trim().get(..10).ok_or_else(bad)?.split('-').map(str::parse).collect::<Result<_, _>>().map_err(|_| bad())?;
     let [y, m, d] = parts[..] else { return Err(bad()) };
     if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) { return Err(bad()); }
@@ -261,7 +261,7 @@ fn search(call: &Call, args: &Object) -> Outcome {
     let raw = opt_text(args, "query")?.unwrap_or_default();
     let query = raw.trim();
     if !(2..=256).contains(&query.chars().count()) {
-        return Err(fail("invalid_request", "`query` must be 2 to 256 characters."));
+        return Err(invalid("`query` must be 2 to 256 characters."));
     }
     let limit = opt_int(args, "limit", 1, 50)?.unwrap_or(10) as usize;
     let scope = if text(args, "projectId").is_some() { project_scope(&caller, args, true)? } else { caller.agent.project().map(|p| Some(Some(p))).unwrap_or(None) };
@@ -273,7 +273,7 @@ fn search(call: &Call, args: &Object) -> Outcome {
     let mut exclude: Vec<String> = match args.get("exclude") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(v)) if v.len() <= 100 && v.iter().all(Value::is_string) => v.iter().filter_map(|x| x.as_str().map(|s| paths::base_name(s.trim()))).collect(),
-        Some(_) => return Err(fail("invalid_request", "`exclude` takes up to 100 chat ids.")),
+        Some(_) => return Err(invalid("`exclude` takes up to 100 chat ids.")),
     };
     exclude.push(caller.agent.id.clone());
     let q = chat_index::Query {
@@ -387,7 +387,7 @@ fn read(call: &Call, args: &Object) -> Outcome {
     let around = opt_int(args, "around", 0, i64::MAX)?.map(|a| a as usize);
     let radius = opt_int(args, "radius", 1, 50)?.unwrap_or(6) as usize;
     let part = Part { activity: view == "activity", item: text(args, "itemId"), offset: if args.contains_key("itemId") { offset } else { 0 }, limit, max, after, before, around, radius };
-    read_part(&chat, &events, 0, &part).ok_or_else(|| fail("invalid_request", NOT_IN_VIEW))
+    read_part(&chat, &events, 0, &part).ok_or_else(|| invalid(NOT_IN_VIEW))
 }
 
 /// Which items of a chat `chat_read` is asked for, and how much of each.
@@ -501,22 +501,23 @@ fn account_of(a: &Agent) -> String {
 #[allow(clippy::type_complexity)]
 pub(super) fn selection_arg(args: &Object) -> Result<(Option<String>, Option<String>, Option<String>, Option<String>), Failure> {
     let Some(v) = args.get("modelSelection") else { return Ok((None, None, None, None)); };
-    let Some(sel) = v.as_object() else { return Err(fail("invalid_request", "`modelSelection` must be an object.")); };
+    let Some(sel) = v.as_object() else { return Err(invalid("`modelSelection` must be an object.")); };
     if let Some(k) = sel.keys().find(|k| !matches!(k.as_str(), "ai" | "model" | "effort" | "account")) {
-        return Err(fail("invalid_request", format!("Unknown modelSelection field \"{}\". Use ai, model, effort and account.", cut(k, 64))));
+        return Err(invalid(format!("Unknown modelSelection field \"{}\". Use ai, model, effort and account.", cut(k, 64))));
     }
     let ai = opt_text(sel, "ai")?.map(|a| a.trim().to_string());
     if let Some(a) = &ai && !paths::AIS.contains(&a.as_str()) {
-        return Err(fail("invalid_request", format!("That AI is not one Fridae offers here. Use one of: {}.", paths::AIS.join(", "))));
+        return Err(invalid(format!("That AI is not one Fridae offers here. Use one of: {}.", paths::AIS.join(", "))));
     }
     let model = trim_opt_str(sel, "model")?;
     if let Some(m) = &model && !crate::expert_ai::model_id_ok(m) {
-        return Err(fail("invalid_request", "That model id is not one an AI takes. fridae_capabilities lists them."));
+        return Err(invalid("That model id is not one an AI takes. fridae_capabilities lists them."));
     }
     Ok((ai, model, opt_choice(sel, "effort", &agents::ALL_EFFORTS)?, opt_text(sel, "account")?.map(|a| a.trim().to_string())))
 }
 
-fn started_run(a: &Agent, before: f64, most: Duration) -> Option<String> {
+/// The turn a message started, once it has: the one `before` is over.
+pub(crate) fn started_run(a: &Agent, before: f64, most: Duration) -> Option<String> {
     let end = Instant::now() + most;
     while a.turn_started() <= before && Instant::now() < end { sleep(millis(20)); }
     (a.turn_started() > before).then(|| run_id(a.turn_started())).flatten()
@@ -524,7 +525,7 @@ fn started_run(a: &Agent, before: f64, most: Duration) -> Option<String> {
 
 fn launch(call: &Call, args: &Object) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
-    let title = text(args, "title").ok_or_else(|| fail("invalid_request", "Pass a title."))?.to_string();
+    let title = text(args, "title").ok_or_else(|| invalid("Pass a title."))?.to_string();
     let runtime = access::resolve_runtime(opt_text(args, "runtimeMode")?.as_deref())?;
     access::resolve_interaction(opt_text(args, "interactionMode")?.as_deref())?;
     let message = opt_text(args, "message")?.filter(|m| !m.trim().is_empty());
@@ -533,7 +534,7 @@ fn launch(call: &Call, args: &Object) -> Outcome {
     let explicit_project_id = text(args, "projectId");
     let owner_agent_id = (explicit_project_id.is_none() && !user_chat).then(|| caller.agent.agent_owner()).flatten();
     if let Some(machine) = trim_opt_str(args, "machine")? {
-        if explicit_project_id.is_some() && scratch { return Err(fail("invalid_request", "Pass projectId or scratch, not both.")); }
+        if explicit_project_id.is_some() && scratch { return Err(invalid("Pass projectId or scratch, not both.")); }
         let (ai, model, effort, _) = selection_arg(args)?;
         // a project of this computer goes by its name there: each computer has its own folders and ids
         let (remote_id, by_name) = match explicit_project_id {
@@ -549,7 +550,7 @@ fn launch(call: &Call, args: &Object) -> Outcome {
         return Ok(res);
     }
     let project = match (explicit_project_id, scratch) {
-        (Some(_), true) => return Err(fail("invalid_request", "Pass projectId or scratch, not both.")),
+        (Some(_), true) => return Err(invalid("Pass projectId or scratch, not both.")),
         (Some(id), false) => Some(path_of(id).ok_or_else(project_not_found)?),
         (None, true) => None,
         (None, false) => default_project(&caller),
@@ -566,7 +567,7 @@ fn launch(call: &Call, args: &Object) -> Outcome {
     chat.set_pick(model.as_deref(), effort.as_deref());
     if let Some(acc) = &account && let Err(e) = chat.pick_account(acc) {
         agents::remove_agent(&chat.id);
-        return Err(fail("invalid_request", e));
+        return Err(invalid(e));
     }
     chat.set_mode_for_launch(full);
     if let Some(ref owner_id) = owner_agent_id {
@@ -597,25 +598,19 @@ fn launch(call: &Call, args: &Object) -> Outcome {
 
 fn send(call: &Call, args: &Object) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
-    let message = opt_text(args, "message")?.filter(|m| !m.trim().is_empty()).ok_or_else(|| fail("invalid_request", "Pass a message."))?;
+    let message = opt_text(args, "message")?.filter(|m| !m.trim().is_empty()).ok_or_else(|| invalid("Pass a message."))?;
     max_len("message", &message, MAX_MESSAGE)?;
     let mode_str = opt_choice(args, "mode", &["auto", "restart"])?.unwrap_or_else(|| "auto".into());
     if let Some(raw) = text(args, "chatId")
         && let Some(res) = relay_remote_chat(call, raw, |m, r| crate::chat_relay::send_remote_chat(m, r, &message, &mode_str, &caller.agent.id, caller.limits.runtime.as_str()), |o, _| o.str("title").unwrap_or("Chat").into())
     { return res; }
     let target = access::resolve_chat(&caller, text(args, "chatId"), false)?;
-    if target.id == caller.agent.id { return Err(fail("invalid_request", "A chat cannot send to itself.")); }
-    if let Some(why) = target.refuses_messages() { return Err(fail("invalid_request", why)); }
+    if target.id == caller.agent.id { return Err(invalid("A chat cannot send to itself.")); }
+    if let Some(why) = target.refuses_messages() { return Err(invalid(why)); }
     call.links(vec![chip(&target)]);
     let own = target.last_ask();
     let ask = Ask { full: own.full, model: own.model, effort: own.effort, from: Sender::Chat(caller.agent.id.clone()), ..Default::default() };
-    let mut restarted = false;
-    if mode_str == "restart" && target.is_working() {
-        target.stop();
-        let end = Instant::now() + secs(5);
-        while target.is_working() && Instant::now() < end { sleep(millis(50)); }
-        restarted = true;
-    }
+    let restarted = mode_str == "restart" && target.stopped_first();
     let before = target.turn_started();
     let delivery = if target.is_working() { target.ask(&message, &ask); "queued" } else {
         let (a, m) = (target.clone(), message);
@@ -646,18 +641,18 @@ fn interrupt(call: &Call, args: &Object) -> Outcome {
 
 fn update(call: &Call, args: &Object) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
-    opt_choice(args, "action", &["rename"])?.ok_or_else(|| fail("invalid_request", "Pass action: 'rename'."))?;
+    opt_choice(args, "action", &["rename"])?.ok_or_else(|| invalid("Pass action: 'rename'."))?;
     let target = resolve_writable_target(&caller, args, true)?;
-    if agents::is_protected_standing_chat(&target.id) { return Err(fail("invalid_request", "Director's standing chat cannot be renamed.")); }
-    let title = text(args, "title").ok_or_else(|| fail("invalid_request", "Pass a title."))?;
-    if !target.rename(title) { return Err(fail("invalid_request", "Pass a title.")); }
+    if agents::is_protected_standing_chat(&target.id) { return Err(invalid("Director's standing chat cannot be renamed.")); }
+    let title = text(args, "title").ok_or_else(|| invalid("Pass a title."))?;
+    if !target.rename(title) { return Err(invalid("Pass a title.")); }
     call.links(vec![chip(&target)]);
     Ok(json!({"chatId": target.id, "link": link_of(&target), "title": target.name()}))
 }
 
 fn organize(call: &Call, args: &Object) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
-    let action = opt_choice(args, "action", &["archive", "unarchive"])?.ok_or_else(|| fail("invalid_request", "Pass action: 'archive' or 'unarchive'."))?;
+    let action = opt_choice(args, "action", &["archive", "unarchive"])?.ok_or_else(|| invalid("Pass action: 'archive' or 'unarchive'."))?;
     if action == "unarchive" {
         let id = text(args, "chatId").map(paths::base_name).unwrap_or_else(|| caller.agent.id.clone());
         let chat = match agents::get(&id) {
@@ -671,7 +666,7 @@ fn organize(call: &Call, args: &Object) -> Outcome {
         return Ok(json!({"chatId": chat.id, "link": link_of(&chat), "closed": false}));
     }
     let target = resolve_writable_target(&caller, args, true)?;
-    if agents::is_protected_standing_chat(&target.id) { return Err(fail("invalid_request", "Director's standing chat is permanent and cannot be archived.")); }
+    if agents::is_protected_standing_chat(&target.id) { return Err(invalid("Director's standing chat is permanent and cannot be archived.")); }
     call.links(vec![chip(&target)]);
     if target.id == caller.agent.id {
         let me = target.clone();
@@ -699,19 +694,19 @@ fn configure(call: &Call, args: &Object) -> Outcome {
         let model = model.or_else(|| same.then_some(kept.model).flatten());
         let effort = effort.or_else(|| same.then_some(kept.effort).flatten());
         target.set_pick(model.as_deref(), effort.as_deref());
-        if let Some(acc) = &account { target.pick_account(acc).map_err(|e| fail("invalid_request", e))?; }
+        if let Some(acc) = &account { target.pick_account(acc).map_err(|e| invalid(e))?; }
     }
     Ok(json!({"chatId": target.id, "modelSelection": selection_of(&target), "runtimeMode": access::limits_of(&target).runtime.as_str(), "interactionMode": "default"}))
 }
 
 fn queue(call: &Call, args: &Object) -> Outcome {
-    let action = opt_choice(args, "action", &["list", "read", "cancel"])?.ok_or_else(|| fail("invalid_request", "Pass action: list, read or cancel."))?;
+    let action = opt_choice(args, "action", &["list", "read", "cancel"])?.ok_or_else(|| invalid("Pass action: list, read or cancel."))?;
     let caller = if action == "cancel" { access::writing_caller(call.scope)? } else { access::read_caller(call.scope)? };
     let target = access::resolve_chat(&caller, text(args, "chatId"), true)?;
     call.links(vec![chip(&target)]);
     let items = target.queue_items();
     let gone = || fail("run_not_found", "That message is no longer queued.");
-    let qid = || text(args, "queuedId").ok_or_else(|| fail("invalid_request", "Pass queuedId."));
+    let qid = || text(args, "queuedId").ok_or_else(|| invalid("Pass queuedId."));
     match action.as_str() {
         "list" => {
             let limit = opt_int(args, "limit", 1, 100)?.unwrap_or(20) as usize;

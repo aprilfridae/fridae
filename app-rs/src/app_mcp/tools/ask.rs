@@ -5,7 +5,7 @@
 
 use crate::prelude::*;
 use crate::agents::{Agent, Ask, Sender};
-use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, fail, tool_def};
+use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, invalid, tool_def};
 use crate::store_util::flat_ws;
 use super::{cut, opt_bool, opt_text, words, writes_threads};
 
@@ -50,24 +50,24 @@ pub fn one_at_a_time(question: &str) -> String {
 fn card_of(args: &Object) -> Result<(String, String, Vec<Value>, bool), crate::app_mcp::Failure> {
     let question = opt_text(args, "question")?.map(|q| flat_ws(&q)).unwrap_or_default();
     if question.is_empty() {
-        return Err(fail("invalid_request", "`question` is required."));
+        return Err(invalid("`question` is required."));
     }
     if question.chars().count() > QUESTION_MOST {
-        return Err(fail("invalid_request", format!("`question` is longer than {QUESTION_MOST} characters. Ask one short question.")));
+        return Err(invalid(format!("`question` is longer than {QUESTION_MOST} characters. Ask one short question.")));
     }
     let why = cut(&opt_text(args, "why")?.map(|w| flat_ws(&w)).unwrap_or_default(), WHY_MOST);
-    let Some(list) = args.get("options").and_then(Value::as_array) else { return Err(fail("invalid_request", "`options` must be a list of 2 to 4 choices.")) };
+    let Some(list) = args.get("options").and_then(Value::as_array) else { return Err(invalid("`options` must be a list of 2 to 4 choices.")) };
     if !(2..=4).contains(&list.len()) {
-        return Err(fail("invalid_request", "`options` must have 2 to 4 choices."));
+        return Err(invalid("`options` must have 2 to 4 choices."));
     }
     let mut options = Vec::with_capacity(list.len());
     for o in list {
         let label = o.str("label").map(flat_ws).unwrap_or_default();
         if label.is_empty() {
-            return Err(fail("invalid_request", "Every option needs a `label`."));
+            return Err(invalid("Every option needs a `label`."));
         }
         if label.chars().count() > LABEL_MOST {
-            return Err(fail("invalid_request", format!("An option's `label` is longer than {LABEL_MOST} characters.")));
+            return Err(invalid(format!("An option's `label` is longer than {LABEL_MOST} characters.")));
         }
         let desc = o.str("description").map(|d| cut(&flat_ws(d), DESCRIPTION_MOST)).unwrap_or_default();
         options.push(if desc.is_empty() { json!({"label": label}) } else { json!({"label": label, "description": desc}) });
@@ -82,7 +82,7 @@ fn ask(call: &Call, args: &Object) -> Outcome {
     let card = json!({"card": id, "question": question, "why": why, "options": options, "other": other, "state": "open"});
     match caller.agent.put_question(card) {
         Ok(()) => Ok(json!({"asked": true, "id": id, "message": ASKED})),
-        Err(open) => Err(fail("invalid_request", one_at_a_time(open.text("question")))),
+        Err(open) => Err(invalid(one_at_a_time(open.text("question")))),
     }
 }
 

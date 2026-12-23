@@ -112,7 +112,35 @@ pub struct Log {
     events: Vec<Value>,
 }
 
+/// The files in these folders whose name `ours` knows, sorted.
+fn files_in(folders: impl Iterator<Item = PathBuf>, ours: fn(&str) -> bool) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = folders.flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path())).filter(|p| p.name_text().is_some_and(ours)).collect();
+    out.sort();
+    out
+}
+
+/// What a tool's own file says was done next.
+pub enum Step {
+    User(String, Vec<String>),
+    Text(String),
+    Tool(String, Value, String),
+    Out(String, Value, bool),
+    Error(String),
+    Undo(u64),
+}
+
 impl Log {
+    pub fn step(&mut self, step: Step) {
+        match step {
+            Step::User(text, images) => self.user(&text, images),
+            Step::Text(text) => self.text(&text),
+            Step::Tool(name, input, call) => self.tool(&name, &input, &call),
+            Step::Out(call, content, error) => self.tool_out(&call, &content, error),
+            Step::Error(text) => self.error(&text),
+            Step::Undo(turns) => self.undo(turns),
+        }
+    }
+
     pub fn user(&mut self, text: &str, images: Vec<String>) {
         let text = text.trim();
         if text.is_empty() && images.is_empty() {

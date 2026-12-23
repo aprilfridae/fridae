@@ -1348,6 +1348,7 @@ pub fn serve_events_stream(req: tiny_http::Request, cursors_raw: Option<&str>, w
     let mut pending_hydrate = ensure_remote_followers(sub_id, true, &client_cursors);
     let hydrate_started = Instant::now();
     let mut buffered: HashMap<String, Vec<Value>> = HashMap::new();
+    let send = |w: &mut dyn Write, item: &Value| crate::server::write_sse_chunk(w, format!("data: {item}\n\n").as_bytes()).is_ok();
     let mut last_sync = Instant::now();
     while !agents::shutting() {
         if last_sync.elapsed() >= CHECK_EVERY { last_sync = Instant::now(); let _ = ensure_remote_followers(sub_id, false, &HashMap::new()); }
@@ -1357,13 +1358,9 @@ pub fn serve_events_stream(req: tiny_http::Request, cursors_raw: Option<&str>, w
         if agents::shutting() { break; }
         let mut wrote = false;
         if !pending_hydrate.is_empty() && hydrate_started.elapsed() >= QUICK_WAIT + secs(2) {
-            for m in pending_hydrate.drain() {
-                if let Some(items) = buffered.remove(&m) {
-                    for b in items {
-                        if crate::server::write_sse_chunk(&mut *w, format!("data: {b}\n\n").as_bytes()).is_err() { return; }
-                        wrote = true;
-                    }
-                }
+            for item in pending_hydrate.drain().filter_map(|m| buffered.remove(&m)).flatten() {
+                if !send(&mut *w, &item) { return; }
+                wrote = true;
             }
         }
         for mut item in batch {
@@ -1375,19 +1372,13 @@ pub fn serve_events_stream(req: tiny_http::Request, cursors_raw: Option<&str>, w
             let m = item.text("machine").to_string();
             if targeted_to_me {
                 pending_hydrate.remove(&m);
-                if crate::server::write_sse_chunk(&mut *w, format!("data: {item}\n\n").as_bytes()).is_err() { return; }
+                if ![item].into_iter().chain(buffered.remove(&m).into_iter().flatten()).all(|b| send(&mut *w, &b)) { return; }
                 wrote = true;
-                if let Some(items) = buffered.remove(&m) {
-                    for b in items {
-                        if crate::server::write_sse_chunk(&mut *w, format!("data: {b}\n\n").as_bytes()).is_err() { return; }
-                        wrote = true;
-                    }
-                }
             } else if !m.is_empty() && pending_hydrate.contains(&m) {
                 let buf = buffered.entry(m).or_default();
                 if buf.len() < 256 { buf.push(item); }
             } else {
-                if crate::server::write_sse_chunk(&mut *w, format!("data: {item}\n\n").as_bytes()).is_err() { return; }
+                if !send(&mut *w, &item) { return; }
                 wrote = true;
             }
         }

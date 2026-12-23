@@ -523,11 +523,7 @@ fn resolve_target_chat(payload: &Value) -> Result<Arc<Agent>, (String, String)> 
 fn spawn_and_await_run(chat: &Arc<Agent>, msg: &str, ask: Ask, before: f64) -> Option<String> {
     let (a, m) = (chat.clone(), msg.to_string());
     thread::spawn(move || a.ask(&m, &ask));
-    let end = Instant::now() + secs(1);
-    while chat.turn_started() <= before && Instant::now() < end {
-        sleep(millis(20));
-    }
-    (chat.turn_started() > before).then(|| run_id(chat.turn_started())).flatten()
+    crate::app_mcp::tools::chats::started_run(chat, before, secs(1))
 }
 
 fn check_msg_len(msg: &str) -> Result<(), (String, String)> {
@@ -549,15 +545,7 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
             }
             let own = target.last_ask();
             let ask = Ask { full: true, model: own.model.clone(), effort: own.effort.clone(), from: Sender::Chat(from_chat), ..Default::default() };
-            let mut restarted = false;
-            if payload.str("mode") == Some("restart") && target.is_working() {
-                target.stop();
-                let end = Instant::now() + secs(5);
-                while target.is_working() && Instant::now() < end {
-                    sleep(millis(50));
-                }
-                restarted = true;
-            }
+            let restarted = payload.str("mode") == Some("restart") && target.stopped_first();
             let (before, working) = (target.turn_started(), target.is_working());
             let (delivery, run) = if working {
                 target.ask(message, &ask);

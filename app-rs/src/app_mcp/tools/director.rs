@@ -2,7 +2,7 @@
 
 use crate::prelude::*;
 use crate::app_mcp::{
-    Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, fail, obj_schema, prop_bool, prop_enum,
+    Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, fail, invalid, obj_schema, prop_bool, prop_enum,
     prop_str, prop_str_arr, prop_str_max, tool_def, trim_opt_str,
 };
 use super::{check_ok, need, opt_bool, opt_choice, opt_text, put_opt, text, words};
@@ -54,10 +54,10 @@ fn opt_string_list(args: &Object, key: &str) -> Result<Option<Vec<String>>, Fail
         None => Ok(None),
         Some(Value::Array(arr)) => arr
             .iter()
-            .map(|item| item.as_str().ok_or_else(|| fail("invalid_request", format!("Every entry in `{key}` must be a string."))).map(|s| s.trim().to_string()))
+            .map(|item| item.as_str().ok_or_else(|| invalid(format!("Every entry in `{key}` must be a string."))).map(|s| s.trim().to_string()))
             .collect::<Result<Vec<_>, _>>()
             .map(|v| Some(v.into_iter().nonempty().collect())),
-        Some(_) => Err(fail("invalid_request", format!("`{key}` must be an array of strings."))),
+        Some(_) => Err(invalid(format!("`{key}` must be an array of strings."))),
     }
 }
 
@@ -70,7 +70,7 @@ fn post_job_checked(body: Value, fallback: &str) -> Outcome {
 
 fn jobs_tool(call: &Call, args: &Object) -> Outcome {
     let action = opt_choice(args, "action", &["list", "enqueue", "cancel", "retry"])?
-        .ok_or_else(|| fail("invalid_request", "Pass `action` (list, enqueue, cancel, or retry)."))?;
+        .ok_or_else(|| invalid("Pass `action` (list, enqueue, cancel, or retry)."))?;
     match action.as_str() {
         "list" => {
             access::read_caller(call.scope)?;
@@ -101,6 +101,6 @@ fn jobs_tool(call: &Call, args: &Object) -> Outcome {
             check_writer(call)?;
             post_job_checked(json!({"action": action, "id": id}), "Job action failed.")
         }
-        _ => Err(fail("invalid_request", "Unsupported `action`.")),
+        _ => Err(invalid("Unsupported `action`.")),
     }
 }

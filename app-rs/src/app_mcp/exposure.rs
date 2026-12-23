@@ -4,7 +4,7 @@
 //! `tool_search` and runs them with `tool_call`. Every other AI lists everything but those two.
 
 use crate::prelude::*;
-use super::{Access, Call, Hints, Labels, Outcome, Summary, ToolDef, fail, keys};
+use super::{Access, Call, Hints, Labels, Outcome, Summary, ToolDef, fail, invalid, keys};
 
 pub const TOOL_SEARCH: &str = "tool_search";
 pub const TOOL_CALL: &str = "tool_call";
@@ -116,9 +116,9 @@ fn search_labels(_: &Object) -> (Labels, Summary) {
 }
 
 fn search_handler(call: &Call, args: &Object) -> Outcome {
-    let query = args.str("query").ok_or_else(|| fail("invalid_request", "query is required."))?;
+    let query = args.str("query").ok_or_else(|| invalid("query is required."))?;
     if query.chars().count() > 500 {
-        return Err(fail("invalid_request", "query must be at most 500 characters."));
+        return Err(invalid("query must be at most 500 characters."));
     }
     Ok(json!({"tools": search(query, call.exposure, crate::server_agents::is_standing_chat(&call.scope.chat))}))
 }

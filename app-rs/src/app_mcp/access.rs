@@ -5,7 +5,7 @@
 //! all the same. Fridae has no plan mode, so interaction is always `default`.
 
 use crate::prelude::*;
-use super::{Call, Failure, card, fail, keys};
+use super::{Call, Failure, card, fail, invalid, keys};
 
 /// A chat's runtime mode on T3's scale: always `full-access`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,7 +67,7 @@ pub fn writing_caller(scope: &keys::Scope) -> Result<Caller, Failure> {
 pub fn resolve_runtime(requested: Option<&str>) -> Result<Runtime, Failure> {
     match requested.map(str::trim) {
         None | Some("inherit") | Some("approval-required") | Some("full-access") => Ok(Runtime::FullAccess),
-        Some(v) => Err(fail("invalid_request", format!("Unknown runtime mode \"{v}\". Use full-access or inherit."))),
+        Some(v) => Err(invalid(format!("Unknown runtime mode \"{v}\". Use full-access or inherit."))),
     }
 }
 
@@ -75,7 +75,7 @@ pub fn resolve_runtime(requested: Option<&str>) -> Result<Runtime, Failure> {
 pub fn resolve_interaction(requested: Option<&str>) -> Result<(), Failure> {
     match requested.map(str::trim) {
         None | Some("inherit") | Some("default") => Ok(()),
-        Some(v) => Err(fail("invalid_request", format!("Unknown interaction mode \"{v}\". Use default or inherit."))),
+        Some(v) => Err(invalid(format!("Unknown interaction mode \"{v}\". Use default or inherit."))),
     }
 }
 
