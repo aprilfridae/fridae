@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { spell } from "./work";
 
 type Atom = { c: HTMLCanvasElement; w: number; h: number; variant: "full" | "mini" | "dots"; run: boolean; vis: boolean; drawn: boolean; born: number };
 const atoms = new Set<Atom>(), atomByEl = new WeakMap<Element, Atom>();
@@ -397,14 +398,10 @@ export function Stars({ run = true, size = 24, width, height, variant = "full" }
   return <canvas class="stars" ref={ref} style={{ width: w + "px", height: h + "px" }} aria-hidden="true" />;
 }
 
-const took = (since: number) => { const s = Math.max(0, Math.floor((Date.now() - since) / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
-const FADE = 300;
-export function NowLine({ on, text, tip, since }: { on: boolean; text: string; tip?: string; since: number }) {
-  const [gone, setGone] = useState(!on), [, again] = useState(0);
-  const words = useRef<{ t: string; k: number }[]>([]), n = useRef(0), list = words.current;
-  if (on && (!list.length || list[list.length - 1].t !== text)) { list.push({ t: text, k: ++n.current }); if (list.length > 2) list.splice(0, list.length - 2); }
-  useEffect(() => { if (list.length < 2) return; const t = setTimeout(() => { words.current = list.slice(-1); again((x) => x + 1); }, FADE); return () => clearTimeout(t); }, [list.length > 1 && list[list.length - 1].k]);
-  useEffect(() => { if (on) { setGone(false); return; } const t = setTimeout(() => { setGone(true); words.current = []; }, FADE); return () => clearTimeout(t); }, [on]);
+const took = (since: number) => spell((Date.now() - since) / 1000);
+/** How long it has been since `since`, counted on screen every second while `on`. */
+export function useTook(on: boolean, since: number): string {
+  const [, again] = useState(0);
   useEffect(() => {
     if (!on || since <= 0) return;
     let t = 0;
@@ -414,13 +411,27 @@ export function NowLine({ on, text, tip, since }: { on: boolean; text: string; t
     start(); document.addEventListener("visibilitychange", vis);
     return () => { stop(); document.removeEventListener("visibilitychange", vis); };
   }, [on, since > 0]);
+  return since > 0 ? took(since) : "";
+}
+export const FOLD = <svg class="now-fold" width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 1.5l3 3-3 3" /></svg>;
+const FADE = 300;
+/* `fold` opens what is under the line. */
+export function NowLine({ on, text, tip, since, fold }: { on: boolean; text: string; tip?: string; since: number; fold?: { open: boolean; id: string; toggle(): void } }) {
+  const [gone, setGone] = useState(!on), [, again] = useState(0), clock = useTook(on, since);
+  const words = useRef<{ t: string; k: number }[]>([]), n = useRef(0), list = words.current;
+  if (on && (!list.length || list[list.length - 1].t !== text)) { list.push({ t: text, k: ++n.current }); if (list.length > 2) list.splice(0, list.length - 2); }
+  useEffect(() => { if (list.length < 2) return; const t = setTimeout(() => { words.current = list.slice(-1); again((x) => x + 1); }, FADE); return () => clearTimeout(t); }, [list.length > 1 && list[list.length - 1].k]);
+  useEffect(() => { if (on) { setGone(false); return; } const t = setTimeout(() => { setGone(true); words.current = []; }, FADE); return () => clearTimeout(t); }, [on]);
   if (gone && !on) return null;
   const now = words.current;
   return (
     <div class={"now-line" + (on ? "" : " leaving")} role="status" aria-live="polite" title={tip || text}>
-      <Stars run={on} />
+     <button type="button" class="now-in" disabled={!fold} aria-expanded={fold ? (fold.open ? "true" : "false") : undefined} aria-controls={fold?.open ? fold.id : undefined} onClick={fold?.toggle}>
+      <span class="now-ico"><Stars run={on} /></span>
       <span class="now-words">{now.map((w, i) => <span key={w.k} class={"now-t" + (i < now.length - 1 ? " out" : now.length > 1 ? " in" : "")}>{w.t}</span>)}</span>
-      {since > 0 && <span class="now-time">{took(since)}</span>}
+      {clock && <span class="now-time">{clock}</span>}
+      {fold && FOLD}
+     </button>
     </div>
   );
 }

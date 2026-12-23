@@ -271,3 +271,43 @@ test("an interrupted earlier reply stops streaming before insertion", async () =
     globalThis.fetch = original;
   }
 });
+
+const turnOfPane = (p: any) => tlOf(p).rows.filter((r) => r.k === "turn").at(-1)!;
+
+test("a finished turn keeps its thoughts, its steps and how long it took", () => {
+  const p = setupPane("c-work");
+  p.busy = false;
+  const say = (e: any) => event(p, { id: 1, agent: p.id, ...e });
+  say({ kind: "busy", value: true });
+  say({ kind: "thinking", text: "Look first" });
+  say({ kind: "tool", label: "Ran a command", detail: "ls", call: "a" });
+  say({ kind: "tool_out", call: "a", tail: "x", error: true });
+  say({ kind: "done", took: 61.2 });
+  const t = turnOfPane(p);
+  assert.equal(t.took, 61.2);
+  assert.deepEqual(t.parts.map((x: any) => x.k), ["thinking", "steps"]);
+  assert.equal(t.parts[1].list[0].bad, true);
+  assert.equal(p.since, 0);
+});
+
+test("the clock goes on from where the turn is when the page loads inside it, and a resend does not restart it", () => {
+  const p = setupPane("c-clock");
+  p.busy = false;
+  event(p, { id: 1, agent: p.id, kind: "busy", value: true, elapsed: 90 });
+  const from = p.since;
+  assert.ok(Math.abs(Date.now() - from - 90_000) < 2000);
+  event(p, { id: 2, agent: p.id, kind: "busy", value: true });
+  assert.equal(p.since, from);
+});
+
+test("a chat needs the user while a question or an app card is open", () => {
+  const p = setupPane("c-ask");
+  const say = (e: any) => event(p, { id: 1, agent: p.id, ...e });
+  say({ kind: "question", card: "q", question: "Which?", state: "open" });
+  say({ kind: "appcard", card: "k", title: "Allow?" });
+  assert.equal(p.asking, true);
+  say({ kind: "question", card: "q", question: "Which?", state: "answered" });
+  assert.equal(p.asking, true);
+  say({ kind: "appcard_done", card: "k", outcome: "allowed" });
+  assert.equal(p.asking, false);
+});

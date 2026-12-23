@@ -145,6 +145,18 @@ pub fn events_after_sse(after: usize, wait: f64) -> Vec<BusEvent> {
     events_for_page(after, wait, false)
 }
 
+/// A page that has just loaded gets the start of a turn that may be minutes old: `busy` says how long it has run.
+fn with_elapsed(mut events: Vec<BusEvent>, busy_for: impl Fn(&str) -> Option<f64>) -> Vec<BusEvent> {
+    for e in events.iter_mut().filter(|e| e.json.contains(r#""kind":"busy""#)) {
+        let Ok(mut val) = serde_json::from_str::<Value>(&e.json) else { continue };
+        if let Some(secs) = val["agent"].as_str().and_then(&busy_for) {
+            val["elapsed"] = json!(secs);
+            e.json = Arc::from(val.to_string());
+        }
+    }
+    events
+}
+
 pub fn events_for_page(after: usize, wait: f64, recent: bool) -> Vec<BusEvent> {
     let live = {
         let state = BUS.state.lock().unwrap();
@@ -152,7 +164,8 @@ pub fn events_for_page(after: usize, wait: f64, recent: bool) -> Vec<BusEvent> {
         let in_window = (state.base_id == 0 || after >= state.base_id) && after <= last_id;
         if in_window && !(recent && after == 0 && state.items.len() > super::history_window::PAGE) {
             drop(state);
-            return BUS.after_events(after, wait);
+            let events = BUS.after_events(after, wait);
+            return if after == 0 { with_elapsed(events, |id| super::get(id)?.busy_for()) } else { events };
         }
         drop(state);
         agents()
@@ -214,3 +227,23 @@ fn replay_after(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: f64, 
     out
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_that_loads_inside_a_turn_is_told_how_long_it_has_run() {
+        let bus = Bus { state: Mutex::new(BusState::new()), cond: Condvar::new() };
+        bus.put("busy", json!({"agent": "a", "value": true}));
+        bus.put("busy", json!({"agent": "idle", "value": true}));
+        bus.put("text", json!({"agent": "a", "text": "\"kind\":\"busy\""}));
+        let shown: Vec<Value> = with_elapsed(bus.after_events(0, 0.0), |id| (id == "a").then_some(90.5))
+            .iter()
+            .map(|e| serde_json::from_str(&e.json).unwrap())
+            .collect();
+        assert_eq!(shown[0], json!({"agent": "a", "value": true, "kind": "busy", "id": 1, "elapsed": 90.5}));
+        assert!(shown[1].get("elapsed").is_none());
+        assert!(shown[2].get("elapsed").is_none());
+        assert!(bus.after(0, 0.0)[0].get("elapsed").is_none(), "what the ring keeps is not changed");
+    }
+}

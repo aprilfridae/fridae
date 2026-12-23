@@ -27,6 +27,8 @@ import { compactWords } from "./compact";
 import { SHRINK } from "./Context";
 import { still } from "./PullBar";
 import { NowLine } from "./Twinkle";
+import { hasWork } from "./work";
+import { PastWork, WorkLog } from "./WorkLog";
 import { PastChats, isPastChats } from "./PastChats";
 import { LearnedChip } from "./Learned";
 import { openRoutines } from "../windows";
@@ -217,8 +219,9 @@ function CompactLine({ c }: { c: any }) {
 }
 
 const THINK_MS = 320;
-function ThinkingBlock({ pt }: { pt: Part }) {
-  const text = String(pt.text || "").trimEnd(), active = !!pt.streaming && text.length > 0;
+function ThinkingBlock({ pt, row }: { pt: Part; row: Row }) {
+  // The open work log shows the same thought, so it is not said twice.
+  const text = String(pt.text || "").trimEnd(), active = !!pt.streaming && text.length > 0 && !row.logOpen;
   const paras = text.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean), currentPara = paras[paras.length - 1] || "", paraIndex = Math.max(0, paras.length - 1);
   const [shown, setShown] = useState(active), [phase, setPhase] = useState<"entering" | "open" | "leaving">(active ? "entering" : "leaving");
   const [exitingPara, setExitingPara] = useState<{ idx: number; text: string } | null>(null), [paraAnimKey, setParaAnimKey] = useState(0);
@@ -269,7 +272,7 @@ function LeadLine({ pt }: { pt: Part }) {
 const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: number }) {
   const p = row.p;
   switch (pt.k) {
-    case "thinking": return <ThinkingBlock pt={pt} />;
+    case "thinking": return <ThinkingBlock pt={pt} row={row} />;
     case "steps": return null;
     case "prose": return String(pt.text || "").trim() ? <Prose pt={pt} from={p.id || ""} v={pt.v} streaming={!!pt.streaming} /> : null;
     case "appcard": return <AppCard pt={pt} row={row} p={p} waiting={!pt.said && !pt.shut && frontCard(p) !== pt} />;
@@ -310,9 +313,10 @@ function EmptyTurn({ row }: { row: Row }) {
 }
 
 function Turn({ row }: { row: Row }) {
-  const p = row.p, u = row.undo;
-  const hasVisible = row.parts.some((pt: Part) => pt.k !== "steps" && (pt.k !== "thinking" || !!pt.streaming) && (pt.k !== "prose" || !!String(pt.text || "").trim()) && (pt.k !== "tag" || !!String(pt.text || "").trim()));
-  if (!u && !hasVisible && !(p?.busy && p.turn === row)) return <EmptyTurn row={row} />;
+  const p = row.p, u = row.undo, now = !!p?.busy && p.turn === row, ran = useRef(now);
+  if (now) ran.current = true;
+  const hasVisible = hasWork(row.parts) || row.parts.some((pt: Part) => pt.k !== "steps" && (pt.k !== "thinking" || !!pt.streaming) && (pt.k !== "prose" || !!String(pt.text || "").trim()) && (pt.k !== "tag" || !!String(pt.text || "").trim()));
+  if (!u && !hasVisible && !now) return <EmptyTurn row={row} />;
   const undo = async () => {
     if (u.said || u.working) return;
     u.working = true; u.text = "Undoing..."; touch(row);
@@ -322,6 +326,7 @@ function Turn({ row }: { row: Row }) {
   return (
     <div class={"turn" + en(row)} data-row-key={row.key}>
       <TurnLabel row={row} />
+      {p && !now && <PastWork row={row} fresh={ran.current} />}
       {row.parts.map((pt: Part) => <PartView key={pt.id} pt={pt} row={row} v={pt.v} />)}
       {p && (p.turn === row || p.lastTurn === row) && <Working row={row} />}
       {u && <button class={"undo-turn" + (u.said ? " said" : "")} title="Undoes the changes agents made in Studio since this turn began, and puts scripts back as they were. It stops if your own edit is the newest step." onClick={undo}>{u.text}</button>}
@@ -333,8 +338,10 @@ function Turn({ row }: { row: Row }) {
 
 function Working({ row }: { row: Row }) {
   useTick();
-  const p = row.p, last = row.parts[row.parts.length - 1];
-  const on = !!p?.busy && p.turn === row && !(last?.k === "prose" && last.streaming && !!String(last.text || "").trim());
+  const p = row.p, last = row.parts[row.parts.length - 1], work = hasWork(row.parts), now = !!p?.busy && p.turn === row;
+  const writing = last?.k === "prose" && last.streaming && !!String(last.text || "").trim();
+  // With something in the log the line stays for the whole turn, as the way into it.
+  const on = now && (work || !writing);
   // A final text event usually precedes done by a fraction of a second.
   // Avoid inserting a temporary status row under the completed paragraph.
   const pending = on && last?.k === "prose" && !last.streaming &&
@@ -353,7 +360,18 @@ function Working({ row }: { row: Row }) {
     text = base ? (shownExtra ? `${base} — ${shownExtra}` : base) : (shownExtra || text);
     tip = [base, detail, tail].filter(Boolean).join("\n") || text;
   }
-  return <NowLine on={on && (!pending || waitingFor === pending)} text={text} tip={tip} since={p?.since || 0} />;
+  const held = !!pending && waitingFor !== pending;
+  if (work && (writing || held)) text = tip = "Writing";
+  const id = "work-" + row.id;
+  const toggle = () => {
+    row.logOpen = !row.logOpen;
+    for (const pt of row.parts) if (pt.k === "thinking" && pt.streaming) pt.v++;
+    touch(row);
+  };
+  return <>
+    <NowLine on={on && (work || !held)} text={text} tip={tip} since={p?.since || 0} fold={work && now ? { open: !!row.logOpen, id, toggle } : undefined} />
+    {work && now && <WorkLog row={row} live id={id} />}
+  </>;
 }
 
 const retryable = (row: Row): Row | null => { const p = row.p, you = p?.lastYou as Row | null; return p?.lastTurn === row && you?.typed && row.nUser === you.n + 1 ? you : null; };

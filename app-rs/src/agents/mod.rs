@@ -927,6 +927,8 @@ struct State {
     account_at: f64,
     account_pinned: bool,
     turn_started: f64,
+    /// When the page was told the chat is busy (0 while it is not): how long the turn has run, in a snapshot and on `done`.
+    busy_since: f64,
     log_seq: u64,
     autopilot_left: u32,
     last_ask: Ask,
@@ -1437,6 +1439,9 @@ const FORK_KEEPS: &[&str] = &["user", "text", "images", "error", "tool", "tool_o
 const STEP_DETAIL_MOST: usize = 400;
 const STEP_TAIL_MOST: usize = 600;
 const STEP_TAIL_LINES: usize = 8;
+
+/// Seconds, to a tenth; a clock set back never makes them negative.
+fn tenths(secs: f64) -> f64 { (secs.max(0.0) * 10.0).round() / 10.0 }
 
 fn step_detail(input: &Value) -> Option<String> {
     const KEYS: &[&str] = &[
@@ -3739,11 +3744,22 @@ impl Agent {
     /// The chat needs the user, or the user came back to it: it is no longer snoozed.
     fn org_wake(&self) -> bool { self.org_change(|st| st.org.snooze_until = 0.0) }
 
+    /// How many seconds the turn has run, for a page that loads inside it. Time passed, not a time of day: the page may
+    /// be on another computer, whose clock can differ.
+    fn busy_for(&self) -> Option<f64> {
+        let since = self.lock().busy_since;
+        (since > 0.0).then(|| tenths(paths::now_secs() - since))
+    }
+
     /// A busy chat's open turn in a snapshot: `busy`, then where its start is (or that it is past it), so a page that
     /// loads mid-turn says "Working", not the start label, for a turn long past it (or a helper mirrored from Claude
     /// Code or Gemini).
     fn push_turn_open(&self, out: &mut Vec<Value>, start_phase: Option<&'static str>) {
-        out.push(json!({"agent": self.id, "kind": "busy", "value": true}));
+        let mut busy = json!({"agent": self.id, "kind": "busy", "value": true});
+        if let Some(secs) = self.busy_for() {
+            busy["elapsed"] = json!(secs);
+        }
+        out.push(busy);
         out.push(json!({"agent": self.id, "kind": "starting", "phase": start_phase}));
     }
 
@@ -4721,12 +4737,27 @@ impl Agent {
         self.put("suggest", json!({"text": text}));
     }
 
+    /// A turn's clock: it starts with the first `busy` (a resend inside the turn says it again) and `done` carries how
+    /// long it ran.
+    fn time_turn(&self, kind: &str, data: &mut Value) {
+        let mut st = self.lock();
+        if kind == "busy" && data["value"] == true && st.busy_since <= 0.0 {
+            st.busy_since = paths::now_secs();
+        } else if kind == "done" {
+            let since = std::mem::take(&mut st.busy_since);
+            if since > 0.0 && data.is_object() {
+                data["took"] = json!(tenths(paths::now_secs() - since));
+            }
+        }
+    }
+
     fn done_take_held(&self) -> Vec<(String, String, Ask)> {
         self.put_then("done", json!({}), take_held)
     }
 
     fn put_then<R>(&self, kind: &str, mut data: Value, then: impl FnOnce(&mut State) -> R) -> R {
         self.flush_deltas();
+        self.time_turn(kind, &mut data);
         crate::app_mcp::keys::global().redact_value(&mut data);
         if kind == "text" && data.is_object() && data.get("pics").is_none() {
             let ws = self.work_folder().map(PathBuf::from).unwrap_or_else(|| {

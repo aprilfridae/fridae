@@ -233,7 +233,11 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
       if (!picked?.ok) { sayTop(picked?.error || "Could not select that account."); return null; }
       q.accountPick = picked.account;
     }
-    if (app.curProj === targetKey) select(id);
+    if (app.curProj === targetKey) {
+      const typedFor = app.draftOn ? fridaeApp().chat.draftKey() : "";
+      select(id);
+      if (typedFor) fridaeApp().chat.moveDraft(typedFor);
+    }
     return id;
   } finally { app.ensuring = false; }
 }

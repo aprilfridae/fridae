@@ -5,6 +5,7 @@
    What is seen never moves under the reader: at the end it stays at the end as the chat grows (`follow`), anywhere
    else the row at the top of the view stays where it is (`anchor`) whatever is measured or drawn above it.
    A short chat (up to ALL rows) is drawn whole, exactly as the old page drew it. */
+import { hasWork } from "./work";
 import { drawerReach } from "./PullBar";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { useAgain } from "../store";
@@ -49,6 +50,7 @@ function tall(row: Row): number {
       else if (pt.k === "compact") n += 34;
       else n += 64;
     }
+    if (row.took || hasWork(row.parts)) n += row.logOpen ? 300 : 40;
     est = n;
   } else est = row.k === "tag" || row.k === "night" ? 22 : row.k === "hello" ? 320 : row.k === "queue" ? 60 * row.items.length : 44;
   row._estV = row.v;

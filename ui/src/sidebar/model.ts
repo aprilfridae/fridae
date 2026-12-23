@@ -19,6 +19,7 @@ export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "revie
   defaultAi: string;
   scope?: string;
   query?: string;
+  /** chats with an unsent message (chat/draftMarks.ts) */ drafts?: ReadonlySet<string>;
 };
 
 export const isChat = (p: Chat, directorIds?: string[], agentIds?: string[]) =>
@@ -91,6 +92,7 @@ export type ThreadCardRow = {
   on: boolean; live: boolean; saved: boolean; count: number; open: boolean; active: boolean;
   tip: string; ai: string; pinned: boolean; asking: boolean; updated: number;
   /** finished while you were elsewhere */ unread: boolean;
+  /** something typed there was not sent */ draft: boolean;
   /** when a snoozed chat comes back, as words; else "" */ wake: string;
   sec: SecId;
   /** Settle is available for open chats on this computer */ act: boolean;
@@ -212,12 +214,12 @@ export function rowsOf(s: Slice): Row[] {
     const p = item.pane, xs = p ? expertsOf(s, p) : [], o = orgOf(s.saved, item.id);
     const active = xs.some((x) => xpRecent(x, front)), open = xs.length > 0 && !!p && xpOpen(p.id, active);
     const at = xs.filter((x) => x.pane?.busy).length, on = item.id === front;
-    const live = !!p && (p.busy || at > 0), asking = !!p?.asking && !on;
+    const live = !!p && (p.busy || at > 0), asking = !!p?.asking && !on, draft = !on && !!s.drafts?.has(item.id);
     const unread = !!o.unread && !on && sec !== "settled", wake = (sec === "snoozed" || sec === "pinned") && snoozedNow(o, now) ? wakeLabel(o.snooze!) : "";
     const state = p ? (p.busy ? p.now || "Working" : p.last) : "Settled";
     const tip = [
       item.projName, item.name, asking ? "needs you: a question waits for your answer" : "",
-      unread ? "finished while you were elsewhere" : "", wake ? "snoozed until " + wake : "",
+      draft ? "has a message you did not send" : "", unread ? "finished while you were elsewhere" : "", wake ? "snoozed until " + wake : "",
       pins.has(item.id) ? "pinned" : "", item.branch ? "on its own branch, " + item.branch : "", aiName(item.ai), state,
       xs.length ? `${xs.length} ${xs.length === 1 ? "expert" : "experts"}${at ? `, ${at} working` : ""}` : "",
       item.hostName,
@@ -228,7 +230,7 @@ export function rowsOf(s: Slice): Row[] {
       projectPath: item.projPath, projectName: item.projName, badge: item.badge,
       hostName: item.hostName, age: shortAgo(item.ts), on, live, saved: item.saved,
       count: xs.length, open, active, tip, ai: item.ai, pinned: pins.has(item.id), asking, updated: item.ts,
-      unread, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent, branch: item.branch,
+      unread, draft, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent, branch: item.branch,
     });
 
     if (p && xs.length > 0 && (open || shrink.has("k:" + p.id))) {

@@ -54,14 +54,6 @@ function onReviewItem(e: any) {
 const refreshAgents = () => window.dispatchEvent(new Event("fridae-agents-refresh"));
 const applyUserCss = (e: any) => { if (typeof (window as any).__applyUserCss === "function") (window as any).__applyUserCss(e); };
 
-const LIVE_DRAFT_KEY = "fridae_live_draft";
-function stashLiveDraft(persist: boolean) {
-  const b = document.getElementById("box") as HTMLTextAreaElement | null;
-  if (!b || !b.value) return;
-  const payload = JSON.stringify({ v: b.value, s: b.selectionStart ?? b.value.length, e: b.selectionEnd ?? b.value.length, at: Date.now() });
-  try { (persist ? localStorage : sessionStorage).setItem(b.dataset.draftKey || LIVE_DRAFT_KEY, payload); } catch {}
-}
-
 function hotSwapAppCss(hash: string) {
   const prev = document.querySelector<HTMLLinkElement>('link[rel="stylesheet"][href*="app.css"]');
   if (!prev) return false;
@@ -83,7 +75,7 @@ function scheduleLiveUiReload(hash: string) {
     clearTimeout(uiReloadTimer);
     if (uiReloadBound) { uiReloadBound(); uiReloadBound = null; }
     try { sessionStorage.setItem("fridae_ui_hash", key); } catch {}
-    stashLiveDraft(false);
+    fridaeApp().chat.keepDrafts();
     sayTop("Updated fridae UI — reloading…");
     setTimeout(() => location.reload(), 220);
   };
@@ -142,7 +134,7 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects
   },
   update_restarting: (e, live) => {
     if (!live) return;
-    stashLiveDraft(true);
+    fridaeApp().chat.keepDrafts();
     sayTop(`Installing fridae ${e.version || "update"} — reopening…`);
   },
   theme_set: (e, live) => {

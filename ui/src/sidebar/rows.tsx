@@ -72,7 +72,7 @@ export const FewRowView = memo(function FewRowView({ n }: Omit<FewRow, "t" | "ke
 });
 
 export const ThreadCardRowView = memo(function ThreadCardRowView({
-  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, wake, sec, act: canAct, branch,
+  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, draft, wake, sec, act: canAct, branch,
 }: Omit<ThreadCardRow, "t" | "key" | "projectPath" | "updated" | "pinned">) {
   const many = count === 1 ? "expert" : count + " experts";
   const toggleExperts = (ev: Event) => {
@@ -92,7 +92,8 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
           <span class="t3-meta">
             {asking ? <span class="t3-needs">Needs you</span> : live ? <WorkAtom /> : null}
             {unread && !asking && <span class="s-ind"><span class="s-ask" role="img" aria-label="Unread: it finished while you were elsewhere" /></span>}
-            {wake ? <span class="t3-wake">{CLOCK}<span>{wake}</span></span> : age && !asking && <span class="t3-age">{age}</span>}
+            {draft && <span class="t3-draft">Draft</span>}
+            {wake ? <span class="t3-wake">{CLOCK}<span>{wake}</span></span> : age && !asking && !draft && <span class="t3-age">{age}</span>}
           </span>
         </div>
         {canAct && (

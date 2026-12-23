@@ -55,3 +55,77 @@ test("a late cleanup from another root cannot disconnect the visible composer", 
   tabs.mount("", box());
   assert.deepEqual(tabs.current.pending, []);
 });
+
+test("one box moves between chats: each finds its own draft again, and the others are the ones waiting", () => {
+  let told = 0;
+  const tabs = new ComposerDrafts<string>(() => { told++; });
+  const b = box();
+  tabs.mount("a", b);
+  b.value = "for a"; b.setSelectionRange(2, 4);
+  tabs.current.pending.push("a.png");
+  assert.equal(tabs.open("a"), false);
+  assert.equal(tabs.open("b"), true);
+  assert.equal(b.value, "");
+  assert.deepEqual(tabs.current.pending, []);
+  assert.deepEqual(tabs.waiting(), ["a"]);
+  b.value = "for b";
+  tabs.open("a");
+  assert.equal(b.value, "for a");
+  assert.equal(b.selectionStart, 2);
+  assert.deepEqual(tabs.current.pending, ["a.png"]);
+  assert.deepEqual(tabs.waiting(), ["b"]);
+  assert.ok(told >= 3);
+});
+
+test("a file alone is a draft, and blank text is not", () => {
+  const tabs = new ComposerDrafts<string>(), b = box();
+  tabs.mount("a", b);
+  tabs.current.pending.push("a.png");
+  tabs.open("b");
+  b.value = "  \n";
+  tabs.open("c");
+  assert.deepEqual(tabs.waiting(), ["a"]);
+});
+
+test("a new chat's draft goes on under its id, and never over one that is already there", () => {
+  const tabs = new ComposerDrafts<string>(), b = box();
+  tabs.mount("new:/p", b);
+  b.value = "first words"; tabs.current.pending.push("x.txt");
+  tabs.open("c1");
+  tabs.move("new:/p", "c1");
+  assert.equal(b.value, "first words");
+  assert.deepEqual(tabs.current.pending, ["x.txt"]);
+  assert.deepEqual(tabs.waiting(), []);
+  tabs.open("c2"); b.value = "mine";
+  tabs.move("c1", "c2");
+  assert.equal(b.value, "mine");
+  assert.deepEqual(tabs.waiting(), ["c1"]);
+  tabs.move("c2", "c3");
+  assert.equal(b.value, "");
+  assert.deepEqual(tabs.waiting().sort(), ["c1", "c3"]);
+});
+
+test("a sent draft is cleared where it was typed, not where the user is by then", () => {
+  const tabs = new ComposerDrafts<string>(), b = box();
+  tabs.mount("a", b); b.value = "sent";
+  tabs.open("b"); b.value = "still typing";
+  tabs.clear("a");
+  assert.equal(b.value, "still typing");
+  assert.deepEqual(tabs.waiting(), []);
+  tabs.clear("b");
+  assert.equal(b.value, "");
+});
+
+test("the text of every draft is kept for the next start, with its caret", () => {
+  const tabs = new ComposerDrafts<string>(), b = box();
+  tabs.mount("a", b); b.value = "one"; b.setSelectionRange(1, 1);
+  tabs.open("b"); b.value = "two"; b.setSelectionRange(3, 3);
+  const kept = tabs.texts();
+  assert.deepEqual(kept, { a: { v: "one", s: 1, e: 1 }, b: { v: "two", s: 3, e: 3 } });
+  const next = new ComposerDrafts<string>(), nb = box();
+  next.restore(kept);
+  assert.deepEqual(next.waiting(), ["a", "b"]);
+  next.mount("a", nb);
+  assert.equal(nb.value, "one");
+  assert.equal(nb.selectionStart, 1);
+});

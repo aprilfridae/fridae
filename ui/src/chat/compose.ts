@@ -3,7 +3,9 @@ import { api, apiRaw, reqId, TOKEN } from "../api";
 import { store, type FollowUp } from "../store";
 import { H } from "./host";
 import { ComposerDrafts } from "./composerDrafts";
-import { optimisticUser, poke, rollbackOptimistic, tlOf, toLatest } from "./chatStore";
+import { markDrafts, NEW } from "./draftMarks";
+import { readKept, writeKept } from "./keptDrafts";
+import { draft as newChat, optimisticUser, poke, rollbackOptimistic, tlOf, toLatest } from "./chatStore";
 import { HERE, at, bare, nameOf, troubleOf, troubleSaid } from "../remote/route";
 import { openPair } from "../remote/Pair";
 import { dropChipNote, sayChip } from "../remote/notice";
@@ -42,17 +44,53 @@ export type AgentComposer = {
   onPick: (choice: AgentPick) => void;
 };
 
-export const drafts = new ComposerDrafts<Att>();
+/* Which conversation the message box is for. A new chat has no id yet: it goes by the project its page was opened for,
+   which stays put while that project is being copied to another computer. */
+export const mainDraftKey = () => H.current ?? NEW + (newChat.p?.key ?? "");
+export const draftKey = () => C.agent?.chatId ?? mainDraftKey();
+const stopTurn = (p: any) => { api("/api/stop", { agent: p.id }); };
+/* Escape is easy to press by accident, so it only stops the turn when it is pressed again right away. */
+const STOP_AGAIN = 2000;
+let stopAsked = { id: "", at: 0 };
+export function pressStop() {
+  const p = cur();
+  if (!p?.busy) return;
+  const now = performance.now();
+  if (stopAsked.id === p.id && now - stopAsked.at < STOP_AGAIN) { stopAsked = { id: "", at: 0 }; stopTurn(p); return; }
+  stopAsked = { id: p.id, at: now };
+  H.say("Press Esc again to stop.");
+}
+export const drafts = new ComposerDrafts<Att>(() => { markDrafts(drafts.waiting()); keepSoon(); });
+drafts.restore(readKept());
+markDrafts(drafts.waiting());
+let keepT: any = 0;
+export function keepDrafts() { clearTimeout(keepT); keepT = 0; writeKept(drafts.texts()); }
+export function keepSoon() { if (!keepT) keepT = setTimeout(keepDrafts, 400); }
+
+/* The box follows the chat in front. Everything that reads or writes the box comes through C, so it can never reach
+   the conversation that was in front a moment ago, whether or not the page has been drawn again since. */
+function ofFront() {
+  if (drafts.box && drafts.open(draftKey())) poke();
+  return drafts;
+}
+/** Runs `go`, which opens another conversation, and takes what was typed along to it. */
+export function carryDraft(go: () => void) { const from = draftKey(); go(); moveDraft(from); }
+export function moveDraft(from: string, to = draftKey()) {
+  ofFront().move(from, to);
+  const quotes = from === to ? [] : clearQuotes(from);
+  if (quotes.length) restoreQuotes(quotes, to);
+  poke();
+}
 export const C = {
   runMode: "full", autoPilot: false, overNight: false, fullAuto: true,
   selfTest: get("selftest") === "1", geminiMode: get("gemini") === "1",
   chosenModel: json("models") as Record<string, string>, chosenEffort: json("efforts") as Record<string, string>,
   agent: null as AgentComposer | null,
-  get pending() { return drafts.current.pending; },
-  set pending(list: Att[]) { drafts.current.pending = list; },
+  get pending() { return ofFront().current.pending; },
+  set pending(list: Att[]) { ofFront().current.pending = list; },
   pop: "", draftAccount: null as { ai: string; name: string } | null,
   followUp: (get("followup") === "steer" ? "steer" : "queue") as FollowUp,
-  get box() { return drafts.box; },
+  get box() { return ofFront().box; },
 };
 export function setSelfTest(v: boolean) { C.selfTest = v; keep("selftest", v ? "1" : "0"); poke(); }
 export function setGeminiMode(v: boolean) { C.geminiMode = !!v; keep("gemini", C.geminiMode ? "1" : "0"); poke(); }
@@ -83,7 +121,7 @@ export const MAX_ATTACH = 10, MAX_BYTES = 10_000_000_000;
 const CHUNK_FALLBACK_BYTES = 8 * 1024 * 1024, VISION_PREVIEW_THRESHOLD = 4 * 1024 * 1024, VISION_MAX_DIM = 2048;
 // The main Chat selection stays put while the Agents panel owns the dock.
 export const composerId = () => C.agent?.chatId ?? H.current;
-setQuoteChatKey(() => composerId());
+setQuoteChatKey(() => draftKey());
 const cur = () => H.agents.get(composerId());
 export const note = (text: string) => H.say(text);
 
@@ -367,10 +405,11 @@ export async function switchAi(id: string, focusModel: () => void, selectingMode
 export const text = () => C.box?.value || "";
 
 let typedWas = "";
-export function fit() { const b = C.box; if (b) { b.style.height = "auto"; b.style.height = Math.min(b.scrollHeight, 168) + "px"; } typedWas = ""; poke(); }
+export function fit() { const b = C.box; if (b) { b.style.height = "auto"; b.style.height = Math.min(b.scrollHeight, 168) + "px"; } typedWas = ""; keepSoon(); poke(); }
 export function typed(slashOn: boolean) {
   const b = C.box;
   if (!b) return;
+  keepSoon();
   const before = b.style.height;
   b.style.height = "auto";
   const h = Math.min(b.scrollHeight, 168) + "px";
@@ -511,7 +550,7 @@ export function send(overrideSteer?: boolean) {
   if (C.pending.some(a => !a.name && !a.failed)) return;
   if (learn && !C.pending.some((a) => a.name)) { learnNow(p, (learn[1] || "").trim()); return; }
   const hasQuotes = quotesOf().length > 0;
-  if (p.busy && !said && !hasQuotes && !C.pending.some((a) => a.name)) { api("/api/stop", { agent: p.id }); return; }
+  if (p.busy && !said && !hasQuotes && !C.pending.some((a) => a.name)) { stopTurn(p); return; }
   const ready = C.pending.filter((a) => a.name);
   if (!said && !ready.length && !hasQuotes) return;
   if (said === "/compact" && !ready.length) { compactNow(p).then((ok) => { if (ok && cur() === p && text().trim() === "/compact") { C.box!.value = ""; fit(); } }); return; }
@@ -534,11 +573,6 @@ async function sendFromDraft() {
   const acct = C.draftAccount?.ai === H.chatAi(null) ? C.draftAccount : null; C.draftAccount = null;
   const id = await H.ensureChat(H.curProj, false, acct?.name);
   if (!id) return;
-  if (draftQuotes.length) {
-    const moved = clearQuotes("draft");
-    restoreQuotes(moved, composerId() || id);
-    poke();
-  }
   const pane = H.agents.get(id);
   if (!C.agent && H.current === id && pane) send();
 }
@@ -552,7 +586,7 @@ async function sendMultiFromDraft(p?: any) {
   const ready = C.pending.filter((a) => a.name);
   if ((!raw && !quotes.length && !ready.length) || C.pending.some((a) => !a.name && !a.failed)) return;
   const finalText = quotes.length ? formatQuotesForMessage(quotes, raw) : raw;
-  const machine = boxMachine();
+  const machine = boxMachine(), from = draftKey();
   const r = await api(at(machine, "/api/multi-send"), {
     project: bare(String(H.curProj)), method:workspaceFor(String(H.curProj)),
     text: finalText,
@@ -563,7 +597,7 @@ async function sendMultiFromDraft(p?: any) {
     client_request_id: reqId(),
   }).catch(() => null);
   if (r?.ok && r.chats?.length) {
-    C.box.value = ""; C.pending = []; clearQuotes(); fit();
+    drafts.clear(from); clearQuotes(from); fit();
     for (const a of ready) { if (a.blobUrl && a.preview) { try { URL.revokeObjectURL(a.preview); } catch {} a.blobUrl = false; } }
     clearMultiTargets(); setCompareMode(false);
     onComposerSentOrCleared();
@@ -774,14 +808,14 @@ export function addClips(paths: string[]) {
 
 export async function attachedHere(e: any) {
   if (!e.ok) { note(e.error || `Could not attach ${e.label || "that file"}.`); return; }
-  const target = boxMachine(), box = C.box;
-  if (!box) return;
+  const target = boxMachine(), to = draftKey();
+  if (!C.box) return;
   if (target) {
     try {
       const response = await fetch(`/att/${encodeURIComponent(e.name)}?t=${TOKEN}`);
       if (!response.ok) throw Error();
       const blob = await response.blob();
-      if (target !== boxMachine() || box !== C.box) return note("Chat changed. Drop the file again.");
+      if (target !== boxMachine() || !C.box || to !== draftKey()) return note("Chat changed. Drop the file again.");
       addFile(new File([blob], e.label, { type: blob.type }));
     } catch { note("Could not transfer that file."); }
     return;

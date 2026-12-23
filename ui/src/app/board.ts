@@ -549,8 +549,10 @@ export function bindBoardAndGlobalListeners() {
   document.addEventListener("keydown", (e: KeyboardEvent) => {
     if (e.key === "Escape" && !e.defaultPrevented) {
       const over = hasOpenModal(), typing = e.target instanceof Element && !!e.target.closest("textarea, input, select, [contenteditable]");
-      hooks.closeOverlays(); fridaeApp().chat.escape();
+      hooks.closeOverlays();
+      const closed = fridaeApp().chat.escape();
       if (over) e.preventDefault();
+      if (!over && !closed && !e.repeat && app.view === "chat") fridaeApp().chat.pressStop();
       if (!over && !typing && app.view === "promos") hooks.setView("chat");
       return;
     }

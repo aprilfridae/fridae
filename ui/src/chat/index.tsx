@@ -3,8 +3,8 @@
 import { setChatHost, H } from "./host";
 import { calm, closed, draft, event, frontTl, goWaiting, leadLine, opened, placeWaiting, poke, showDraft, snapStreamingProse, toLatest, tlOf } from "./chatStore";
 import { closeAllBtw } from "./Btw";
-import { C, addClips, addFile, attachedHere, closePops, focusBox, moveOpenCodePick, setGeminiMode, setText } from "./compose";
-import { ChatHead, TopBar, closeTopNote, head, showTopNote } from "./Head";
+import { C, addClips, addFile, attachedHere, closePops, draftKey, focusBox, keepDrafts, moveDraft, pressStop, moveOpenCodePick, setGeminiMode, setText } from "./compose";
+import { ChatHead, TopBar, closeTopNote, head, noteShown, showTopNote } from "./Head";
 import { changesClose } from "../changes/Changes";
 import { Timeline } from "./Timeline";
 import { Dock } from "./Composer";
@@ -28,6 +28,7 @@ export const chat = {
   poke,                                   /* something the chat's bars or the message box show has changed */
   opened, closed, event,                  /* a chat was made; a chat was closed; an agent's event (chatStore.ts) */
   draft: showDraft,                       /* the empty page of a project with no chat yet */
+  draftKey, moveDraft, keepDrafts,        /* each chat's unsent message: whose is in the box, a new chat's gets its id, all are written down */
   /* a chat came to the front: it is simply there (nothing fades in), and the keyboard goes to the message box */
   front(focus: boolean) { calm(); snapStreamingProse(frontTl()); poke(); if (focus) focusBox(); },
   calm,
@@ -40,13 +41,17 @@ export const chat = {
   closePops: () => { closePops(); closeAllBtw(); }, closeBtw: closeAllBtw, closeConv: () => head.closeConv(), closeRun: () => head.closeRun(),
   /* an app message dropped out of the chat's bar (sayTop in app/nav.ts); false when the bar can't show it now */
   sayTop: showTopNote,
-  /* Escape: the menus close, and one of the message box's that had the keyboard hands it back to its button */
-  escape() {
+  /* Escape: the menus close, and one of the message box's that had the keyboard hands it back to its button.
+     Answers whether there was anything to close. */
+  escape(): boolean {
     const m = C.pop && document.getElementById({ add: "add-menu", model: "settings-panel", mode: "mode-menu", machine: "machine-menu" }[C.pop as "add"]);
     const had = m && m.contains(document.activeElement) ? C.pop : "";
-    closePops(); head.closeConv(); changesClose(); closeTopNote();
+    const pop = !!C.pop, noted = noteShown(), conv = head.closeConv(), changes = changesClose();
+    closePops(); closeTopNote();
     if (had) document.getElementById(had)?.focus();
+    return pop || noted || conv || changes;
   },
+  pressStop,                              /* Escape with nothing to close: twice stops the turn */
   /* for the harness and the curious: how many rows a chat has */
   rows: (id: string) => { const p = H.agents.get(id); return p ? tlOf(p).rows.length : draft.tl ? draft.tl.rows.length : 0; },
 };

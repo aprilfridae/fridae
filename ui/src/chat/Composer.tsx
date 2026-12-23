@@ -12,7 +12,7 @@ import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { keep } from "./keep";
 import {
-  C, drafts, EFFORT_NAMES, SLASH, effortChoiceFor, resolveRowPick, clampEffort, effortLevelsFor, type AgentComposer, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy,
+  C, drafts, keepDrafts, mainDraftKey, EFFORT_NAMES, SLASH, effortChoiceFor, resolveRowPick, clampEffort, effortLevelsFor, type AgentComposer, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy,
   mentionAt, mentionsFor, modelOf, modelParts, modelRows, pickRow, pickerChat, projectOf, putChatLink, putMention, removeAtt, rowOf,
   note, send, setGeminiMode, setSelfTest, setText, skillsFor, steerOldestQueued, switchAi, tellPick, text, togglePop,
   typed, wayName, type EffortChoice, type ModelRow,
@@ -36,7 +36,7 @@ import { BtwCard, closeBtw, openBtw } from "./Btw";
 import { jumpToQuoteSource } from "./SelectionBar";
 import { formatQuotesForMessage, quotesOf, removeQuote, setQuoteComment, type ReplyQuote } from "./quotes";
 import { codePointCount, isInlinePasteShortcut, isSideChatDraft, pastedTextFile, pastedTextNotice, planTextPaste } from "./largePaste";
-import { acceptSuggestion, dismissSuggestion, recallKey, stashDraft, stashed, suggestionOf, takeStashed } from "./assist";
+import { acceptSuggestion, dismissSuggestion, dropRecall, recallKey, stashDraft, stashed, suggestionOf, takeStashed } from "./assist";
 import { shortAgo } from "../sidebar/badge";
 import { VoiceBar, VoiceDraft } from "./VoiceBar";
 import { ComposerActions, DraftMic } from "./ComposerActions";
@@ -522,23 +522,10 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
   }, [p?.id, busy, v.speak]);
 
   useLayoutEffect(() => {
-    const field = box.current!, release = drafts.mount(agent?.chatId || "", field);
+    const field = box.current!, release = drafts.mount(agent?.chatId || mainDraftKey(), field);
     C.agent = agent || null;
     slash.on = slash.stash = false;
     closePops();
-    const liveKey = field.dataset.draftKey || "fridae_live_draft";
-    try {
-      const raw = sessionStorage.getItem(liveKey) || localStorage.getItem(liveKey);
-      if (raw && box.current && !box.current.value) {
-        sessionStorage.removeItem(liveKey);
-        localStorage.removeItem(liveKey);
-        const d = JSON.parse(raw);
-        if (d && typeof d.v === "string" && (!d.at || Date.now() - d.at < 120_000)) {
-          box.current.value = d.v;
-          if (typeof d.s === "number" && typeof d.e === "number") box.current.setSelectionRange(d.s, d.e);
-        }
-      }
-    } catch {}
     // Rewrap the draft when the mic, other actions or viewport change the available width.
     let lastWidth = 0, lastDockH = -1, fitFrame = 0;
     const d = dock.current!, ro = new ResizeObserver((entries) => {
@@ -570,6 +557,13 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
     };
   }, [agent?.chatId]);
   useLayoutEffect(() => { if (box.current === C.box) C.agent = agent || null; }, [agent]);
+  // Another chat came to the front: the box holds that chat's draft now, at that draft's height and with no list open.
+  const shownDraft = C.box ? drafts.key : "";
+  useLayoutEffect(() => { slash.on = slash.stash = false; dropRecall(); fit(); }, [shownDraft]);
+  useEffect(() => {
+    window.addEventListener("pagehide", keepDrafts);
+    return () => window.removeEventListener("pagehide", keepDrafts);
+  }, []);
   useEffect(() => { const m = C.pop === "model" && byId("model-menu"); if (m) showRow(m.querySelector(".mlist"), m.querySelector('.mlist [aria-selected="true"]')); }, [C.pop]);
 
   const { ai, chosen, eff } = choiceFor(p, agent), cur = rowOf(ai, chosen);
@@ -640,7 +634,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
     if (e.key === "Enter" && e.repeat && !e.shiftKey && !e.isComposing) { e.preventDefault(); return; }
     if (slash.on && hits.length && !e.isComposing) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); slash.sel = (slash.sel + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length; poke(); return; }
-      if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickSlash(hits[slash.sel]); return; }
+      if (e.key === "Enter" || (e.key === "Tab" && !e.ctrlKey)) { e.preventDefault(); pickSlash(hits[slash.sel]); return; }
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); slash.on = false; slash.stash = false; poke(); return; }
     }
     if (e.key === "Escape" && closeBtw(p)) { e.preventDefault(); e.stopPropagation(); return; }
@@ -787,7 +781,6 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
           {vn.on && <VoiceDraft v={vn} />}
           <textarea id="box" ref={box} rows={1} autofocus={!agent}
             aria-label={btwActive ? "Ask a side question" : agent ? "Message " + agent.name : undefined}
-            data-draft-key={agent ? "fridae_live_draft:" + agent.chatId : undefined}
             placeholder={btwActive ? (p.btw.draftQuote ? "Ask about the highlighted text…" : "Ask a side question…") : sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : agent ? "Message " + agent.name : "Ask anything."}
             aria-description={!btwActive && sug ? `Suggested next message: ${sug}. Press Tab to use it.` : undefined}
             onInput={() => { slash.on = true; slash.stash = false; slash.sel = 0; typed(true); }}

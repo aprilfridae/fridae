@@ -2,6 +2,36 @@
 use serde_json::{Value, json};
 
 pub(super) const PAGE: usize = 256;
+/// How much of one finished thought a snapshot carries, in characters. The log keeps all of it.
+const THOUGHT_MOST: usize = 4000;
+
+/// What a finished turn's work log still shows: its thoughts, each step with what it was about, and which steps failed.
+/// What a step printed and the token counts are only used while the turn runs, so they are left out.
+fn finished(e: &Value) -> Option<Value> {
+    match e["kind"].as_str() {
+        Some("thinking_meta") => None,
+        Some("tool_out") => (e["error"] == true)
+            .then(|| json!({"kind":"tool_out","call":e["call"],"error":true})),
+        Some("thinking") => {
+            let text = e["text"].as_str()?;
+            let kept = crate::store_util::clamp_chars(text, THOUGHT_MOST);
+            if kept.len() == text.len() {
+                return Some(e.clone());
+            }
+            Some(json!({"kind":"thinking","text":format!("{}…", kept.trim_end())}))
+        }
+        Some("tool") => {
+            let mut out = json!({"kind":"tool","label":e["label"],"app":e["app"]});
+            for key in ["detail", "call"] {
+                if e[key].is_string() {
+                    out[key] = e[key].clone();
+                }
+            }
+            Some(out)
+        }
+        _ => Some(e.clone()),
+    }
+}
 
 fn failed_pair(pair: &[Value]) -> Option<&Value> {
     let [start, end] = pair else { return None };
@@ -26,17 +56,6 @@ pub(super) fn compact(log: &[Value]) -> Vec<Value> {
     let settled = log.iter().rposition(|e| e["kind"] == "done").unwrap_or(0);
     let mut i = 0;
     while i < log.len() {
-        // These payloads are only used while a turn is running. Keep the tool
-        // markers for counts and stream boundaries, but omit their old output.
-        if i < settled
-            && matches!(
-                log[i]["kind"].as_str(),
-                Some("tool_out" | "thinking" | "thinking_meta")
-            )
-        {
-            i += 1;
-            continue;
-        }
         if let Some(first) = log.get(i..i + 2).and_then(failed_pair) {
             let mut end = i + 2;
             while let Some(next) = log.get(end..end + 2).and_then(failed_pair) {
@@ -56,8 +75,8 @@ pub(super) fn compact(log: &[Value]) -> Vec<Value> {
                 continue;
             }
         }
-        if i < settled && log[i]["kind"] == "tool" {
-            out.push(json!({"kind":"tool","label":log[i]["label"],"app":log[i]["app"]}));
+        if i < settled {
+            out.extend(finished(&log[i]));
         } else {
             out.push(log[i].clone());
         }
@@ -188,6 +207,57 @@ mod tests {
         assert!(recent.iter().any(|e| e["tail"] == "active"));
         assert_eq!(recent.iter().filter(|e| e["status"] == "failed").count(), 2);
         assert_eq!(log[2]["tail"], "old");
+    }
+
+    #[test]
+    fn a_finished_turn_keeps_its_thoughts_and_steps_but_not_what_the_steps_printed() {
+        let long = "é".repeat(THOUGHT_MOST + 50);
+        let log = vec![
+            json!({"kind":"user","text":"go"}),
+            json!({"kind":"thinking","text":"Look at the door first."}),
+            json!({"kind":"thinking_meta","tokens":40}),
+            json!({"kind":"tool","label":"Ran a command","detail":"cargo test","call":"a","input":"big"}),
+            json!({"kind":"tool_out","call":"a","tail":"3 failed","error":true}),
+            json!({"kind":"tool","label":"Read a file","detail":"door.rs","call":"b"}),
+            json!({"kind":"tool_out","call":"b","tail":"fn door()","error":false}),
+            json!({"kind":"thinking","text":long.clone()}),
+            json!({"kind":"done","took":12.5}),
+        ];
+        let shown = window(&log);
+        assert_eq!(
+            shown[..5],
+            [
+                json!({"kind":"user","text":"go"}),
+                json!({"kind":"thinking","text":"Look at the door first."}),
+                json!({"kind":"tool","label":"Ran a command","app":null,"detail":"cargo test","call":"a"}),
+                json!({"kind":"tool_out","call":"a","error":true}),
+                json!({"kind":"tool","label":"Read a file","app":null,"detail":"door.rs","call":"b"}),
+            ]
+        );
+        let thought = shown[5]["text"].as_str().unwrap();
+        assert_eq!(thought.chars().count(), THOUGHT_MOST + 1);
+        assert!(thought.ends_with('…'));
+        assert_eq!(shown[6]["took"], 12.5);
+        assert_eq!(shown.len(), 7);
+        assert_eq!(log[7]["text"], json!(long));
+    }
+
+    #[test]
+    fn a_turn_says_how_long_it_ran_and_a_page_that_loads_inside_it_how_long_it_has_run() {
+        let a = super::super::Agent::new("c-clock".into(), "Clock");
+        a.lock().phase = super::super::TurnPhase::Running;
+        a.put("busy", json!({"value": true}));
+        a.lock().busy_since -= 90.0;
+        a.put("busy", json!({"value": true}));
+        let events = a.page_snapshot(true)["events"].as_array().unwrap().clone();
+        let busy = events.iter().find(|e| e["kind"] == "busy").unwrap();
+        assert!((90.0..95.0).contains(&busy["elapsed"].as_f64().unwrap()));
+        a.put_done();
+        a.put_done();
+        let st = a.lock();
+        let took: Vec<&Value> = st.log.iter().filter(|e| e["kind"] == "done").map(|e| &e["took"]).collect();
+        assert!((90.0..95.0).contains(&took[0].as_f64().unwrap()));
+        assert!(took[1].is_null());
     }
 
     #[test]

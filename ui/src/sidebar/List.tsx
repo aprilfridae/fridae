@@ -12,6 +12,7 @@ import { closeMenu, openRowMenu } from "./ProjectMenu";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { ExpertRowView, FewRowView, MoreRowView, SecRowView, ThreadCardRowView } from "./rows";
 import { markRead, settling } from "./org";
+import { draftMarks } from "../chat/draftMarks";
 
 const navNow = () => store.get().nav;
 
@@ -33,7 +34,7 @@ export function List() {
   const directorChatIds = useStore((s) => s.directorChatIds), agentChatIds = useStore((s) => s.agentChatIds), here = useStore((s) => s.here);
   const defaultAi = useStore((s) => { const d = s.status?.ai?.default; return s.ais.some((a) => a[0] === d) ? d : "claude"; });
   const inModal = useStore((s) => s.settings.open || s.usageOpen || s.routinesOpen);
-  const scope = projectScope.use(), query = sidebarSearch.use();
+  const scope = projectScope.use(), query = sidebarSearch.use(), drafts = draftMarks.use();
   const list = useRef<HTMLElement>(null), pill = useRef<HTMLDivElement>(null), front = useRef<string | null>(null);
   redraw.use(); settling.use();
 
@@ -61,7 +62,7 @@ export function List() {
   if (grow.size && list.current) endEase();
   const at = document.activeElement as HTMLElement | null;
   const had = list.current && at && list.current.contains(at) ? at.dataset.k || "" : "";
-  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, directorChatIds, agentChatIds, here, defaultAi, scope, query });
+  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, directorChatIds, agentChatIds, here, defaultAi, scope, query, drafts });
 
   useLayoutEffect(() => {
     const el = list.current;

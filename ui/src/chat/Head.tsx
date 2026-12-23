@@ -23,6 +23,7 @@ import { Chevron, ChangesIcon } from "../ui/icons";
 import { askDeleteChat } from "../sidebar/DeleteChat";
 import { exportChat } from "./convo";
 import { Stars } from "./Twinkle";
+import { RunState } from "./RunState";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { pal } from "../palette/state";
@@ -47,7 +48,8 @@ function toggleStrip(which: "chat" | "project" = "project") {
   else openProject();
 }
 
-export const head = { closeConv: () => {}, closeRun: (_refocus?: boolean) => {} };
+export const noteShown = () => !!topNote.get();
+export const head = { closeConv: (): boolean => false, closeRun: (_refocus?: boolean) => {} };
 
 /* An app message about the chat as a whole or about the app (sayTop in app/nav.ts). It drops out of the chat's bar and looks as the message box's own messages do, and goes back up after 6 seconds (8 with an action
    after the words), on Escape or on a click anywhere else. A new one takes its place. The bar has to be in view with
@@ -143,6 +145,7 @@ export function TopBar() {
 
       {view === "chat" && (cur || (curProj && !isHome(curProj))) && (
         <div class="ps-tools">
+          <RunState key={cur?.id || ""} p={cur} />
           <RunningServersPill project={curProj && !isHome(curProj) ? curProj : ""} chatId={cur?.id} onOpen={() => toggleStrip()} />
           <ContextTop p={cur} />
           <button
@@ -352,7 +355,9 @@ export function ChatHead() {
     note = topNote.use(),
     palOpen = pal.use().open;
   const close = () => {
-    if (stripOpen.get()) closeProject();
+    const open = !!stripOpen.get();
+    if (open) closeProject();
+    return open;
   };
   head.closeConv = close;
   const hasProject = !!H.curProj && !isHome(H.curProj);

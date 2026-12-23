@@ -12,7 +12,7 @@ import { openSetup } from "../windows";
 import { PAGES } from "../settings/nav";
 import { OLDER, SHORTCUTS, label, labelOf, type Cmd } from "./keys";
 import { pal, palView, closePalette, openPalette, type Mode } from "./state";
-import { exportCurrent, leaveWindows, run } from "./commands";
+import { exportCurrent, leaveWindows, previousProject, run } from "./commands";
 import { findClose, findOpen } from "../chat/Find";
 import { head } from "../chat/Head";
 import { projectPath, chatHasChanges, changesClose } from "../changes/Changes";
@@ -78,6 +78,7 @@ function actions(): Item[] {
   return [
     a("newChat", "New chat", I.plus, "start conversation", here ? "In " + here : undefined),
     a("newProject", "New project", I.folder, "create game folder"),
+    a("projects", "Switch project", I.folder, "go to change open projects"),
     chat ? a("find", "Find in this chat", I.find, "search look") : H.view === "all" ? a("find", "Find a note", I.find, "search look knowledge map") : null,
     H.view === "chat" && (projectPath() || chatHasChanges(H.current)) ? a("changes", "Show changes", I.changes, "diff files edits code git branch commit history remote") : null,
     chat && H.agents.get(H.current)?.started ? { key: "a:export", group: "Actions", title: "Export this chat as Markdown", icon: I.download, also: "save download md markdown file share bug report handoff", sub: "Saved in your Downloads folder", go: exportCurrent } : null,
@@ -113,6 +114,27 @@ const chatItem = (c: ReturnType<typeof chats>[number], sc: number): Item => ({
   go: () => { leaveWindows(); host.openChatById(c.id); },
 });
 
+function projectItems(typed: string): Item[] {
+  const st = store.get();
+  return groupProjects(st.projects, st.machines).map((g) => ({ key: "p:" + g.primary.path, group: "Projects", title: g.name, icon: <ProjectIcon game={isGame(g.primary)} icon={g.badge.icon} color={g.badge.bg} name={g.name} w={1.5} />, sub: g.where ? "On " + g.where : "Project", score: score(g.name, typed), say: g.name, go: () => { leaveWindows(); host.showProject(g.primary.path, "chat"); } })).filter((x) => x.score > 0);
+}
+/* Every project, the one before this one first and then as they were last worked in; the one in front comes last. */
+function switchItems(typed: string): Item[] {
+  const st = store.get(), last = previousProject(), at = new Map<string, number>(), working = new Set<string>();
+  for (const c of chats()) {
+    if (c.busy) working.add(c.project);
+    at.set(c.project, Math.max(at.get(c.project) || 0, c.updated));
+  }
+  return groupProjects(st.projects, st.machines).map((g, i) => {
+    const has = (key: string | null) => key !== null && g.paths.includes(key), here = has(H.curProj), before = has(last);
+    const when = Math.max(0, ...g.paths.map((p) => at.get(p) || 0)), busy = g.paths.some((p) => working.has(p));
+    const sub = [here ? "You are here" : before ? "Last project" : "", g.where ? "On " + g.where : "", busy ? "Working" : when ? ago(when) : ""].filter(Boolean).join(" · ") || "Project";
+    const item: Item = { key: "p:" + g.primary.path, group: "Projects", title: g.name, icon: <ProjectIcon game={isGame(g.primary)} icon={g.badge.icon} color={g.badge.bg} name={g.name} w={1.5} />, sub, keys: before ? labelOf("lastProject") : undefined, score: score(g.name, typed), say: g.name, go: () => { leaveWindows(); host.showProject(before ? last! : here ? H.curProj : g.primary.path, "chat"); } };
+    return { item, rank: before ? 2 : here ? 0 : 1, when: busy ? Infinity : when, i };
+  }).filter((x) => x.item.score > 0)
+    .sort((a, b) => (typed ? b.item.score - a.item.score : 0) || b.rank - a.rank || (a.when === b.when ? a.i - b.i : b.when - a.when)).map((x) => x.item);
+}
+
 function build(mode: Mode, q: string, hits: Hit[]): { group: string; items: Item[] }[] {
   const typed = q.trim();
   if (mode === "keys") {
@@ -121,6 +143,7 @@ function build(mode: Mode, q: string, hits: Hit[]): { group: string; items: Item
       .concat(OLDER.map((o) => ({ key: "k:" + o.keys, group: "Keyboard shortcuts", title: o.what, icon: I.keys, keys: label(o.keys), score: score(o.what, typed), go: () => closePalette(true) })));
     return [{ group: "Keyboard shortcuts", items: rows.filter((r) => r.score > 0) }];
   }
+  if (mode === "projects") return [{ group: "Projects", items: switchItems(typed) }];
   const said: Item[] = hits.slice(0, 10).map((h, i) => ({
     key: `m:${h.id}:${i}`, group: "In messages", title: h.where === "name" ? h.name : h.name || "Chat", icon: I.quote, score: 0,
     say: h.where === "name" ? h.name || "Chat" : undefined,
@@ -134,11 +157,11 @@ function build(mode: Mode, q: string, hits: Hit[]): { group: string; items: Item
     return [{ group: "In messages", items: said }, { group: "Chats", items: named }];
   }
   if (!typed) return [{ group: "Actions", items: actions() }, { group: "Recent chats", items: chats().filter((c) => c.id !== H.current).slice(0, 12).map((c) => chatItem(c, 1)) }];
-  const st = store.get(), best = (xs: Item[]) => xs.sort((a, b) => b.score - a.score);
+  const best = (xs: Item[]) => xs.sort((a, b) => b.score - a.score);
   const acts = actions().map((x: any) => ({ ...x, score: score(x.title, typed, x.also) })).filter((x) => x.score > 0);
   const named = chats().map((c) => chatItem(c, score(c.name, typed, projName(c.project)))).filter((x) => x.score > 0);
-  const projs: Item[] = groupProjects(st.projects, st.machines).map((g) => ({ key: "p:" + g.primary.path, group: "Projects", title: g.name, icon: <ProjectIcon game={isGame(g.primary)} icon={g.badge.icon} color={g.badge.bg} name={g.name} w={1.5} />, sub: g.where ? "On " + g.where : "Project", score: score(g.name, typed), say: g.name, go: () => { leaveWindows(); host.showProject(g.primary.path, "chat"); } })).filter((x) => x.score > 0);
-  const kept: Item[] = (((st.saved as any).archived || []) as any[]).map((c) => ({ key: "r:" + c.id, group: "Archived chats", title: "Archived: " + (c.name || "Chat"), icon: I.chat, say: c.name || "Chat", sub: `${projName(c.project || "")}${c.updated ? " · " + ago(c.updated) : ""} · Opens it and puts it back in the sidebar`, score: score(c.name || "", typed), go: () => { leaveWindows(); unarchive(c.id, true); } })).filter((x) => x.score > 0);
+  const projs = projectItems(typed);
+  const kept: Item[] = (((store.get().saved as any).archived || []) as any[]).map((c) => ({ key: "r:" + c.id, group: "Archived chats", title: "Archived: " + (c.name || "Chat"), icon: I.chat, say: c.name || "Chat", sub: `${projName(c.project || "")}${c.updated ? " · " + ago(c.updated) : ""} · Opens it and puts it back in the sidebar`, score: score(c.name || "", typed), go: () => { leaveWindows(); unarchive(c.id, true); } })).filter((x) => x.score > 0);
   const pages: Item[] = PAGES.map((p) => ({ key: "s:" + p.id, group: "Settings", title: p.name, icon: p.icon, sub: "Settings", score: score(p.name, typed, "settings"), go: () => openSetup(p.id) })).filter((x) => x.score > 0);
   const few = named.length ? 3 : 8;
   const groups = [
@@ -158,7 +181,7 @@ function Marked({ text, q }: { text: string; q: string }) {
   return <>{out}</>;
 }
 
-const PLACE: Record<Mode, string> = { all: "Go to a chat, project, setting or action", messages: "Search every chat", keys: "Find a shortcut" };
+const PLACE: Record<Mode, string> = { all: "Go to a chat, project, setting or action", messages: "Search every chat", keys: "Find a shortcut", projects: "Switch project" };
 const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export function PaletteBody({ drawer }: { drawer?: boolean }) {
@@ -170,7 +193,7 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
   useEffect(() => { if (!st.open) return; setQ(""); setAt(0); setHits([]); setLooking(false); setPicked(null); requestAnimationFrame(() => input.current?.focus()); }, [st.n]);
   useEffect(() => {
     const typed = q.trim();
-    if (!st.open || st.mode === "keys" || typed.length < 2) { setHits([]); setLooking(false); return; }
+    if (!st.open || st.mode === "keys" || st.mode === "projects" || typed.length < 2) { setHits([]); setLooking(false); return; }
     const n = ++asked.current; setLooking(true);
     const t = setTimeout(async () => {
       const exact = typed.includes('"');
@@ -194,7 +217,7 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
   useLayoutEffect(() => slide(true), [groups, st.n]);
   useLayoutEffect(() => slide(false), [sel]);
   const chipText = useRef("Every chat");
-  if (st.mode !== "all") chipText.current = st.mode === "messages" ? "Every chat" : "Shortcuts";
+  if (st.mode !== "all") chipText.current = st.mode === "messages" ? "Every chat" : st.mode === "projects" ? "Projects" : "Shortcuts";
   useLayoutEffect(() => {
     const c = chip.current, t = c?.firstElementChild as HTMLElement | null;
     if (c && t) c.style.width = st.mode !== "all" ? t.offsetWidth + "px" : "0px";
@@ -204,7 +227,7 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
   const move = (n: number) => { slide(false, n > sel ? 1 : -1); setAt(n); };
   const go = (it: Item | undefined) => {
     if (!it || !st.open || picked) return;
-    if (it.key === "a:searchAll" || it.key === "a:keys") { it.go(); return; }
+    if (it.key === "a:searchAll" || it.key === "a:keys" || it.key === "a:projects") { it.go(); return; }
     if (drawer && it.say && !still()) {
       setPicked(it.key); const tab = st.host;
       setTimeout(() => { closePalette(); it.go(); if (tab) sayInTab(tab, it.say!); }, 110);
@@ -219,7 +242,7 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
     else if (e.key === "Enter") { e.preventDefault(); go(flat[sel]); }
     else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (!e.repeat) { if (st.mode !== "all" && !q) openPalette("all"); else closePalette(true); } }
     else if (e.key === "Backspace" && !q && st.mode !== "all") { e.preventDefault(); openPalette("all"); }
-    else if (e.key === "Tab") e.preventDefault();
+    else if (e.key === "Tab" && !e.ctrlKey) e.preventDefault();
   };
   let i = -1;
   const none = q.trim() && !flat.length && !looking, qq = q.replace(/"/g, "");
@@ -252,7 +275,7 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
               })}
             </div>
           ))}
-          {none && <p class="pal-none">{st.mode === "keys" ? "No shortcut by that name" : "Nothing found. Words in quotes are found exactly as written."}</p>}
+          {none && <p class="pal-none">{st.mode === "keys" ? "No shortcut by that name" : st.mode === "projects" ? "No project by that name" : "Nothing found. Words in quotes are found exactly as written."}</p>}
           {st.mode === "messages" && !q.trim() && <p class="pal-none">Type words said in any chat, yours or the AI's. Put words in "quotes" to find them exactly.</p>}
         </div>
       </div>

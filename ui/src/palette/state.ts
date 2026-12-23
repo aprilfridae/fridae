@@ -1,7 +1,7 @@
 /* Command palette open/mode/host-tab state. */
 import { cell } from "../store";
 
-export type Mode = "all" | "messages" | "keys";
+export type Mode = "all" | "messages" | "keys" | "projects";
 export const pal = cell({ open: false, mode: "all" as Mode, n: 0, back: null as HTMLElement | null, host: null as string | null });
 export const palView: { Body: any } = { Body: null };
 
