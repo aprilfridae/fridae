@@ -6,8 +6,8 @@ use std::{
 
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::paths;
-use crate::store_util::{Fields, lock};
 
 static LOCK: Mutex<()> = Mutex::new(());
 static SESSION_COST: Mutex<Option<HashMap<String, f64>>> = Mutex::new(None);
@@ -36,7 +36,7 @@ impl Totals {
     }
 }
 
-fn u64_at(v: &Value, k: &str) -> u64 { v[k].as_u64().unwrap_or(0) }
+fn u64_at(v: &Value, k: &str) -> u64 { v.uint(k) }
 
 struct CachedChatTotals { path: PathBuf, sig: (SystemTime, u64), per_chat: HashMap<String, Totals> }
 const KEEP_SECS: f64 = 62.0 * 24.0 * 3600.0;
@@ -73,7 +73,7 @@ impl Turn {
     /// From Claude Code's `result` event, with per-turn cost derived from the session running total.
     pub fn from_claude_session(e: &Value) -> Turn {
         let mut t = Turn::from_claude(e);
-        if let (Some(total), Some(session)) = (t.session_cost, e["session_id"].as_str()) {
+        if let (Some(total), Some(session)) = (t.session_cost, e.str("session_id")) {
             t.cost = Some(session_cost_step(session, total));
         }
         t
@@ -114,8 +114,8 @@ pub fn cost_delta(previous: Option<f64>, total: f64) -> f64 {
 
 fn logged_session_cost(session: &str) -> Option<f64> {
     fs::read_to_string(file()).unwrap_or_default().lines().rev()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .find(|v| v["session"].as_str() == Some(session))
+        .filter_map(|l| parse_json(l))
+        .find(|v| v.str("session") == Some(session))
         .and_then(|v| v["session_cost"].as_f64())
 }
 
@@ -132,12 +132,12 @@ fn file() -> std::path::PathBuf { paths::work("usage.jsonl") }
 #[allow(clippy::too_many_arguments)]
 fn line_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option<&str>, turn: &Turn, session: Option<&str>, tag: Option<&str>, t: f64) -> Value {
     let mut line = turn.json();
-    if let Some(tag) = tag.filter(|t| !t.is_empty()) { line["tag"] = json!(tag); }
+    if let Some(tag) = tag.nonempty() { line["tag"] = json!(tag); }
     line["t"] = json!(t);
     line["ai"] = json!(ai);
     if let (place, Some(name)) = account { (line["account"], line["account_name"]) = (json!(place), json!(name)); }
     line["chat"] = json!(chat);
-    if let Some(p) = project.filter(|p| !p.is_empty()) { line["project"] = json!(p); }
+    if let Some(p) = project.nonempty() { line["project"] = json!(p); }
     if let (Some(s), Some(total)) = (session, turn.session_cost) { (line["session"], line["session_cost"]) = (json!(s), json!(total)); }
     line
 }
@@ -175,7 +175,7 @@ pub fn record_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project:
 pub fn since(since: f64) -> Vec<Value> {
     let _guard = LOCK.lock().unwrap();
     let Ok(f) = fs::File::open(file()) else { return Vec::new() };
-    BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).filter(|v| v["t"].as_f64().unwrap_or(0.0) >= since).collect()
+    BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| parse_json(&l)).filter(|v| v.float("t") >= since).collect()
 }
 
 /// Summed usage for one chat (`/api/chat-usage`), cached by log file `(mtime, len)`.
@@ -194,8 +194,8 @@ pub fn chat_total(chat: &str) -> Value {
         }
         let mut per_chat: HashMap<String, Totals> = HashMap::new();
         if let Ok(f) = fs::File::open(&path) {
-            for v in BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()) {
-                if let Some(c) = v["chat"].as_str().filter(|c| !c.is_empty() && !is_reviewer(&v)) {
+            for v in BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| parse_json(&l)) {
+                if let Some(c) = v.str("chat").filter(|c| !c.is_empty() && !is_reviewer(&v)) {
                     per_chat.entry(c.to_string()).or_default().add_value(&v);
                 }
             }
@@ -205,13 +205,13 @@ pub fn chat_total(chat: &str) -> Value {
         return out;
     }
     let Ok(f) = fs::File::open(&path) else { return Totals::default().json() };
-    total_of(BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()), chat)
+    total_of(BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| parse_json(&l)), chat)
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
 fn total_of(lines: impl Iterator<Item = Value>, chat: &str) -> Value {
     let mut totals = Totals::default();
-    for v in lines.filter(|v| !chat.is_empty() && v["chat"].as_str() == Some(chat) && !is_reviewer(v)) { totals.add_value(&v); }
+    for v in lines.filter(|v| !chat.is_empty() && v.str("chat") == Some(chat) && !is_reviewer(v)) { totals.add_value(&v); }
     totals.json()
 }
 
@@ -235,21 +235,21 @@ pub fn reviewer_stats(lines: &[Value]) -> Value {
 /// Summary of what Fridae learned from `know/.fridae-learning/ledger.jsonl` and reviewer turns since `since`.
 pub fn learning_summary_in(lines: &[Value], know: &std::path::Path, since: f64) -> Value {
     let text = fs::read_to_string(know.join(".fridae-learning").join("ledger.jsonl")).unwrap_or_default();
-    let entries: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect();
-    let undone: std::collections::HashSet<&str> = entries.iter().filter_map(|v| v["undoes"].as_str()).collect();
+    let entries: Vec<Value> = text.lines().filter_map(|l| parse_json(l)).collect();
+    let undone: std::collections::HashSet<&str> = entries.iter().filter_map(|v| v.str("undoes")).collect();
     let (mut notes, mut rules, mut skills, mut profile) = (0u64, 0u64, 0u64, 0u64);
     let mut events = Vec::new();
     for v in &entries {
         let by = v.text("by");
         let fridaes = by == "reviewer" || by == "ai" || by.starts_with("ai:");
-        let learned = matches!(v["action"].as_str(), Some("create" | "edit" | "patch"));
-        if !fridaes || !learned || v["at"].as_f64().unwrap_or(0.0) < since || v["id"].as_str().is_some_and(|id| undone.contains(id)) { continue; }
-        match v["kind"].as_str() {
+        let learned = matches!(v.str("action"), Some("create" | "edit" | "patch"));
+        if !fridaes || !learned || v.float("at") < since || v.str("id").is_some_and(|id| undone.contains(id)) { continue; }
+        match v.str("kind") {
             Some("note") => notes += 1, Some("rule") => rules += 1, Some("skill") => skills += 1, Some("profile") => profile += 1, _ => continue,
         }
         events.push(json!({"at": v["at"], "kind": v["kind"], "action": v["action"], "by": if by == "reviewer" { "reviewer" } else { "ai" }, "path": v["path"]}));
     }
-    let recent: Vec<Value> = lines.iter().filter(|v| v["t"].as_f64().unwrap_or(0.0) >= since).cloned().collect();
+    let recent: Vec<Value> = lines.iter().filter(|v| v.float("t") >= since).cloned().collect();
     let mut out = reviewer_stats(&recent);
     out["learned"] = json!({"notes": notes, "rules": rules, "skills": skills, "profile": profile, "total": notes + rules + skills + profile, "events": events});
     out
@@ -266,7 +266,7 @@ pub fn tidy() {
     let path = file();
     let Ok(text) = fs::read_to_string(&path) else { return };
     let cutoff = paths::now_secs() - KEEP_SECS;
-    let kept: Vec<&str> = text.lines().filter(|l| serde_json::from_str::<Value>(l).ok().and_then(|v| v["t"].as_f64()).is_some_and(|t| t >= cutoff)).collect();
+    let kept: Vec<&str> = text.lines().filter(|l| parse_json(l).and_then(|v| v["t"].as_f64()).is_some_and(|t| t >= cutoff)).collect();
     if kept.len() < text.lines().count() {
         let _ = crate::promo::write_atomic(&path, (kept.join("\n") + if kept.is_empty() { "" } else { "\n" }).as_bytes());
         *lock(&CHAT_TOTALS) = None;

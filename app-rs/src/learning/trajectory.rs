@@ -13,10 +13,11 @@ use std::sync::{LazyLock, Mutex};
 use serde_json::{json, Value};
 
 use super::{char_len, cut_end, finish_prompt, is_safe_dotted_id, parse_json_object, push_section, scan_clean_parts};
+use crate::prelude::*;
 use crate::agents::Writer;
 use crate::learning::{review, scan, validate};
 use crate::paths;
-use crate::store_util::{Fields, flat_ws, lock};
+use crate::store_util::flat_ws;
 
 /// Trigger mid-run trajectory consolidation after this many autonomous tool steps.
 pub const DUE_AUTONOMOUS_STEPS: usize = 40;
@@ -80,12 +81,12 @@ const TRAJ_CUT_MARK: &str = "\n[… middle of trajectory cut …]\n";
 
 fn traj_meta_lines(ctx: &TrajectoryContext) -> Vec<String> {
     let mut meta = Vec::new();
-    if let Some(p) = ctx.project.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(p) = ctx.project.as_deref().nonblank() {
         meta.push(format!("- project: {}", cut_end(p.trim(), 120)));
     }
-    if let Some(name) = ctx.agent_name.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(name) = ctx.agent_name.as_deref().nonblank() {
         meta.push(format!("- agent: {}", cut_end(name.trim(), 80)));
-    } else if let Some(id) = ctx.agent_id.as_deref().filter(|s| !s.trim().is_empty()) {
+    } else if let Some(id) = ctx.agent_id.as_deref().nonblank() {
         meta.push(format!("- agent_id: {}", cut_end(id.trim(), 80)));
     }
     meta.push(format!("- tool_steps: {}", ctx.tool_steps));
@@ -93,7 +94,7 @@ fn traj_meta_lines(ctx: &TrajectoryContext) -> Vec<String> {
 }
 
 fn push_traj_failures(out: &mut String, ctx: &TrajectoryContext, tail_len: usize, title: &str) {
-    let fails: Vec<String> = ctx.verify_failures.iter().take(10).filter(|f| !f.trim().is_empty()).map(|f| format!("- {}", cut_end(&flat_ws(f), 260))).collect();
+    let fails: Vec<String> = ctx.verify_failures.iter().take(10).nonblank().map(|f| format!("- {}", cut_end(&flat_ws(f), 260))).collect();
     if !fails.is_empty() {
         push_section(out, PROMPT_CAP, tail_len, title, &fails.join("\n"), 2400, 48, TRAJ_CUT_MARK);
     }
@@ -187,7 +188,7 @@ Answer with JSON only, in this exact shape:
     push_traj_failures(&mut out, ctx, tail_len, "Verification failures encountered before passing");
 
     if !existing_skills.is_empty() {
-        let skills: Vec<String> = existing_skills.iter().take(60).filter(|s| !s.trim().is_empty()).map(|s| cut_end(s.trim(), 60)).collect();
+        let skills: Vec<String> = existing_skills.iter().take(60).nonblank().map(|s| cut_end(s.trim(), 60)).collect();
         if !skills.is_empty() { push_section(&mut out, PROMPT_CAP, tail_len, "Existing skills (do not duplicate)", &skills.join(", "), 1800, 48, TRAJ_CUT_MARK); }
     }
     let room = PROMPT_CAP.saturating_sub(char_len(&out) + tail_len);
@@ -262,7 +263,7 @@ pub fn validate_trajectory_items(raw_json: &str, loaded_skills: &[String]) -> Ve
         let s = |k: &str| obj.text(k);
         let kind = s("kind").trim();
         let valid_shape = match kind {
-            "note" => !s("text").trim().is_empty() && char_len(s("text")) <= NOTE_CAP && char_len(s("title")) <= TITLE_CAP && obj.get("scope").and_then(Value::as_str).is_none_or(|sc| matches!(sc, "game" | "all")),
+            "note" => !s("text").trim().is_empty() && char_len(s("text")) <= NOTE_CAP && char_len(s("title")) <= TITLE_CAP && obj.str("scope").is_none_or(|sc| matches!(sc, "game" | "all")),
             "skill_new" => is_kebab_case(s("name").trim()) && !s("text").trim().is_empty() && char_len(s("text")) <= SKILL_CAP && char_len(s("description")) <= DESC_CAP,
             "skill_patch" => !s("skill").trim().is_empty() && resolve_loaded_skill_name(s("skill").trim(), loaded_skills).is_some() && !s("old").is_empty() && char_len(s("new")) <= SKILL_CAP,
             _ => false,
@@ -270,17 +271,17 @@ pub fn validate_trajectory_items(raw_json: &str, loaded_skills: &[String]) -> Ve
         if !valid_shape || !item_passes_scan(raw) { continue; }
         let mut tagged = raw.clone();
         if let Some(map) = tagged.as_object_mut() {
-            map.insert("by".into(), json!("trajectory"));
+            map.set("by", json!("trajectory"));
             if kind == "note" && !map.contains_key("scope") {
-                map.insert("scope".into(), json!("game"));
+                map.set("scope", json!("game"));
             }
-            if kind == "skill_new" && let Some(n) = map.get("name").and_then(Value::as_str).map(|s| s.trim().to_string()) {
-                map.insert("name".into(), json!(n));
+            if kind == "skill_new" && let Some(n) = map.str("name").map(|s| s.trim().to_string()) {
+                map.set("name", json!(n));
             }
             if kind == "skill_patch"
-                && let Some(canonical) = map.get("skill").and_then(Value::as_str).and_then(|s| resolve_loaded_skill_name(s, loaded_skills))
+                && let Some(canonical) = map.str("skill").and_then(|s| resolve_loaded_skill_name(s, loaded_skills))
             {
-                map.insert("skill".into(), json!(canonical));
+                map.set("skill", json!(canonical));
             }
         }
         kept.push(tagged);
@@ -321,7 +322,7 @@ fn run_trajectory_sync(ctx: TrajectoryContext, log: Vec<Value>, ai: String, mode
 fn run_trajectory_sync_in(know: &std::path::Path, ctx: TrajectoryContext, log: Vec<Value>, ai: String, model: Option<String>, auto_save: bool, on_notepad: Option<NotepadCallback>) {
     // Mid-run consolidation only extracts notepad updates; skip the LLM call if nobody is listening.
     if !ctx.verified_passed && on_notepad.is_none() { return; }
-    let fallback_model = model.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let fallback_model = model.as_deref().map(str::trim).nonempty().map(str::to_string);
     let base = if let Some(agent) = crate::agents::get(&ctx.chat_id) {
         let mut w = agent.chat_writer();
         if !ai.trim().is_empty() { w.ai = ai; }
@@ -335,7 +336,7 @@ fn run_trajectory_sync_in(know: &std::path::Path, ctx: TrajectoryContext, log: V
     let transcript = format_transcript(&log);
     let (editable_ids, prompt) = if ctx.verified_passed {
         let editable_ids: Vec<String> = review::partition_loaded_skills(know, &ctx.loaded_skills).0.into_iter().map(|(id, _)| id).collect();
-        let existing_skills: Vec<String> = crate::skills::names(ctx.project.as_deref()).into_iter().filter_map(|v| v["id"].as_str().map(str::to_string)).collect();
+        let existing_skills: Vec<String> = crate::skills::names(ctx.project.as_deref()).into_iter().filter_map(|v| v.owned("id")).collect();
         let prompt_ctx = TrajectoryContext { loaded_skills: editable_ids.clone(), ..ctx.clone() };
         let prompt = build_trajectory_prompt(&prompt_ctx, &transcript, &existing_skills);
         (editable_ids, prompt)

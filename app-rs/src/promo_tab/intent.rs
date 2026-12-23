@@ -1,6 +1,6 @@
 //! The same directions and capability checks apply to ordinary chats and composer starts.
 
-use crate::store_util::Fields;
+use crate::prelude::*;
 pub(crate) const ORIGINAL: &str = "\
 For an original Short without uploaded footage, choose the visual approach that fits the brief: \
 for diagrams, explainers, comparisons or motion graphics, use rbx_skill load 'promo' section 'Original explainers' and rbx_promo action 'explainer' with a storyboard object through stage 'storyboard' (inspect the contact sheet), stage 'preview' (review motion, speech and captions), then stage 'export' (verify the MP4 and share it in chat); \
@@ -66,8 +66,8 @@ impl Access {
 
 /// Format the composer's selected Shorts voice and style guide for a chat turn.
 pub(crate) fn turn_picks(voice: Option<&str>, guide_id: Option<&str>, guide: Option<&serde_json::Value>) -> Option<String> {
-    let v = voice.map(str::trim).filter(|s| !s.is_empty());
-    let g = guide_id.map(str::trim).filter(|s| !s.is_empty());
+    let v = voice.map(str::trim).nonempty();
+    let g = guide_id.map(str::trim).nonempty();
     if v.is_none() && g.is_none() && guide_id.is_none() {
         return None;
     }
@@ -81,7 +81,7 @@ pub(crate) fn turn_picks(voice: Option<&str>, guide_id: Option<&str>, guide: Opt
     }
     if let Some(gid) = g {
         if let Some(obj) = guide {
-            let name = obj["name"].as_str().unwrap_or(gid);
+            let name = obj.str("name").unwrap_or(gid);
             let desc = obj.text("description").trim();
             let mut line = format!("Style guide: {name} ({gid})");
             if !desc.is_empty() {
@@ -90,7 +90,7 @@ pub(crate) fn turn_picks(voice: Option<&str>, guide_id: Option<&str>, guide: Opt
             if let Some(rules) = obj["rules"].as_object() {
                 let items: Vec<String> = ["hook", "pacing", "captions", "voice", "audio"]
                     .iter()
-                    .filter_map(|&k| rules.get(k).and_then(|val| val.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(|s| format!("{k}: {s}")))
+                    .filter_map(|&k| rules.get(k).and_then(|val| val.as_str()).map(str::trim).nonempty().map(|s| format!("{k}: {s}")))
                     .collect();
                 if !items.is_empty() {
                     line.push_str(&format!(" [{}]", items.join("; ")));

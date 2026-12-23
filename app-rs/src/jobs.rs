@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::paths::{self, PATHS};
-use crate::store_util::lock;
 
 /// How long the app waits for a kept process's tool server to say its jobs are gone. The server looks at the file
 /// five times a second and kills a job's processes 0.3 s after asking them to end.
@@ -39,8 +39,8 @@ pub fn set(servers: &mut Value, budget: Option<u32>, notes: Option<&Path>) {
     let Some(env) = servers.get_mut("rbxkit").and_then(|s| s.get_mut("env")).and_then(Value::as_object_mut) else { return };
     match (budget, notes) {
         (Some(b), Some(f)) => {
-            env.insert("RBXKIT_CALL_BUDGET".into(), json!(b.to_string()));
-            env.insert("FRIDAE_TOOL_JOBS".into(), json!(f.display().to_string()));
+            env.set("RBXKIT_CALL_BUDGET", json!(b.to_string()));
+            env.set("FRIDAE_TOOL_JOBS", json!(f.shown()));
         }
         _ => {
             env.remove("RBXKIT_CALL_BUDGET");
@@ -86,12 +86,12 @@ fn tool_name(v: &Value) -> String {
 /// The tools whose jobs were started and neither given back nor cancelled nor dropped, by the file's lines.
 fn outstanding(text: &str) -> Vec<String> {
     let mut open: Vec<(String, String)> = Vec::new();
-    for line in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+    for line in text.lines().filter_map(|l| parse_json(l)) {
         if let Some(names) = line["dropped"].as_array() {
             open.retain(|(job, _)| !names.iter().any(|n| n == job.as_str()));
         }
-        let Some(job) = line["job"].as_str() else { continue };
-        match line["at"].as_str() {
+        let Some(job) = line.str("job") else { continue };
+        match line.str("at") {
             Some("started") => open.push((job.to_string(), tool_name(&line["tool"]))),
             Some("collected") => open.retain(|(j, _)| j != job),
             _ => {}
@@ -115,7 +115,7 @@ fn ended_line(at: f64) -> String {
 /// Whether the file holds nothing but such a line: the app's own, left for a server that was slow to read it.
 fn only_our_line(text: &str) -> bool {
     let mut lines = text.lines();
-    let first = lines.next().and_then(|l| serde_json::from_str::<Value>(l).ok());
+    let first = lines.next().and_then(|l| parse_json(l));
     lines.next().is_none() && first.is_some_and(|v| v["turn"] == "ended")
 }
 
@@ -153,7 +153,7 @@ pub fn end_turn(file: &Path, wait: Option<Duration>) -> Vec<String> {
             let (now, _) = read_from(file, from).unwrap_or_default();
             // what comes after the app's own line is the server's, from here on
             seen = from + ended.len() as u64;
-            answered = now.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|l| answer(&l));
+            answered = now.lines().filter_map(|l| parse_json(l)).any(|l| answer(&l));
         }
     }
     leave(file, seen, whole, if answered { "" } else { ended.as_str() });

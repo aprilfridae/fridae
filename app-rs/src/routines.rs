@@ -20,14 +20,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::prelude::*;
 use crate::{
     agents, alerts,
     cron_parse::{PipelineStage, StageResult, parse_schedule_str, parse_stages},
     limits, paths, remote_common as rc,
-    store_util::{
-        Fields, atomic_write_json, clamp_chars, err_json, from_json_lenient, lock, notepad_bytes, opt_str,
-        sanitize_single_line, set_bool, set_opt_str, set_u32_cap, trimmed,
-    },
+    store_util::{atomic_write_json, clamp_chars, from_json_lenient, notepad_bytes, opt_str, sanitize_single_line, set_bool, set_opt_str, set_u32_cap, trimmed},
     task_queue::{git_run, git_stdout, run_shell_captured},
 };
 
@@ -93,7 +91,7 @@ impl Schedule {
         if let Some(raw) = v.as_str() {
             return parse_schedule_str(raw, paths::now_secs());
         }
-        let kind = v["kind"].as_str().unwrap_or("manual").trim().to_ascii_lowercase();
+        let kind = v.str("kind").unwrap_or("manual").trim().to_ascii_lowercase();
         match kind.as_str() {
             "interval" => Ok(Schedule::Interval {
                 every_minutes: v["every_minutes"].as_u64().unwrap_or(60).clamp(1, 43_200) as u32,
@@ -118,11 +116,11 @@ impl Schedule {
             }
             "once" => {
                 if let Some(at) = v["at"].as_i64().or_else(|| v["at"].as_f64().filter(|f| f.is_finite()).map(|f| f.floor() as i64)) {
-                    if at <= 0 { return Err("`at` timestamp must be positive Unix seconds.".into()); }
+                    if at <= 0 { bail!("`at` timestamp must be positive Unix seconds."); }
                     Ok(Schedule::Once { at })
                 } else if let Some(mins) = v["in_minutes"].as_f64().filter(|m| m.is_finite()) {
                     if !(0.1..=525_600.0).contains(&mins) {
-                        return Err("`in_minutes` must be between 0.1 and 525600.".into());
+                        bail!("`in_minutes` must be between 0.1 and 525600.");
                     }
                     Ok(Schedule::Once { at: paths::now_secs().floor() as i64 + (mins * 60.0).round() as i64 })
                 } else {
@@ -149,7 +147,7 @@ fn parse_u8(v: &Value, default: u8, min: u8, max: u8) -> Result<u8, String> {
     if v.is_null() { return Ok(default); }
     let n = v.as_i64().ok_or("Expected an integer value.")?;
     if n < min as i64 || n > max as i64 {
-        return Err(format!("Value {n} is out of range ({min}..={max})."));
+        bail!("Value {n} is out of range ({min}..={max}).");
     }
     Ok(n as u8)
 }
@@ -198,9 +196,9 @@ pub struct RunRecord {
 
 impl RunRecord {
     fn clean(&mut self) {
-        self.chat_id = self.chat_id.take().filter(|s| !s.is_empty());
-        self.summary = self.summary.take().filter(|s| !s.is_empty());
-        self.error = self.error.take().filter(|s| !s.is_empty());
+        self.chat_id = self.chat_id.take().nonempty();
+        self.summary = self.summary.take().nonempty();
+        self.error = self.error.take().nonempty();
         self.worktree_branch = trimmed(self.worktree_branch.take());
     }
 }
@@ -271,7 +269,7 @@ impl Routine {
         let mut r: Self = from_json_lenient(v)?;
         if r.id.is_empty() { return None; }
         if r.name.is_empty() { r.name = "Routine".into(); }
-        r.skills = r.skills.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        r.skills = r.skills.into_iter().map(|s| s.trim().to_string()).nonempty().collect();
         let self_id = r.id.clone();
         let mut seen = HashSet::new();
         r.context_from = r
@@ -319,10 +317,10 @@ impl Routine {
     fn to_json(&self) -> Value {
         let mut v = serde_json::to_value(self).expect("Routine serializes");
         if let Some(obj) = v.as_object_mut() {
-            obj.insert("schedule_label".into(), json!(describe_schedule(&self.schedule)));
-            obj.insert("effective_interval_minutes".into(), json!(effective_interval_minutes(self)));
-            obj.insert("worktree_branch".into(), json!(self.worktree.then(|| worktree_branch_name(&self.id))));
-            obj.insert("notepad_bytes".into(), json!(notepad_bytes(&self.notepad)));
+            obj.set("schedule_label", json!(describe_schedule(&self.schedule)));
+            obj.set("effective_interval_minutes", json!(effective_interval_minutes(self)));
+            obj.set("worktree_branch", json!(self.worktree.then(|| worktree_branch_name(&self.id))));
+            obj.set("notepad_bytes", json!(notepad_bytes(&self.notepad)));
         }
         v
     }
@@ -377,7 +375,7 @@ pub struct CronSpec {
 
 pub fn parse_cron(expr: &str) -> Result<CronSpec, String> {
     let parts: Vec<&str> = expr.split_whitespace().collect();
-    if parts.len() != 5 { return Err("Cron must have 5 fields: minute hour day-of-month month weekday.".into()); }
+    if parts.len() != 5 { bail!("Cron must have 5 fields: minute hour day-of-month month weekday."); }
     let (minutes, _) = parse_field::<60>(parts[0], 0, 59, false)?;
     let (hours, _) = parse_field::<24>(parts[1], 0, 23, false)?;
     let (dom, dom_wild) = parse_field::<32>(parts[2], 1, 31, false)?;
@@ -391,13 +389,13 @@ fn parse_field<const N: usize>(raw: &str, min: usize, max: usize, wrap_sunday: b
     let parse_num = |s: &str| s.trim().parse::<usize>().map_err(|_| format!("Invalid number `{s}` in `{raw}`."));
     for item in raw.split(',').map(str::trim) {
         if item.is_empty() {
-            return Err(format!("Empty segment in cron field `{raw}`."));
+            bail!("Empty segment in cron field `{raw}`.");
         }
         let (range_part, step) = match item.split_once('/') {
             Some((l, r)) => {
                 let s: usize = r.trim().parse().map_err(|_| format!("Invalid step `{r}` in `{raw}`."))?;
                 if s == 0 {
-                    return Err(format!("Step must be >= 1 in `{raw}`."));
+                    bail!("Step must be >= 1 in `{raw}`.");
                 }
                 (l.trim(), s)
             }
@@ -408,13 +406,13 @@ fn parse_field<const N: usize>(raw: &str, min: usize, max: usize, wrap_sunday: b
         } else if let Some((a, b)) = range_part.split_once('-') {
             let (sa, sb) = (parse_num(a)?, parse_num(b)?);
             if sa < min || sb > max || sa > sb {
-                return Err(format!("Range `{range_part}` is outside {min}..={max}."));
+                bail!("Range `{range_part}` is outside {min}..={max}.");
             }
             (sa, sb)
         } else {
             let v = parse_num(range_part)?;
             if v < min || v > max {
-                return Err(format!("Value {v} is outside {min}..={max}."));
+                bail!("Value {v} is outside {min}..={max}.");
             }
             // Allow `5/2` shorthand as `5..=max` step 2 (standard Vixie cron behavior)
             if item.contains('/') { (v, max) } else { (v, v) }
@@ -430,7 +428,7 @@ fn parse_field<const N: usize>(raw: &str, min: usize, max: usize, wrap_sunday: b
         }
     }
     if !out.iter().any(|&b| b) {
-        return Err(format!("Cron field `{raw}` matches no values."));
+        bail!("Cron field `{raw}` matches no values.");
     }
     Ok((out, raw == "*"))
 }
@@ -641,7 +639,7 @@ pub fn next_run(schedule: &Schedule, after_epoch: f64) -> Result<Option<f64>, St
             for &d in days {
                 if let Some(slot) = allow_days.get_mut(d as usize) { *slot = true; }
             }
-            if !allow_days.iter().any(|&b| b) { return Err("Pick at least one weekday.".into()); }
+            if !allow_days.iter().any(|&b| b) { bail!("Pick at least one weekday."); }
             let base = epoch_to_local(after.floor() as i64).ok_or("Could not read local clock.")?;
             for offset in 0..=MAX_SEARCH_DAYS {
                 if let Some((y, mo, d, dow)) = add_local_days(base.year, base.month, base.day, offset as i32)
@@ -776,12 +774,12 @@ pub fn blueprints() -> Value {
             "New repository changes were detected by the pre-check gate. Inspect the diff, flag any regressions or risky edits, and summarize what changed concisely.",
         );
         if let Some(obj) = repo_watch.as_object_mut() {
-            obj.insert("pre_check".into(), json!("git status --short && git rev-parse --short HEAD"));
-            obj.insert("pre_check_mode".into(), json!("on_change"));
-            obj.insert("watch_backoff".into(), json!(true));
-            obj.insert("worktree".into(), json!(false));
-            obj.insert("max_consecutive_failures".into(), json!(3));
-            obj.insert("max_run_minutes".into(), json!(10));
+            obj.set("pre_check", json!("git status --short && git rev-parse --short HEAD"));
+            obj.set("pre_check_mode", json!("on_change"));
+            obj.set("watch_backoff", json!(true));
+            obj.set("worktree", json!(false));
+            obj.set("max_consecutive_failures", json!(3));
+            obj.set("max_run_minutes", json!(10));
         }
         Value::Array(vec![
             blueprint(
@@ -944,7 +942,7 @@ pub fn referenced_skills() -> HashSet<String> {
 }
 
 fn referenced_skills_in(routines: &[Routine]) -> HashSet<String> {
-    routines.iter().flat_map(|r| r.skills.iter()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    routines.iter().flat_map(|r| r.skills.iter()).map(|s| s.trim().to_string()).nonempty().collect()
 }
 
 // ------------------------------------------------------------------ CRUD & API
@@ -1055,7 +1053,7 @@ pub fn api_post(body: &Value) -> Value {
 
     let (res, cleanup) = with_store(&root, now, |list| {
         let old_wt_cleanup = (action == "update")
-            .then(|| body["id"].as_str())
+            .then(|| body.str("id"))
             .flatten()
             .and_then(|id| list.iter().find(|r| r.id == id && r.worktree).and_then(|r| r.project.clone().map(|p| (r.id.clone(), p))));
         match mutate_in(list, action, body, now) {
@@ -1101,7 +1099,7 @@ pub fn delete_for_agent(agent_id: &str) -> usize {
 }
 
 fn find_routine_mut<'a>(list: &'a mut [Routine], body: &Value) -> Result<&'a mut Routine, String> {
-    let id = body["id"].as_str().ok_or("Missing routine id.")?;
+    let id = body.str("id").ok_or("Missing routine id.")?;
     list.iter_mut().find(|r| r.id == id).ok_or_else(|| "Routine not found.".to_string())
 }
 
@@ -1125,17 +1123,17 @@ fn mutate_in(list: &mut Vec<Routine>, action: &str, body: &Value, now: f64) -> R
             Ok(())
         }
         "update" => {
-            let id = body["id"].as_str().ok_or("Missing routine id.")?;
+            let id = body.str("id").ok_or("Missing routine id.")?;
             let idx = list.iter().position(|r| r.id == id).ok_or("Routine not found.")?;
             let updated = build_routine_from_body(Some(list[idx].clone()), list, body, now)?;
             list[idx] = updated;
             Ok(())
         }
         "delete" => {
-            let id = body["id"].as_str().ok_or("Missing routine id.")?;
+            let id = body.str("id").ok_or("Missing routine id.")?;
             let before = list.len();
             list.retain(|r| r.id != id);
-            if list.len() == before { return Err("Routine not found.".into()); }
+            if list.len() == before { bail!("Routine not found."); }
             for r in list.iter_mut() {
                 r.context_from.retain(|up| up != id);
             }
@@ -1166,11 +1164,11 @@ fn mutate_in(list: &mut Vec<Routine>, action: &str, body: &Value, now: f64) -> R
             let r = find_routine_mut(list, body)?;
             let mut next = r.notepad.clone();
             if !next.contains_key(key) && next.len() >= MAX_NOTEPAD_KEYS {
-                return Err(format!("Notepad allows at most {MAX_NOTEPAD_KEYS} keys per routine."));
+                bail!("Notepad allows at most {MAX_NOTEPAD_KEYS} keys per routine.");
             }
             next.insert(key.to_string(), value.to_string());
             if notepad_bytes(&next) > MAX_NOTEPAD_TOTAL_BYTES {
-                return Err("Notepad exceeds the 64 KB limit for this routine.".into());
+                bail!("Notepad exceeds the 64 KB limit for this routine.");
             }
             r.notepad = next;
             r.updated_at = now;
@@ -1200,9 +1198,9 @@ fn mutate_in(list: &mut Vec<Routine>, action: &str, body: &Value, now: f64) -> R
 }
 
 fn validate_notepad_entry(key: &str, value: &str) -> Result<(), String> {
-    if key.is_empty() || key.len() > 80 { return Err("Notepad key must be 1 to 80 characters.".into()); }
-    if key.contains(['\n', '\r']) { return Err("Notepad key cannot contain line breaks.".into()); }
-    if value.len() > MAX_NOTEPAD_VALUE_BYTES { return Err("Each notepad entry can hold at most 16 KB.".into()); }
+    if key.is_empty() || key.len() > 80 { bail!("Notepad key must be 1 to 80 characters."); }
+    if key.contains(['\n', '\r']) { bail!("Notepad key cannot contain line breaks."); }
+    if value.len() > MAX_NOTEPAD_VALUE_BYTES { bail!("Each notepad entry can hold at most 16 KB."); }
     Ok(())
 }
 
@@ -1210,7 +1208,7 @@ fn parse_notepad(v: &Value, existing: Option<&BTreeMap<String, String>>) -> Resu
     if v.is_null() { return Ok(existing.cloned().unwrap_or_default()); }
     let obj = v.as_object().ok_or("Notepad must be a key-value object.")?;
     if obj.len() > MAX_NOTEPAD_KEYS {
-        return Err(format!("Notepad allows at most {MAX_NOTEPAD_KEYS} keys per routine."));
+        bail!("Notepad allows at most {MAX_NOTEPAD_KEYS} keys per routine.");
     }
     let mut map = BTreeMap::new();
     for (k, val) in obj {
@@ -1220,7 +1218,7 @@ fn parse_notepad(v: &Value, existing: Option<&BTreeMap<String, String>>) -> Resu
         map.insert(key.to_string(), value.to_string());
     }
     if notepad_bytes(&map) > MAX_NOTEPAD_TOTAL_BYTES {
-        return Err("Notepad exceeds the 64 KB limit for this routine.".into());
+        bail!("Notepad exceeds the 64 KB limit for this routine.");
     }
     Ok(map)
 }
@@ -1245,12 +1243,12 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
     if let Some(raw) = opt_str(&body["name"]) {
         r.name = sanitize_single_line(&raw, 120);
     } else if self_id.is_none() {
-        return Err("Give this routine a name.".into());
+        bail!("Give this routine a name.");
     } else {
         r.name = sanitize_single_line(&r.name, 120);
     }
-    if r.name.is_empty() { return Err("Give this routine a name.".into()); }
-    if let Some(p) = body["prompt"].as_str() { r.prompt = p.trim().to_string(); }
+    if r.name.is_empty() { bail!("Give this routine a name."); }
+    if let Some(p) = body.str("prompt") { r.prompt = p.trim().to_string(); }
     if let Some(stages_v) = body.get("stages") {
         r.stages = parse_stages(stages_v)?;
     }
@@ -1260,7 +1258,7 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
         set_opt_str(body, "script", &mut r.pre_check);
     }
     if r.no_agent && r.pre_check.is_none() {
-        return Err("Script-only cron jobs (`no_agent: true`) require `script` or `pre_check`.".into());
+        bail!("Script-only cron jobs (`no_agent: true`) require `script` or `pre_check`.");
     }
     if r.prompt.is_empty() {
         if !r.stages.is_empty() {
@@ -1272,10 +1270,10 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
         } else if r.no_agent {
             r.prompt = format!("Script job: {}", r.pre_check.as_deref().unwrap_or(""));
         } else {
-            return Err("Write what this routine should do (or provide `stages`, or `no_agent: true` with `script`).".into());
+            bail!("Write what this routine should do (or provide `stages`, or `no_agent: true` with `script`).");
         }
     }
-    if r.prompt.len() > 32 * 1024 { return Err("Routine instructions can be at most 32 KB.".into()); }
+    if r.prompt.len() > 32 * 1024 { bail!("Routine instructions can be at most 32 KB."); }
     if !body["schedule"].is_null() { r.schedule = Schedule::from_json(&body["schedule"])?; }
     if let Some(b) = body["enabled"].as_bool() { r.enabled = b; }
     if let Some(v) = body.get("repeat") {
@@ -1285,7 +1283,7 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
             r.repeat = (n > 0).then(|| (n as u32).min(100_000));
             if self_id.is_some() { r.repeat_completed = 0; }
         } else {
-            return Err("`repeat` must be a positive integer or null.".into());
+            bail!("`repeat` must be a positive integer or null.");
         }
     }
     if let Some(v) = body.get("catch_up") {
@@ -1297,7 +1295,7 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
             Some(u) => {
                 let low = u.to_ascii_lowercase();
                 if !low.starts_with("http://") && !low.starts_with("https://") {
-                    return Err("`monitor_url` must start with http:// or https://.".into());
+                    bail!("`monitor_url` must start with http:// or https://.");
                 }
                 Some(clamp_chars(&u, 1024))
             }
@@ -1327,14 +1325,14 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
                 } else if raw.len() <= 64 && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
                     Some(raw)
                 } else {
-                    return Err(format!("Invalid target agent id `{raw}`."));
+                    bail!("Invalid target agent id `{raw}`.");
                 }
             }
         };
     }
     set_opt_str(body, "project", &mut r.project);
     if r.project.as_deref().is_some_and(|p| !project_allowed(p)) {
-        return Err("Pick one of your known project folders.".into());
+        bail!("Pick one of your known project folders.");
     }
     set_opt_str(body, "ai", &mut r.ai);
     if let Some(a) = &mut r.ai {
@@ -1347,19 +1345,19 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
     if let Some(a) = &r.ai
         && !paths::AIS.contains(&a.as_str())
     {
-        return Err(format!("Unsupported AI `{a}`."));
+        bail!("Unsupported AI `{a}`.");
     }
     set_opt_str(body, "model", &mut r.model);
     if let Some(m) = &r.model
         && !crate::expert_ai::model_id_ok(m)
     {
-        return Err(format!("Invalid model id `{m}`."));
+        bail!("Invalid model id `{m}`.");
     }
     set_opt_str(body, "effort", &mut r.effort);
     if let Some(ef) = &r.effort
         && !agents::ALL_EFFORTS.contains(&ef.as_str())
     {
-        return Err(format!("Unsupported reasoning effort `{ef}`."));
+        bail!("Unsupported reasoning effort `{ef}`.");
     }
     set_bool(body, "full_auto", &mut r.full_auto);
     set_bool(body, "notify", &mut r.notify);
@@ -1367,19 +1365,19 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
     if let Some(cmd) = &r.pre_check
         && (cmd.chars().count() > MAX_PRE_CHECK_CHARS || cmd.contains(['\0', '\n', '\r']))
     {
-        return Err(format!("Pre-check command must be a single line of at most {MAX_PRE_CHECK_CHARS} characters."));
+        bail!("Pre-check command must be a single line of at most {MAX_PRE_CHECK_CHARS} characters.");
     }
     if body.get("pre_check_mode").is_some() {
-        let m = body["pre_check_mode"].as_str().unwrap_or("on_change").trim();
+        let m = body.str("pre_check_mode").unwrap_or("on_change").trim();
         if !matches!(m, "on_change" | "on_nonzero" | "") {
-            return Err(format!("Unsupported pre-check mode `{m}`."));
+            bail!("Unsupported pre-check mode `{m}`.");
         }
         r.pre_check_mode = normalize_pre_check_mode(Some(m));
     }
     r.watch_backoff = body["watch_backoff"].as_bool().unwrap_or(r.watch_backoff)
         && matches!(r.schedule, Schedule::Interval { .. });
     set_bool(body, "worktree", &mut r.worktree);
-    if r.worktree && r.project.is_none() { return Err("Pick a git project folder to use isolated worktrees.".into()); }
+    if r.worktree && r.project.is_none() { bail!("Pick a git project folder to use isolated worktrees."); }
     set_u32_cap(body, "max_consecutive_failures", 20, &mut r.max_consecutive_failures);
     if self_id.is_none() && !r.stages.is_empty() && body.get("max_run_minutes").is_none() {
         // Multi-stage end-to-end pipelines default to inactivity-watchdog-only (no premature wall-clock cutoff).
@@ -1391,12 +1389,12 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for x in arr {
-            let Some(raw_ref) = x.as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+            let Some(raw_ref) = x.as_str().map(str::trim).nonempty() else { continue };
             let resolved = all.iter()
                 .find(|up| up.id == raw_ref || up.name.eq_ignore_ascii_case(raw_ref))
                 .map(|up| up.id.clone())
                 .ok_or_else(|| format!("Upstream routine `{raw_ref}` was not found."))?;
-            if self_id.as_deref() == Some(resolved.as_str()) { return Err("A routine cannot chain context from itself.".into()); }
+            if self_id.as_deref() == Some(resolved.as_str()) { bail!("A routine cannot chain context from itself."); }
             if seen.insert(resolved.clone()) {
                 out.push(resolved);
                 if out.len() >= MAX_CONTEXT_FROM { break; }
@@ -1445,7 +1443,7 @@ fn window_applies(window: &Value, pinned_model: Option<&str>) -> bool {
 /// Returns `Some(retry_epoch)` when every recorded account for `ai` has a core (or matching pinned-model) window
 /// at >=99% utilization with a future reset time.
 pub fn quota_hold_until_in(limits_state: &Value, ai: &str, pinned_model: Option<&str>, now: f64) -> Option<f64> {
-    let accounts: Vec<&Value> = limits_state["accounts"].as_array()?.iter().filter(|a| a["ai"].as_str() == Some(ai)).collect();
+    let accounts: Vec<&Value> = limits_state["accounts"].as_array()?.iter().filter(|a| a.str("ai") == Some(ai)).collect();
     if accounts.is_empty() { return None; }
     let mut earliest_reset: Option<f64> = None;
     for acc in accounts {
@@ -1454,7 +1452,7 @@ pub fn quota_hold_until_in(limits_state: &Value, ai: &str, pinned_model: Option<
             .iter()
             .filter(|w| window_applies(w, pinned_model))
             .filter_map(|w| {
-                let (used, resets) = (w["used"].as_f64().unwrap_or(0.0), w["resets"].as_f64().unwrap_or(0.0));
+                let (used, resets) = (w.float("used"), w.float("resets"));
                 (used >= 0.99 && resets > now).then_some(resets)
             })
             .reduce(f64::max)?;
@@ -1529,14 +1527,14 @@ fn safe_routine_id(id: &str) -> bool {
 
 fn check_tree_path_safe(trees_root: &Path, tree: &Path) -> Result<(), String> {
     if fs::symlink_metadata(trees_root).is_ok_and(|md| md.file_type().is_symlink()) {
-        return Err("Routine worktrees directory cannot be a symlink.".into());
+        bail!("Routine worktrees directory cannot be a symlink.");
     }
     if let Ok(md) = fs::symlink_metadata(tree) {
-        if md.file_type().is_symlink() { return Err("Refusing to use symlinked routine worktree path.".into()); }
+        if md.file_type().is_symlink() { bail!("Refusing to use symlinked routine worktree path."); }
         if let (Ok(root_canon), Ok(tree_canon)) = (fs::canonicalize(trees_root), fs::canonicalize(tree))
             && (!tree_canon.starts_with(&root_canon) || tree_canon == root_canon)
         {
-            return Err("Routine worktree path escaped its root directory.".into());
+            bail!("Routine worktree path escaped its root directory.");
         }
     }
     Ok(())
@@ -1553,14 +1551,14 @@ fn git_common_dir(dir: &Path) -> Option<PathBuf> {
 /// Verifies symlink containment and repository ownership; clean worktrees on the routine's branch with no unmerged
 /// commits fast-forward to current project `HEAD`, while dirty or ahead worktrees are preserved.
 pub fn prepare_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Path) -> Result<(PathBuf, String, bool), String> {
-    if !safe_routine_id(routine_id) { return Err("Invalid routine identifier for worktree.".into()); }
-    if !paths::on_local_disk(&project_dir.display().to_string()) {
-        return Err("Routine project folder must be on a local disk.".into());
+    if !safe_routine_id(routine_id) { bail!("Invalid routine identifier for worktree."); }
+    if !paths::on_local_disk(&project_dir.shown()) {
+        bail!("Routine project folder must be on a local disk.");
     }
     let (ok_repo, _) = git_stdout(project_dir, &["rev-parse", "--is-inside-work-tree"]);
-    if !ok_repo { return Err("Routine project folder is not a git repository.".into()); }
+    if !ok_repo { bail!("Routine project folder is not a git repository."); }
     let (ok_head, head_sha) = git_stdout(project_dir, &["rev-parse", "HEAD"]);
-    if !ok_head || head_sha.trim().is_empty() { return Err("Routine project repository has no commit yet.".into()); }
+    if !ok_head || head_sha.trim().is_empty() { bail!("Routine project repository has no commit yet."); }
     let proj_common = git_common_dir(project_dir).ok_or("Could not resolve project git repository.")?;
     let (head, branch, tree) = (head_sha.trim(), worktree_branch_name(routine_id), trees_root.join(routine_id));
     check_tree_path_safe(trees_root, &tree)?;
@@ -1572,10 +1570,10 @@ pub fn prepare_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Pa
             let dirty = !ok_st || !st.trim().is_empty();
             if tree_common.as_ref() != Some(&proj_common) {
                 if dirty {
-                    return Err("Existing routine worktree belongs to another repository and has uncommitted changes.".into());
+                    bail!("Existing routine worktree belongs to another repository and has uncommitted changes.");
                 }
                 if let Some(old_repo) = tree_common.and_then(|c| c.parent().map(Path::to_path_buf)) {
-                    let _ = git_run(&old_repo, &["worktree", "remove", "--force", &tree.display().to_string()]);
+                    let _ = git_run(&old_repo, &["worktree", "remove", "--force", &tree.shown()]);
                 }
                 if tree.exists() { remove_tree_when_free(&tree); }
             } else {
@@ -1584,7 +1582,7 @@ pub fn prepare_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Pa
                 if !dirty && on_branch && ok_rev && rev_txt.trim().parse::<usize>().ok() == Some(0) {
                     let (ok_co, why) = git_run(&tree, &["checkout", "-q", "-B", &branch, head]);
                     if !ok_co {
-                        return Err(format!("Could not update routine worktree to HEAD: {why}"));
+                        bail!("Could not update routine worktree to HEAD: {why}");
                     }
                     return Ok((tree, branch, false));
                 }
@@ -1593,16 +1591,16 @@ pub fn prepare_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Pa
         } else if tree.is_dir() && fs::read_dir(&tree).ok().is_some_and(|mut it| it.next().is_none()) {
             let _ = fs::remove_dir(&tree);
         } else {
-            return Err("Routine worktree path already exists and is not a git worktree.".into());
+            bail!("Routine worktree path already exists and is not a git worktree.");
         }
     }
 
     if let Some(parent) = tree.parent() { let _ = fs::create_dir_all(parent); }
     check_tree_path_safe(trees_root, &tree)?;
     let _ = git_run(project_dir, &["worktree", "prune"]);
-    let (ok_add, why) = git_run(project_dir, &["worktree", "add", "-q", "-B", &branch, &tree.display().to_string(), head]);
+    let (ok_add, why) = git_run(project_dir, &["worktree", "add", "-q", "-B", &branch, &tree.shown(), head]);
     if !ok_add {
-        return Err(format!("Could not create routine worktree: {why}"));
+        bail!("Could not create routine worktree: {why}");
     }
     Ok((tree, branch, false))
 }
@@ -1610,12 +1608,12 @@ pub fn prepare_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Pa
 /// Removes a routine's isolated worktree only when it is non-symlinked, inside `trees_root`, on a local disk, and has
 /// no uncommitted changes.
 pub fn cleanup_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Path) {
-    if !safe_routine_id(routine_id) || !paths::on_local_disk(&project_dir.display().to_string()) { return; }
+    if !safe_routine_id(routine_id) || !paths::on_local_disk(&project_dir.shown()) { return; }
     let tree = trees_root.join(routine_id);
     if check_tree_path_safe(trees_root, &tree).is_err() || !tree.join(".git").exists() { return; }
     let (ok_st, st) = git_stdout(&tree, &["status", "--porcelain"]);
     if ok_st && st.trim().is_empty() {
-        let _ = git_run(project_dir, &["worktree", "remove", "--force", &tree.display().to_string()]);
+        let _ = git_run(project_dir, &["worktree", "remove", "--force", &tree.shown()]);
         if tree.exists() && check_tree_path_safe(trees_root, &tree).is_ok() { remove_tree_when_free(&tree); }
         let _ = git_run(project_dir, &["worktree", "prune"]);
     }
@@ -1890,7 +1888,7 @@ static HTTP_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
 });
 
 fn run_monitor_url(url: &str) -> Result<(String, String), String> {
-    let resp = HTTP_AGENT.get(url).header("User-Agent", "Fridae-Cron/3.0").call().map_err(|e| format!("Monitor fetch failed: {e}"))?;
+    let resp = HTTP_AGENT.get(url).header("User-Agent", "Fridae-Cron/3.0").call().context("Monitor fetch failed")?;
     let mut buf = Vec::new();
     let _ = std::io::Read::take(resp.into_body().into_reader(), 512 * 1024).read_to_end(&mut buf);
     let digest = paths::hex(&sha2::Sha256::digest(&buf));
@@ -1922,7 +1920,7 @@ fn deliver_outcome(
     if target.eq_ignore_ascii_case("local") {
         return;
     }
-    if let Some(dest_chat) = target.strip_prefix("chat:").map(str::trim).filter(|s| !s.is_empty())
+    if let Some(dest_chat) = target.strip_prefix("chat:").map(str::trim).nonempty()
         && let Some(dest) = agents::open_chat(dest_chat)
     {
         let body = format!("[Cronjob: {routine_name} ({status})]\n{}", clamp_chars(text.trim(), 4000));
@@ -2121,10 +2119,10 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
         ensure_loaded(&mut st, &root, now);
         let r = st.routines.iter().find(|x| x.id == id).ok_or_else(|| "Routine not found.".to_string())?;
         if r.running_chat_id.as_deref().is_some_and(|c| c.starts_with("pending-")) {
-            return Err("This routine is already starting.".into());
+            bail!("This routine is already starting.");
         }
         if r.project.as_deref().is_some_and(|p| !project_allowed(p)) {
-            return Err("Routine project folder is missing or unlisted.".into());
+            bail!("Routine project folder is missing or unlisted.");
         }
         (r.running_chat_id.clone(), r.ai.clone().unwrap_or_else(paths::default_ai), r.model.clone())
     };
@@ -2136,7 +2134,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
             agents::get(cid).is_some_and(|a| a.busy())
         }
     });
-    if prev_busy { return Err("This routine is already running.".into()); }
+    if prev_busy { bail!("This routine is already running."); }
     let lim_state = (trigger == "schedule").then(limits::state);
     let (pending_tag, run_id) = (format!("pending-{}", paths::random_hex(3)), format!("run-{}", paths::random_hex(3)));
     let (routine_copy, all_snapshot) = {
@@ -2144,7 +2142,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
         ensure_loaded(&mut st, &root, now);
         let r = st.routines.iter_mut().find(|x| x.id == id).ok_or_else(|| "Routine not found.".to_string())?;
         if r.running_chat_id != prev_cid || r.running_chat_id.as_deref().is_some_and(|c| c.starts_with("pending-")) {
-            return Err("This routine is already starting or running.".into());
+            bail!("This routine is already starting or running.");
         }
         if trigger == "manual" {
             let was_tripped = r.circuit_open;
@@ -2242,7 +2240,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
             return Ok(());
         }
         if !routine_still_owns_chat(id, &pending_tag) {
-            return Err("Routine was stopped or deleted before starting.".into());
+            bail!("Routine was stopped or deleted before starting.");
         }
         Some(pc)
     } else {
@@ -2297,7 +2295,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
             return Err(err.into());
         };
         match prepare_worktree_in(&routine_trees_dir(), &routine_copy.id, Path::new(proj)) {
-            Ok((tree, branch, preserved)) => (Some(tree.display().to_string()), Some((branch, preserved))),
+            Ok((tree, branch, preserved)) => (Some(tree.shown()), Some((branch, preserved))),
             Err(err) => {
                 abort_pending_run(&root, id, &pending_tag, run_id, now, paths::now_secs(), trigger, &err, None, true);
                 return Err(err);
@@ -2337,7 +2335,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
     if !still_claimed {
         agent.stop_with_helpers();
         agents::remove_agent(&chat_id);
-        return Err("Routine was stopped or deleted before starting.".into());
+        bail!("Routine was stopped or deleted before starting.");
     }
 
     let run_chat = RunChat(chat_id.clone());
@@ -2373,7 +2371,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
     let is_pipeline = !stages.is_empty();
     let deferred_start = is_pipeline;
     if !deferred_start && !start_routine_turn(&root, id, &chat_id, &run_id, &agent, &prompt, &ask, pre_check_res.as_ref()) {
-        return Err("Could not start routine turn.".into());
+        bail!("Could not start routine turn.");
     }
 
     let (routine_id, routine_name) = (id.to_string(), routine_copy.name.clone());
@@ -2573,7 +2571,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
         let kept = update_routine_and_notify(&dir(), &routine_id, |r| {
             if budget_hit {
                 save_notepad_system_entry(r, "_budget_stopped_at", &format!("{}", paths::now_secs() as u64));
-                if let Some(part) = budget_partial.as_deref().filter(|s| !s.is_empty()) {
+                if let Some(part) = budget_partial.as_deref().nonempty() {
                     save_notepad_system_entry(r, "_budget_checkpoint", part);
                 }
             }
@@ -2613,12 +2611,12 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
 /// Routines bound to a specialist `agent_id` never fall back to Director when missing or paused.
 #[cfg(test)]
 fn resolve_routine_target_agent(agent_id: Option<&str>) -> Result<crate::server_agents::ServerAgent, String> {
-    match agent_id.map(str::trim).filter(|s| !s.is_empty()) {
+    match agent_id.map(str::trim).nonempty() {
         Some(aid) => {
             let ag = crate::server_agents::get(aid)
                 .ok_or_else(|| "Target autonomous agent no longer exists.".to_string())?;
             if ag.paused {
-                return Err(format!("Autonomous agent \"{}\" is paused.", ag.name));
+                bail!("Autonomous agent \"{}\" is paused.", ag.name);
             }
             Ok(ag)
         }

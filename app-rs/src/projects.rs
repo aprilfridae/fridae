@@ -1,5 +1,6 @@
 //! Project registry, kind/box detection, safe git operations, checkpoints, and Trash removal.
 
+use crate::prelude::*;
 use crate::paths::Start;
 use std::{
     collections::HashMap,
@@ -15,7 +16,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::paths::{self, PATHS};
-use crate::store_util::{Fields, err_json, lock, read_capped};
+use crate::store_util::read_capped;
 
 /// Safe git flags: disable hooks, fsmonitor, gpg signing, pager, and `ext::` transport helpers.
 pub const GIT_SAFE: &[&str] = &[
@@ -87,7 +88,7 @@ pub(crate) fn stage_all(dir: &Path) -> (bool, String) {
 
 /// How many files have changes not committed yet, Fridae's own files left out.
 pub(crate) fn changed_count(dir: &Path) -> usize {
-    git_with(dir, &["status", "--porcelain", "--", ":/"], &own_files("top,exclude,glob")).1.lines().filter(|l| !l.trim().is_empty()).count()
+    git_with(dir, &["status", "--porcelain", "--", ":/"], &own_files("top,exclude,glob")).1.lines().nonblank().count()
 }
 
 fn run_git_retry_lock(dir: &Path, args: &[&str]) -> (bool, String) {
@@ -186,7 +187,7 @@ fn bible_text(dir: &Path) -> Value {
     let Some(file) = bible_path(dir) else {
         return json!({"ok": false, "missing": true, "error": "This project has no PROJECT.md yet."});
     };
-    let name = file.file_name().map_or_else(|| BIBLE.to_string(), |n| n.to_string_lossy().into_owned());
+    let name = file.file_name().map_or_else(|| BIBLE.to_string(), |n| n.shown());
     // never a link that leads out of the project's folder
     if !matches!((fs::canonicalize(&file), fs::canonicalize(dir)), (Ok(f), Ok(d)) if f.starts_with(&d)) {
         return err_json(format!("{name} leads outside the project's folder, so it isn't shown here."));
@@ -218,7 +219,7 @@ pub fn kind_word(asked: Option<&str>) -> Option<&'static str> {
 }
 
 fn kind_of(entry: &Value) -> &'static str {
-    kind_word(entry["kind"].as_str()).unwrap_or_else(|| detected_kind(Path::new(entry.text("path"))))
+    kind_word(entry.str("kind")).unwrap_or_else(|| detected_kind(Path::new(entry.text("path"))))
 }
 
 fn detected_kind(dir: &Path) -> &'static str { if looks_roblox(dir) { "game" } else { "plain" } }
@@ -272,7 +273,7 @@ fn cached_detect<T: Copy>(
     val
 }
 
-fn read_pkg(file: &Path) -> Option<Value> { serde_json::from_str(&fs::read_to_string(file).ok()?).ok() }
+fn read_pkg(file: &Path) -> Option<Value> { parse_json(&fs::read_to_string(file).ok()?) }
 
 fn pkg_has_any(v: &Value, these: &[&str]) -> bool {
     ["dependencies", "devDependencies"].iter().filter_map(|k| v[*k].as_object()).any(|deps| these.iter().any(|w| deps.contains_key(*w)))
@@ -369,7 +370,7 @@ fn saved() -> Vec<Value> { paths::setting("projects").as_array().cloned().unwrap
 fn edit<E>(change: impl FnOnce(Vec<Value>) -> Result<Vec<Value>, E>) -> Result<(), E> {
     paths::update_config(|cfg| {
         let list = cfg.get("projects").and_then(Value::as_array).cloned().unwrap_or_default();
-        cfg.insert("projects".into(), json!(change(list)?));
+        cfg.set("projects", json!(change(list)?));
         Ok(())
     })
 }
@@ -378,7 +379,7 @@ fn edit_ok(change: impl FnOnce(Vec<Value>) -> Vec<Value>) { let _ = edit::<()>(|
 pub fn name_of(path: &str) -> String {
     saved().into_iter()
         .find(|p| same(p.text("path"), path))
-        .and_then(|p| p["name"].as_str().filter(|n| !n.trim().is_empty()).map(str::to_string))
+        .and_then(|p| p.str("name").nonblank().map(str::to_string))
         .unwrap_or_else(|| paths::base_name(path.trim_end_matches(['/', '\\'])))
 }
 
@@ -393,15 +394,15 @@ pub fn describe(path: &str) -> Value { describe_with(path, &saved()) }
 fn describe_with(path: &str, saved_list: &[Value]) -> Value {
     let dir = PathBuf::from(path);
     let entry = saved_list.iter().find(|p| same(p.text("path"), path));
-    let name = entry.and_then(|p| p["name"].as_str().map(str::to_string)).unwrap_or_else(|| paths::base_name(path));
-    let set = entry.and_then(|p| kind_word(p["kind"].as_str()));
+    let name = entry.and_then(|p| p.owned("name")).unwrap_or_else(|| paths::base_name(path));
+    let set = entry.and_then(|p| kind_word(p.str("kind")));
     let kind = set.unwrap_or_else(|| detected_kind(&dir));
     let shorts_set = entry.and_then(|p| p["shorts"].as_bool());
     let shorts = shorts_set.unwrap_or(kind == "game");
-    let box_set = entry.and_then(|p| box_word(p["box"].as_str()));
+    let box_set = entry.and_then(|p| box_word(p.str("box")));
     let place = box_set.unwrap_or_else(|| detected_box(&dir, kind));
-    let icon = entry.and_then(|p| p["icon"].as_str()).filter(|s| !s.is_empty()).unwrap_or("");
-    let icon_color = entry.and_then(|p| p["icon_color"].as_str()).filter(|s| !s.is_empty()).unwrap_or("");
+    let icon = entry.and_then(|p| p.str("icon")).nonempty().unwrap_or("");
+    let icon_color = entry.and_then(|p| p.str("icon_color")).nonempty().unwrap_or("");
     let pid = crate::app_mcp::project_id(path);
     json!({
         "name": name, "path": path, "kind": kind, "type": kind, "roblox": kind == "game",
@@ -420,22 +421,22 @@ pub fn paths() -> Vec<String> {
 }
 
 pub fn saved_paths() -> Vec<String> {
-    saved().iter().filter_map(|p| p["path"].as_str()).map(str::to_string).collect()
+    saved().iter().filter_map(|p| p.str("path")).map(str::to_string).collect()
 }
 
 pub fn list() -> Vec<Value> {
     let saved_list = saved();
-    saved_list.iter().filter_map(|p| p["path"].as_str()).map(|p| describe_with(p, &saved_list)).filter(|p| p["exists"] == true).collect()
+    saved_list.iter().filter_map(|p| p.str("path")).map(|p| describe_with(p, &saved_list)).filter(|p| p["exists"] == true).collect()
 }
 
 fn remember(name: &str, path: &str, kind: Option<&str>) { edit_ok(|l| remembered(l, name, path, kind)); }
 
 fn remembered(list: Vec<Value>, name: &str, path: &str, kind: Option<&str>) -> Vec<Value> {
     let old = list.iter().find(|p| same(p.text("path"), path));
-    let (was, place) = (old.and_then(|p| kind_word(p["kind"].as_str())), old.and_then(|p| box_word(p["box"].as_str())));
+    let (was, place) = (old.and_then(|p| kind_word(p.str("kind"))), old.and_then(|p| box_word(p.str("box"))));
     let old_shorts = old.and_then(|p| p["shorts"].as_bool());
-    let old_icon = old.and_then(|p| p["icon"].as_str()).filter(|s| !s.is_empty()).map(str::to_string);
-    let old_color = old.and_then(|p| p["icon_color"].as_str()).filter(|s| !s.is_empty()).map(str::to_string);
+    let old_icon = old.and_then(|p| p.str("icon")).nonempty().map(str::to_string);
+    let old_color = old.and_then(|p| p.str("icon_color")).nonempty().map(str::to_string);
     let mut list: Vec<Value> = list.into_iter().filter(|p| !same(p.text("path"), path)).collect();
     let mut entry = json!({"name": name, "path": path});
     if let Some(k) = kind_word(kind).or(was) { entry["kind"] = json!(k); }
@@ -448,16 +449,16 @@ fn remembered(list: Vec<Value>, name: &str, path: &str, kind: Option<&str>) -> V
 }
 
 pub fn note(path: &str) {
-    if let Some(name) = describe(path)["name"].as_str() { remember(name, path, None); }
+    if let Some(name) = describe(path).str("name") { remember(name, path, None); }
 }
 
 pub fn touch(path: &str) {
     adopt_bible(Path::new(path));
-    if let Some(name) = describe(path)["name"].as_str() { remember(name, path, None); }
+    if let Some(name) = describe(path).str("name") { remember(name, path, None); }
 }
 
 fn set_saved_field(path: &str, field: &str, value: Option<&str>) -> Result<Value, String> {
-    if !known(path) { return Err("That is not one of your projects.".into()); }
+    if !known(path) { bail!("That is not one of your projects."); }
     edit_ok(|l| l.into_iter().map(|mut p| {
         if same(p.text("path"), path) {
             match (value, p.as_object_mut()) {
@@ -473,7 +474,7 @@ fn set_saved_field(path: &str, field: &str, value: Option<&str>) -> Result<Value
 
 fn check_kind(kind: Option<&str>) -> Result<(),String> {
     if kind_word(kind)==Some("game") && !crate::extensions::enabled("roblox") {
-        return Err("Install or enable Roblox in Settings → Plugins.".into())
+        bail!("Install or enable Roblox in Settings → Plugins.")
     }
     Ok(())
 }
@@ -483,8 +484,8 @@ pub fn set_kind(path: &str, kind: &str) -> Result<Value, String> {
 }
 pub fn set_box(path: &str, place: &str) -> Result<Value, String> { set_saved_field(path, "box", box_word(Some(place))) }
 pub fn set_shorts(path: &str, on: bool) -> Result<Value, String> {
-    if on && !crate::extensions::enabled("shorts"){return Err("Install or enable Shorts in Settings → Plugins.".into())}
-    if !known(path) { return Err("That is not one of your projects.".into()); }
+    if on && !crate::extensions::enabled("shorts"){bail!("Install or enable Shorts in Settings → Plugins.")}
+    if !known(path) { bail!("That is not one of your projects."); }
     edit_ok(|l| l.into_iter().map(|mut p| {
         if same(p.text("path"), path) { p["shorts"] = json!(on); }
         p
@@ -501,16 +502,16 @@ fn valid_icon(raw: &str) -> Result<Option<String>, String> {
         if (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
             return Ok(Some(t.to_string()));
         }
-        return Err("Unsupported preset icon.".into());
+        bail!("Unsupported preset icon.");
     }
     let pre = ["data:image/png;base64,", "data:image/webp;base64,", "data:image/jpeg;base64,"].into_iter().find(|p| t.starts_with(p));
     if let Some(pre) = pre {
-        if t.len() > MAX_ICON_DATA_BYTES { return Err("Icon image is too large (max 128 KB).".into()); }
+        if t.len() > MAX_ICON_DATA_BYTES { bail!("Icon image is too large (max 128 KB)."); }
         let body = &t[pre.len()..];
         if !body.is_empty() && body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=') {
             return Ok(Some(t.to_string()));
         }
-        return Err("Invalid icon image data.".into());
+        bail!("Invalid icon image data.");
     }
     Err("Unsupported icon format.".into())
 }
@@ -548,21 +549,21 @@ fn with_icon(list: Vec<Value>, path: &str, icon: Option<&str>, color: Option<&st
 
 /// Set or clear a known project's icon (`preset:<id>` or `data:image/{png,webp,jpeg};base64,...`) and/or `#RRGGBB` badge color.
 pub fn set_icon(path: &str, icon: Option<&str>, color: Option<&str>) -> Result<Value, String> {
-    if !known(path) { return Err("That is not one of your projects.".into()); }
+    if !known(path) { bail!("That is not one of your projects."); }
     edit(|l| with_icon(l, path, icon, color))?;
     Ok(describe(path))
 }
 
 pub fn rename(path: &str, name: &str) -> Result<Value, String> {
-    if !known(path) { return Err("That is not one of your projects.".into()); }
+    if !known(path) { bail!("That is not one of your projects."); }
     edit(|l| renamed(l, path, name))?;
     Ok(describe(path))
 }
 
 fn renamed(list: Vec<Value>, path: &str, name: &str) -> Result<Vec<Value>, String> {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    if name.is_empty() { return Err("Give the project a name.".into()); }
-    if name.chars().count() > 80 { return Err("That name is too long: keep it under 80 characters.".into()); }
+    if name.is_empty() { bail!("Give the project a name."); }
+    if name.chars().count() > 80 { bail!("That name is too long: keep it under 80 characters."); }
     Ok(list.into_iter().map(|mut p| {
         if same(p.text("path"), path) { p["name"] = json!(name); }
         p
@@ -594,7 +595,7 @@ fn trash_refusal(dir: &Path, protected: &[PathBuf], others: &[PathBuf]) -> Optio
 }
 
 pub fn delete(path: &str, trash: bool) -> Result<(), String> {
-    if !known(path) { return Err("That is not one of your projects.".into()); }
+    if !known(path) { bail!("That is not one of your projects."); }
     if trash {
         let missing = || "That folder is no longer there. Remove it from Fridae instead.".to_string();
         let meta = fs::symlink_metadata(path).map_err(|_| missing())?;
@@ -604,7 +605,7 @@ pub fn delete(path: &str, trash: bool) -> Result<(), String> {
         let mut protected: Vec<PathBuf> = internal.iter().chain(allowed.iter()).cloned().collect();
         let home = paths::home_dir();
         if !home.as_os_str().is_empty() { protected.push(canon(&home)); }
-        let others: Vec<PathBuf> = saved().iter().filter_map(|p| p["path"].as_str()).filter(|p| !same(p, path)).map(|p| canon(Path::new(p))).collect();
+        let others: Vec<PathBuf> = saved().iter().filter_map(|p| p.str("path")).filter(|p| !same(p, path)).map(|p| canon(Path::new(p))).collect();
         let target = if meta.file_type().is_symlink() {
             let raw = PathBuf::from(path);
             if let Ok(resolved) = fs::canonicalize(&raw)
@@ -659,7 +660,7 @@ pub(crate) fn to_trash(dir: &Path) -> Result<(), String> {
     }
     if last.is_empty() {
         let how = if mac { "drag its folder to the Trash in Finder" } else { "move its folder to the Trash in your file manager" };
-        return Err(format!("Fridae found no way to move folders to the Trash on this computer. Remove the project from Fridae, then {how}."));
+        bail!("Fridae found no way to move folders to the Trash on this computer. Remove the project from Fridae, then {how}.");
     }
     Err(format!("The folder could not go to the Trash: {last}"))
 }
@@ -689,15 +690,15 @@ pub fn create(name: &str, parent: Option<&str>, git: bool, kind: Option<&str>) -
     let name = name.trim();
     let folder: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') { c } else { '_' }).collect();
     let folder = folder.trim();
-    if folder.is_empty() { return Err("Give the project a name first.".into()); }
-    let parent = parent.map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from)
+    if folder.is_empty() { bail!("Give the project a name first."); }
+    let parent = parent.map(str::trim).nonempty().map(PathBuf::from)
         .unwrap_or_else(|| if kind == "plain" { default_parent_plain() } else { default_parent() });
     let dir = parent.join(folder);
     if dir.exists() && fs::read_dir(&dir).map_or(true, |mut d| d.next().is_some()) {
-        return Err(format!("{} already exists and is not empty. Use \"Existing folder\" to work in it.", dir.display()));
+        bail!("{} already exists and is not empty. Use \"Existing folder\" to work in it.", dir.display());
     }
     fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
-    let path = dir.display().to_string();
+    let path = dir.shown();
     let note = if git { start_repo(&dir, true) } else { String::new() };
     remember(name, &path, asked);
     let mut p = describe(&path);
@@ -712,11 +713,11 @@ pub fn add(path: &str, kind: Option<&str>) -> Result<Value, String> {
 pub fn add_with_git(path: &str, kind: Option<&str>, init_git: bool) -> Result<Value, String> {
     check_kind(kind)?;
     let dir = PathBuf::from(path.trim());
-    if !dir.is_dir() { return Err("That folder does not exist.".into()); }
+    if !dir.is_dir() { bail!("That folder does not exist."); }
     adopt_bible(&dir);
     let note = if init_git { start_repo(&dir, false) } else { String::new() };
-    let path = dir.display().to_string();
-    let name = describe(&path)["name"].as_str().map(str::to_string).unwrap_or_else(|| paths::base_name(&path));
+    let path = dir.shown();
+    let name = describe(&path).owned("name").unwrap_or_else(|| paths::base_name(&path));
     remember(&name, &path, kind);
     let mut p = describe(&path);
     if !note.is_empty() { p["note"] = json!(note); }
@@ -754,7 +755,7 @@ fn too_wide_for_git(dir: &Path) -> bool {
     let me = canon(dir);
     let internal = [canon(&PATHS.home), canon(&PATHS.kit), canon(&PATHS.work), canon(&PATHS.install), canon(&paths::private_dir())];
     let allowed = [canon(&default_parent()), canon(&default_parent_plain())];
-    let others: Vec<PathBuf> = saved().iter().filter_map(|p| p["path"].as_str()).map(|p| canon(Path::new(p))).filter(|p| *p != me).collect();
+    let others: Vec<PathBuf> = saved().iter().filter_map(|p| p.str("path")).map(|p| canon(Path::new(p))).filter(|p| *p != me).collect();
     let home = paths::home_dir();
     too_wide_for_git_with(&me, &if home.as_os_str().is_empty() { home } else { canon(&home) }, &internal, &allowed, &others)
 }
@@ -771,7 +772,7 @@ fn too_wide_for_git_with(dir: &Path, home: &Path, internal: &[PathBuf], allowed:
 }
 
 pub fn pick_folder() -> Option<String> {
-    crate::paths::dialog::Dialog::new().title("Choose the project's folder").pick_folder().map(|p| p.display().to_string())
+    crate::paths::dialog::Dialog::new().title("Choose the project's folder").pick_folder().map(|p| p.shown())
 }
 
 pub fn open(path: &str, what: &str) -> bool {
@@ -1013,7 +1014,7 @@ fn changes_text(dir: &Path) -> String {
     let (ok_z, status_z) = git_with_bounded(dir, &["status", "--porcelain=v1", "-uall", "-z", "--", ":/"], &excl, 256 * 1024);
     if !ok_z || status_z.is_empty() { return String::new(); }
     let (mut status_lines, mut untracked) = (Vec::new(), Vec::new());
-    let mut entries = status_z.split('\0').filter(|s| !s.is_empty());
+    let mut entries = status_z.split('\0').nonempty();
     while let Some(entry) = entries.next() {
         status_lines.push(entry.to_string());
         if let Some(name) = entry.strip_prefix("?? ") {
@@ -1108,7 +1109,7 @@ fn commit_all(dir: &Path, message: &str) -> Option<String> {
     if !run_git_retry_lock(dir, &commit).0 { return None; }
     invalidate_git_state(dir);
     let (ok, id) = run_git(dir, &["rev-parse", "HEAD"]);
-    ok.then(|| id.trim().to_string()).filter(|id| !id.is_empty())
+    ok.then(|| id.trim().to_string()).nonempty()
 }
 
 pub fn night_checkpoint(path: &str, studio: bool) -> Option<String> { checkpoint(path, night_message(studio)) }
@@ -1138,20 +1139,20 @@ pub fn restore_to(path: &str, commit: &str) -> Result<String, String> { restore_
 pub fn restore_with(path: &str, commit: &str, w: &Undoing) -> Result<String, String> {
     let dir = Path::new(path);
     if !commit.chars().all(|c| c.is_ascii_hexdigit()) || commit.len() < 7 {
-        return Err("The checkpoint id is not valid.".to_string());
+        bail!("The checkpoint id is not valid.");
     }
     if !run_git(dir, &["cat-file", "-e", &format!("{commit}^{{tree}}")]).0 {
-        return Err("That checkpoint is no longer in git history.".to_string());
+        bail!("That checkpoint is no longer in git history.");
     }
     let end = commit_all(dir, w.end_commit).ok_or_else(|| format!("Could not record the {} files before undoing them.", w.whose))?;
     if end == commit { return Ok("The project's files had not changed.".to_string()); }
     let (changed, list) = run_git(dir, &["diff", "--name-only", commit, &end, "--", ".", ":(exclude).fridae"]);
-    let count = if changed { list.lines().filter(|l| !l.trim().is_empty()).count() } else { 0 };
+    let count = if changed { list.lines().nonblank().count() } else { 0 };
     let (ok, out) = run_git_retry_lock(dir, &["restore", "--source", commit, "--staged", "--worktree", "--", ".", ":(exclude).fridae"]);
     if !ok {
         let _ = run_git_retry_lock(dir, &["reset", "--hard", &end]);
         invalidate_git_state(dir);
-        return Err(format!("Git could not put the files back: {out}"));
+        bail!("Git could not put the files back: {out}");
     }
     for _ in 0..4 {
         let (clean_ok, cleaned) = run_git_retry_lock(dir, &["clean", "-fd", "-e", ".fridae"]);

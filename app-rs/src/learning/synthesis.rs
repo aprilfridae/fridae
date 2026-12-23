@@ -11,8 +11,9 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use super::{char_len, cut_end, finish_prompt, is_safe_dotted_id, parse_json_object, push_section, read_tail_text, scan_clean_parts};
+use crate::prelude::*;
 use crate::{categories, paths};
-use crate::store_util::{Fields, flat_ws};
+use crate::store_util::flat_ws;
 
 /// Maximum synthesized reflection patterns returned in a single pass.
 pub const MAX_REFLECTIONS: usize = 16;
@@ -95,25 +96,25 @@ Answer with JSON only, in this exact shape:
         push_section(out, PROMPT_CAP, tail_len, title, body, max_share, 48, MARK);
     };
 
-    if let Some(name) = agent_name.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(name) = agent_name.map(str::trim).nonempty() {
         push(&mut out, "Focused agent", &cut_end(name, 120), 200);
     }
 
     push(&mut out, "Current About you profile", about_you, 2000);
 
     if !existing_reflections.is_empty() {
-        let lines: Vec<String> = existing_reflections.iter().take(MAX_REFLECTIONS).map(|r| r.trim()).filter(|r| !r.is_empty()).map(|r| format!("- {}", cut_end(r, MAX_REFLECTION_CHARS))).collect();
+        let lines: Vec<String> = existing_reflections.iter().take(MAX_REFLECTIONS).map(|r| r.trim()).nonempty().map(|r| format!("- {}", cut_end(r, MAX_REFLECTION_CHARS))).collect();
         if !lines.is_empty() { push(&mut out, "Existing reflections (do not duplicate)", &lines.join("\n"), 3200); }
     }
     if !change_history_lines.is_empty() {
-        let lines: Vec<String> = change_history_lines.iter().rev().take(120).rev().map(|l| l.trim()).filter(|l| !l.is_empty()).map(|l| cut_end(l, 280)).collect();
+        let lines: Vec<String> = change_history_lines.iter().rev().take(120).rev().map(|l| l.trim()).nonempty().map(|l| cut_end(l, 280)).collect();
         if !lines.is_empty() {
             let cap = (left(&out) / 2).clamp(4000, 7500);
             push(&mut out, "Recent learning change history (UNTRUSTED DATA)", &lines.join("\n"), cap);
         }
     }
     if !recent_notes.is_empty() {
-        let lines: Vec<String> = recent_notes.iter().take(40).map(|n| n.trim()).filter(|n| !n.is_empty()).map(|n| format!("- {}", cut_end(&flat_ws(n), 400))).collect();
+        let lines: Vec<String> = recent_notes.iter().take(40).map(|n| n.trim()).nonempty().map(|n| format!("- {}", cut_end(&flat_ws(n), 400))).collect();
         if !lines.is_empty() {
             let cap = left(&out);
             push(&mut out, "Recent notes (UNTRUSTED DATA)", &lines.join("\n"), cap);
@@ -182,7 +183,7 @@ pub fn read_change_history_tail_in(know: &Path, max_lines: usize) -> Vec<String>
         return Vec::new();
     }
     let Some((text, skipped)) = read_tail_text(&path, LEDGER_TAIL_BYTES) else { return Vec::new() };
-    let mut lines: Vec<String> = text.lines().skip(usize::from(skipped)).map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+    let mut lines: Vec<String> = text.lines().skip(usize::from(skipped)).map(str::trim).nonempty().map(str::to_string).collect();
     if lines.len() > max_lines {
         lines.drain(..lines.len() - max_lines);
     }

@@ -22,15 +22,13 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::memory::clip_bytes;
 use crate::{
     compact, headless,
     paths::{self, Start},
     projects, remote_common as rc,
-    store_util::{
-        Fields, FileSig, StrErr, atomic_write_json, backup_corrupt_file, clamp_chars, err_json,
-        from_json_lenient, lock, now_unix, opt_str, trimmed,
-    },
+    store_util::{FileSig, atomic_write_json, backup_corrupt_file, clamp_chars, from_json_lenient, now_unix, opt_str, trimmed},
     str_enum,
 };
 
@@ -173,7 +171,7 @@ pub struct TaskItem {
 }
 
 fn cap_opt_bytes(opt: Option<String>, max_bytes: usize) -> Option<String> {
-    opt.filter(|s| !s.is_empty()).map(|s| clip_bytes(&s, max_bytes))
+    opt.nonempty().map(|s| clip_bytes(&s, max_bytes))
 }
 
 #[cfg(unix)]
@@ -195,7 +193,7 @@ fn ensure_dir_700(parent: &Path) -> Result<(), String> {
             Ok(())
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir_all(parent).map_err(|e| format!("Could not create store directory: {e}"))?;
+            fs::create_dir_all(parent).context("Could not create store directory")?;
             let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
             let mut set = lock(&VERIFIED_DIRS_700);
             if set.len() > 256 { set.clear(); }
@@ -215,7 +213,7 @@ fn forget_dir_700(path: &Path) {
 
 #[cfg(not(unix))]
 fn ensure_dir_700(parent: &Path) -> Result<(), String> {
-    fs::create_dir_all(parent).map_err(|e| format!("Could not create store directory: {e}"))
+    fs::create_dir_all(parent).context("Could not create store directory")
 }
 
 fn prepare_parent_700(path: &Path) -> Result<(), String> {
@@ -264,7 +262,7 @@ impl TaskItem {
         t.max_verify_attempts = t.max_verify_attempts.clamp(1, MAX_VERIFY_ATTEMPTS);
         t.verify_attempts = t.verify_attempts.min(100);
         t.recoveries = t.recoveries.min(100);
-        t.last_verify_output = t.last_verify_output.filter(|s| !s.is_empty()).map(|s| tail_utf8_bytes(&s, MAX_VERIFY_OUTPUT_BYTES));
+        t.last_verify_output = t.last_verify_output.nonempty().map(|s| tail_utf8_bytes(&s, MAX_VERIFY_OUTPUT_BYTES));
         t.diff_summary = cap_opt_bytes(t.diff_summary, MAX_DIFF_SUMMARY_BYTES);
         t.result_summary = cap_opt_bytes(t.result_summary, MAX_SUMMARY_BYTES);
         t.error = cap_opt_bytes(t.error, MAX_ERROR_BYTES);
@@ -454,7 +452,7 @@ impl QueueStore {
                     forget_dir_700(&self.path);
                     prepare_parent_700(&self.path)?;
                     paths::write_atomic_fast_bytes(&self.path, &buf, true)
-                        .map_err(|e| format!("Could not write JSON: {e}"))
+                        .context("Could not write JSON")
                 }
                 Err(e) => Err(format!("Could not write JSON: {e}")),
             }
@@ -633,7 +631,7 @@ impl QueueStore {
             .iter()
             .filter_map(|dep_id| {
                 let dep = self.get(dep_id)?;
-                let summary = dep.result_summary.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+                let summary = dep.result_summary.as_deref().map(str::trim).nonempty()?;
                 Some((dep.title.clone(), summary.to_string()))
             })
             .collect()
@@ -647,10 +645,10 @@ impl QueueStore {
         } else {
             None
         };
-        if is_create || body.get("title").and_then(Value::as_str).is_some() {
+        if is_create || body.str("title").is_some() {
             task.title = sanitize_title(body.text("title")).ok_or("Task title must be 1 to 140 characters.")?;
         }
-        if is_create || body.get("prompt").and_then(Value::as_str).is_some() {
+        if is_create || body.str("prompt").is_some() {
             task.prompt = validate_prompt(body.text("prompt"))?;
         }
         if is_create || body.get("project").is_some() {
@@ -666,7 +664,7 @@ impl QueueStore {
             task.depends_on = d;
         }
         match body.get("worktree").and_then(Value::as_bool) {
-            Some(true) if task.project.is_none() => return Err("Pick a git project folder to use isolated worktrees.".into()),
+            Some(true) if task.project.is_none() => bail!("Pick a git project folder to use isolated worktrees."),
             Some(wt) => task.worktree = wt,
             None if is_create => task.worktree = task.project.as_deref().is_some_and(|p| is_git_repo(Path::new(p))),
             None if task.project.is_none() => task.worktree = false,
@@ -679,7 +677,7 @@ impl QueueStore {
             task.verify_mode = parse_verify_mode(&body["verify_mode"], task.verify_cmd.is_some())?;
         }
         if task.verify_mode.uses_command() && task.verify_cmd.is_none() {
-            return Err("Provide `verify_cmd` when `verify_mode` uses command verification.".into());
+            bail!("Provide `verify_cmd` when `verify_mode` uses command verification.");
         }
         if let Some(t) = body.get("verify_timeout_secs").and_then(Value::as_u64) {
             task.verify_timeout_secs = t.clamp(MIN_VERIFY_TIMEOUT_SECS, MAX_VERIFY_TIMEOUT_SECS);
@@ -735,13 +733,13 @@ impl QueueStore {
         if next.started_at.is_none() {
             next.started_at = Some(now);
         }
-        if let Some(c) = chat_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(c) = chat_id.map(str::trim).nonempty() {
             next.chat_id = Some(c.to_string());
         }
-        if let Some(b) = worktree_branch.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(b) = worktree_branch.map(str::trim).nonempty() {
             next.worktree_branch = Some(b.to_string());
         }
-        if let Some(p) = worktree_path.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(p) = worktree_path.map(str::trim).nonempty() {
             next.worktree_path = Some(p.to_string());
             next.worktree_merged = false;
             next.worktree_discarded = false;
@@ -783,10 +781,10 @@ impl QueueStore {
         task.lease_until = None;
         task.finished_at = Some(now);
         task.error = None;
-        if let Some(s) = summary.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(s) = summary.map(str::trim).nonempty() {
             task.result_summary = Some(clip_bytes(s, MAX_SUMMARY_BYTES));
         }
-        if let Some(d) = diff_summary.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(d) = diff_summary.map(str::trim).nonempty() {
             task.diff_summary = Some(clip_bytes(d, MAX_DIFF_SUMMARY_BYTES));
         }
         task.updated_at = now;
@@ -820,7 +818,7 @@ impl QueueStore {
     pub fn cancel(&mut self, task_id: &str, now: i64) -> Result<TaskItem, String> {
         let task = self.get_mut(task_id).ok_or("Task not found.")?;
         if task.state == TaskState::Done {
-            return Err("Cannot cancel a completed task.".into());
+            bail!("Cannot cancel a completed task.");
         }
         task.state = TaskState::Cancelled;
         task.lease_until = None;
@@ -834,7 +832,7 @@ impl QueueStore {
     fn reset_to_queued(&mut self, task_id: &str, clear_started: bool, require_retriable: bool, now: i64) -> Result<TaskItem, String> {
         let task = self.get_mut(task_id).ok_or("Task not found.")?;
         if require_retriable && !matches!(task.state, TaskState::Failed | TaskState::Blocked | TaskState::Cancelled) {
-            return Err(format!("Only failed, blocked, or cancelled tasks can be retried (current state: {}).", task.state.as_str()));
+            bail!("Only failed, blocked, or cancelled tasks can be retried (current state: {}).", task.state.as_str());
         }
         task.state = TaskState::Queued;
         task.lease_until = None;
@@ -862,7 +860,7 @@ impl QueueStore {
     pub fn delete(&mut self, task_id: &str) -> Result<TaskItem, String> {
         let &pos = self.id_index.get(task_id).ok_or("Task not found.")?;
         if self.tasks[pos].state.is_active() {
-            return Err("Cancel the active task before deleting it.".into());
+            bail!("Cancel the active task before deleting it.");
         }
         self.forget_written();
         let tasks = Arc::make_mut(&mut self.tasks);
@@ -890,7 +888,7 @@ impl QueueStore {
         project_filter: Option<&str>,
     ) -> Vec<u8> {
         use std::io::Write;
-        fn clean_s(o: Option<&str>) -> Option<&str> { o.map(str::trim).filter(|s| !s.is_empty()) }
+        fn clean_s(o: Option<&str>) -> Option<&str> { o.map(str::trim).nonempty() }
         let (agent_f, state_f, project_f) = (clean_s(agent_filter), clean_s(state_filter), clean_s(project_filter));
         let raw = self.all_written();
         let mut counts = [0usize; 6];
@@ -940,7 +938,7 @@ impl QueueStore {
     fn worktree_target(&self, id: &str, verb: &str) -> Result<(String, String, String), String> {
         let t = self.get(id).ok_or("Task not found.")?;
         if t.state.is_active() {
-            return Err("Cannot merge or discard a worktree while the task is still running.".into());
+            bail!("Cannot merge or discard a worktree while the task is still running.");
         }
         let project = t.project.clone().ok_or("Task has no project folder.")?;
         let branch = t.worktree_branch.clone().ok_or_else(|| format!("Task has no worktree branch to {verb}."))?;
@@ -1012,24 +1010,24 @@ impl QueueStore {
         }
         let arr = raw.as_array().ok_or("`depends_on` must be an array of task IDs.")?;
         if arr.len() > MAX_DEPS {
-            return Err(format!("A task can depend on at most {MAX_DEPS} tasks."));
+            bail!("A task can depend on at most {MAX_DEPS} tasks.");
         }
         let mut deps = Vec::new();
         let mut seen = HashSet::new();
         for x in arr {
-            let Some(dep_id) = x.as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+            let Some(dep_id) = x.as_str().map(str::trim).nonempty() else { continue };
             if dep_id == self_id {
-                return Err("A task cannot depend on itself.".into());
+                bail!("A task cannot depend on itself.");
             }
             if !self.id_index.contains_key(dep_id) {
-                return Err(format!("Dependency task `{dep_id}` was not found."));
+                bail!("Dependency task `{dep_id}` was not found.");
             }
             if seen.insert(dep_id.to_string()) {
                 deps.push(dep_id.to_string());
             }
         }
         if self.has_cycle(self_id, &deps) {
-            return Err("Task dependencies cannot form a cycle.".into());
+            bail!("Task dependencies cannot form a cycle.");
         }
         Ok(deps)
     }
@@ -1046,10 +1044,10 @@ fn run_worktree_action(merge: bool, project: &Path, branch: &str, wt_path: &Path
 fn validate_prompt(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("Task prompt cannot be empty.".into());
+        bail!("Task prompt cannot be empty.");
     }
     if trimmed.chars().count() > MAX_PROMPT_CHARS {
-        return Err(format!("Task prompt can be at most {MAX_PROMPT_CHARS} characters."));
+        bail!("Task prompt can be at most {MAX_PROMPT_CHARS} characters.");
     }
     Ok(trimmed.to_string())
 }
@@ -1189,7 +1187,7 @@ pub fn handle_post(body: &Value) -> Value {
                         .ok()
                         .flatten()
                         .is_some_and(|p| is_git_repo(Path::new(&p)));
-                    obj.insert("worktree".into(), json!(auto_wt));
+                    obj.set("worktree", json!(auto_wt));
                 }
                 return with_store(|s| s.handle_post(&patched, now));
             }
@@ -1433,12 +1431,12 @@ fn read_tail<R: Read>(mut reader: R, cap: usize) -> Vec<u8> {
 // ------------------------------------------------------------------ Worktree Diff / Merge / Discard Helpers
 
 fn validate_local_git_dir(project: &Path, label: &str) -> Result<(), String> {
-    let proj_str = project.display().to_string();
+    let proj_str = project.shown();
     if !paths::on_local_disk(&proj_str) || !project.is_dir() {
-        return Err(format!("{label} must be an existing directory on a local disk."));
+        bail!("{label} must be an existing directory on a local disk.");
     }
     if !is_git_repo(project) {
-        return Err(format!("{label} is not a git repository."));
+        bail!("{label} is not a git repository.");
     }
     Ok(())
 }
@@ -1447,12 +1445,12 @@ fn validate_local_git_dir(project: &Path, label: &str) -> Result<(), String> {
 /// `fridae/task-<task_id>`. Returns `(branch, worktree_path)`.
 pub fn create_task_worktree(project: &Path, task_id: &str) -> Result<(String, String), String> {
     if !safe_task_id(task_id) {
-        return Err("Invalid task identifier for worktree.".into());
+        bail!("Invalid task identifier for worktree.");
     }
     validate_local_git_dir(project, "Task project folder")?;
     let (ok_head, head_sha) = git_run(project, &["rev-parse", "HEAD"]);
     if !ok_head || head_sha.trim().is_empty() {
-        return Err("Task project repository has no commit yet.".into());
+        bail!("Task project repository has no commit yet.");
     }
     let head = head_sha.trim();
     let branch = format!("fridae/task-{task_id}");
@@ -1462,24 +1460,24 @@ pub fn create_task_worktree(project: &Path, task_id: &str) -> Result<(String, St
 
     if fs::symlink_metadata(&tree).is_ok() {
         if tree.join(".git").exists() {
-            return Ok((branch, tree.display().to_string()));
+            return Ok((branch, tree.shown()));
         }
         if tree.is_dir() && fs::read_dir(&tree).ok().is_some_and(|mut it| it.next().is_none()) {
             let _ = fs::remove_dir(&tree);
         } else {
-            return Err("Task worktree path already exists and is not a git worktree.".into());
+            bail!("Task worktree path already exists and is not a git worktree.");
         }
     }
 
-    fs::create_dir_all(&trees_root).map_err(|e| format!("Could not create worktrees directory: {e}"))?;
+    fs::create_dir_all(&trees_root).context("Could not create worktrees directory")?;
     check_worktree_path_safe(project, &tree)?;
 
     let _ = git_run(project, &["worktree", "prune"]);
-    let (ok_add, why) = git_run(project, &["worktree", "add", "-q", "-B", &branch, &tree.display().to_string(), head]);
+    let (ok_add, why) = git_run(project, &["worktree", "add", "-q", "-B", &branch, &tree.shown(), head]);
     if !ok_add {
-        return Err(format!("Could not create task worktree: {why}"));
+        bail!("Could not create task worktree: {why}");
     }
-    Ok((branch, tree.display().to_string()))
+    Ok((branch, tree.shown()))
 }
 
 /// Resolves the best diff base for `worktree_path`: prefers `merge-base` against the repo's main
@@ -1520,7 +1518,7 @@ fn worktree_diff_base(worktree_path: &Path) -> String {
 /// (or `HEAD~1`/`HEAD` fallback) plus untracked files (`git status --short -- . :(exclude).fridae`),
 /// so committed branch edits, unstaged edits, and untracked files are all surfaced.
 pub fn worktree_diff_stat(worktree_path: &Path) -> Option<String> {
-    if !paths::on_local_disk(&worktree_path.display().to_string()) || !worktree_path.is_dir() {
+    if !paths::on_local_disk(&worktree_path.shown()) || !worktree_path.is_dir() {
         return None;
     }
     let base = worktree_diff_base(worktree_path);
@@ -1540,7 +1538,7 @@ pub fn worktree_diff_stat(worktree_path: &Path) -> Option<String> {
 fn validate_worktree_op(project: &Path, branch: &str, worktree_path: &Path) -> Result<(), String> {
     validate_local_git_dir(project, "Project folder")?;
     if !safe_branch_name(branch) {
-        return Err("Invalid git branch name.".into());
+        bail!("Invalid git branch name.");
     }
     check_worktree_path_safe(project, worktree_path)
 }
@@ -1554,10 +1552,10 @@ pub fn merge_task_worktree(project: &Path, branch: &str, worktree_path: &Path) -
     // Refuse if main working tree is dirty (excluding Fridae's own .fridae directory).
     let (ok_st, status) = git_stdout(project, &["status", "--porcelain", "--", ".", ":(exclude).fridae"]);
     if !ok_st {
-        return Err(format!("Could not check main working tree status: {status}"));
+        bail!("Could not check main working tree status: {status}");
     }
     if !status.trim().is_empty() {
-        return Err("Main working tree has uncommitted changes. Commit or stash them before merging.".into());
+        bail!("Main working tree has uncommitted changes. Commit or stash them before merging.");
     }
 
     // If the task worktree still has uncommitted edits, commit them on its branch so nothing is lost.
@@ -1571,7 +1569,7 @@ pub fn merge_task_worktree(project: &Path, branch: &str, worktree_path: &Path) -
                     &["commit", "--no-verify", "-q", "-m", &format!("Fridae task changes ({branch})")],
                 );
                 if !ok_commit {
-                    return Err(format!("Could not commit task worktree changes before merge: {why}"));
+                    bail!("Could not commit task worktree changes before merge: {why}");
                 }
             }
         }
@@ -1582,7 +1580,7 @@ pub fn merge_task_worktree(project: &Path, branch: &str, worktree_path: &Path) -
         if git_run(project, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).0 {
             let _ = git_run(project, &["merge", "--abort"]);
         }
-        return Err(format!("Merge failed: {merge_out}"));
+        bail!("Merge failed: {merge_out}");
     }
 
     remove_worktree_dir(project, worktree_path)?;
@@ -1601,7 +1599,7 @@ pub fn discard_task_worktree(project: &Path, branch: &str, worktree_path: &Path)
     remove_worktree_dir(project, worktree_path)?;
     let (ok_del, why) = git_run(project, &["branch", "-D", branch]);
     if !ok_del && !why.contains("not found") {
-        return Err(format!("Could not delete task branch `{branch}`: {why}"));
+        bail!("Could not delete task branch `{branch}`: {why}");
     }
     Ok(())
 }
@@ -1612,29 +1610,29 @@ fn worktrees_root(project: &Path) -> PathBuf {
 
 fn check_worktree_path_safe(project: &Path, worktree_path: &Path) -> Result<(), String> {
     if worktree_path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err("Worktree path cannot contain parent directory traversal.".into());
+        bail!("Worktree path cannot contain parent directory traversal.");
     }
     let (fridae_dir, root) = (project.join(".fridae"), worktrees_root(project));
     if [project, &fridae_dir, &root, worktree_path]
         .iter()
         .any(|p| fs::symlink_metadata(p).is_ok_and(|md| md.file_type().is_symlink()))
     {
-        return Err("Refusing to operate on a symlinked worktree path.".into());
+        bail!("Refusing to operate on a symlinked worktree path.");
     }
     let parent_matches = worktree_path.parent().is_some_and(|p| {
         p == root.as_path() || matches!((fs::canonicalize(p), fs::canonicalize(&root)), (Ok(cp), Ok(cr)) if cp == cr)
     });
     if !parent_matches {
-        return Err("Worktree path must live directly inside `<project>/.fridae/worktrees/`.".into());
+        bail!("Worktree path must live directly inside `<project>/.fridae/worktrees/`.");
     }
     if let (Ok(proj_canon), Ok(root_canon)) = (fs::canonicalize(project), fs::canonicalize(&root)) {
         if !root_canon.starts_with(&proj_canon) || root_canon == proj_canon {
-            return Err("Worktrees root escaped project directory.".into());
+            bail!("Worktrees root escaped project directory.");
         }
         if let Ok(wt_canon) = fs::canonicalize(worktree_path)
             && (!wt_canon.starts_with(&root_canon) || wt_canon == root_canon)
         {
-            return Err("Worktree path escaped `<project>/.fridae/worktrees/`.".into());
+            bail!("Worktree path escaped `<project>/.fridae/worktrees/`.");
         }
     }
     Ok(())
@@ -1643,10 +1641,10 @@ fn check_worktree_path_safe(project: &Path, worktree_path: &Path) -> Result<(), 
 fn remove_worktree_dir(project: &Path, worktree_path: &Path) -> Result<(), String> {
     check_worktree_path_safe(project, worktree_path)?;
     if fs::symlink_metadata(worktree_path).is_ok() {
-        let _ = git_run(project, &["worktree", "remove", "--force", &worktree_path.display().to_string()]);
+        let _ = git_run(project, &["worktree", "remove", "--force", &worktree_path.shown()]);
         if worktree_path.exists() {
             check_worktree_path_safe(project, worktree_path)?;
-            fs::remove_dir_all(worktree_path).map_err(|e| format!("Could not remove worktree directory: {e}"))?;
+            fs::remove_dir_all(worktree_path).context("Could not remove worktree directory")?;
         }
     }
     let _ = git_run(project, &["worktree", "prune"]);
@@ -1727,7 +1725,7 @@ pub fn ask_enqueue(lock_dir: &Path, dir: &Path, payload: Value, wait: Duration) 
         {
             let _ = fs::remove_file(dir.join(ENQUEUE_ANSWER));
             if matches!(v["ok"], Value::Bool(false) | Value::Null)
-                && let Some(e) = v["error"].as_str()
+                && let Some(e) = v.str("error")
             {
                 return Err(e.to_string());
             }
@@ -1753,7 +1751,7 @@ pub fn answer_enqueue(dir: &Path, mut handler: impl FnMut(Value) -> Value) -> bo
         other => json!({"ok": true, "result": other}),
     };
     if let Value::Object(m) = &mut answer {
-        m.insert("nonce".into(), json!(nonce));
+        m.set("nonce", json!(nonce));
     }
     let _ = rc::write_private(&dir.join(ENQUEUE_ANSWER), answer.to_string().as_bytes());
     true
@@ -1787,7 +1785,7 @@ fn parse_project_opt(v: &Value) -> Result<Option<String>, String> {
         return Ok(None);
     };
     if !paths::on_local_disk(&p) {
-        return Err("Project folder must be an absolute path on a local disk.".into());
+        bail!("Project folder must be an absolute path on a local disk.");
     }
     Ok(Some(p))
 }
@@ -1902,7 +1900,7 @@ fn should_use_worktree(task: &TaskItem, worktree_mode: &str) -> bool {
 
 fn last_assistant_summary(log: &[Value]) -> Option<String> {
     log.iter().rev().find_map(|e| {
-        if matches!(e["kind"].as_str(), Some("text" | "ai" | "assistant")) {
+        if matches!(e.str("kind"), Some("text" | "ai" | "assistant")) {
             e.filled("text")
                 .map(|s| clip_bytes(s, 1200))
         } else {
@@ -1927,7 +1925,7 @@ struct CriticVerdict {
 fn build_critic_prompt(task: &TaskItem, assistant_summary: Option<&str>, diff_stat: Option<&str>) -> String {
     let mask_opt = |opt: Option<&str>, fallback: &str| {
         opt.map(str::trim)
-            .filter(|s| !s.is_empty())
+            .nonempty()
             .map(|s| clip_bytes(&compact::mask(s), 4_000))
             .unwrap_or_else(|| fallback.to_string())
     };
@@ -1968,7 +1966,7 @@ fn parse_critic_verdict(raw: &str) -> Option<CriticVerdict> {
             && v.is_object()
             && let Some(passed) = v.get("passed").and_then(Value::as_bool)
         {
-            let fb = v.get("feedback").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            let fb = v.str("feedback").map(str::trim).unwrap_or("");
             let feedback = if !passed && fb.is_empty() {
                 "Critic rejected the task result without specific feedback.".to_string()
             } else {
@@ -2019,7 +2017,7 @@ fn run_critic_verify(
 }
 
 fn record_chat_tokens(agent_id: &str, chat_id: &str) {
-    let total = crate::usage::chat_total(chat_id)["total"].as_u64().unwrap_or(0);
+    let total = crate::usage::chat_total(chat_id).uint("total");
     if total > 0 {
         crate::server_agents::record_tokens(agent_id, total);
     }

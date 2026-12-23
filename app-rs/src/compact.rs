@@ -1,14 +1,13 @@
 //! Chat hand-over compaction and lightweight no-tool writer runs (summaries, Librarian answers,
 //! skill advice, and commit messages) with secret masking, strict timeouts, and cancellation.
 
+use crate::prelude::*;
 use crate::{paths, usage};
-use crate::store_util::Fields;
-use regex::Regex;
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, LazyLock, atomic::{AtomicBool, Ordering}, mpsc},
+    sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc},
     time::{Duration, Instant},
 };
 
@@ -62,7 +61,7 @@ pub fn mask(text: &str) -> String { mask_with(text, &known_secrets()) }
 pub(crate) fn known_secrets() -> Vec<String> {
     let mut out = Vec::new();
     let config = paths::load_config_arc();
-    for key in ["gemini_key", "plugin_token"] { out.extend(config.get(key).and_then(Value::as_str).map(str::to_string)); }
+    for key in ["gemini_key", "plugin_token"] { out.extend(config.owned(key)); }
     if let Some(tok) = crate::github::read_token() { out.push(tok); }
     let named = ["claude", "cursor", "gemini", "chatgpt", "opencode"].iter()
         .flat_map(|ai| paths::plan_keys(ai).iter().copied())
@@ -121,15 +120,13 @@ fn mask_for_sharing_with(text: &str, home: &str, user: &str) -> String {
 }
 
 fn mask_with(text: &str, secrets: &[String]) -> String {
-    static PEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----").unwrap());
-    static COOKIE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"_\|WARNING:-DO-NOT-SHARE-THIS[^\s"']*"#).unwrap());
-    static SHAPES: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\b(?:sk-[A-Za-z0-9_-]{12,}|[sr]k_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[a-z]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})").unwrap()
-    });
-    static BEARER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(bearer|basic)(\s+)([A-Za-z0-9._~+/=-]{12,})").unwrap());
-    static NAMED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|key|cookie|auth)[A-Za-z0-9_]*)(["']?\s*[:=]\s*["']?)([^\s"',;&]{8,})"#).unwrap());
-    static HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[0-9a-fA-F]{32,}").unwrap());
-    static RUNS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9+/_-]{40,}={0,2}").unwrap());
+    static PEM: Pattern = Pattern::new(r"-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----");
+    static COOKIE: Pattern = Pattern::new(r#"_\|WARNING:-DO-NOT-SHARE-THIS[^\s"']*"#);
+    static SHAPES: Pattern = Pattern::new(r"\b(?:sk-[A-Za-z0-9_-]{12,}|[sr]k_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[a-z]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})");
+    static BEARER: Pattern = Pattern::new(r"(?i)\b(bearer|basic)(\s+)([A-Za-z0-9._~+/=-]{12,})");
+    static NAMED: Pattern = Pattern::new(r#"(?i)([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|key|cookie|auth)[A-Za-z0-9_]*)(["']?\s*[:=]\s*["']?)([^\s"',;&]{8,})"#);
+    static HEX: Pattern = Pattern::new(r"[0-9a-fA-F]{32,}");
+    static RUNS: Pattern = Pattern::new(r"[A-Za-z0-9+/_-]{40,}={0,2}");
     let mut out = text.to_string();
     for s in secrets { out = out.replace(s.trim(), MASK); }
     let out = PEM.replace_all(&out, MASK);
@@ -241,7 +238,7 @@ fn model_name(model: &str) -> String {
     let name = name.rsplit('/').next().unwrap_or(name);
     let mut words: Vec<String> = Vec::new();
     let is_num = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
-    for w in name.split('-').filter(|w| !w.is_empty()) {
+    for w in name.split('-').nonempty() {
         let word = match w {
             "deepseek" => "DeepSeek".into(),
             "glm" => "GLM".into(),

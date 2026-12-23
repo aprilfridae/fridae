@@ -1,5 +1,6 @@
 //! Knowledge index (RAG) service lifecycle, Light/Heavy mode management, setup steps, and query API.
 
+use crate::prelude::*;
 use crate::paths::{self, Start};
 use std::{
     collections::HashMap,
@@ -8,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
-        Arc, Condvar, LazyLock, Mutex, MutexGuard,
+        Arc, Condvar, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -19,7 +20,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::{agents::BUS, procs, promo::EngineLine};
-use crate::store_util::{Fields, err_json, lock, read_all};
+use crate::store_util::read_all;
 
 pub const MODES: [&str; 3] = ["off", "light", "heavy"];
 pub const SETUP_STEPS: [&str; 4] = ["models", "ollama-install", "ollama-pull", "qdrant-install"];
@@ -51,9 +52,9 @@ pub fn endpoint_file() -> PathBuf { dir().join("endpoint.json") }
 fn forget_endpoint() { let _ = fs::remove_file(endpoint_file()); }
 
 pub fn set_mode(mode: &str) -> Result<(), String> {
-    if !MODES.contains(&mode) { return Err("Pick Off, Light or Heavy.".into()); }
-    if mode == "heavy" && !HEAVY_HERE { return Err("Heavy is Mac only for now.".into()); }
-    paths::update_config(|cfg| { cfg.insert("rag_mode".into(), json!(mode)); });
+    if !MODES.contains(&mode) { bail!("Pick Off, Light or Heavy."); }
+    if mode == "heavy" && !HEAVY_HERE { bail!("Heavy is Mac only for now."); }
+    paths::update_config(|cfg| { cfg.set("rag_mode", json!(mode)); });
     Ok(())
 }
 
@@ -70,7 +71,7 @@ fn new_token() -> Option<String> {
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     paths::write_atomic_file(path, bytes, true)
-        .map_err(|e| format!("Fridae could not write {}: {e}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+        .map_err(|e| format!("Fridae could not write {}: {e}", path.file_name().map(|n| n.shown()).unwrap_or_default()))
 }
 
 fn scrubbed(text: &str, token: &str) -> String {
@@ -78,7 +79,7 @@ fn scrubbed(text: &str, token: &str) -> String {
 }
 
 fn serve_command(mode: &str, data: &Path, token_file: &Path, qdrant_url: Option<&str>) -> Command {
-    let (data, token_file) = (data.display().to_string(), token_file.display().to_string());
+    let (data, token_file) = (data.shown(), token_file.shown());
     let mut args = vec!["rag", "serve", "--mode", mode, "--data", &data, "--port", "0", "--token-file", &token_file, "--exit-with-stdin"];
     if let Some(url) = qdrant_url { args.extend(["--qdrant-url", url, "--qdrant-key-file", &token_file]); }
     let mut c = paths::cli(&args);
@@ -101,7 +102,7 @@ fn qdrant_command(exe: &Path, storage: &Path, http: u16, grpc: u16, token: &str)
 }
 
 fn setup_command(step: &str, mode: &str, data: &Path) -> Command {
-    let data = data.display().to_string();
+    let data = data.shown();
     let mut c = paths::cli(&["rag", "setup", step, "--mode", mode, "--data", &data, "--json-progress"]);
     paths::own_group(&mut c);
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -111,14 +112,14 @@ fn setup_command(step: &str, mode: &str, data: &Path) -> Command {
 fn run_json(mut cmd: Command, limit: Duration) -> Result<Value, String> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     paths::own_group(&mut cmd);
-    let mut child = cmd.start().map_err(|e| format!("Could not run the tools: {e}"))?;
+    let mut child = cmd.start().context("Could not run the tools")?;
     let (out, err) = (read_all(child.stdout.take()), read_all(child.stderr.take()));
     let until = Instant::now() + limit;
     let code = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s.code(),
             Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(50)),
-            _ => { paths::end_trees(&[child.id()]); let _ = child.wait(); return Err("The tools took too long to answer.".into()); }
+            _ => { paths::end_trees(&[child.id()]); let _ = child.wait(); bail!("The tools took too long to answer."); }
         }
     };
     let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
@@ -140,7 +141,7 @@ fn setup_complete(mode: &str, check: &Value) -> bool {
 }
 
 fn check_now(mode: &str) -> Result<Value, String> {
-    let data = dir().display().to_string();
+    let data = dir().shown();
     run_json(paths::cli(&["rag", "check", "--mode", mode, "--data", &data, "--json"]), Duration::from_secs(20))
 }
 
@@ -272,7 +273,7 @@ pub fn may_restart(last_start: Option<Instant>, now: Instant) -> bool {
 }
 
 fn listening_line(line: &str) -> Option<u16> {
-    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    let v: Value = parse_json(line.trim())?;
     v["listening"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0)
 }
 
@@ -295,8 +296,8 @@ fn spawn(mut cmd: Command, owner: &str, listen: bool) -> Result<(Proc, Option<mp
     paths::own_group(&mut cmd);
     let mut child = {
         let mut s = lock(&STATE);
-        if s.stopping { return Err("Fridae is closing.".into()); }
-        let child = cmd.start().map_err(|e| format!("Could not start the knowledge index: {e}"))?;
+        if s.stopping { bail!("Fridae is closing."); }
+        let child = cmd.start().context("Could not start the knowledge index")?;
         s.starting_pids.push(child.id());
         child
     };
@@ -356,7 +357,7 @@ fn wait_qdrant(port: u16, p: &mut Proc, token: &str) -> Result<(), String> {
     loop {
         if let Some(why) = gone_why("Qdrant", p, token) { return Err(why); }
         if call(&url, "", "GET", "/readyz", None, Duration::from_secs(2)).is_ok_and(|(s, _)| s == 200) { return Ok(()); }
-        if Instant::now() >= until { return Err("Qdrant did not start in time.".into()); }
+        if Instant::now() >= until { bail!("Qdrant did not start in time."); }
         thread::sleep(Duration::from_millis(250));
     }
 }
@@ -424,9 +425,9 @@ fn two_free_ports() -> Result<(u16, u16), String> {
 }
 
 fn launch_for(mode: &str) -> Result<Option<Launch>, String> {
-    if mode == "heavy" && !HEAVY_HERE { return Err("Heavy is Mac only for now.".into()); }
+    if mode == "heavy" && !HEAVY_HERE { bail!("Heavy is Mac only for now."); }
     let check = check_fresh(mode);
-    if let Some(e) = check["error"].as_str() { return Err(e.to_string()); }
+    if let Some(e) = check.str("error") { return Err(e.to_string()); }
     if !setup_complete(mode, &check) { return Ok(None); }
     let token = new_token().ok_or("Fridae could not make a key for the knowledge index (the system's random source could not be read), so it did not start it.")?;
     let file = token_file();
@@ -668,7 +669,7 @@ pub fn suggest(q: &str, kind: &str, k: usize, limit: Duration) -> Option<(String
     let (url, token) = ep?;
     match call(&url, &token, "POST", "/suggest", Some(&json!({"q": q, "kind": kind, "k": k})), limit) {
         Ok((200, v)) => {
-            let hits = v["hits"].as_array()?.iter().filter_map(|h| Some((h["id"].as_str()?.to_string(), h["score"].as_f64()?))).collect();
+            let hits = v["hits"].as_array()?.iter().filter_map(|h| Some((h.str("id")?.to_string(), h["score"].as_f64()?))).collect();
             Some((v.text("model").to_string(), hits))
         }
         _ => None,
@@ -714,7 +715,7 @@ pub fn test_query(body: &Value) -> Value {
             json!({"ok": true, "titles": titles, "hits": hits})
         }
         Ok((503, _)) => err_json("The index is still being built."),
-        Ok((code, v)) => err_json(v["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("The knowledge index answered {code}."))),
+        Ok((code, v)) => err_json(v.owned("error").unwrap_or_else(|| format!("The knowledge index answered {code}."))),
         Err(e) => err_json(e),
     }
 }
@@ -775,7 +776,7 @@ fn setup_state() -> Value {
 pub fn setup_line(line: &str) -> Option<(EngineLine, String)> {
     let parsed = crate::promo::engine_line(line)?;
     let error = match &parsed {
-        EngineLine::Done(..) => serde_json::from_str::<Value>(line.trim()).ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_default(),
+        EngineLine::Done(..) => parse_json(line.trim()).and_then(|v| v.owned("error")).unwrap_or_default(),
         EngineLine::Progress(..) => String::new(),
     };
     Some((parsed, error))
@@ -873,7 +874,7 @@ pub fn setup(body: &Value) -> Value {
     if !SETUP_STEPS.contains(&step) { return err_json("Unknown step."); }
     let chosen = paths::rag_mode();
     let mode = match step {
-        "models" => body["mode"].as_str().filter(|m| MODES[1..].contains(m)).unwrap_or(chosen.as_str()).to_string(),
+        "models" => body.str("mode").filter(|m| MODES[1..].contains(m)).unwrap_or(chosen.as_str()).to_string(),
         _ => "heavy".to_string(),
     };
     if mode == "off" { return err_json("Pick Light or Heavy first."); }

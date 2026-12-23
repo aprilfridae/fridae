@@ -12,6 +12,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::prelude::*;
 use crate::routines::{Schedule, parse_cron};
 use crate::store_util::{clamp_chars, sanitize_single_line, trimmed};
 
@@ -46,10 +47,10 @@ impl PipelineStage {
         self.name = if name.is_empty() { format!("Stage {}", index + 1) } else { name };
         self.prompt = self.prompt.trim().to_string();
         if self.prompt.is_empty() {
-            return Err(format!("Pipeline stage \"{}\" requires a non-empty `prompt`.", self.name));
+            bail!("Pipeline stage \"{}\" requires a non-empty `prompt`.", self.name);
         }
         if self.prompt.len() > MAX_STAGE_PROMPT_BYTES {
-            return Err(format!("Pipeline stage \"{}\" prompt exceeds {} bytes.", self.name, MAX_STAGE_PROMPT_BYTES));
+            bail!("Pipeline stage \"{}\" prompt exceeds {} bytes.", self.name, MAX_STAGE_PROMPT_BYTES);
         }
         self.verify_cmd = trimmed(self.verify_cmd.take()).map(|s| clamp_chars(&s, MAX_STAGE_VERIFY_CHARS));
         self.max_retries = self.max_retries.min(MAX_STAGE_RETRIES);
@@ -85,7 +86,7 @@ pub fn parse_stages(v: &Value) -> Result<Vec<PipelineStage>, String> {
     }
     let arr = v.as_array().ok_or_else(|| "`stages` must be an array of stage objects.".to_string())?;
     if arr.len() > MAX_PIPELINE_STAGES {
-        return Err(format!("A pipeline can have at most {MAX_PIPELINE_STAGES} stages."));
+        bail!("A pipeline can have at most {MAX_PIPELINE_STAGES} stages.");
     }
     let mut out = Vec::with_capacity(arr.len());
     for (i, item) in arr.iter().enumerate() {
@@ -133,7 +134,7 @@ pub fn parse_schedule_str(raw: &str, now_epoch: f64) -> Result<Schedule, String>
         if let Some(mins) = parse_duration_minutes(rest.trim()) {
             return Ok(Schedule::Interval { every_minutes: mins });
         }
-        return Err(format!("Could not understand schedule '{trimmed}'. Examples: 'every 30m', 'every 2h', 'every monday 9am', 'weekdays at 9am', '0 9 * * *'."));
+        bail!("Could not understand schedule '{trimmed}'. Examples: 'every 30m', 'every 2h', 'every monday 9am', 'weekdays at 9am', '0 9 * * *'.");
     }
 
     // Standard 5-field cron expression (also accepts named weekdays SUN..SAT and months JAN..DEC)

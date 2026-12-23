@@ -4,7 +4,7 @@
 //! HOME  settings and the update staging folder
 //! WORK  everything the tools and chats produce
 
-use crate::store_util::{Fields, err_json, lock};
+use crate::prelude::*;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -68,7 +68,7 @@ fn resolve_current_exe(raw: PathBuf, startup: Option<&Path>) -> PathBuf {
         .file_name()
         .and_then(|n| n.to_str())
         .and_then(|n| n.strip_suffix(" (deleted)"))
-        .filter(|n| !n.is_empty())
+        .nonempty()
         .map(|n| raw.with_file_name(n))
         && stripped.is_file()
     {
@@ -96,7 +96,7 @@ pub static PATHS: LazyLock<Paths> = LazyLock::new(|| {
     #[cfg(test)]
     let work = test_dir("work");
     #[cfg(not(test))]
-    let work = env::var("RBXKIT_WORK").ok().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join("work"));
+    let work = env::var("RBXKIT_WORK").ok().nonempty().map(PathBuf::from).unwrap_or_else(|| home.join("work"));
     Paths { install, kit, home, work, cli_exe }
 });
 
@@ -200,8 +200,8 @@ pub fn work(name: &str) -> PathBuf {
 /// Command line that starts the tool server agents connect to.
 pub fn mcp_command() -> Vec<String> {
     match &PATHS.cli_exe {
-        Some(exe) => vec![exe.display().to_string(), "--mcp".into()],
-        None => vec![python().into(), PATHS.kit.join("python").join("rbxkit_mcp.py").display().to_string()],
+        Some(exe) => vec![exe.shown(), "--mcp".into()],
+        None => vec![python().into(), PATHS.kit.join("python").join("rbxkit_mcp.py").shown()],
     }
 }
 
@@ -760,7 +760,7 @@ pub fn end_trees(pids: &[u32]) {
 /// Whether the user's home filesystem is case-insensitive.
 pub fn case_blind() -> bool {
     static BLIND: LazyLock<bool> = LazyLock::new(|| {
-        let home = home_dir().display().to_string();
+        let home = home_dir().shown();
         let swapped: String = home.chars().map(|c| if c.is_ascii_lowercase() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect();
         swapped != home && Path::new(&swapped).exists()
     });
@@ -1033,7 +1033,7 @@ fn guard_dir() -> PathBuf {
 }
 
 fn private_dir_for(home: &Path, os: &str, appdata: Option<std::ffi::OsString>, xdg_config: Option<std::ffi::OsString>) -> PathBuf {
-    let set = |v: Option<std::ffi::OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
+    let set = |v: Option<std::ffi::OsString>| v.nonempty().map(PathBuf::from);
     match os {
         "macos" => home.join("Library").join("Application Support").join(DATA_DIR),
         "windows" => set(appdata).unwrap_or_else(|| home.join("AppData").join("Roaming")).join(DATA_DIR),
@@ -1042,7 +1042,7 @@ fn private_dir_for(home: &Path, os: &str, appdata: Option<std::ffi::OsString>, x
 }
 
 fn real_home(home: &Path) -> String {
-    home.canonicalize().unwrap_or_else(|_| home.to_path_buf()).display().to_string()
+    home.canonicalize().unwrap_or_else(|_| home.to_path_buf()).shown()
 }
 
 /// Guarded-settings copy path for `home`, keyed by a hash of its real path.
@@ -1072,22 +1072,22 @@ fn load_config_at(path: &Path) -> Map<String, Value> {
 }
 
 fn unreadable(path: &Path) -> bool {
-    fs::read_to_string(path).is_ok_and(|t| !serde_json::from_str::<Value>(&t).ok().is_some_and(|v| v.is_object()))
+    fs::read_to_string(path).is_ok_and(|t| !parse_json(&t).is_some_and(|v| v.is_object()))
 }
 
 fn read_copy(st: &Store) -> Option<(u64, Map<String, Value>)> {
-    let v: Value = serde_json::from_str(&fs::read_to_string(&st.copy).ok()?).ok()?;
-    if v["home"].as_str() != Some(real_home(&st.home).as_str()) {
+    let v: Value = parse_json(&fs::read_to_string(&st.copy).ok()?)?;
+    if v.str("home") != Some(real_home(&st.home).as_str()) {
         return None;
     }
-    Some((v["version"].as_u64().unwrap_or(0), guarded_of(v["settings"].as_object()?)))
+    Some((v.uint("version"), guarded_of(v["settings"].as_object()?)))
 }
 
 fn write_copy(st: &Store, version: u64, settings: &Map<String, Value>) {
     let mut v = Map::new();
-    v.insert("home".into(), Value::from(real_home(&st.home)));
-    v.insert("version".into(), Value::from(version));
-    v.insert("settings".into(), Value::Object(settings.clone()));
+    v.set("home", Value::from(real_home(&st.home)));
+    v.set("version", Value::from(version));
+    v.set("settings", Value::Object(settings.clone()));
     write_config(&st.copy, &v);
     #[cfg(unix)]
     {
@@ -1152,7 +1152,7 @@ fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
         "projects" => filter_arr(
             v,
             &mut dropped,
-            |e| e["name"].as_str().is_some_and(|n| !n.is_empty()) && e["path"].as_str().is_some_and(|p| Path::new(p).is_absolute()),
+            |e| e.str("name").is_some_and(|n| !n.is_empty()) && e.str("path").is_some_and(|p| Path::new(p).is_absolute()),
             ToString::to_string,
         ),
         "use_env_keys" | "gemini_use_api" | "gemini_images" | "lead_picks_ai" | "opencode_model_signed_in" | "remote_listen" => v.as_bool().map(Value::from),
@@ -1218,7 +1218,7 @@ fn describe_change(key: &str, file: Option<&Value>, kept: Option<&Value>) -> Str
             let row = |v: Option<&Value>, id: &str| -> String {
                 v.map(|v| &v[id])
                     .filter(|e| !e.is_null())
-                    .map(|e| shown_name(format!("{} {}", e["ai"].as_str().unwrap_or("?"), e.text("model")).trim()))
+                    .map(|e| shown_name(format!("{} {}", e.str("ai").unwrap_or("?"), e.text("model")).trim()))
                     .unwrap_or_else(|| "not set".into())
             };
             let mut ids: Vec<String> = [file, kept].iter().flat_map(|v| v.and_then(Value::as_object).into_iter().flat_map(|m| m.keys().cloned())).collect();
@@ -1229,7 +1229,7 @@ fn describe_change(key: &str, file: Option<&Value>, kept: Option<&Value>) -> Str
         }
         "allowed_commands" => {
             let names = |v: Option<&Value>| -> Vec<String> {
-                v.and_then(Value::as_array).into_iter().flatten().filter_map(|e| e.as_str().or_else(|| e["name"].as_str()).or_else(|| e["path"].as_str())).map(shown_name).collect()
+                v.and_then(Value::as_array).into_iter().flatten().filter_map(|e| e.as_str().or_else(|| e.str("name")).or_else(|| e.str("path"))).map(shown_name).collect()
             };
             let (f, k) = (names(file), names(kept));
             let added: Vec<&str> = k.iter().filter(|x| !f.contains(x)).map(String::as_str).collect();
@@ -1352,11 +1352,11 @@ pub fn start_settings() {
     drop(guard_locked(&st));
     #[cfg(not(test))]
     for e in fs::read_dir(guard_dir()).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
+        let n = e.file_name().shown();
         if !(n.starts_with("settings-guard-") && n.ends_with(".json")) || e.path() == st.copy {
             continue;
         }
-        let home = fs::read_to_string(e.path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["home"].as_str().map(PathBuf::from));
+        let home = read_json(e.path()).and_then(|v| v.str("home").map(PathBuf::from));
         if home.is_some_and(|h| !h.exists()) {
             let _ = fs::remove_file(e.path());
         }
@@ -1497,7 +1497,7 @@ pub fn put_back_line(keys: &[String]) -> String {
 
 fn keep_unreadable(path: &Path) {
     let Ok(text) = fs::read_to_string(path) else { return };
-    if serde_json::from_str::<Value>(&text).ok().is_some_and(|v| v.is_object()) {
+    if parse_json(&text).is_some_and(|v| v.is_object()) {
         return;
     }
     let _ = fs::copy(path, path.with_file_name(format!("config.json.bad-{}", stamp())));
@@ -1577,7 +1577,7 @@ where
     let dir = target.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent"))?;
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let base = target.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let base = target.file_name().map(|s| s.shown()).unwrap_or_else(|| "file".into());
     let tmp = dir.join(format!(".{base}.{}-{}-{n}.tmp", std::process::id(), stamp()));
     let mut open = fs::OpenOptions::new();
     open.write(true).create_new(true);
@@ -1900,7 +1900,7 @@ pub fn find_agent() -> Option<PathBuf> {
 
 pub fn find_antigravity() -> Option<PathBuf> {
     exe_cached(ExeKind::Antigravity, EXE_CACHE_TTL, exe_env_key(Some("FRIDAE_AGY"), cfg!(windows), None), || {
-        let local = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from);
+        let local = env::var_os("LOCALAPPDATA").nonempty().map(PathBuf::from);
         env_or_which("FRIDAE_AGY", "agy").or_else(|| agy_fallbacks(&home_dir(), local.as_deref(), cfg!(windows)).into_iter().find(|p| p.is_file()))
     })
 }
@@ -2039,7 +2039,7 @@ pub fn find_ai(kind: &str) -> Option<PathBuf> {
 }
 
 pub(crate) fn default_ai_in(cfg: &Map<String, Value>) -> &'static str {
-    ai_choice(cfg.get("chat_ai").and_then(Value::as_str))
+    ai_choice(cfg.str("chat_ai"))
 }
 
 pub fn default_ai() -> String {
@@ -2084,7 +2084,7 @@ pub fn studio_mcp() -> Option<PathBuf> {
             cfg_override: None,
         };
         exe_cached(ExeKind::StudioMcp, EXE_CACHE_TTL, key, || {
-            env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|l| PathBuf::from(l).join("Roblox").join("mcp.bat")).filter(|p| p.exists())
+            env::var_os("LOCALAPPDATA").nonempty().map(|l| PathBuf::from(l).join("Roblox").join("mcp.bat")).filter(|p| p.exists())
         })
     }
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -2098,7 +2098,7 @@ pub const NO_STUDIO_HERE: &str = "Roblox Studio isn't available on Linux. Everyt
 pub fn blender_ok(p: &Path) -> bool {
     let p = real_as_far_as_exists(p);
     let mut roots = vec![PATHS.work.clone(), PATHS.kit.clone(), PATHS.home.clone()];
-    roots.extend(setting("projects").as_array().into_iter().flatten().filter_map(|e| e["path"].as_str()).map(PathBuf::from));
+    roots.extend(setting("projects").as_array().into_iter().flatten().filter_map(|e| e.str("path")).map(PathBuf::from));
     !roots.iter().any(|r| p.starts_with(real_as_far_as_exists(r)))
 }
 
@@ -2134,7 +2134,7 @@ pub fn real_as_far_as_exists(p: &Path) -> PathBuf {
 }
 
 pub fn find_blender() -> Option<PathBuf> {
-    let cfg_blender = load_config_arc().get("blender").and_then(Value::as_str).map(str::to_string);
+    let cfg_blender = load_config_arc().owned("blender");
     let key = exe_env_key(Some("RBXKIT_BLENDER"), cfg!(windows), cfg_blender.clone());
     exe_cached(ExeKind::Blender, Duration::from_secs(60), key, || find_blender_uncached(cfg_blender.as_deref()))
 }
@@ -2162,7 +2162,7 @@ fn find_blender_uncached(cfg_blender: Option<&str>) -> Option<PathBuf> {
     }
     if cfg!(windows) {
         let mut roots = vec![PathBuf::from(r"C:\Program Files\Blender Foundation")];
-        roots.extend(env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|l| PathBuf::from(l).join("Programs")));
+        roots.extend(env::var_os("LOCALAPPDATA").nonempty().map(|l| PathBuf::from(l).join("Programs")));
         for root in roots {
             let mut hits: Vec<PathBuf> = fs::read_dir(&root)
                 .into_iter()
@@ -2201,7 +2201,7 @@ fn blender_on_linux(home: &Path, root: &Path) -> Option<PathBuf> {
 pub fn gemini_key() -> String {
     ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
         .into_iter()
-        .find_map(|k| env::var(k).ok().filter(|v| !v.is_empty()))
+        .find_map(|k| env::var(k).ok().nonempty())
         .unwrap_or_else(|| setting_with("gemini_key", |v| v.and_then(Value::as_str).unwrap_or("").to_string()))
 }
 
@@ -2230,7 +2230,7 @@ pub fn set_allowed(names: &[String], allow: bool) -> Vec<String> {
             }
         }
         list.sort();
-        cfg.insert("allowed_commands".into(), json!(list));
+        cfg.set("allowed_commands", json!(list));
         list
     })
 }
@@ -2657,7 +2657,7 @@ fn rough_parts(command: &str) -> Vec<Vec<String>> {
         .replace("2>&1", " ")
         .split([';', '|', '&', '\n'])
         .map(|p| p.split_whitespace().map(|w| w.replace(['\'', '"'], "")).collect::<Vec<String>>())
-        .filter(|w| !w.is_empty())
+        .nonempty()
         .collect()
 }
 
@@ -2720,7 +2720,7 @@ pub fn refusal_reason_in(command: &str, allowed: &[String], shell: Shell, is_bat
 
 fn powershell_reason(command: &str, is_batch: &dyn Fn(&str) -> bool) -> Option<String> {
     let command = command.replace("2>&1", " ");
-    let raw: Vec<Vec<&str>> = command.split([';', '|', '&']).map(|p| p.split_whitespace().collect::<Vec<&str>>()).filter(|w| !w.is_empty()).collect();
+    let raw: Vec<Vec<&str>> = command.split([';', '|', '&']).map(|p| p.split_whitespace().collect::<Vec<&str>>()).nonempty().collect();
     for words in &raw {
         let name = program_name(words[0]).unwrap_or_default();
         if let Some((_, is)) = WIN_ALIASES.iter().find(|(a, _)| *a == name) {
@@ -2860,14 +2860,14 @@ pub fn set_compact_settings(body: &Value) -> Value {
     }
     update_config(|cfg| {
         if let Some(v) = idle {
-            cfg.insert("compact_idle".into(), v.clone());
+            cfg.set("compact_idle", v.clone());
         }
         match after {
             Some(Value::Null) => {
-                cfg.insert("compact_after".into(), json!(COMPACT_AFTER_AI));
+                cfg.set("compact_after", json!(COMPACT_AFTER_AI));
             }
             Some(v) => {
-                cfg.insert("compact_after".into(), v.clone());
+                cfg.set("compact_after", v.clone());
             }
             None => {}
         }
@@ -2888,7 +2888,7 @@ pub fn learning_model(ai: &str) -> Option<String> {
 }
 
 fn learning_model_of(v: &Value, ai: &str) -> Option<String> {
-    v.get(ai).and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty()).map(str::to_string)
+    v.get(ai).and_then(Value::as_str).map(str::trim).nonempty().map(str::to_string)
 }
 
 cfg_str_cmp!(skills_cleanup_on, skills_cleanup_on_of, "skills_cleanup", false, "off", "Whether idle cleanup marks and archives AI-created skills.");

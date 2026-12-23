@@ -7,12 +7,12 @@ use std::{collections::HashMap, fs, path::Path, sync::{LazyLock, Mutex}};
 use regex::Regex;
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::{
     agents::BUS,
     paths::{self, VERSION},
     plugin, store_util,
 };
-use crate::store_util::lock;
 
 /// The most recent errors the report lists, and how much of each.
 const ERRORS: usize = 15;
@@ -37,7 +37,7 @@ fn text() -> String {
             None => "not found".into(),
         };
         let s = &sign_in[ai];
-        let signed = match (s["offered"] == true, s["state"].as_str()) {
+        let signed = match (s["offered"] == true, s.str("state")) {
             (true, Some("in")) => ", signed in",
             (true, Some("out")) => ", signed out",
             (true, _) => ", sign-in not known",
@@ -46,8 +46,8 @@ fn text() -> String {
         out.push(format!("- {}: {found}{signed}{}", name(ai), if ai == default { " (new chats start on it)" } else { "" }));
     }
     let p = plugin::status();
-    let plugin_line = match p["installed_version"].as_str() {
-        Some(v) => format!("version {v} installed, this app's is {}{}", p["wanted_version"].as_str().unwrap_or("?"), if p["connected"] == true { ", connected" } else { ", not connected" }),
+    let plugin_line = match p.str("installed_version") {
+        Some(v) => format!("version {v} installed, this app's is {}{}", p.str("wanted_version").unwrap_or("?"), if p["connected"] == true { ", connected" } else { ", not connected" }),
         None => "not installed".into(),
     };
     let update = crate::update::state();
@@ -59,7 +59,7 @@ fn text() -> String {
         format!("- Studio plugin: {plugin_line}"),
         format!("- Blender: {}", presence(paths::find_blender().is_some(), "found")),
         format!("- Git: {}", presence(crate::projects::git_installed(), "found")),
-        format!("- Updates: {}{}", update["status"].as_str().filter(|s| !s.is_empty()).unwrap_or("not checked"), update["error"].as_str().map(|e| format!(" ({e})")).unwrap_or_default()),
+        format!("- Updates: {}{}", update.str("status").nonempty().unwrap_or("not checked"), update.str("error").map(|e| format!(" ({e})")).unwrap_or_default()),
         String::new(),
     ]);
     let errors: Vec<String> = BUS.recent_errors().into_iter().map(|s| one_line(&s)).collect();
@@ -69,7 +69,7 @@ fn text() -> String {
         out.push(format!("Recent errors (the last {} since the app started, newest last)", errors.len().min(ERRORS)));
         out.extend(errors[errors.len().saturating_sub(ERRORS)..].iter().map(|e| format!("- {e}")));
     }
-    let studio_errors = p["recent_errors"].as_u64().unwrap_or(0);
+    let studio_errors = p.uint("recent_errors");
     if studio_errors > 0 {
         out.push(format!("Studio's output showed {studio_errors} errors in the last five minutes."));
     }
@@ -100,7 +100,7 @@ fn name(ai: &str) -> &'static str {
 fn system() -> String {
     let named = if cfg!(target_os = "macos") {
         let plist = fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").unwrap_or_default();
-        static V: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<key>ProductVersion</key>\s*<string>([^<]+)</string>").unwrap());
+        static V: Pattern = Pattern::new(r"<key>ProductVersion</key>\s*<string>([^<]+)</string>");
         format!("macOS {}", V.captures(&plist).map(|c| c[1].to_string()).unwrap_or_default())
     } else if cfg!(target_os = "linux") {
         fs::read_to_string("/etc/os-release").unwrap_or_default().lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| v.trim_matches('"').to_string()).unwrap_or_else(|| "Linux".into())
@@ -137,13 +137,13 @@ fn version_of(ai: &str, program: &Path) -> Option<String> {
 
 fn package_version(file: &Path) -> Option<String> {
     let v: Value = store_util::read_json_or_default(file);
-    v["name"].as_str()?;
-    v["version"].as_str().map(str::to_string)
+    v.str("name")?;
+    v.owned("version")
 }
 
 /// The last folder or file name on the path that is a version ("2.1.40", "v0.20.0", "2025.11.25-d5b3271").
 fn version_in_path(path: &Path) -> Option<String> {
-    static V: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^v?(\d+\.\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.\-]+)?)$").unwrap());
+    static V: Pattern = Pattern::new(r"^v?(\d+\.\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.\-]+)?)$");
     path.components().rev().find_map(|c| V.captures(&c.as_os_str().to_string_lossy()).map(|m| m[1].to_string()))
 }
 
@@ -155,7 +155,7 @@ pub fn clean(text: &str) -> String {
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .ok()
-        .filter(|u| !u.trim().is_empty())
+        .nonblank()
         .or_else(|| home.file_name().and_then(|n| n.to_str()).map(str::to_string))
         .unwrap_or_default();
     crate::compact::known_secrets().into_iter().fold(clean_with(text, &home.to_string_lossy(), &user), |acc, secret| {
@@ -226,7 +226,7 @@ fn clean_with(text: &str, home: &str, user: &str) -> String {
     }
     // anything long and opaque that is left (a key with no name beside it): 32+ base64/hex/token chars including '/'
     // for AWS/OAuth secrets, while preserving normal slash-separated filesystem paths.
-    static OPAQUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9_+\-/]{32,}={0,2}").unwrap());
+    static OPAQUE: Pattern = Pattern::new(r"[A-Za-z0-9_+\-/]{32,}={0,2}");
     s = OPAQUE.replace_all(&s, |c: &regex::Captures| {
         let tok = &c[0];
         let is_path = tok.starts_with('/') || (tok.contains('/') && tok.contains('.') && tok.matches('/').count() >= 3);

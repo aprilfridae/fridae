@@ -1,7 +1,8 @@
 //! Finished promo cards, media serving, file reveal/save/caption actions, and Setup's Promo engine install.
 
+use crate::prelude::*;
 use crate::{agents::{self, BUS}, attach, paths::{self, Start}};
-use crate::store_util::{Fields, StrErr, err_json, lock, read_all};
+use crate::store_util::read_all;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -9,7 +10,7 @@ use std::{
     io::{BufRead, BufReader, Read},
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{LazyLock, Mutex, atomic::{AtomicU64, Ordering}},
+    sync::{LazyLock, Mutex},
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -26,11 +27,11 @@ pub(crate) fn valid_id(id: &str) -> bool {
 
 fn card_in(dir: &Path, id: &str) -> Option<Value> {
     if !valid_id(id) { return None; }
-    serde_json::from_str::<Value>(&fs::read_to_string(dir.join(format!("{id}.json"))).ok()?).ok().filter(Value::is_object)
+    parse_json(&fs::read_to_string(dir.join(format!("{id}.json"))).ok()?).filter(Value::is_object)
 }
 
 fn card(id: &str) -> Option<Value> { card_in(&dir(), id) }
-fn path_of(card: &Value, key: &str) -> Option<PathBuf> { card[key].as_str().filter(|s| !s.is_empty()).map(PathBuf::from) }
+fn path_of(card: &Value, key: &str) -> Option<PathBuf> { card.str(key).nonempty().map(PathBuf::from) }
 
 fn file_in_folder(card: &Value, key: &str, kinds: &[&str]) -> Option<PathBuf> {
     let (folder, file) = (path_of(card, "folder")?, path_of(card, key)?);
@@ -95,7 +96,7 @@ fn select_arg(path: &str) -> String {
 
 #[cfg_attr(not(any(test, all(unix, not(target_os = "macos")))), allow(dead_code))]
 fn reveal_fallback(path: &str) -> (String, Vec<String>) {
-    ("xdg-open".into(), vec![Path::new(path).parent().map_or_else(|| ".".into(), |p| p.display().to_string())])
+    ("xdg-open".into(), vec![Path::new(path).parent().map_or_else(|| ".".into(), |p| p.shown())])
 }
 
 fn file_uri(path: &str) -> String {
@@ -129,20 +130,20 @@ pub fn reveal_path(path: &str) -> bool {
 }
 
 fn reveal(card: &Value) -> bool {
-    file_in_folder(card, "video", &VIDEO_EXT).filter(|p| p.exists()).is_some_and(|v| reveal_path(&v.display().to_string()))
+    file_in_folder(card, "video", &VIDEO_EXT).filter(|p| p.exists()).is_some_and(|v| reveal_path(&v.shown()))
 }
 
 fn copy_out(card: &Value, dest: &Path, extras: bool) -> Result<(), String> {
     let video = file_in_folder(card, "video", &VIDEO_EXT).ok_or("The card names no video.")?;
-    fs::copy(&video, dest).map_err(|e| format!("Could not copy the video: {e}"))?;
+    fs::copy(&video, dest).context("Could not copy the video")?;
     if extras {
         if let Some(cover) = file_in_folder(card, "cover", &IMAGE_EXT).filter(|p| p.exists()) {
-            fs::copy(cover, dest.with_extension("jpg")).map_err(|e| format!("Could not copy the cover: {e}"))?;
+            fs::copy(cover, dest.with_extension("jpg")).context("Could not copy the cover")?;
         }
         if let Some(folder) = path_of(card, "folder").and_then(|f| own_folder(&f)) {
             let caption = folder.join("caption.txt");
             if fs::symlink_metadata(&caption).is_ok_and(|m| m.is_file()) {
-                fs::copy(caption, dest.with_extension("txt")).map_err(|e| format!("Could not copy the caption: {e}"))?;
+                fs::copy(caption, dest.with_extension("txt")).context("Could not copy the caption")?;
             }
         }
     }
@@ -150,13 +151,13 @@ fn copy_out(card: &Value, dest: &Path, extras: bool) -> Result<(), String> {
 }
 
 fn save(card: &Value, extras: bool) -> Value {
-    let name = path_of(card, "folder").and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "promo".into());
+    let name = path_of(card, "folder").and_then(|f| f.file_name().map(|n| n.shown())).unwrap_or_else(|| "promo".into());
     let Some(mut dest) = paths::dialog::Dialog::new().title("Save the promo").directory(paths::home_dir().join("Downloads"))
         .file_name(&format!("{name}.mp4")).filter("MP4 video", &["mp4"]).save_file()
     else { return json!({"ok": false, "cancelled": true}) };
     if dest.extension().is_none() { dest.set_extension("mp4"); }
     match copy_out(card, &dest, extras) {
-        Ok(()) => json!({"ok": true, "path": dest.display().to_string()}),
+        Ok(()) => json!({"ok": true, "path": dest.shown()}),
         Err(e) => err_json(e),
     }
 }
@@ -208,7 +209,7 @@ fn delete_card_in(dir: &Path, id: &str, seen: &mut HashMap<String, SystemTime>, 
 
 fn restore_card_in(dir: &Path, id: &str, seen: &mut HashMap<String, SystemTime>) -> Result<(Value, Vec<Value>), String> {
     if !valid_id(id) {
-        return Err("That short cannot be brought back.".into());
+        bail!("That short cannot be brought back.");
     }
     let trash = trash_path(dir, id);
     let raw = fs::read_to_string(&trash).map_err(|_| "That short cannot be brought back.".to_string())?;
@@ -218,7 +219,7 @@ fn restore_card_in(dir: &Path, id: &str, seen: &mut HashMap<String, SystemTime>)
     let dst = dir.join(format!("{id}.json"));
     let bytes = serde_json::to_vec_pretty(&card).str_err()?;
     if !write_atomic(&dst, &bytes) {
-        return Err("Could not restore the short.".into());
+        bail!("Could not restore the short.");
     }
     if let Some(m) = mtime(&dst) {
         seen.insert(id.into(), m);
@@ -261,7 +262,7 @@ pub fn act(body: &Value) -> Value {
     let Some(card) = card(id) else { return err_json("That promo is gone.") };
     match action {
         "reveal" => json!({"ok": reveal(&card)}),
-        "save" => save(&card, body["extras"].as_bool().unwrap_or(false)),
+        "save" => save(&card, body.flag("extras")),
         "caption" => {
             let text = body.text("text");
             let on_disk = write_caption(&card, text);
@@ -281,7 +282,7 @@ pub fn pick_files(kind: &str) -> Vec<String> {
         "reference" => d.title("Choose a reference video").filter("Video", &VIDEO_EXT).pick_file().map(|p| vec![p]),
         _ => None,
     };
-    picked.unwrap_or_default().into_iter().map(|p| p.display().to_string()).collect()
+    picked.unwrap_or_default().into_iter().map(|p| p.shown()).collect()
 }
 
 #[cfg_attr(windows, allow(dead_code))]
@@ -295,7 +296,7 @@ fn is_media(path: &Path) -> bool {
 pub fn dropped(files: Vec<PathBuf>) -> bool {
     let (media, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| is_media(p));
     if media.is_empty() { return false; }
-    BUS.put("clips", json!({"paths": media.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()}));
+    BUS.put("clips", json!({"paths": media.iter().map(|p| p.shown()).collect::<Vec<_>>()}));
     if !other.is_empty() {
         thread::spawn(move || for path in other { BUS.put("attached", attach::attach_path(&path)); });
     }
@@ -397,10 +398,10 @@ pub(crate) fn kill_tree(child: &mut Child) {
 pub(crate) enum EngineLine { Progress(String, f64), Done(bool, Vec<String>) }
 
 pub(crate) fn engine_line(line: &str) -> Option<EngineLine> {
-    let v: Value = serde_json::from_str(line.trim()).ok().filter(Value::is_object)?;
-    match v["step"].as_str() {
-        Some(step) => Some(EngineLine::Progress(step.into(), v["fraction"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0))),
-        None => Some(EngineLine::Done(v["ready"].as_bool().unwrap_or(false), v.items("missing").filter_map(Value::as_str).map(str::to_string).collect())),
+    let v: Value = parse_json(line.trim()).filter(Value::is_object)?;
+    match v.str("step") {
+        Some(step) => Some(EngineLine::Progress(step.into(), v.float("fraction").clamp(0.0, 1.0))),
+        None => Some(EngineLine::Done(v.flag("ready"), v.items("missing").filter_map(Value::as_str).map(str::to_string).collect())),
     }
 }
 

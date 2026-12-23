@@ -8,9 +8,10 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use super::{cut, opt_bool, opt_text, words, writes_threads};
+use crate::prelude::*;
 use crate::agents::{self, Agent, Ask, Sender};
 use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, fail, tool_def};
-use crate::store_util::{Fields, err_json, flat_ws};
+use crate::store_util::flat_ws;
 
 /// The most characters in a question, a `why`, an option's label and its description.
 pub const QUESTION_MOST: usize = 300;
@@ -65,14 +66,14 @@ fn card_of(args: &Map<String, Value>) -> Result<(String, String, Vec<Value>, boo
     }
     let mut options = Vec::with_capacity(list.len());
     for o in list {
-        let label = o.get("label").and_then(Value::as_str).map(flat_ws).unwrap_or_default();
+        let label = o.str("label").map(flat_ws).unwrap_or_default();
         if label.is_empty() {
             return Err(fail("invalid_request", "Every option needs a `label`."));
         }
         if label.chars().count() > LABEL_MOST {
             return Err(fail("invalid_request", format!("An option's `label` is longer than {LABEL_MOST} characters.")));
         }
-        let desc = o.get("description").and_then(Value::as_str).map(|d| cut(&flat_ws(d), DESCRIPTION_MOST)).unwrap_or_default();
+        let desc = o.str("description").map(|d| cut(&flat_ws(d), DESCRIPTION_MOST)).unwrap_or_default();
         options.push(if desc.is_empty() { json!({"label": label}) } else { json!({"label": label, "description": desc}) });
     }
     Ok((question, why, options, opt_bool(args, "other")?.unwrap_or(true)))
@@ -138,11 +139,11 @@ pub fn answer(body: &Value) -> Value {
     let text: String = body.text("text").trim().chars().take(TYPED_MOST).collect();
     let reply = if body["skip"] == true {
         Reply::Skip
-    } else if let Some(label) = body["choice"].as_str().filter(|l| !l.trim().is_empty()) {
+    } else if let Some(label) = body.str("choice").nonblank() {
         if !card.items("options").any(|o| o["label"] == label) {
             return err_json("That choice is not on the card.");
         }
-        Reply::Choice(label.to_string(), Some(text.clone()).filter(|t| !t.is_empty()))
+        Reply::Choice(label.to_string(), Some(text.clone()).nonempty())
     } else if !text.is_empty() && card["other"] != false {
         Reply::Text(text.clone())
     } else {

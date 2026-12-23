@@ -11,6 +11,7 @@ use std::{
 
 use serde_json::{json, Value};
 
+use crate::prelude::*;
 use crate::{categories, paths::PATHS, projects};
 
 const RULES_FILE: &str = "House rules.md";
@@ -27,7 +28,7 @@ pub fn counts(dir: &Path) -> (usize, usize) {
         .flatten()
         .flatten()
         .filter(|e| {
-            let name = e.file_name().to_string_lossy().to_string();
+            let name = e.file_name().shown();
             name.ends_with(".md") && !name.starts_with('.') && name != RULES_FILE && e.path().is_file()
         })
         .count();
@@ -49,7 +50,7 @@ pub fn all_counts(dir: &Path) -> (usize, usize) {
 
 fn one(dir: PathBuf, all: bool) -> Value {
     let (notes, rules) = if all { all_counts(&dir) } else { counts(&dir) };
-    json!({"notes": notes, "rules": rules, "folder": dir.display().to_string()})
+    json!({"notes": notes, "rules": rules, "folder": dir.shown()})
 }
 
 /// GET /api/notes?path=<project>: the counts for everything and, for a known project, for that project.

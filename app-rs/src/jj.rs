@@ -1,10 +1,10 @@
 //! Jujutsu uses the same managed directory boundary as Git, with a separate
 //! namespace. Never initialize a repository automatically or infer a Git branch.
+use crate::prelude::*;
 use crate::{
     chat_tree::{self, ChatTree, canon},
     paths::{self, Start},
 };
-use crate::store_util::StrErr;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -55,14 +55,14 @@ fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
         .run_output()
         .map_err(|e| format!("Cannot start jj. {e}"))?;
     if !result.status.success() {
-        return Err(format!(
+        bail!(
             "jj failed. {}",
             String::from_utf8_lossy(&result.stderr)
                 .chars()
                 .take(500)
                 .collect::<String>()
                 .trim()
-        ));
+        );
     }
     String::from_utf8(result.stdout).map_err(|_| "Cannot safely read these jj paths.".into())
 }
@@ -70,7 +70,7 @@ fn root(dir: &Path) -> Result<PathBuf, String> {
     let raw = run(dir, &["--ignore-working-copy", "workspace", "root"])?;
     let p = canon(Path::new(raw.trim_end_matches(['\n', '\r'])));
     if !p.join(".jj").is_dir() || !canon(dir).starts_with(&p) {
-        return Err("Invalid jj workspace root.".into());
+        bail!("Invalid jj workspace root.");
     }
     Ok(p)
 }
@@ -78,13 +78,13 @@ pub fn choose(dir: &Path, method: &str) -> Result<&'static str, String> {
     let in_jj = dir.ancestors().any(|p| p.join(".jj").is_dir());
     if method == "jj" || method == "auto" && in_jj && paths::which("jj").is_some() {
         if !in_jj {
-            return Err("Choose a project already initialized with jj.".into());
+            bail!("Choose a project already initialized with jj.");
         }
         root(dir)?;
         return Ok("jj");
     }
     if method != "git" && method != "auto" {
-        return Err("Unknown workspace method.".into());
+        bail!("Unknown workspace method.");
     }
     match chat_tree::git_refusal(dir) {
         Some(e) => Err(e),
@@ -112,7 +112,7 @@ pub fn make(dir: &Path, title: &str) -> Result<ChatTree, String> {
     if snapshot.len() != 40 && snapshot.len() != 64
         || !snapshot.bytes().all(|b| b.is_ascii_hexdigit())
     {
-        return Err("Cannot pin the jj revision.".into());
+        bail!("Cannot pin the jj revision.");
     }
     let files = run(
         &top,
@@ -138,20 +138,19 @@ pub fn make(dir: &Path, title: &str) -> Result<ChatTree, String> {
     let sub = canon(dir)
         .strip_prefix(&top)
         .map_err(|_| "Project outside jj root.")?
-        .to_string_lossy()
-        .to_string();
+        .shown();
     let home = chat_tree::root().join("jj").join(chat_tree::repo_key(&top));
     fs::create_dir_all(&home).str_err()?;
     if !chat_tree::under_root(&home) || canon(&home).starts_with(&top) {
-        return Err("The workspace directory must be outside the project.".into());
+        bail!("The workspace directory must be outside the project.");
     }
     let unique = getrandom::u64().str_err()?;
     let name = format!("fridae-{}-{unique:016x}", chat_tree::slug(title));
     let path = home.join(&name);
     if fs::symlink_metadata(&path).is_ok() {
-        return Err("That workspace name is in use.".into());
+        bail!("That workspace name is in use.");
     }
-    let path = path.display().to_string();
+    let path = path.shown();
     run(
         &top,
         &[
@@ -173,7 +172,7 @@ pub fn make(dir: &Path, title: &str) -> Result<ChatTree, String> {
     };
     if !Path::new(&tree.path).join(&tree.sub).is_dir() || !valid(&tree) {
         discard(dir, &tree);
-        return Err("The pinned revision has no usable project folder.".into());
+        bail!("The pinned revision has no usable project folder.");
     }
     Ok(tree)
 }

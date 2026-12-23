@@ -37,6 +37,7 @@ use std::{
 use base64::Engine;
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::paths;
 
 /// The most a conversation's files may come to: a moving chat goes in one request of at most 64 MB
@@ -80,14 +81,14 @@ impl Native {
     /// a plain id, plain relative paths (each once), and no more than `MOST` in all. Anything else is not used.
     pub fn read(v: &Value) -> Option<Native> {
         let b64 = base64::engine::general_purpose::STANDARD;
-        let ai = v["ai"].as_str().filter(|a| CARRIED.contains(a))?;
-        let session = v["session"].as_str().filter(|s| plain(s))?;
+        let ai = v.str("ai").filter(|a| CARRIED.contains(a))?;
+        let session = v.str("session").filter(|s| plain(s))?;
         let list = v["files"].as_array().filter(|l| !l.is_empty() && l.len() <= MOST_FILES)?;
         let mut files: Vec<File> = Vec::new();
         let mut size = 0;
         for f in list {
-            let path = f["path"].as_str().filter(|p| safe_path(p))?;
-            let data = b64.decode(f["data"].as_str()?).ok()?;
+            let path = f.str("path").filter(|p| safe_path(p))?;
+            let data = b64.decode(f.str("data")?).ok()?;
             size += data.len();
             if size > MOST || files.iter().any(|g| g.path == path) {
                 return None;
@@ -172,12 +173,12 @@ pub fn export(ai: &str, session: &str, account: Option<&str>) -> Option<Native> 
 /// The conversation put in the AI's store on this computer, for the account the chat's message runs on (`account`,
 /// None: the user's own) and the folder its AI works in (`folder`). The id to resume, or why it could not be.
 pub fn install(n: &Native, account: Option<&str>, folder: &Path) -> Result<String, String> {
-    let at = folder.display().to_string();
+    let at = folder.shown();
     match n.ai.as_str() {
         "claude" => claude_install(&claude_config(account, true).ok_or("That Claude account isn't set up here.")?, n, folder),
         "chatgpt" => codex_install(&codex_config(account, true).ok_or("That ChatGPT account isn't set up here.")?, n, &at),
         // Cursor finds its chats by the MD5 of the folder's real path (as `project_slug` names it), links followed
-        "cursor" => cursor_install(&crate::cursor::config_dir(), n, &paths::real_as_far_as_exists(folder).display().to_string()),
+        "cursor" => cursor_install(&crate::cursor::config_dir(), n, &paths::real_as_far_as_exists(folder).shown()),
         "opencode" => opencode_install(n, folder),
         _ => Err("This AI's conversations are not carried.".into()),
     }
@@ -261,7 +262,7 @@ fn files_under(dir: &Path) -> Vec<(String, PathBuf)> {
     fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) {
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let Ok(m) = fs::symlink_metadata(e.path()) else { continue };
-            let name = e.file_name().to_string_lossy().to_string();
+            let name = e.file_name().shown();
             let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
             if m.is_dir() {
                 walk(&e.path(), &r, out);
@@ -345,7 +346,7 @@ fn base36(mut n: u64) -> String {
 /// The working folder as Claude Code sees it: its real path (it names the folder by `process.cwd()`), without
 /// Windows' `\\?\` prefix.
 pub fn claude_cwd(folder: &Path) -> String {
-    let real = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()).display().to_string();
+    let real = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()).shown();
     match real.strip_prefix(r"\\?\UNC\") {
         Some(rest) => format!(r"\\{rest}"),
         None => real.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(real),
@@ -389,7 +390,7 @@ fn claude_install(config: &Path, n: &Native, folder: &Path) -> Result<String, St
     let main = format!("{}.jsonl", n.session);
     let side = format!("{}/", n.session);
     if !n.files.iter().any(|f| f.path == main) || n.files.iter().any(|f| f.path != main && !f.path.starts_with(&side)) {
-        return Err("Those aren't the files of a Claude Code conversation.".into());
+        bail!("Those aren't the files of a Claude Code conversation.");
     }
     let dir = config.join("projects").join(claude_project_name(&claude_cwd(folder)));
     let mut list: Vec<(PathBuf, Vec<u8>)> = n.files.iter().filter(|f| f.path != main).map(|f| (dir.join(&f.path), f.data.clone())).collect();
@@ -405,7 +406,7 @@ fn codex_home() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("codex-home");
     #[allow(unreachable_code)]
-    std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"))
+    std::env::var_os("CODEX_HOME").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"))
 }
 
 /// The Codex home folder of an account: an added one's (made ready when `prepare`), or the user's own.
@@ -431,7 +432,7 @@ fn rollouts(home: &Path, session: &str) -> Vec<PathBuf> {
     fn walk(dir: &Path, depth: usize, end: &str, out: &mut Vec<PathBuf>) {
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let Ok(m) = fs::symlink_metadata(e.path()) else { continue };
-            let name = e.file_name().to_string_lossy().to_string();
+            let name = e.file_name().shown();
             if m.is_dir() && depth < 6 {
                 walk(&e.path(), depth + 1, end, out);
             } else if m.is_file() && name.starts_with("rollout-") && name.ends_with(end) && safe_path(&name) {
@@ -460,7 +461,7 @@ fn codex_export(home: &Path, session: &str) -> Option<Vec<File>> {
     if !head["payload"]["history_base"].is_null() {
         return None;
     }
-    let rel = found.strip_prefix(home).ok()?.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect::<Vec<_>>().join("/");
+    let rel = found.strip_prefix(home).ok()?.components().map(|c| c.as_os_str().shown()).collect::<Vec<_>>().join("/");
     Some(vec![File { path: rel, data }])
 }
 
@@ -474,10 +475,10 @@ fn codex_head(data: &[u8], session: &str) -> Option<Value> {
 /// The conversation put in Codex's folder here, its first line saying the folder it works in now. One Codex already
 /// has (by any file name) is resumed only when it is this very copy.
 fn codex_install(home: &Path, n: &Native, cwd: &str) -> Result<String, String> {
-    let [f] = n.files.as_slice() else { return Err("A Codex conversation is one file.".into()) };
+    let [f] = n.files.as_slice() else { bail!("A Codex conversation is one file.") };
     let name = f.path.rsplit('/').next().unwrap_or("");
     if !f.path.starts_with("sessions/") || !name.starts_with("rollout-") || !name.ends_with(&format!("-{}.jsonl", n.session)) {
-        return Err("That isn't the file of a Codex conversation.".into());
+        bail!("That isn't the file of a Codex conversation.");
     }
     let data = codex_moved(&f.data, &n.session, cwd).ok_or("That isn't the file of a Codex conversation.")?;
     if let Some(have) = rollouts(home, &n.session).first() {
@@ -496,7 +497,7 @@ fn codex_moved(data: &[u8], session: &str, cwd: &str) -> Option<Vec<u8>> {
     let mut head = codex_head(data, session)?;
     let nl = data.iter().position(|b| *b == b'\n')?;
     let p = &mut head["payload"];
-    let source = p["cwd"].as_str().map(str::to_string);
+    let source = p.owned("cwd");
     p["cwd"] = json!(cwd);
     if let Some(o) = p.as_object_mut() {
         o.remove("dynamic_tools");
@@ -566,18 +567,18 @@ fn cursor_install(config: &Path, n: &Native, workspace: &str) -> Result<String, 
     let base = match kind {
         "chat" => config.join("chats").join(md5_hex(workspace.as_bytes())).join(&n.session),
         "acp" => config.join("acp-sessions").join(&n.session),
-        _ => return Err("Those aren't the files of a Cursor conversation.".into()),
+        _ => bail!("Those aren't the files of a Cursor conversation."),
     };
     let mut list = Vec::new();
     for f in &n.files {
         let Some(rest) = f.path.strip_prefix(kind).and_then(|r| r.strip_prefix('/')) else {
-            return Err("Those aren't the files of a Cursor conversation.".into());
+            bail!("Those aren't the files of a Cursor conversation.");
         };
         let data = if rest == "meta.json" { with_cwd(&f.data, workspace) } else { f.data.clone() };
         list.push((base.join(rest), data));
     }
     if !list.iter().any(|(p, _)| p.file_name().is_some_and(|n| n == "store.db")) {
-        return Err("A Cursor conversation without its store.".into());
+        bail!("A Cursor conversation without its store.");
     }
     add_all(&list)?;
     Ok(n.session.clone())
@@ -587,7 +588,7 @@ fn cursor_install(config: &Path, n: &Native, workspace: &str) -> Result<String, 
 fn with_cwd(data: &[u8], cwd: &str) -> Vec<u8> {
     match serde_json::from_slice::<Value>(data) {
         Ok(Value::Object(mut m)) if m.contains_key("cwd") => {
-            m.insert("cwd".into(), json!(cwd));
+            m.set("cwd", json!(cwd));
             serde_json::to_vec(&Value::Object(m)).unwrap_or_else(|_| data.to_vec())
         }
         _ => data.to_vec(),
@@ -674,7 +675,7 @@ fn opencode_install_with(n: &Native, folder: &Path, import: &Import<'_>, saved: 
     }
     body["location"] = json!({"directory": folder});
     match import(&body)? {
-        (200..=299, v) => Ok(v["data"]["id"].as_str().filter(|id| plain(id)).unwrap_or(&n.session).to_string()),
+        (200..=299, v) => Ok(v["data"].str("id").filter(|id| plain(id)).unwrap_or(&n.session).to_string()),
         (409, _) => match saved(&n.session) {
             Some(have) if have["messages"] == body["messages"] => Ok(n.session.clone()),
             _ => Err("OpenCode has another copy of this conversation here, so it was left as it is.".into()),

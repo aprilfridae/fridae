@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::{agents, opencode, paths, projects};
 
 const KEY: &str = "first_run";
@@ -83,7 +84,7 @@ fn brand_new(s: &Seen) -> Option<bool> {
         if v["offered"] != true || !s.installed.contains(&id.as_str()) {
             continue;
         }
-        match v["state"].as_str() {
+        match v.str("state") {
             Some("in") => return Some(false),
             Some("out") => {}
             _ if v["checked"] != true => known = false,

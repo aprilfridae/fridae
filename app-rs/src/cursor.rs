@@ -7,7 +7,8 @@ use std::{collections::HashSet, env, fs, path::{Path, PathBuf}, process::Command
 
 use serde_json::{Map, Value, json};
 
-use crate::{antigravity::Out, live::{app_data_dir, backoff_secs, debug_path, flush_thought, is_picture_tool, push_blocked, push_tool_out, push_unique, read_json_obj, run_captured}, paths, store_util::{Fields, atomic_write_json_pretty, lock}};
+use crate::prelude::*;
+use crate::{antigravity::Out, live::{app_data_dir, backoff_secs, debug_path, flush_thought, is_picture_tool, push_blocked, push_tool_out, push_unique, read_json_obj, run_captured}, paths, store_util::atomic_write_json_pretty};
 
 /// Cached Cursor models, last probe time, and consecutive empty/failed probe count.
 static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>, u32)> = Mutex::new((Vec::new(), None, 0));
@@ -156,7 +157,7 @@ pub fn kept_chat_in(config: &Path, session: &str) -> bool {
 
 /// Maps per-message model id to ACP session model id (only Auto maps cleanly).
 pub fn kept_model(per_message: Option<&str>) -> Option<&'static str> {
-    match per_message.filter(|m| !m.is_empty()) {
+    match per_message.nonempty() {
         None | Some(DEFAULT_MODEL) => Some(KEPT_AUTO),
         Some(_) => None,
     }
@@ -203,7 +204,7 @@ fn user_servers(home: &Path) -> Vec<String> {
 }
 
 fn server_names(text: &str) -> Vec<String> {
-    serde_json::from_str::<Value>(&loose_json(text)).ok().and_then(|v| v["mcpServers"].as_object().map(|o| o.keys().cloned().collect())).unwrap_or_default()
+    parse_json(&loose_json(text)).and_then(|v| v["mcpServers"].as_object().map(|o| o.keys().cloned().collect())).unwrap_or_default()
 }
 
 fn skip_comment(chars: &[char], mut i: usize) -> Option<usize> {
@@ -262,7 +263,7 @@ fn next_significant(chars: &[char], mut i: usize) -> Option<char> {
 }
 
 fn as_pattern(path: &Path) -> String {
-    path.display().to_string().chars().map(|c| if matches!(c, '[' | ']' | '{' | '}' | '*' | '?') { '?' } else { c }).collect()
+    path.shown().chars().map(|c| if matches!(c, '[' | ']' | '{' | '}' | '*' | '?') { '?' } else { c }).collect()
 }
 
 /// Builds Cursor allow/deny permission rules for our servers, allowed programs, denied user servers, and protected paths.
@@ -320,9 +321,9 @@ fn write_config(dir: &Path, permissions: &Value) {
 }
 
 fn passed_env() -> Vec<(String, String)> {
-    let mut list: Vec<(String, String)> = PASSED.iter().filter_map(|k| env::var(k).ok().filter(|v| !v.is_empty()).map(|v| (k.to_string(), v))).collect();
+    let mut list: Vec<(String, String)> = PASSED.iter().filter_map(|k| env::var(k).ok().nonempty().map(|v| (k.to_string(), v))).collect();
     if home_override().is_some() {
-        list.push(("HOME".to_string(), paths::home_dir().display().to_string()));
+        list.push(("HOME".to_string(), paths::home_dir().shown()));
     }
     list
 }
@@ -336,7 +337,7 @@ pub fn servers_file(servers: &Value, extra: &[(String, String)]) -> Value {
             o.remove("type");
             if !extra.is_empty() {
                 if !o.get("env").is_some_and(Value::is_object) {
-                    o.insert("env".into(), json!({}));
+                    o.set("env", json!({}));
                 }
                 for (k, v) in extra {
                     if o["env"].get(k).is_none() || k == "HOME" {
@@ -360,7 +361,7 @@ fn write_workspace(workspace: &Path, servers: &Value) {
 fn project_slug(path: &Path) -> String {
     let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut out = String::new();
-    for c in real.display().to_string().chars() {
+    for c in real.shown().chars() {
         if c.is_ascii_alphanumeric() {
             out.push(c);
         } else if !out.ends_with('-') {
@@ -380,9 +381,9 @@ fn write_disabled(data: &Path, workspace: &Path, users: &[String], ours: &Value)
 /// CLI arguments for one headless Cursor turn (prompt read from stdin).
 pub fn args(workspace: &Path, kit: &Path, project: Option<&str>, session: Option<&str>, model: Option<&str>, full: bool) -> Vec<String> {
     let mut a: Vec<String> = ["-p", "--output-format", "stream-json", "--trust", "--approve-mcps", "--workspace"].map(str::to_string).to_vec();
-    a.extend([workspace.display().to_string(), "--add-dir".to_string(), kit.display().to_string()]);
+    a.extend([workspace.shown(), "--add-dir".to_string(), kit.shown()]);
     for (flag, val) in [("--add-dir", project), ("--model", model), ("--resume", session)] {
-        if let Some(v) = val.filter(|s| !s.is_empty()) {
+        if let Some(v) = val.nonempty() {
             a.extend([flag.to_string(), v.to_string()]);
         }
     }
@@ -453,7 +454,7 @@ pub fn aside_command_for(exe: &Path, workspace: &Path, model: Option<&str>, prof
     }
     let mut cmd = Command::new(exe);
     cmd.args(["-p", "--output-format", "stream-json", "--trust", "--workspace"]).arg(workspace);
-    if let Some(m) = model.filter(|m| !m.is_empty()) {
+    if let Some(m) = model.nonempty() {
         cmd.args(["--model", m]);
     }
     cmd.args(["--sandbox", "enabled"]);
@@ -478,8 +479,8 @@ impl Drop for Aside {
 /// CLI arguments for a kept-open `cursor-agent acp` process.
 pub fn kept_args(kit: &Path, project: Option<&str>) -> Vec<String> {
     let mut a: Vec<String> = ["--trust", "--approve-mcps", "--add-dir"].map(str::to_string).to_vec();
-    a.push(kit.display().to_string());
-    if let Some(p) = project.filter(|p| !p.is_empty()) {
+    a.push(kit.shown());
+    if let Some(p) = project.nonempty() {
         a.extend(["--add-dir".to_string(), p.to_string()]);
     }
     a.extend(["--sandbox", "disabled", "acp"].map(str::to_string));
@@ -507,7 +508,7 @@ pub fn folders_for(profile: Option<&Path>) -> Folders {
 
 /// Standing instructions tailored for Cursor's workspace and allowlist rules.
 pub fn instructions(project: Option<&str>, allowed: &[String]) -> String {
-    let game = match project.filter(|p| !p.is_empty()) {
+    let game = match project.nonempty() {
         Some(p) => format!(" The project's folder is added to your workspace: read and write the project's files (PROJECT.md included) by their full paths under {p}."),
         None => String::new(),
     };
@@ -516,7 +517,7 @@ pub fn instructions(project: Option<&str>, allowed: &[String]) -> String {
 }
 
 fn err_text(e: &Value, primary: &str, fallback: &str) -> String {
-    [e[primary].as_str(), e["error"]["message"].as_str(), e["error"].as_str()]
+    [e[primary].as_str(), e["error"].str("message"), e.str("error")]
         .into_iter().flatten().find(|s| !s.trim().is_empty()).unwrap_or(fallback).to_string()
 }
 
@@ -542,7 +543,7 @@ impl Turn {
         let mut out = Vec::new();
         match e.text("type") {
             "system" if e["subtype"] == "init" => {
-                if let Some(id) = e["session_id"].as_str().filter(|s| !s.is_empty()) {
+                if let Some(id) = e.str("session_id").nonempty() {
                     out.push(Out::Conversation(id.to_string()));
                 }
                 let model = e.filled("model").unwrap_or("Auto");
@@ -554,25 +555,25 @@ impl Turn {
                     if !done.trim().is_empty() {
                         out.push(Out::Thinking(done.trim_end().to_string()));
                     }
-                } else if let Some(piece) = e["text"].as_str().filter(|s| !s.is_empty()) {
+                } else if let Some(piece) = e.str("text").nonempty() {
                     self.thought_buf.push_str(piece);
                     out.push(Out::ThinkingDelta(piece.to_string()));
                 }
             }
             "assistant" => {
-                if let Some(model) = e["message"]["model"].as_str().or_else(|| e["model"].as_str()).filter(|m| !m.is_empty()) {
+                if let Some(model) = e["message"].str("model").or_else(|| e.str("model")).nonempty() {
                     out.push(Out::Model(model.into()));
                 }
                 for b in e["message"].items("content") {
                     match b.text("type") {
                         "thinking" => {
-                            if let Some(t) = b["thinking"].as_str().or_else(|| b["text"].as_str()).filter(|t| !t.trim().is_empty()) {
+                            if let Some(t) = b.str("thinking").or_else(|| b.str("text")).nonblank() {
                                 self.thought_buf.clear();
                                 out.push(Out::Thinking(t.trim_end().to_string()));
                             }
                         }
                         "text" => {
-                            if let Some(t) = b["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                            if let Some(t) = b.str("text").nonblank() {
                                 flush_thought(&mut self.thought_buf, &mut out);
                                 self.said_something = true;
                                 out.push(Out::Text(t.trim_end().to_string()));
@@ -585,13 +586,13 @@ impl Turn {
             "tool_call" => {
                 flush_thought(&mut self.thought_buf, &mut out);
                 let Some((kind, body)) = step(e) else { return out };
-                let id = e["call_id"].as_str().filter(|s| !s.is_empty()).or(body["toolCallId"].as_str()).or(e["tool_call"]["toolCallId"].as_str()).unwrap_or("").to_string();
+                let id = e.str("call_id").nonempty().or(body.str("toolCallId")).or(e["tool_call"].str("toolCallId")).unwrap_or("").to_string();
                 let args = &body["args"];
                 let name = match kind {
                     "getMcpToolsToolCall" | "updateTodosToolCall" | "readTodosToolCall" | "readLintsToolCall" | "createPlanToolCall" | "createGoalToolCall" | "updateGoalToolCall" | "awaitToolCall" | "partialToolCall" => None,
                     "mcpToolCall" => {
-                        let server = args["serverIdentifier"].as_str().or(args["providerIdentifier"].as_str()).unwrap_or("");
-                        let tool = args["toolName"].as_str().unwrap_or("a tool");
+                        let server = args.str("serverIdentifier").or(args.str("providerIdentifier")).unwrap_or("");
+                        let tool = args.str("toolName").unwrap_or("a tool");
                         Some(if server.is_empty() { tool.to_string() } else { format!("mcp__{server}__{tool}") })
                     }
                     "shellToolCall" | "writeShellStdinToolCall" => Some("run_command".into()),
@@ -628,13 +629,13 @@ impl Turn {
                         }
                     }
                     "mcpToolCall" if is_picture_tool(args.text("toolName")) => {
-                        let pictures: Vec<String> = result["success"].items("content").filter_map(|c| c["image"]["data"].as_str()).filter(|d| !d.is_empty()).take(4).map(str::to_string).collect();
+                        let pictures: Vec<String> = result["success"].items("content").filter_map(|c| c["image"].str("data")).nonempty().take(4).map(str::to_string).collect();
                         if !pictures.is_empty() {
                             out.push(Out::Encoded(pictures));
                         }
                     }
                     "shellToolCall" if result["rejected"].is_object() => {
-                        let command = result["rejected"]["command"].as_str().or(args["command"].as_str()).unwrap_or("");
+                        let command = result["rejected"].str("command").or(args.str("command")).unwrap_or("");
                         if let Some(name) = paths::program_name(command) {
                             push_blocked(&mut self.blocked, &name, command);
                         }
@@ -645,9 +646,9 @@ impl Turn {
             "result" => {
                 flush_thought(&mut self.thought_buf, &mut out);
                 out.push(Out::Usage(crate::usage::Turn::from_cursor(&e["usage"])));
-                let failed = e["is_error"] == true || e["subtype"].as_str().is_some_and(|s| s != "success");
+                let failed = e["is_error"] == true || e.str("subtype").is_some_and(|s| s != "success");
                 if !failed && !self.said_something
-                    && let Some(text) = e["result"].as_str().filter(|t| !t.trim().is_empty())
+                    && let Some(text) = e.str("result").nonblank()
                 {
                     out.push(Out::Text(text.trim_end().to_string()));
                 }

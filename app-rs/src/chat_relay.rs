@@ -21,13 +21,13 @@ use std::fs;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::prelude::*;
 use crate::{
     agents::{self, Agent, Ask, Sender},
     app_mcp::{access, chat_link, project_id, run_id},
     memory::{encode_query_component, local_node_id, now_ms, sync as mem_sync},
     paths, remote_common as rc, store_util,
 };
-use crate::store_util::{Fields, lock};
 
 pub const SEP: char = '~';
 const RELAY_DIR: &str = "chat-relay";
@@ -63,7 +63,7 @@ pub fn local_machine_name() -> String {
 }
 
 fn sanitize_event(ev: &Value) -> Option<Value> {
-    let kind = ev["kind"].as_str()?;
+    let kind = ev.str("kind")?;
     let mut v = ev.clone();
     crate::app_mcp::keys::global().redact_value(&mut v);
     if matches!(kind, "appcard" | "appcard_done") && let Some(obj) = v.as_object_mut() {
@@ -108,29 +108,29 @@ impl StreamedChat {
     }
 
     fn apply_meta(&mut self, v: &Value) {
-        let opt = |k: &str| v[k].as_str().map(str::to_string);
+        let opt = |k: &str| v.owned(k);
         (self.project_id, self.project_name, self.latest_run_id, self.model, self.parent_chat_id) =
             (opt("project_id"), opt("project_name"), opt("latest_run_id"), opt("model"), opt("parent_chat_id"));
-        self.title = clean_name(v["title"].as_str().unwrap_or(&self.title), "Chat");
-        self.closed = v["closed"].as_bool().unwrap_or(false);
-        self.status = match v["status"].as_str() {
+        self.title = clean_name(v.str("title").unwrap_or(&self.title), "Chat");
+        self.closed = v.flag("closed");
+        self.status = match v.str("status") {
             Some(s @ ("working" | "idle" | "closed")) => s.into(),
             _ => if self.closed { "closed" } else { "idle" }.into(),
         };
-        if let Some(ai) = v["ai"].as_str() {
+        if let Some(ai) = v.str("ai") {
             self.ai = ai.into();
         }
         // every chat runs Full auto (agents::full_auto), whatever an older computer reports
         self.runtime_mode = "full-access".into();
-        self.interaction_mode = v["interaction_mode"].as_str().unwrap_or("default").into();
-        self.subagent = v["subagent"].as_bool().unwrap_or(false);
+        self.interaction_mode = v.str("interaction_mode").unwrap_or("default").into();
+        self.subagent = v.flag("subagent");
         self.updated_at = v["updated_at"].as_f64().unwrap_or(self.updated_at);
     }
 
     fn to_json(&self) -> Value { json!(self) }
 
     fn from_json(v: &Value) -> Option<Self> {
-        let chat_id = paths::base_name(v["chat_id"].as_str()?);
+        let chat_id = paths::base_name(v.str("chat_id")?);
         if chat_id.is_empty() {
             return None;
         }
@@ -243,8 +243,8 @@ impl RelayHub {
         let mut machines = BTreeMap::new();
         let v: Value = store_util::read_json_or_default(&dir.join(MACHINES_FILE));
         for m in v.items("machines") {
-            let Some(mid) = m["machine_id"].as_str().filter(|s| machine_id_ok(s)) else { continue };
-            let mut ms = MachineStream::new(mid.into(), clean_name(m["machine_name"].as_str().unwrap_or(mid), mid), m["last_seen_ms"].as_u64().unwrap_or(0), 0);
+            let Some(mid) = m.str("machine_id").filter(|s| machine_id_ok(s)) else { continue };
+            let mut ms = MachineStream::new(mid.into(), clean_name(m.str("machine_name").unwrap_or(mid), mid), m.uint("last_seen_ms"), 0);
             ms.projects = m["projects"].as_array().cloned().unwrap_or_default();
             ms.chats = m.items("chats").filter_map(StreamedChat::from_json).map(|sc| (sc.chat_id.clone(), sc)).collect();
             machines.insert(mid.into(), ms);
@@ -268,9 +268,9 @@ impl RelayHub {
 
     /// Ingests a snapshot or incremental delta of chats streamed from a paired computer.
     pub fn handle_push(&self, body: &Value, verified_device: Option<&str>) -> Value {
-        let raw_id = verified_device.filter(|s| !s.is_empty()).or_else(|| body["machine_id"].as_str()).unwrap_or("").trim();
+        let raw_id = verified_device.nonempty().or_else(|| body.str("machine_id")).unwrap_or("").trim();
         if !machine_id_ok(raw_id) { return rc::err_json("Invalid machine_id."); }
-        let (name, full_sync, now) = (clean_name(body["machine_name"].as_str().unwrap_or(raw_id), raw_id), body["full_sync"].as_bool().unwrap_or(false), now_ms());
+        let (name, full_sync, now) = (clean_name(body.str("machine_name").unwrap_or(raw_id), raw_id), body.flag("full_sync"), now_ms());
 
         let mut st = self.lock();
         let entry = st.machines.entry(raw_id.into()).or_insert_with(|| MachineStream::new(raw_id.into(), name.clone(), now, 0));
@@ -279,12 +279,12 @@ impl RelayHub {
 
         let (mut seen_open, mut updated) = (Vec::new(), 0usize);
         for item in body.items("chats") {
-            let Some(cid) = item["chat_id"].as_str().map(paths::base_name).filter(|s| !s.is_empty()) else { continue };
-            if !item["closed"].as_bool().unwrap_or(false) { seen_open.push(cid.clone()); }
+            let Some(cid) = item.str("chat_id").map(paths::base_name).nonempty() else { continue };
+            if !item.flag("closed") { seen_open.push(cid.clone()); }
             let incoming_events = sanitize_events(&item["events"]);
             let chat = entry.chats.entry(cid.clone()).or_insert_with(|| StreamedChat::new(cid));
             chat.apply_meta(item);
-            match item["events_mode"].as_str().unwrap_or("replace") {
+            match item.str("events_mode").unwrap_or("replace") {
                 "append" if u64_usize(item, "append_from") == Some(chat.total_events) => {
                     chat.events.extend(incoming_events);
                     chat.total_events = u64_usize(item, "total_events").unwrap_or(chat.base_position + chat.events.len());
@@ -346,13 +346,13 @@ impl RelayHub {
 
     /// Receives a desktop computer's execution result for a previously polled command.
     pub fn handle_ack(&self, body: &Value, verified_device: Option<&str>) -> Value {
-        let Some(cmd_id) = body["cmd_id"].as_str().filter(|s| !s.is_empty()) else { return rc::err_json("Missing cmd_id.") };
+        let Some(cmd_id) = body.str("cmd_id").nonempty() else { return rc::err_json("Missing cmd_id.") };
         let mut st = self.lock();
-        if let Some(dev) = verified_device.filter(|s| !s.is_empty()) && st.pending_owner.get(cmd_id).map(String::as_str) != Some(dev) {
+        if let Some(dev) = verified_device.nonempty() && st.pending_owner.get(cmd_id).map(String::as_str) != Some(dev) {
             return rc::err_json("Command does not belong to this computer.");
         }
         st.pending_owner.remove(cmd_id);
-        let ack = CommandAck { ok: body["ok"].as_bool().unwrap_or(false), result: body["result"].clone(), error: body["error"].as_str().map(str::to_string), code: body["code"].as_str().map(str::to_string) };
+        let ack = CommandAck { ok: body.flag("ok"), result: body["result"].clone(), error: body.owned("error"), code: body.owned("code") };
         match st.acks.get_mut(cmd_id) {
             Some(slot) => { *slot = Some(ack); self.ack_cv.notify_all(); rc::ok_json() }
             None => rc::err_json("Unknown or expired command."),
@@ -378,7 +378,7 @@ impl RelayHub {
             for m in st.machines.values().filter(|m| exclude_machine != Some(m.machine_id.as_str())) {
                 let online = m.is_online(now);
                 machines_out.push(json!({"id": m.machine_id, "name": m.machine_name, "online": online, "last_seen_ms": m.last_seen_ms, "chat_count": m.chats.len(), "projects": m.projects}));
-                if machine_filter.filter(|s| !s.is_empty()).is_some_and(|mf| m.machine_id != mf && !m.machine_name.eq_ignore_ascii_case(mf)) { continue; }
+                if machine_filter.nonempty().is_some_and(|mf| m.machine_id != mf && !m.machine_name.eq_ignore_ascii_case(mf)) { continue; }
                 chats_out.extend(m.chats.values().filter(|c| !(c.closed && local_open.contains(&c.chat_id))).map(|c| c.list_item(&m.machine_id, &m.machine_name, online)));
             }
         }
@@ -387,12 +387,12 @@ impl RelayHub {
             let (own_id, own_name) = (local_node_id(), local_machine_name());
             if exclude_machine != Some(own_id.as_str()) {
                 machines_out.push(json!({"id": own_id, "name": own_name, "online": true, "last_seen_ms": now, "server": true}));
-                if machine_filter.filter(|s| !s.is_empty()).is_none_or(|mf| mf == own_id || own_name.eq_ignore_ascii_case(mf)) {
+                if machine_filter.nonempty().is_none_or(|mf| mf == own_id || own_name.eq_ignore_ascii_case(mf)) {
                     chats_out.extend(collect_local_chats(MAX_SAVED_STREAMED, false).into_iter().map(|sc| sc.list_item(&own_id, &own_name, true)));
                 }
             }
         }
-        chats_out.sort_by(|a, b| b["updatedAt"].as_f64().unwrap_or(0.0).total_cmp(&a["updatedAt"].as_f64().unwrap_or(0.0)));
+        chats_out.sort_by(|a, b| b.float("updatedAt").total_cmp(&a.float("updatedAt")));
         json!({"ok": true, "machines": machines_out, "chats": chats_out})
     }
 
@@ -413,14 +413,14 @@ impl RelayHub {
             (json!(chat["status"] == "closed"), if chat["status"] == "working" { chat["latestRunId"].clone() } else { Value::Null }, json!(machine_name), json!(online));
 
         let u64_p = |k: &str| params.get(k).and_then(Value::as_u64);
-        let view = params.get("view").and_then(Value::as_str).unwrap_or("messages");
+        let view = params.str("view").unwrap_or("messages");
         let (limit, max) = (u64_p("limit").unwrap_or(20).clamp(1, 100) as usize, u64_p("maxCharsPerItem").unwrap_or(4_000).clamp(1, 20_000) as usize);
         let (after, before) = (params.get("afterPosition").and_then(Value::as_i64), params.get("beforePosition").and_then(Value::as_i64));
         let (offset, around, radius) = (u64_p("textOffset").unwrap_or(0) as usize, u64_p("around").map(|a| a as usize), u64_p("radius").unwrap_or(6).clamp(1, 50) as usize);
         let item_id = params.filled("itemId");
 
         let viewed: Vec<(usize, &Value)> = events.iter().enumerate().map(|(i, e)| (base_position + i, e))
-            .filter(|(_, e)| view == "activity" || matches!(e["kind"].as_str(), Some("user" | "text" | "error"))).collect();
+            .filter(|(_, e)| view == "activity" || matches!(e.str("kind"), Some("user" | "text" | "error"))).collect();
 
         let (picked, has_more, newest_first): (Vec<(usize, &Value)>, bool, bool) = if let Some(iid) = item_id {
             let pos = iid.strip_prefix('i').and_then(|p| p.parse::<usize>().ok());
@@ -545,12 +545,12 @@ impl RelayHub {
                 let mut res = a.result;
                 qualify_command_result(&mut res, machine_id, &machine_name);
                 // a computer too old to look names up says nothing when it found none
-                if let Some(name) = wanted.filter(|_| res["projectId"].as_str().is_none() && res.get("note").is_none()) {
+                if let Some(name) = wanted.filter(|_| res.str("projectId").is_none() && res.get("note").is_none()) {
                     res["note"] = json!(no_project_there(&name));
                 }
                 Ok(res)
             }
-            Some(a) => Err(err(&a.code.filter(|c| !c.is_empty()).unwrap_or_else(|| "invalid_request".into()), a.error.unwrap_or_else(|| format!("Computer \"{machine_name}\" refused the command.")))),
+            Some(a) => Err(err(&a.code.nonempty().unwrap_or_else(|| "invalid_request".into()), a.error.unwrap_or_else(|| format!("Computer \"{machine_name}\" refused the command.")))),
             None => Err(err("capability_denied", format!("Timed out waiting for computer \"{machine_name}\" to accept the message."))),
         }
     }
@@ -558,26 +558,26 @@ impl RelayHub {
 
 fn qualify_command_result(res: &mut Value, machine_id: &str, machine_name: &str) {
     if let Some(obj) = res.as_object_mut() {
-        if let Some(raw_id) = obj.get("chatId").and_then(Value::as_str).map(str::to_string)
+        if let Some(raw_id) = obj.owned("chatId")
             && !raw_id.contains(SEP)
         {
             let qid = qualify(machine_id, &raw_id);
-            let title = obj.get("title").and_then(Value::as_str).unwrap_or("Chat").to_string();
-            obj.insert("chatId".into(), json!(qid));
-            obj.insert("link".into(), json!(chat_link(&qid, &title)));
+            let title = obj.str("title").unwrap_or("Chat").to_string();
+            obj.set("chatId", json!(qid));
+            obj.set("link", json!(chat_link(&qid, &title)));
         }
-        obj.insert("machine".into(), json!(machine_id));
-        obj.insert("machineName".into(), json!(machine_name));
+        obj.set("machine", json!(machine_id));
+        obj.set("machineName", json!(machine_name));
     }
 }
 
 fn format_read_item(position: usize, e: &Value, offset: usize, max: usize) -> Value {
-    let full: Option<String> = match e["text"].as_str() {
+    let full: Option<String> = match e.str("text") {
         Some(t) => Some(t.to_string()),
         None => {
             let mut rest = e.as_object().cloned().unwrap_or_default();
             rest.remove("kind");
-            if matches!(e["kind"].as_str(), Some("appcard" | "appcard_done")) {
+            if matches!(e.str("kind"), Some("appcard" | "appcard_done")) {
                 rest.remove("card");
             }
             (!rest.is_empty()).then(|| Value::Object(rest).to_string())
@@ -598,7 +598,7 @@ fn format_read_item(position: usize, e: &Value, offset: usize, max: usize) -> Va
 }
 
 fn resolve_target_chat(payload: &Value) -> Result<Arc<Agent>, (String, String)> {
-    let chat_id = payload["chat_id"].as_str().map(paths::base_name).filter(|s| !s.is_empty()).ok_or_else(|| ("invalid_request".into(), "Missing chat_id.".into()))?;
+    let chat_id = payload.str("chat_id").map(paths::base_name).nonempty().ok_or_else(|| ("invalid_request".into(), "Missing chat_id.".into()))?;
     agents::get(&chat_id).ok_or_else(|| ("chat_not_found".into(), format!("No open chat \"{chat_id}\" on this computer.")))
 }
 
@@ -620,11 +620,11 @@ fn check_msg_len(msg: &str) -> Result<(), (String, String)> {
 /// `Sender::Chat(from_chat)`. Every chat runs Full auto (`agents::full_auto`), so there is no mode to compare.
 pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)> {
     let action = payload.text("action").trim();
-    let from_chat = payload["from_chat"].as_str().unwrap_or("remote").trim().to_string();
+    let from_chat = payload.str("from_chat").unwrap_or("remote").trim().to_string();
     match action {
         "send" => {
             let target = resolve_target_chat(payload)?;
-            let message = payload["message"].as_str().filter(|m| !m.trim().is_empty()).ok_or_else(|| ("invalid_request".into(), "Pass a message.".into()))?;
+            let message = payload.str("message").nonblank().ok_or_else(|| ("invalid_request".into(), "Pass a message.".into()))?;
             check_msg_len(message)?;
             if let Some(why) = target.refuses_messages() {
                 return Err(("invalid_request".into(), why.to_string()));
@@ -632,7 +632,7 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
             let own = target.last_ask();
             let ask = Ask { full: true, model: own.model.clone(), effort: own.effort.clone(), from: Sender::Chat(from_chat), ..Default::default() };
             let mut restarted = false;
-            if payload["mode"].as_str() == Some("restart") && target.is_working() {
+            if payload.str("mode") == Some("restart") && target.is_working() {
                 target.stop();
                 let end = Instant::now() + Duration::from_secs(5);
                 while target.is_working() && Instant::now() < end {
@@ -652,19 +652,19 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
         }
         "launch" => {
             let title = payload.filled("title").ok_or_else(|| ("invalid_request".into(), "Pass a title.".into()))?;
-            let ai = payload["ai"].as_str().filter(|a| paths::AIS.contains(a));
+            let ai = payload.str("ai").filter(|a| paths::AIS.contains(a));
             let model = payload.filled("model");
-            let effort = payload["effort"].as_str().filter(|e| agents::ALL_EFFORTS.contains(e));
-            let message = payload["message"].as_str().filter(|m| !m.trim().is_empty());
+            let effort = payload.str("effort").filter(|e| agents::ALL_EFFORTS.contains(e));
+            let message = payload.str("message").nonblank();
             if let Some(m) = message {
                 check_msg_len(m)?;
             }
             let mine = crate::projects::list();
-            let project_path = payload["project_id"].as_str().and_then(|pid| {
-                mine.iter().filter_map(|p| p["path"].as_str().map(str::to_string)).find(|path| project_id(path) == pid)
+            let project_path = payload.str("project_id").and_then(|pid| {
+                mine.iter().filter_map(|p| p.owned("path")).find(|path| project_id(path) == pid)
             }).or_else(|| {
                 let name = launch_name(payload)?;
-                mine.iter().find(|p| p["name"].as_str().is_some_and(|n| n.trim().eq_ignore_ascii_case(&name))).and_then(|p| p["path"].as_str()).map(str::to_string)
+                mine.iter().find(|p| p.str("name").is_some_and(|n| n.trim().eq_ignore_ascii_case(&name))).and_then(|p| p.str("path")).map(str::to_string)
             });
             let chat = agents::new_agent(ai).ok_or_else(|| ("capability_denied".into(), "Remote computer is at its chat limit.".into()))?;
             chat.rename(title);
@@ -699,7 +699,7 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
 // ------------------------------------------------------------------------------------------------ local collectors
 
 fn project_name_of(path: Option<&str>) -> Option<String> {
-    path.and_then(|p| crate::projects::describe(p)["name"].as_str().filter(|s| !s.is_empty()).map(str::to_string))
+    path.and_then(|p| crate::projects::describe(p).str("name").nonempty().map(str::to_string))
 }
 
 fn open_agent_to_streamed(a: &Agent, include_events: bool) -> StreamedChat {
@@ -731,25 +731,25 @@ fn open_agent_to_streamed(a: &Agent, include_events: bool) -> StreamedChat {
 }
 
 fn saved_chat_to_streamed(chat_id: String, d: &Value, all_events: Option<Vec<Value>>) -> StreamedChat {
-    let proj_path = d["project"].as_str();
+    let proj_path = d.str("project");
     let (total_events, base_position, events) = match all_events {
         Some(all) => {
             let total = all.len();
             let start = total.saturating_sub(MAX_EVENTS_PER_CHAT);
             (total, start, all.into_iter().skip(start).collect())
         }
-        None => (d["messages"].as_u64().unwrap_or(0) as usize, 0, Vec::new()),
+        None => (d.uint("messages") as usize, 0, Vec::new()),
     };
     StreamedChat {
         project_id: proj_path.map(project_id),
         project_name: project_name_of(proj_path),
-        title: clean_name(d["name"].as_str().unwrap_or("Chat"), "Chat"),
+        title: clean_name(d.str("name").unwrap_or("Chat"), "Chat"),
         status: "closed".into(),
-        ai: d["ai"].as_str().unwrap_or("claude").to_string(),
-        model: d["model"].as_str().map(str::to_string),
-        parent_chat_id: d["parent"].as_str().map(str::to_string),
+        ai: d.str("ai").unwrap_or("claude").to_string(),
+        model: d.owned("model"),
+        parent_chat_id: d.owned("parent"),
         subagent: !d["parent"].is_null() || !d["role"].is_null() || !d["team"].is_null(),
-        updated_at: d["updated"].as_f64().unwrap_or(0.0),
+        updated_at: d.float("updated"),
         closed: true,
         total_events,
         base_position,
@@ -764,7 +764,7 @@ fn collect_local_chat_by_id(raw_chat_id: &str) -> Option<StreamedChat> {
         return Some(open_agent_to_streamed(&a, true));
     }
     let d = crate::chat_db::ChatDb::shared().read_chat_json(&clean)?;
-    if d["id"].as_str() != Some(clean.as_str()) {
+    if d.str("id") != Some(clean.as_str()) {
         return None;
     }
     Some(saved_chat_to_streamed(clean, &d, Some(sanitize_events(&d["events"]))))
@@ -774,9 +774,9 @@ fn collect_local_chats(max_saved: usize, include_events: bool) -> Vec<StreamedCh
     let mut out: Vec<StreamedChat> = agents::agents().iter().map(|a| open_agent_to_streamed(a, include_events)).collect();
     let open_ids: HashSet<String> = out.iter().map(|c| c.chat_id.clone()).collect();
     let mut saved = agents::history();
-    saved.sort_by(|a, b| b["updated"].as_f64().unwrap_or(0.0).total_cmp(&a["updated"].as_f64().unwrap_or(0.0)));
+    saved.sort_by(|a, b| b.float("updated").total_cmp(&a.float("updated")));
     for c in saved.into_iter().take(max_saved) {
-        let Some(id) = c["id"].as_str().map(paths::base_name).filter(|s| !s.is_empty() && !open_ids.contains(s)) else { continue };
+        let Some(id) = c.str("id").map(paths::base_name).filter(|s| !s.is_empty() && !open_ids.contains(s)) else { continue };
         if include_events {
             if let Some(sc) = collect_local_chat_by_id(&id) {
                 out.push(sc);
@@ -830,8 +830,8 @@ pub fn list_remote_chats_cached(machine_filter: Option<&str>) -> Vec<Value> {
             refresh_remote_chats_async();
         }
         if mem_sync::cached_server_peer().is_some() {
-            return match machine_filter.filter(|s| !s.is_empty()) {
-                Some(mf) => items.into_iter().filter(|c| c["machineId"].as_str() == Some(mf)).collect(),
+            return match machine_filter.nonempty() {
+                Some(mf) => items.into_iter().filter(|c| c.str("machineId") == Some(mf)).collect(),
                 None => items,
             };
         }
@@ -841,7 +841,7 @@ pub fn list_remote_chats_cached(machine_filter: Option<&str>) -> Vec<Value> {
 
 fn check_relay_reply(v: Value, default_code: &str, default_msg: &str) -> Result<Value, (String, String)> {
     if v["ok"].as_bool() == Some(false) {
-        return Err((v["code"].as_str().unwrap_or(default_code).to_string(), v["error"].as_str().unwrap_or(default_msg).to_string()));
+        return Err((v.str("code").unwrap_or(default_code).to_string(), v.str("error").unwrap_or(default_msg).to_string()));
     }
     Ok(v)
 }
@@ -859,7 +859,7 @@ pub fn list_remote_chats(machine_filter: Option<&str>) -> Vec<Value> {
     let own = local_node_id();
     if let Some(peer) = mem_sync::primary_server_peer() {
         let mut qs = vec![format!("exclude_machine={}", encode_query_component(&own))];
-        if let Some(mf) = machine_filter.filter(|s| !s.is_empty()) {
+        if let Some(mf) = machine_filter.nonempty() {
             qs.push(format!("machine={}", encode_query_component(mf)));
         }
         let path = format!("/api/chat-relay/chats?{}", qs.join("&"));
@@ -893,8 +893,8 @@ pub fn read_remote_chat(machine_id: &str, raw_chat_id: &str, args: &Map<String, 
 
 fn relay_command_from(machine_query: &str, mut payload: Value, from_chat: &str, caller_runtime: &str) -> Result<Value, (String, String)> {
     if let Some(obj) = payload.as_object_mut() {
-        obj.insert("from_chat".into(), json!(qualify(&local_node_id(), from_chat)));
-        obj.insert("caller_runtime_mode".into(), json!(caller_runtime));
+        obj.set("from_chat", json!(qualify(&local_node_id(), from_chat)));
+        obj.set("caller_runtime_mode", json!(caller_runtime));
     }
     relay_command(machine_query, payload)
 }
@@ -914,14 +914,14 @@ pub fn launch_remote_chat(machine_query: &str, title: &str, project_id_opt: Opti
 
 /// The name a launch asks for when it gives no project id.
 fn launch_name(payload: &Value) -> Option<String> {
-    (payload["action"] == "launch" && payload["project_id"].as_str().is_none_or(|p| p.trim().is_empty()))
+    (payload["action"] == "launch" && payload.str("project_id").is_none_or(|p| p.trim().is_empty()))
         .then(|| payload.filled("project_name").map(str::to_string))
         .flatten()
 }
 
 /// The id of the project called `name` in a computer's project list (`[{projectId, name}]`).
 fn project_named(projects: &[Value], name: &str) -> Option<String> {
-    projects.iter().find(|p| p["name"].as_str().is_some_and(|n| n.trim().eq_ignore_ascii_case(name))).and_then(|p| p["projectId"].as_str()).map(str::to_string)
+    projects.iter().find(|p| p.str("name").is_some_and(|n| n.trim().eq_ignore_ascii_case(name))).and_then(|p| p.str("projectId")).map(str::to_string)
 }
 
 /// Said when the computer has no project of that name: the chat starts there with no project.
@@ -965,7 +965,7 @@ pub fn api_get(path: &str, url: &str, remote_device: Option<&str>) -> Value {
     match path {
         "/api/chat-relay/chats" => RelayHub::shared().list_chats(q("exclude_machine").as_deref(), q("machine").as_deref(), true),
         "/api/chat-relay/poll" => {
-            let machine = remote_device.filter(|s| !s.is_empty()).map(str::to_string).or_else(|| q("machine")).unwrap_or_default();
+            let machine = remote_device.nonempty().map(str::to_string).or_else(|| q("machine")).unwrap_or_default();
             RelayHub::shared().handle_poll(&machine, q("wait").and_then(|v| v.parse::<f64>().ok()).unwrap_or(20.0))
         }
         "/api/chat-relay/read" => {
@@ -985,9 +985,9 @@ pub fn api_post(path: &str, body: &Value, remote_device: Option<&str>) -> Value 
         "/api/chat-relay/push" => RelayHub::shared().handle_push(body, remote_device),
         "/api/chat-relay/ack" => RelayHub::shared().handle_ack(body, remote_device),
         "/api/chat-relay/command" => {
-            if body["action"].as_str() == Some("wait") {
+            if body.str("action") == Some("wait") {
                 let ms = body["timeout_ms"].as_u64().unwrap_or(30_000).min(45_000);
-                return relay_json(RelayHub::shared().wait_chat(body.text("machine"), body.text("chat_id"), body["run_id"].as_str(), Duration::from_millis(ms)));
+                return relay_json(RelayHub::shared().wait_chat(body.text("machine"), body.text("chat_id"), body.str("run_id"), Duration::from_millis(ms)));
             }
             let mq = body.text("machine");
             let resolved = RelayHub::shared().resolve_machine(mq).map(|(id, _, _)| id).unwrap_or_else(|| mq.to_string());
@@ -1066,7 +1066,7 @@ fn stream_loop() {
             removed.iter().for_each(|r| { sent_state.remove(r); });
             if full_sync || !batch.is_empty() || !removed.is_empty() {
                 let projs: Vec<Value> = crate::projects::list().into_iter()
-                    .filter_map(|p| p["path"].as_str().map(|path| json!({"projectId": project_id(path), "name": p.text("name")}))).collect();
+                    .filter_map(|p| p.str("path").map(|path| json!({"projectId": project_id(path), "name": p.text("name")}))).collect();
                 let payload = json!({"machine_id": local_node_id(), "machine_name": local_machine_name(), "full_sync": full_sync, "projects": projs, "chats": batch, "removed": removed});
                 if mem_sync::remote_post(&peer.id, "/api/chat-relay/push", &payload).and_then(|v| v["ok"].as_bool()) == Some(true) {
                     last_peer = peer.id;
@@ -1088,9 +1088,7 @@ fn stream_loop() {
         };
         if woken {
             std::thread::sleep(STREAM_DEBOUNCE);
-            if let Ok(mut g2) = lock.lock() {
-                *g2 = false;
-            }
+            *lock(mutex) = false;
         }
     }
 }
@@ -1111,7 +1109,7 @@ fn poll_loop() {
         }
         let Ok(v) = serde_json::from_reader::<_, Value>(ans.body) else { std::thread::sleep(Duration::from_secs(2)); continue };
         for cmd in v.items("commands") {
-            let Some(cmd_id) = cmd["cmd_id"].as_str().map(str::to_string) else { continue };
+            let Some(cmd_id) = cmd.owned("cmd_id") else { continue };
             let (payload, peer_id) = (cmd["payload"].clone(), peer.id.clone());
             std::thread::spawn(move || {
                 let ack = match execute_local_command(&payload) {

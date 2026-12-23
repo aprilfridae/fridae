@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub(crate) use crate::store_util::err_json;
-use crate::store_util::StrErr;
+use crate::prelude::*;
 use crate::store_util;
 
 /// The port the host listens on (TLS); when it is taken, the next free one up to `LISTEN_PORT + 9`.
@@ -103,7 +103,7 @@ pub fn write_private_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// `bytes` in a new file beside `path`, readable only by this user, named so that two writers never share it.
 fn private_tmp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path.file_name().map(|n| n.shown()).unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.{}.tmp", random_hex(8)));
     let mut open = fs::OpenOptions::new();
     open.write(true).create_new(true);
@@ -197,14 +197,14 @@ pub fn identity() -> Value { identity_at(&dir()) }
 fn identity_at(d: &Path) -> Value {
     let path = d.join("identity.json");
     let saved: Value = store_util::read_json_or_default(&path);
-    let id = saved["id"].as_str().filter(|s| s.len() == 32).map(str::to_string).unwrap_or_else(|| {
+    let id = saved.str("id").filter(|s| s.len() == 32).map(str::to_string).unwrap_or_else(|| {
         let id = random_hex(16);
         let mine = json!({"id": id}).to_string();
         // made once: when another thread made it first, its id is the one
         match write_private_new(&path, mine.as_bytes()) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 let theirs: Value = store_util::read_json_or_default(&path);
-                theirs["id"].as_str().filter(|s| s.len() == 32).map(str::to_string).unwrap_or_else(|| {
+                theirs.str("id").filter(|s| s.len() == 32).map(str::to_string).unwrap_or_else(|| {
                     // what is there is not a whole identity (left by an older copy): replaced
                     let _ = write_private(&path, mine.as_bytes());
                     id
@@ -213,7 +213,7 @@ fn identity_at(d: &Path) -> Value {
             _ => id,
         }
     });
-    let given = saved["name"].as_str().map(|s| store_util::sanitize_single_line(s, 60)).filter(|n| !n.is_empty());
+    let given = saved.str("name").map(|s| store_util::sanitize_single_line(s, 60)).nonempty();
     json!({"id": id, "name": given.unwrap_or_else(computer_name), "system_name": computer_name()})
 }
 
@@ -357,7 +357,7 @@ pub(crate) fn ipc_ask(lock_dir: &Path, dir: &Path, req_file: &str, ans_file: &st
             && v["nonce"] == nonce.as_str()
         {
             let _ = fs::remove_file(&ans_path);
-            return match v["error"].as_str() {
+            return match v.str("error") {
                 Some(e) => Err(e.to_string()),
                 None => Ok(v),
             };
@@ -383,7 +383,7 @@ pub(crate) fn ipc_answer(dir: &Path, req_file: &str, ans_file: &str, describe: i
         Err(e) => json!({"error": e}),
     };
     if let Value::Object(m) = &mut payload {
-        m.insert("nonce".into(), json!(nonce));
+        m.set("nonce", json!(nonce));
     }
     let _ = write_private(&dir.join(ans_file), payload.to_string().as_bytes());
     true

@@ -9,9 +9,9 @@
 //! file of another copy of the app still running, are left alone. Unix only; on Windows nothing is recorded (the
 //! processes there are ended with `taskkill /T` as before).
 
+use crate::prelude::*;
 #[cfg(any(not(target_os = "linux"), test))]
 use crate::paths::Start;
-use crate::store_util::lock;
 #[cfg(any(not(target_os = "linux"), test))]
 use std::process::Command;
 use std::{
@@ -148,7 +148,7 @@ fn parse_ps(text: &str) -> Option<(u32, String, String)> {
 
 /// A ledger file: {"app": {pid, started, command}, "processes": [...]}.
 fn read_in(file: &Path) -> Value {
-    fs::read_to_string(file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object).unwrap_or_else(|| json!({"processes": []}))
+    read_json(file).filter(Value::is_object).unwrap_or_else(|| json!({"processes": []}))
 }
 
 fn write_in(file: &Path, v: &Value) {
@@ -197,7 +197,7 @@ fn record_in(dir: &std::path::Path, owner: &str, pid: u32) {
     let Some((pgid, started, command)) = settled(pid) else { return };
     let app = me();
     // an app that cannot describe itself writes no ledger: another copy could not tell it from a crashed run
-    if app["started"].as_str().is_none_or(str::is_empty) {
+    if app.str("started").is_none_or(str::is_empty) {
         return;
     }
     let _l = lock(&LOCK);
@@ -242,7 +242,7 @@ fn forget_in(dir: &std::path::Path, pid: u32) {
 /// Whether a ledger entry is still exactly the process it was: same pid, start time and command line.
 fn same(entry: &Value, now: Option<&(u32, String, String)>) -> bool {
     match now {
-        Some((_, started, command)) => entry["started"].as_str() == Some(started.as_str()) && entry["command"].as_str() == Some(command.as_str()),
+        Some((_, started, command)) => entry.str("started") == Some(started.as_str()) && entry.str("command") == Some(command.as_str()),
         None => false,
     }
 }
@@ -265,7 +265,7 @@ fn reap_in(dir: &std::path::Path) -> usize {
         // the single ledger file of earlier versions
         #[cfg(not(test))]
         files.push(crate::paths::PATHS.work.join("processes.json"));
-        files.into_iter().filter_map(|file| fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|raw| (file, raw))).collect()
+        files.into_iter().filter_map(|file| read_json(&file).map(|raw| (file, raw))).collect()
     };
     if ledgers.is_empty() {
         return 0;
@@ -279,7 +279,7 @@ fn reap_in(dir: &std::path::Path) -> usize {
             v => (v["app"].clone(), v["processes"].as_array().cloned().unwrap_or_default()),
         };
         let app_pid = app["pid"].as_u64().map(|p| p as u32).unwrap_or(0);
-        if app["started"].as_str().is_none_or(str::is_empty) {
+        if app.str("started").is_none_or(str::is_empty) {
             continue; // not told apart from a running copy: left alone
         }
         let this_run = app_pid == std::process::id() && app["started"] == here["started"];

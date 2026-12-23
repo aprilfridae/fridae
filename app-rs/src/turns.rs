@@ -1,8 +1,9 @@
 //! Per-turn project file diffs via a dedicated bare git repository per project (`<work>/turns/<key>.git`),
 //! leaving the user's `.git` untouched while honoring project `.gitignore` files.
 
+use crate::prelude::*;
 use crate::paths::{self, Start};
-use crate::store_util::{StrErr, err_json, lock, read_capped};
+use crate::store_util::read_capped;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -137,7 +138,7 @@ fn git_cmd(repo: &Path, work: Option<&Path>, index: Option<&Path>, args: &[&str]
 /// not ended: it reads on in the background (up to `SETTLE`) and the repo's pictures wait for it (`READING`), so the
 /// work of a big folder's first read is kept and the next picture only reads what changed since.
 fn run(mut cmd: Command, limit: Option<Duration>, read_on: Option<&Path>) -> Result<Vec<u8>, String> {
-    let mut child = cmd.start().map_err(|e| format!("Could not run git: {e}"))?;
+    let mut child = cmd.start().context("Could not run git")?;
     let read = |r: Option<Box<dyn Read + Send>>| thread::spawn(move || r.map(|r| read_capped(r, MOST_READ)).unwrap_or_default());
     let out = read(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
     let err = read(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
@@ -170,7 +171,7 @@ fn run(mut cmd: Command, limit: Option<Duration>, read_on: Option<&Path>) -> Res
                     }
                     _ => { let _ = child.kill(); let _ = child.wait(); }
                 }
-                return Err("slow".into());
+                bail!("slow");
             }
         }
     };
@@ -337,12 +338,12 @@ fn project_linked_worktrees(project: &Path, embedded: &[String]) -> Vec<(String,
     }
     let mut counts: HashMap<String, usize> = HashMap::new();
     for wt in &raw {
-        let base = wt.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "wt".into());
+        let base = wt.file_name().map(|n| n.shown()).unwrap_or_else(|| "wt".into());
         *counts.entry(base).or_default() += 1;
     }
     raw.into_iter()
         .map(|wt| {
-            let base = wt.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "wt".into());
+            let base = wt.file_name().map(|n| n.shown()).unwrap_or_else(|| "wt".into());
             let clean: String = base.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')).collect();
             let clean = if clean.is_empty() || clean == "." || clean == ".." { "wt".to_string() } else { clean };
             let name = if counts.get(&base).copied().unwrap_or(0) > 1 {
@@ -395,7 +396,7 @@ fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, Str
     {
         let mut resting = RESTING.lock().unwrap();
         if let Some(at) = resting.get(&repo) {
-            if at.elapsed() < REST { return Err("resting".into()); }
+            if at.elapsed() < REST { bail!("resting"); }
             resting.remove(&repo);
         }
     }
@@ -405,7 +406,7 @@ fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, Str
     let one_at_a_time = index_lock(&index);
     let _turn = lock(&one_at_a_time);
     // checked under the chat's lock: a read that went on in the background still holds its index's lock file
-    if still_reading(&repo) { return Err("resting".into()); }
+    if still_reading(&repo) { bail!("resting"); }
     let _ = fs::remove_file(&lock_file);
     if !index.exists() {
         let newest = newest_index(&repo, |n| !n.contains("-sub-") && !n.contains("-wt-") && !n.ends_with(".lock") && !n.ends_with("-merged"));
@@ -474,7 +475,7 @@ fn commit_tree(repo: &Path, chat: &str, n: u64, tree: &str, which: &str, parent:
     let mut args = vec!["commit-tree", tree, "-m", label.as_str()];
     if let Some(p) = parent { args.extend(["-p", p]); }
     let commit = text(git(repo, None, None, &args, Some(Duration::from_secs(10)))?);
-    if !is_sha(&commit) { return Err("no commit".into()); }
+    if !is_sha(&commit) { bail!("no commit"); }
     git(repo, None, None, &["update-ref", &format!("refs/fridae/{chat}/{n}"), &commit], Some(Duration::from_secs(10)))?;
     Ok(commit)
 }
@@ -492,7 +493,7 @@ pub fn snapshot(root: &Path, project: &Path, chat: &str, n: u64, parent: Option<
 }
 
 fn fields(raw: &[u8]) -> Vec<String> {
-    raw.split(|b| *b == 0).filter(|f| !f.is_empty()).map(|f| String::from_utf8_lossy(f).into_owned()).collect()
+    raw.split(|b| *b == 0).nonempty().map(|f| String::from_utf8_lossy(f).into_owned()).collect()
 }
 
 /// Files differing between two commits in `repo`, with added/deleted line counts.
@@ -690,10 +691,10 @@ pub fn diff_files(repo: &Path, before: &str, after: &str) -> Value {
 /// The folder a saved chat works in, from SQLite metadata: its project's, or the copy in its own worktree.
 pub fn saved_project(chat: &str) -> Option<String> {
     let rec = crate::chat_db::ChatDb::shared().read_meta(chat)?;
-    if let Some(tv) = rec.tree_json.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok())
+    if let Some(tv) = rec.tree_json.as_deref().and_then(|s| parse_json(s))
         && let Some(t) = crate::chat_tree::ChatTree::read(&tv)
     {
-        return Some(t.folder().display().to_string());
+        return Some(t.folder().shown());
     }
     rec.project
 }
@@ -726,7 +727,7 @@ fn nested_git_dirs(project: &Path) -> Vec<String> {
 }
 
 fn inside(project: &Path, rel: &str) -> Result<PathBuf, String> {
-    if !plain_rel(rel) { return Err("That file is outside the project.".into()); }
+    if !plain_rel(rel) { bail!("That file is outside the project."); }
     if let Some(rest) = rel.strip_prefix(WORKTREE_PREFIX)
         && let Some((wt_name, inner)) = rest.split_once('/')
         && !project.join(WORKTREE_PREFIX).exists()
@@ -740,18 +741,18 @@ fn inside(project: &Path, rel: &str) -> Result<PathBuf, String> {
 }
 
 fn inside_root(base: &Path, rel: &str) -> Result<PathBuf, String> {
-    if !plain_rel(rel) { return Err("That file is outside the project.".into()); }
+    if !plain_rel(rel) { bail!("That file is outside the project."); }
     let root = base.canonicalize().map_err(|_| "The project's folder isn't there any more.".to_string())?;
     let mut at = root.clone();
     let parts: Vec<_> = Path::new(rel).components().collect();
     for (i, part) in parts.iter().enumerate() {
         at.push(part.as_os_str());
         let Ok(meta) = fs::symlink_metadata(&at) else { continue };
-        if meta.file_type().is_symlink() { return Err("That file is reached through a link, so it isn't changed here.".into()); }
-        if i + 1 < parts.len() && !meta.is_dir() { return Err("That file's folder is a file now.".into()); }
-        if i + 1 == parts.len() && meta.is_dir() { return Err("That is a folder now, not a file.".into()); }
+        if meta.file_type().is_symlink() { bail!("That file is reached through a link, so it isn't changed here."); }
+        if i + 1 < parts.len() && !meta.is_dir() { bail!("That file's folder is a file now."); }
+        if i + 1 == parts.len() && meta.is_dir() { bail!("That is a folder now, not a file."); }
     }
-    if !at.starts_with(&root) { return Err("That file is outside the project.".into()); }
+    if !at.starts_with(&root) { bail!("That file is outside the project."); }
     Ok(at)
 }
 
@@ -764,8 +765,8 @@ fn kept_now(at: &Path) -> Result<Option<Kept>, String> {
             let exec = std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0;
             #[cfg(not(unix))]
             let exec = false;
-            if m.len() > MOST_READ { return Err("That file is too big to put back from here.".into()); }
-            Ok(Some(Kept { bytes: fs::read(at).map_err(|e| format!("The file couldn't be read: {e}"))?, exec }))
+            if m.len() > MOST_READ { bail!("That file is too big to put back from here."); }
+            Ok(Some(Kept { bytes: fs::read(at).context("The file couldn't be read")?, exec }))
         }
     }
 }
@@ -777,10 +778,10 @@ fn kept_in(repo: &Path, commit: &str, rel: &str) -> Result<Option<Kept>, String>
     let mut head = row.split('\t').next().unwrap_or("").split(' ');
     let (mode, kind, sha) = (head.next().unwrap_or(""), head.next().unwrap_or(""), head.next().unwrap_or(""));
     if kind != "blob" || !matches!(mode, "100644" | "100755") || !is_sha(sha) {
-        return Err("That file was a link or another project, so it isn't put back.".into());
+        bail!("That file was a link or another project, so it isn't put back.");
     }
     if text(git(repo, None, None, &["cat-file", "-s", sha], limit)?).parse().unwrap_or(u64::MAX) > MOST_READ {
-        return Err("That file is too big to put back from here.".into());
+        bail!("That file is too big to put back from here.");
     }
     Ok(Some(Kept { bytes: git(repo, None, None, &["cat-file", "blob", sha], limit)?, exec: mode == "100755" }))
 }
@@ -793,11 +794,11 @@ fn write_kept(at: &Path, what: Option<&Kept>) -> Result<(), String> {
         };
     };
     if let Ok(meta) = fs::symlink_metadata(at) && meta.file_type().is_symlink() {
-        return Err("Refusing to follow a link inside the project.".into());
+        bail!("Refusing to follow a link inside the project.");
     }
     let dir = at.parent().ok_or("no folder")?;
-    fs::create_dir_all(dir).map_err(|e| format!("The file's folder couldn't be made: {e}"))?;
-    let name = at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    fs::create_dir_all(dir).context("The file's folder couldn't be made")?;
+    let name = at.file_name().map(|n| n.shown()).unwrap_or_default();
     let tmp = dir.join(format!(".{name}.fridae-{}", crate::remote_common::random_hex(4)));
     let wrote = (|| {
         fs::write(&tmp, &k.bytes)?;
@@ -809,7 +810,7 @@ fn write_kept(at: &Path, what: Option<&Kept>) -> Result<(), String> {
         }
         fs::rename(&tmp, at)
     })();
-    if let Err(e) = wrote { let _ = fs::remove_file(&tmp); return Err(format!("The file couldn't be written: {e}")); }
+    if let Err(e) = wrote { let _ = fs::remove_file(&tmp); bail!("The file couldn't be written: {e}"); }
     Ok(())
 }
 

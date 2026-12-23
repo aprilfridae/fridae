@@ -2,8 +2,8 @@
 //! Admission order: Origin -> 403; Bearer key -> 401; method -> 405; Content-Type -> 415; Accept -> 406; body limit -> 413;
 //! then session, protocol header, JSON parse, batch rejection, and JSON-RPC dispatch.
 
+use crate::prelude::*;
 use crate::remote_common::header_val;
-use crate::store_util::lock;
 use std::{
     collections::HashMap,
     io::Read,
@@ -141,7 +141,7 @@ pub(crate) fn handle_parts(method: &str, headers: &[(String, String)], body: &[u
     }
     let has_id = msg.get("id").is_some();
     let id = match msg.get("id") { Some(v @ (Value::String(_) | Value::Number(_))) => v.clone(), _ => Value::Null };
-    let (is_jsonrpc, rpc_method) = (msg["jsonrpc"] == "2.0", msg["method"].as_str());
+    let (is_jsonrpc, rpc_method) = (msg["jsonrpc"] == "2.0", msg.str("method"));
     let is_request = is_jsonrpc && rpc_method.is_some() && (!has_id || !id.is_null());
     let is_response = is_jsonrpc && has_id && matches!(msg["id"], Value::String(_) | Value::Number(_) | Value::Null) && (msg.get("result").is_some() != msg.get("error").is_some());
     let is_init = rpc_method == Some("initialize");
@@ -175,7 +175,7 @@ pub(crate) fn handle_parts(method: &str, headers: &[(String, String)], body: &[u
             json!({"tools": listable().iter().filter(|d| exposure::listed(exposure, d.name) && (!d.name.starts_with("director_") || is_standing)).map(listing).collect::<Vec<_>>()})
         }
         "tools/call" => {
-            let Some(name) = msg["params"]["name"].as_str() else { return session_err(-32602, "Tool name is required.".into()); };
+            let Some(name) = msg["params"].str("name") else { return session_err(-32602, "Tool name is required.".into()); };
             let args = msg["params"].get("arguments").cloned().unwrap_or(Value::Null);
             let (flag, key) = (Arc::new(AtomicBool::new(false)), id.to_string());
             sessions(|all| { if let Some(s) = all.get_mut(&sid) { s.in_flight.insert(key.clone(), flag.clone()); } });

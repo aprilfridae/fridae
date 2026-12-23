@@ -30,8 +30,8 @@ use std::{
 
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::agents::{self, Agent};
-use crate::store_util::{Fields, lock};
 
 /// One helper agy started, as its file says.
 #[derive(Debug, Clone, PartialEq)]
@@ -90,7 +90,7 @@ pub fn helpers_in(dir: &Path) -> Vec<Helper> {
         .filter_map(|(p, modified)| {
             let mut text = String::new();
             fs::File::open(&p).ok()?.take(HELPER_FILE_CAP).read_to_string(&mut text).ok()?;
-            let v: Value = serde_json::from_str(&text).ok()?;
+            let v: Value = parse_json(&text)?;
             helper_of(&v, modified)
         })
         .filter(|h| h.kind != "image-generator")
@@ -133,7 +133,7 @@ fn roster(dir: &Path) -> Option<(Value, SystemTime)> {
     let file = swarm_dir(dir).join("members.json");
     let base = dir.parent().unwrap_or(dir);
     let modified = file.symlink_metadata().ok()?.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    let v: Value = serde_json::from_str(&read_capped(&file, base, false)?).ok()?;
+    let v: Value = parse_json(&read_capped(&file, base, false)?)?;
     v.is_object().then_some((v, modified))
 }
 
@@ -145,7 +145,7 @@ pub fn swarm_members(dir: &Path) -> Vec<Helper> {
         .iter()
         .take(MOST_HELPERS)
         .filter_map(|(name, m)| {
-            let conversation = m["conversation_id"].as_str().filter(|c| plain(c))?.to_string();
+            let conversation = m.str("conversation_id").filter(|c| plain(c))?.to_string();
             let role = m.filled("role");
             let role = match role {
                 Some(r) if !r.eq_ignore_ascii_case(name) => format!("{name} ({r})"),
@@ -201,11 +201,11 @@ pub(crate) fn swarm_of(dir: &Path) -> Value {
     let board = read_capped(&swarm_dir(dir).join("board.jsonl"), base, true).unwrap_or_default();
     let mut posts: Vec<Value> = board
         .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|l| parse_json(l))
         .filter(|p| p.is_object())
         .map(|p| {
-            let text = p["text"].as_str().or_else(|| p["content"].as_str()).unwrap_or("");
-            let from = p["from"].as_str().or_else(|| p["sender"].as_str()).unwrap_or("");
+            let text = p.str("text").or_else(|| p.str("content")).unwrap_or("");
+            let from = p.str("from").or_else(|| p.str("sender")).unwrap_or("");
             let to: Vec<&str> = match &p["to"] {
                 Value::String(t) => vec![t.as_str()],
                 Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
@@ -236,7 +236,7 @@ fn plain_below(path: &Path, base: &Path) -> bool {
 }
 
 fn helper_of(v: &Value, modified: SystemTime) -> Option<Helper> {
-    let conversation = v["conversationId"].as_str().filter(|c| plain(c))?.to_string();
+    let conversation = v.str("conversationId").filter(|c| plain(c))?.to_string();
     let d = &v["subagentDescriptor"];
     let kind = d.text("typeName").to_string();
     let role = d.filled("role").map(str::to_string).unwrap_or_else(|| "Gemini's helper".to_string());
@@ -283,9 +283,9 @@ pub fn shown(step: &Value) -> Vec<Shown> {
                 out.push(Shown::Text(content.to_string()));
             }
             for call in step.items("tool_calls") {
-                if let Some(name) = call["name"].as_str().filter(|n| !n.is_empty()) {
+                if let Some(name) = call.str("name").nonempty() {
                     // a server's tool is named in the call's arguments (`call_mcp_tool`), as in the chat itself
-                    let real = (name == "call_mcp_tool").then(|| call["args"]["ToolName"].as_str().map(|t| t.trim_matches('"').to_string())).flatten();
+                    let real = (name == "call_mcp_tool").then(|| call["args"].str("ToolName").map(|t| t.trim_matches('"').to_string())).flatten();
                     out.push(Shown::Tool(real.unwrap_or_else(|| name.to_string())));
                 }
             }

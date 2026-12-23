@@ -10,12 +10,12 @@ use std::{
 
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::{
     antigravity,
     paths::{self, Start},
     procs,
 };
-use crate::store_util::{err_json, lock};
 
 pub const AIS: [&str; 4] = ["claude", "cursor", "gemini", "chatgpt"];
 const AGAIN_SIGNED_IN: Duration = Duration::from_secs(30 * 60);
@@ -123,7 +123,7 @@ pub fn second_ready(id: &str) -> bool {
 }
 
 pub fn who(id: &str) -> Option<String> {
-    with(id, |e| if let Known::In(Some(w)) = &e.known { Some(w.trim().to_string()) } else { None }).flatten().filter(|w| !w.is_empty())
+    with(id, |e| if let Known::In(Some(w)) = &e.known { Some(w.trim().to_string()) } else { None }).flatten().nonempty()
 }
 
 pub fn same_as_first(id: &str) -> bool {
@@ -137,7 +137,7 @@ pub fn same_as_first(id: &str) -> bool {
                 }
                 _ => None,
             };
-            let aid = e.account_id.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+            let aid = e.account_id.as_deref().map(|s| s.trim().to_lowercase()).nonempty();
             (w, aid)
         })
         .unwrap_or((None, None))
@@ -171,9 +171,9 @@ fn account(name: &str) -> Option<String> {
 
 pub fn parse_claude(stdout: &str) -> Answer {
     let Ok(v) = serde_json::from_str::<Value>(stdout.trim()) else { return Answer::default() };
-    let by_key = v["authMethod"].as_str().is_some_and(|m| CLAUDE_KEY_METHODS.contains(&m));
+    let by_key = v.str("authMethod").is_some_and(|m| CLAUDE_KEY_METHODS.contains(&m));
     let known = match v["loggedIn"].as_bool() {
-        Some(true) => Known::In(v["email"].as_str().and_then(account)),
+        Some(true) => Known::In(v.str("email").and_then(account)),
         Some(false) => Known::Out,
         None => Known::Unknown,
     };
@@ -183,7 +183,7 @@ pub fn parse_claude(stdout: &str) -> Answer {
 pub fn parse_cursor(stdout: &str) -> Answer {
     let Ok(v) = serde_json::from_str::<Value>(stdout.trim()) else { return Answer::default() };
     let known = match v["isAuthenticated"].as_bool() {
-        Some(true) => Known::In(v["userInfo"]["email"].as_str().and_then(account)),
+        Some(true) => Known::In(v["userInfo"].str("email").and_then(account)),
         Some(false) => Known::Out,
         None => Known::Unknown,
     };
@@ -245,7 +245,7 @@ fn codex_plan_label(plan: &str) -> Option<&'static str> {
 }
 
 fn format_chatgpt_who(email: Option<&str>, plan: Option<&str>, workspace: Option<&str>) -> Option<String> {
-    let email = email.map(plain).filter(|s| !s.is_empty());
+    let email = email.map(plain).nonempty();
     let plan_label = plan.and_then(codex_plan_label);
     let ws = workspace.map(plain).filter(|s| !s.is_empty() && !(plan_label.is_some() && s.eq_ignore_ascii_case("personal")));
     let tag = match (ws, plan_label) {
@@ -276,30 +276,30 @@ fn is_personal_codex_plan(plan: &str) -> bool {
 fn parse_codex_auth_json(v: &Value) -> CodexAuthMeta {
     let tokens = &v["tokens"];
     let mut meta = CodexAuthMeta {
-        account_id: tokens["account_id"].as_str().and_then(clean_id),
+        account_id: tokens.str("account_id").and_then(clean_id),
         ..Default::default()
     };
     for key in ["id_token", "access_token"] {
-        let Some(claims) = tokens[key].as_str().and_then(decode_jwt_payload) else { continue };
+        let Some(claims) = tokens.str(key).and_then(decode_jwt_payload) else { continue };
         if meta.email.is_none() {
-            meta.email = claims["email"].as_str().map(plain).filter(|s| !s.is_empty());
+            meta.email = claims.str("email").map(plain).nonempty();
         }
         let auth = &claims["https://api.openai.com/auth"];
         if meta.account_id.is_none() {
-            meta.account_id = auth["chatgpt_account_id"].as_str().and_then(clean_id);
+            meta.account_id = auth.str("chatgpt_account_id").and_then(clean_id);
         }
         if meta.user_id.is_none() {
-            meta.user_id = auth["chatgpt_user_id"].as_str().and_then(clean_id);
+            meta.user_id = auth.str("chatgpt_user_id").and_then(clean_id);
         }
         if meta.plan_type.is_none() {
-            meta.plan_type = auth["chatgpt_plan_type"].as_str().map(plain).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"));
+            meta.plan_type = auth.str("chatgpt_plan_type").map(plain).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"));
         }
         if meta.workspace_name.is_none()
             && meta.plan_type.as_deref().is_some_and(|p| !is_personal_codex_plan(p))
             && let Some(orgs) = auth["organizations"].as_array()
         {
             let picked = orgs.iter().find(|o| o["is_default"].as_bool() == Some(true)).or_else(|| (orgs.len() == 1).then(|| &orgs[0]));
-            meta.workspace_name = picked.and_then(|o| o["title"].as_str()).map(plain).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("personal"));
+            meta.workspace_name = picked.and_then(|o| o.str("title")).map(plain).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("personal"));
         }
     }
     meta
@@ -313,12 +313,12 @@ fn read_codex_auth_meta(dir: &std::path::Path) -> CodexAuthMeta {
 
 fn parse_codex_account_with(result: &Value, meta: &CodexAuthMeta) -> Answer {
     let info = &result["account"];
-    match info["type"].as_str() {
+    match info.str("type") {
         Some("chatgpt") => {
-            let email = info["email"].as_str().filter(|s| !s.trim().is_empty()).or(meta.email.as_deref());
-            let user_id = result["userId"].as_str().filter(|s| !s.trim().is_empty()).or(meta.user_id.as_deref());
-            let plan = info["planType"].as_str().filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("unknown")).or(meta.plan_type.as_deref());
-            let workspace = info["workspaceName"].as_str().filter(|s| !s.trim().is_empty()).or(meta.workspace_name.as_deref());
+            let email = info.str("email").nonblank().or(meta.email.as_deref());
+            let user_id = result.str("userId").nonblank().or(meta.user_id.as_deref());
+            let plan = info.str("planType").filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("unknown")).or(meta.plan_type.as_deref());
+            let workspace = info.str("workspaceName").nonblank().or(meta.workspace_name.as_deref());
             Answer {
                 known: Known::In(format_chatgpt_who(email, plan, workspace)),
                 account_id: chatgpt_seat_id(user_id, email, meta.account_id.as_deref()),
@@ -684,7 +684,7 @@ enum Acp {
 fn acp_line(line: &str) -> Acp {
     let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { return Acp::Other };
     if !v["method"].is_null() { return Acp::Other; }
-    let failed = |v: &Value| v["error"]["data"]["message"].as_str().or(v["error"]["message"].as_str()).unwrap_or("agy gave no reason").chars().take(200).collect::<String>();
+    let failed = |v: &Value| v["error"]["data"].str("message").or(v["error"].str("message")).unwrap_or("agy gave no reason").chars().take(200).collect::<String>();
     match v["id"].as_i64() {
         Some(1) if v["error"].is_object() => Acp::Ended(Err(failed(&v))),
         Some(1) => {
@@ -1111,7 +1111,7 @@ pub fn logout(ai: &str) -> Value {
         Ok(None) => err_json("The sign-out did not finish. Try again."),
         Ok(Some((_, _, true))) => json!({"ok": true}),
         Ok(Some((out, err, false))) => {
-            let last = err.lines().chain(out.lines()).map(plain).filter(|l| !l.trim().is_empty()).last();
+            let last = err.lines().chain(out.lines()).map(plain).nonblank().last();
             err_json(last.map(|l| l.trim().to_string()).unwrap_or_else(|| "The sign-out did not work.".to_string()))
         }
     }
@@ -1147,7 +1147,7 @@ fn state_of(e: &Entry, offered: bool, kept_key: bool) -> Value {
     }
     let mut out = json!({"offered": offered, "state": state, "who": who, "kept_key": kept_key, "verify": e.verify, "checked": checked, "login": login});
     if matches!(e.known, Known::In(_))
-        && let Some(aid) = e.account_id.as_deref().filter(|s| !s.trim().is_empty())
+        && let Some(aid) = e.account_id.as_deref().nonblank()
     {
         out["account_key"] = json!(account_key_of(aid));
     }
@@ -1187,7 +1187,7 @@ fn entry_identity(e: &Entry) -> (Option<String>, Option<String>) {
         }
         _ => None,
     };
-    let aid = e.account_id.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+    let aid = e.account_id.as_deref().map(|s| s.trim().to_lowercase()).nonempty();
     (w, aid)
 }
 

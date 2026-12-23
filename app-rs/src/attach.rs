@@ -10,8 +10,8 @@ use base64::Engine;
 use regex::Regex;
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::paths;
-use crate::store_util::StrErr;
 
 /// Maximum attachment size (10 GB) — creative workflows routinely handle huge stems, renders, PSDs, and videos.
 pub const MAX_BYTES: u64 = 10_000_000_000;
@@ -105,12 +105,12 @@ pub fn info(name: &str) -> Option<Info> {
     }
     let lower = name.to_lowercase();
     let kind = if BROWSER_IMAGE_EXT.iter().any(|e| lower.ends_with(e)) { "image" } else { "doc" };
-    Some(Info { name: name.into(), kind: kind.into(), label: name.into(), read: path.display().to_string(), note: "file".into() })
+    Some(Info { name: name.into(), kind: kind.into(), label: name.into(), read: path.shown(), note: "file".into() })
 }
 
 /// Decode a base64 string or `data:` URL into non-empty bytes.
 pub fn decode(data: &str) -> Option<Vec<u8>> {
-    base64::engine::general_purpose::STANDARD.decode(data.rsplit(',').next().unwrap_or("").trim()).ok().filter(|b| !b.is_empty())
+    base64::engine::general_purpose::STANDARD.decode(data.rsplit(',').next().unwrap_or("").trim()).ok().nonempty()
 }
 
 fn write_chat_png(img: &image::DynamicImage, rgba: bool) -> Option<String> {
@@ -128,7 +128,7 @@ pub fn save_chat_image_b64(data: &str) -> Option<String> { save_chat_image(&deco
 
 /// Snapshot local Markdown images and explicitly linked project downloads referenced in `text` (up to `MOST_PICTURES`) into `chat-images`.
 pub fn pictures_in(text: &str, workspace: Option<&std::path::Path>) -> serde_json::Map<String, Value> {
-    static PIC_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!?\[(?:\\.|[^\]\\])*\]\((?:<([^>\n]+)>|([^)\s]+))\)").unwrap());
+    static PIC_RE: Pattern = Pattern::new(r"!?\[(?:\\.|[^\]\\])*\]\((?:<([^>\n]+)>|([^)\s]+))\)");
     let mut out = serde_json::Map::new();
     if !text.contains("[") { return out; }
     for c in PIC_RE.captures_iter(text) {
@@ -241,20 +241,20 @@ fn copy_picture(path: &str, workspace: Option<&std::path::Path>) -> Option<Strin
 /// Start a streamed chunked upload session for a file of any size up to `MAX_BYTES` (10 GB).
 pub fn begin_upload(filename: Option<&str>, total_bytes: Option<u64>) -> Result<Value, String> {
     if let Some(n) = total_bytes {
-        if n == 0 { return Err("File is empty.".into()); }
-        if n > MAX_BYTES { return Err(format!("File exceeds the {} limit.", human_size(MAX_BYTES))); }
+        if n == 0 { bail!("File is empty."); }
+        if n > MAX_BYTES { bail!("File exceeds the {} limit.", human_size(MAX_BYTES)); }
     }
     let dir = paths::work("attachments");
-    fs::create_dir_all(&dir).map_err(|e| format!("Could not prepare attachments folder: {e}"))?;
+    fs::create_dir_all(&dir).context("Could not prepare attachments folder")?;
     prune_stale_uploads(&dir);
     let mut map = UPLOADS.lock().unwrap();
     if map.len() >= MAX_ACTIVE_UPLOADS {
-        return Err("Too many uploads in progress at once. Wait a moment and try again.".into());
+        bail!("Too many uploads in progress at once. Wait a moment and try again.");
     }
     let id = paths::random_hex(2);
     let part = dir.join(format!(".up-{id}.part"));
-    fs::File::create(&part).map_err(|e| format!("Could not create upload file: {e}"))?;
-    let clean_name = filename.map(|f| paths::base_name(f).trim().to_string()).filter(|f| !f.is_empty());
+    fs::File::create(&part).context("Could not create upload file")?;
+    let clean_name = filename.map(|f| paths::base_name(f).trim().to_string()).nonempty();
     map.insert(id.clone(), UploadSession {
         path: part,
         filename: clean_name,
@@ -268,43 +268,43 @@ pub fn begin_upload(filename: Option<&str>, total_bytes: Option<u64>) -> Result<
 
 /// Append the next raw binary chunk to an in-progress upload session in O(1) RAM.
 pub fn write_upload_chunk(id: &str, offset: u64, reader: &mut dyn Read) -> Result<Value, String> {
-    if !valid_upload_id(id) { return Err("Invalid upload id.".into()); }
+    if !valid_upload_id(id) { bail!("Invalid upload id."); }
     let (path, io_lock, expected_offset, total_cap) = {
         let map = UPLOADS.lock().unwrap();
-        let Some(s) = map.get(id) else { return Err("Upload session not found or expired.".into()); };
+        let Some(s) = map.get(id) else { bail!("Upload session not found or expired."); };
         (s.path.clone(), Arc::clone(&s.io_lock), s.written, s.total)
     };
     let _guard = io_lock.lock().unwrap();
     {
         let map = UPLOADS.lock().unwrap();
-        let Some(s) = map.get(id) else { return Err("Upload session not found or expired.".into()); };
+        let Some(s) = map.get(id) else { bail!("Upload session not found or expired."); };
         if s.written != offset {
-            return Err(format!("Chunk offset mismatch: expected {}, got {offset}.", s.written));
+            bail!("Chunk offset mismatch: expected {}, got {offset}.", s.written);
         }
     }
-    let mut file = fs::OpenOptions::new().write(true).open(&path).map_err(|e| format!("Could not open upload file: {e}"))?;
-    file.seek(SeekFrom::Start(offset)).map_err(|e| format!("Could not seek upload file: {e}"))?;
+    let mut file = fs::OpenOptions::new().write(true).open(&path).context("Could not open upload file")?;
+    file.seek(SeekFrom::Start(offset)).context("Could not seek upload file")?;
     let mut buf = vec![0u8; 256 * 1024];
     let mut added: u64 = 0;
     let remaining_total = MAX_BYTES.saturating_sub(expected_offset);
     let max_this_chunk = CHUNK_MAX.min(remaining_total);
     loop {
-        let n = reader.read(&mut buf).map_err(|e| format!("Upload read failed: {e}"))?;
+        let n = reader.read(&mut buf).context("Upload read failed")?;
         if n == 0 { break; }
         added = added.saturating_add(n as u64);
         if added > max_this_chunk {
-            return Err("Chunk exceeded maximum allowed size.".into());
+            bail!("Chunk exceeded maximum allowed size.");
         }
         if let Some(t) = total_cap && expected_offset + added > t + 1024 {
-            return Err("Upload exceeded declared file size.".into());
+            bail!("Upload exceeded declared file size.");
         }
-        file.write_all(&buf[..n]).map_err(|e| format!("Could not write upload chunk: {e}"))?;
+        file.write_all(&buf[..n]).context("Could not write upload chunk")?;
     }
     let new_written = expected_offset + added;
     {
         let mut map = UPLOADS.lock().unwrap();
         if let Some(s) = map.get_mut(id) { s.written = new_written; }
-        else { return Err("Upload was cancelled.".into()); }
+        else { bail!("Upload was cancelled."); }
     }
     Ok(json!({ "ok": true, "written": new_written }))
 }
@@ -321,7 +321,7 @@ pub fn abort_upload(id: &str) {
 
 /// Complete a chunked upload, atomically promoting its `.part` file into `work/attachments/`.
 pub fn finish_upload(id: &str, preview_b64: Option<&str>) -> Result<Value, String> {
-    if !valid_upload_id(id) { return Err("Invalid upload id.".into()); }
+    if !valid_upload_id(id) { bail!("Invalid upload id."); }
     let session = UPLOADS.lock().unwrap().remove(id).ok_or_else(|| "Upload session not found or expired.".to_string())?;
     let _guard = session.io_lock.lock().unwrap();
     let res = finalize_part(&session.path, session.filename.as_deref(), preview_b64);
@@ -332,21 +332,21 @@ pub fn finish_upload(id: &str, preview_b64: Option<&str>) -> Result<Value, Strin
 /// Stream a raw binary upload directly to disk in 256 KB chunks and finalize it.
 pub fn save_stream(reader: &mut dyn Read, filename: Option<&str>, preview_b64: Option<&str>) -> Result<Value, String> {
     let dir = paths::work("attachments");
-    fs::create_dir_all(&dir).map_err(|e| format!("Could not prepare attachments folder: {e}"))?;
+    fs::create_dir_all(&dir).context("Could not prepare attachments folder")?;
     prune_stale_uploads(&dir);
     let part = dir.join(format!(".up-{}-{}.part", paths::stamp(), paths::random_hex(2)));
     let copy_res = (|| -> Result<u64, String> {
-        let mut file = fs::File::create(&part).map_err(|e| format!("Could not create attachment file: {e}"))?;
+        let mut file = fs::File::create(&part).context("Could not create attachment file")?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut total: u64 = 0;
         loop {
-            let n = reader.read(&mut buf).map_err(|e| format!("Upload read failed: {e}"))?;
+            let n = reader.read(&mut buf).context("Upload read failed")?;
             if n == 0 { break; }
             total = total.saturating_add(n as u64);
             if total > MAX_BYTES {
-                return Err(format!("File exceeds the {} limit.", human_size(MAX_BYTES)));
+                bail!("File exceeds the {} limit.", human_size(MAX_BYTES));
             }
-            file.write_all(&buf[..n]).map_err(|e| format!("Could not write attachment: {e}"))?;
+            file.write_all(&buf[..n]).context("Could not write attachment")?;
         }
         Ok(total)
     })();
@@ -368,7 +368,7 @@ const VOICE_SUFFIX: &str = "-voice.wav";
 pub const VOICE_LABEL: &str = "Voice message";
 
 fn voice_info(name: &str, path: &std::path::Path) -> Info {
-    Info { name: name.into(), kind: "voice".into(), label: VOICE_LABEL.into(), read: path.display().to_string(), note: "voice message".into() }
+    Info { name: name.into(), kind: "voice".into(), label: VOICE_LABEL.into(), read: path.shown(), note: "voice message".into() }
 }
 
 /// Keep a voice message's WAV recording (base64 or a `data:` URL) as an attachment of its own kind: played back in the
@@ -387,7 +387,7 @@ pub fn save_voice(data: &str) -> Option<Value> {
 /// Attach a local file path dropped on the window (streamed copy, supports up to 10 GB in O(1) RAM).
 #[cfg_attr(windows, allow(dead_code))]
 pub fn attach_path(path: &std::path::Path) -> Value {
-    let label = paths::base_name(&path.display().to_string());
+    let label = paths::base_name(&path.shown());
     let refuse = |why: &str| json!({"ok": false, "label": label, "error": why});
     let len = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     if len == 0 { return refuse(&format!("Could not attach {label}.")); }
@@ -406,7 +406,7 @@ pub fn attach_path(path: &std::path::Path) -> Value {
 }
 
 fn safe_filename(label: &str) -> String {
-    static SAFE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^A-Za-z0-9._ -]+").unwrap());
+    static SAFE_RE: Pattern = Pattern::new(r"[^A-Za-z0-9._ -]+");
     let safe = SAFE_RE.replace_all(label, "_");
     let safe: String = safe.chars().rev().take(80).collect::<Vec<_>>().into_iter().rev().collect();
     if safe.is_empty() { "file".to_string() } else { safe }
@@ -424,13 +424,13 @@ fn save_vision_preview(dir: &Path, stamp: &str, preview_b64: &str) -> Option<(St
 }
 
 fn finalize_part(part: &Path, filename: Option<&str>, preview_b64: Option<&str>) -> Result<Value, String> {
-    let len = fs::metadata(part).map(|m| m.len()).map_err(|e| format!("Could not inspect uploaded file: {e}"))?;
-    if len == 0 { return Err("File is empty.".into()); }
-    if len > MAX_BYTES { return Err(format!("File exceeds the {} limit.", human_size(MAX_BYTES))); }
+    let len = fs::metadata(part).map(|m| m.len()).context("Could not inspect uploaded file")?;
+    if len == 0 { bail!("File is empty."); }
+    if len > MAX_BYTES { bail!("File exceeds the {} limit.", human_size(MAX_BYTES)); }
     let dir = paths::work("attachments");
-    fs::create_dir_all(&dir).map_err(|e| format!("Could not prepare attachments folder: {e}"))?;
+    fs::create_dir_all(&dir).context("Could not prepare attachments folder")?;
     let stamp = format!("{}-{:02}", paths::stamp(), COUNT.fetch_add(1, Ordering::SeqCst) + 1);
-    let filename = filename.map(|f| paths::base_name(f).trim().to_string()).filter(|f| !f.is_empty());
+    let filename = filename.map(|f| paths::base_name(f).trim().to_string()).nonempty();
     let label = filename.clone().unwrap_or_else(|| "pasted image".to_string());
     let ext = label.rfind('.').map(|i| label[i..].to_lowercase()).unwrap_or_default();
     let is_image = filename.is_none() || IMAGE_EXT.contains(&ext.as_str());
@@ -439,16 +439,16 @@ fn finalize_part(part: &Path, filename: Option<&str>, preview_b64: Option<&str>)
         // If the browser supplied a downscaled vision preview for a large image, keep BOTH:
         // 1) the untouched full-resolution original on disk, and
         // 2) a crisp <=2400px preview so every AI vision API can inspect it without hitting size caps.
-        if let Some(prev) = preview_b64.filter(|s| !s.is_empty())
+        if let Some(prev) = preview_b64.nonempty()
             && let Some((pname, ppath)) = save_vision_preview(&dir, &stamp, prev)
         {
             let orig_name = format!("{stamp}-{}", safe_filename(&label));
             let orig_path = dir.join(&orig_name);
-            fs::rename(part, &orig_path).map_err(|e| format!("Could not save attachment: {e}"))?;
+            fs::rename(part, &orig_path).context("Could not save attachment")?;
             let size_s = human_size(len);
             let note = format!("image preview of {label} ({size_s}); untouched full-resolution original is at {}", orig_path.display());
-            remember(&Info { name: pname.clone(), kind: "image".into(), label: label.clone(), read: ppath.display().to_string(), note });
-            remember(&Info { name: orig_name.clone(), kind: "doc".into(), label: label.clone(), read: orig_path.display().to_string(), note: format!("full-resolution original image {label} ({size_s})") });
+            remember(&Info { name: pname.clone(), kind: "image".into(), label: label.clone(), read: ppath.shown(), note });
+            remember(&Info { name: orig_name.clone(), kind: "doc".into(), label: label.clone(), read: orig_path.shown(), note: format!("full-resolution original image {label} ({size_s})") });
             return Ok(json!({
                 "ok": true, "name": pname, "kind": "image", "label": label,
                 "url": format!("/att/{pname}"), "original_url": format!("/att/{orig_name}"),
@@ -465,15 +465,15 @@ fn finalize_part(part: &Path, filename: Option<&str>, preview_b64: Option<&str>)
             let path = dir.join(&name);
             if img.to_rgba8().save(&path).is_ok() {
                 let _ = fs::remove_file(part);
-                remember(&Info { name: name.clone(), kind: "image".into(), label: label.clone(), read: path.display().to_string(), note: "image".into() });
+                remember(&Info { name: name.clone(), kind: "image".into(), label: label.clone(), read: path.shown(), note: "image".into() });
                 return Ok(json!({"ok": true, "name": name, "kind": "image", "label": label, "url": format!("/att/{name}"), "bytes": len}));
             }
         }
-        if filename.is_none() { return Err("Could not decode pasted image.".into()); }
+        if filename.is_none() { bail!("Could not decode pasted image."); }
         // Enormous image (>24 MB) without browser preview: keep the untouched full-res file on disk.
         let orig_name = format!("{stamp}-{}", safe_filename(&label));
         let orig_path = dir.join(&orig_name);
-        fs::rename(part, &orig_path).map_err(|e| format!("Could not save attachment: {e}"))?;
+        fs::rename(part, &orig_path).context("Could not save attachment")?;
         let size_s = human_size(len);
         // If <=64 MB and Rust can decode it, generate a companion vision preview so AIs can see it cleanly.
         if len <= MAX_INLINE_DECODE && let Ok(mut img) = image::open(&orig_path) {
@@ -482,7 +482,7 @@ fn finalize_part(part: &Path, filename: Option<&str>, preview_b64: Option<&str>)
             let ppath = dir.join(&pname);
             if img.to_rgba8().save(&ppath).is_ok() {
                 let note = format!("image preview of {label} ({size_s}); untouched full-resolution original is at {}", orig_path.display());
-                remember(&Info { name: pname.clone(), kind: "image".into(), label: label.clone(), read: ppath.display().to_string(), note });
+                remember(&Info { name: pname.clone(), kind: "image".into(), label: label.clone(), read: ppath.shown(), note });
                 return Ok(json!({
                     "ok": true, "name": pname, "kind": "image", "label": label,
                     "url": format!("/att/{pname}"), "original_url": format!("/att/{orig_name}"),
@@ -492,14 +492,14 @@ fn finalize_part(part: &Path, filename: Option<&str>, preview_b64: Option<&str>)
         }
         let kind = if BROWSER_IMAGE_EXT.contains(&ext.as_str()) { "image" } else { "doc" };
         let note = format!("large image file {label} ({size_s})");
-        remember(&Info { name: orig_name.clone(), kind: kind.into(), label: label.clone(), read: orig_path.display().to_string(), note });
+        remember(&Info { name: orig_name.clone(), kind: kind.into(), label: label.clone(), read: orig_path.shown(), note });
         return Ok(json!({"ok": true, "name": orig_name, "kind": kind, "label": label, "url": format!("/att/{orig_name}"), "bytes": len}));
     }
 
     let name = format!("{stamp}-{}", safe_filename(&label));
     let path = dir.join(&name);
-    fs::rename(part, &path).map_err(|e| format!("Could not save attachment: {e}"))?;
-    let shown = path.display().to_string();
+    fs::rename(part, &path).context("Could not save attachment")?;
+    let shown = path.shown();
     let size_s = human_size(len);
     let mut info = Info { name: name.clone(), kind: "doc".into(), label: label.clone(), read: shown.clone(), note: format!("document ({size_s})") };
     if OFFICE_EXT.contains(&ext.as_str()) && len <= MAX_INLINE_DECODE {
@@ -529,24 +529,24 @@ fn save_raw(raw: Vec<u8>, filename: Option<&str>) -> Option<Value> {
     save_stream(&mut cur, filename, None).ok()
 }
 
-static UNESCAPE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);").unwrap());
-static LAST_NUM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").unwrap());
-static DOCX_PARA_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</(?:w:p)>").unwrap());
-static DOCX_TEXT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<(?:w:t)(?:\s[^>]*)?>([^<]*)").unwrap());
-static ODT_PARA_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</(?:text:p|text:h)>").unwrap());
-static ODT_TEXT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<(?:text:p|text:h|text:span)(?:\s[^>]*)?>([^<]*)").unwrap());
-static PPTX_PARA_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</(?:a:p)>").unwrap());
-static PPTX_TEXT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<(?:a:t)(?:\s[^>]*)?>([^<]*)").unwrap());
-static RTF_PARD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\pard?\b").unwrap());
-static RTF_HEX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\'[0-9a-f]{2}").unwrap());
-static RTF_CTRL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\[a-zA-Z]+-?\d* ?").unwrap());
-static SLIDE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^ppt/slides/slide\d+\.xml$").unwrap());
-static XLSX_T_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<t[^>]*>([^<]*)</t>").unwrap());
-static XLSX_SI_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<si>(.*?)</si>").unwrap());
-static XLSX_SHEET_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^xl/worksheets/sheet\d+\.xml$").unwrap());
-static XLSX_ROW_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<row[^>]*>(.*?)</row>").unwrap());
-static XLSX_CELL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<c([^>]*)>(.*?)</c>").unwrap());
-static XLSX_V_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<v>([^<]*)</v>").unwrap());
+static UNESCAPE_RE: Pattern = Pattern::new(r"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);");
+static LAST_NUM_RE: Pattern = Pattern::new(r"\d+");
+static DOCX_PARA_RE: Pattern = Pattern::new(r"</(?:w:p)>");
+static DOCX_TEXT_RE: Pattern = Pattern::new(r"<(?:w:t)(?:\s[^>]*)?>([^<]*)");
+static ODT_PARA_RE: Pattern = Pattern::new(r"</(?:text:p|text:h)>");
+static ODT_TEXT_RE: Pattern = Pattern::new(r"<(?:text:p|text:h|text:span)(?:\s[^>]*)?>([^<]*)");
+static PPTX_PARA_RE: Pattern = Pattern::new(r"</(?:a:p)>");
+static PPTX_TEXT_RE: Pattern = Pattern::new(r"<(?:a:t)(?:\s[^>]*)?>([^<]*)");
+static RTF_PARD_RE: Pattern = Pattern::new(r"\\pard?\b");
+static RTF_HEX_RE: Pattern = Pattern::new(r"\\'[0-9a-f]{2}");
+static RTF_CTRL_RE: Pattern = Pattern::new(r"\\[a-zA-Z]+-?\d* ?");
+static SLIDE_RE: Pattern = Pattern::new(r"^ppt/slides/slide\d+\.xml$");
+static XLSX_T_RE: Pattern = Pattern::new(r"<t[^>]*>([^<]*)</t>");
+static XLSX_SI_RE: Pattern = Pattern::new(r"(?s)<si>(.*?)</si>");
+static XLSX_SHEET_RE: Pattern = Pattern::new(r"^xl/worksheets/sheet\d+\.xml$");
+static XLSX_ROW_RE: Pattern = Pattern::new(r"(?s)<row[^>]*>(.*?)</row>");
+static XLSX_CELL_RE: Pattern = Pattern::new(r"(?s)<c([^>]*)>(.*?)</c>");
+static XLSX_V_RE: Pattern = Pattern::new(r"<v>([^<]*)</v>");
 
 fn unescape(s: &str) -> String {
     UNESCAPE_RE.replace_all(s, |c: &regex::Captures| {

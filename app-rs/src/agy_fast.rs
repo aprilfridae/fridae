@@ -17,8 +17,8 @@ use std::{
 
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::paths::{self, PATHS, Start};
-use crate::store_util::{err_json, lock};
 
 /// Key used inside every agent's `mcpServers` config and `--allowedTools` (`mcp__agy_fast`).
 pub const SERVER_NAME: &str = "agy_fast";
@@ -79,8 +79,8 @@ pub fn node_info() -> Option<(PathBuf, u32, String)> {
 /// Version string from bundled `agy-fast/plugin.json`.
 pub fn version() -> Option<String> {
     let text = fs::read_to_string(kit_dir().join("plugin.json")).ok()?;
-    let v: Value = serde_json::from_str(&text).ok()?;
-    v["version"].as_str().map(str::to_string)
+    let v: Value = parse_json(&text)?;
+    v.owned("version")
 }
 
 /// Whether Fridae should attach `agy_fast` to chats.
@@ -106,24 +106,24 @@ pub fn mcp_entry(workspace: Option<&Path>, full: bool) -> Option<Value> {
         return None;
     }
     let mut env = serde_json::Map::new();
-    let deny_read: Vec<String> = paths::app_secrets().into_iter().map(|p| p.display().to_string()).collect();
-    let mut deny_write: Vec<String> = paths::app_protected().into_iter().map(|(p, _)| p.display().to_string()).collect();
+    let deny_read: Vec<String> = paths::app_secrets().into_iter().map(|p| p.shown()).collect();
+    let mut deny_write: Vec<String> = paths::app_protected().into_iter().map(|(p, _)| p.shown()).collect();
     if let Some(ws) = workspace {
-        deny_write.push(ws.join(".agents").join("mcp_config.json").display().to_string());
-        deny_write.push(ws.join(".agents").join("hooks.json").display().to_string());
-        deny_write.push(ws.join(".cursor").display().to_string());
-        env.insert("FRIDAE_WORKSPACE".into(), json!(ws.display().to_string()));
+        deny_write.push(ws.join(".agents").join("mcp_config.json").shown());
+        deny_write.push(ws.join(".agents").join("hooks.json").shown());
+        deny_write.push(ws.join(".cursor").shown());
+        env.set("FRIDAE_WORKSPACE", json!(ws.shown()));
     }
     let tools = if full { FULL_TOOLS } else { READ_ONLY_TOOLS };
-    env.insert("FRIDAE_AGY_FAST_TOOLS".into(), json!(tools));
-    env.insert("FRIDAE_DENY_READ".into(), json!(serde_json::to_string(&deny_read).unwrap_or_else(|_| "[]".into())));
-    env.insert("FRIDAE_DENY_WRITE".into(), json!(serde_json::to_string(&deny_write).unwrap_or_else(|_| "[]".into())));
-    env.insert("AGY_FAST_AUTO_UPDATE".into(), json!("off"));
-    env.insert("AGY_FAST_ALLOW_OUTSIDE_CWD".into(), json!("0"));
+    env.set("FRIDAE_AGY_FAST_TOOLS", json!(tools));
+    env.set("FRIDAE_DENY_READ", json!(serde_json::to_string(&deny_read).unwrap_or_else(|_| "[]".into())));
+    env.set("FRIDAE_DENY_WRITE", json!(serde_json::to_string(&deny_write).unwrap_or_else(|_| "[]".into())));
+    env.set("AGY_FAST_AUTO_UPDATE", json!("off"));
+    env.set("AGY_FAST_ALLOW_OUTSIDE_CWD", json!("0"));
     Some(json!({
         "type": "stdio",
-        "command": node.display().to_string(),
-        "args": [guard_script().display().to_string()],
+        "command": node.shown(),
+        "args": [guard_script().shown()],
         "env": Value::Object(env),
     }))
 }
@@ -159,7 +159,7 @@ pub fn status() -> Value {
         "has_rg": paths::which("rg").is_some(),
         "cli_available": paths::find_antigravity().is_some(),
         "cli_installed": cli_installed(),
-        "cli_path": cli_plugin_dir().display().to_string(),
+        "cli_path": cli_plugin_dir().shown(),
     })
 }
 
@@ -174,7 +174,7 @@ pub fn check_live() -> Value {
     let Some(entry) = mcp_entry(Some(&PATHS.work), false) else {
         return err_json("Requires Node.js >= 20 and bundled agy-fast runtime.");
     };
-    let Some(cmd_str) = entry["command"].as_str() else {
+    let Some(cmd_str) = entry.str("command") else {
         return err_json("Missing node path.");
     };
     let mut cmd = Command::new(cmd_str);
@@ -225,7 +225,7 @@ pub fn check_live() -> Value {
             let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
             if msg["id"] == 2 {
                 if let Some(arr) = msg["result"]["tools"].as_array() {
-                    tools = arr.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+                    tools = arr.iter().filter_map(|t| t.owned("name")).collect();
                 }
                 break;
             }
@@ -250,7 +250,7 @@ fn check_no_symlinks(path: &Path, root: &Path) -> Result<(), String> {
     loop {
         if let Ok(meta) = fs::symlink_metadata(&cur) {
             if meta.file_type().is_symlink() {
-                return Err(format!("Refusing to traverse or modify symlink `{}`.", cur.display()));
+                bail!("Refusing to traverse or modify symlink `{}`.", cur.display());
             }
         }
         if cur == root {
@@ -265,9 +265,9 @@ fn check_no_symlinks(path: &Path, root: &Path) -> Result<(), String> {
 fn copy_plugin_tree(src: &Path, dst: &Path) -> Result<(), String> {
     check_no_symlinks(dst, &paths::home_dir())?;
     if fs::symlink_metadata(dst).is_ok() {
-        fs::remove_dir_all(dst).map_err(|e| format!("Could not replace existing plugin folder: {e}"))?;
+        fs::remove_dir_all(dst).context("Could not replace existing plugin folder")?;
     }
-    fs::create_dir_all(dst).map_err(|e| format!("Could not create plugin folder: {e}"))?;
+    fs::create_dir_all(dst).context("Could not create plugin folder")?;
     for rel in [
         "plugin.json",
         "mcp_config.json",
@@ -281,7 +281,7 @@ fn copy_plugin_tree(src: &Path, dst: &Path) -> Result<(), String> {
         let s = src.join(rel);
         let d = dst.join(rel);
         if let Some(parent) = d.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("Could not create folder: {e}"))?;
+            fs::create_dir_all(parent).context("Could not create folder")?;
         }
         fs::copy(&s, &d).map_err(|e| format!("Could not copy {rel}: {e}"))?;
     }

@@ -1,4 +1,4 @@
-use crate::store_util::{Fields, StrErr};
+use crate::prelude::*;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -28,7 +28,7 @@ fn ai_of(provider: &str) -> &'static str {
 }
 
 fn session(roots: &Roots, ai: &str, native: Option<&str>) -> Option<Session> {
-    let id = native.filter(|n| !n.is_empty())?;
+    let id = native.nonempty()?;
     let file = match ai {
         "claude" => claude_code::file_of(&roots.claude, id),
         "chatgpt" => codex::file_of(&roots.codex, id),
@@ -46,7 +46,7 @@ fn natives(conn: &Connection) -> HashMap<String, String> {
     let Ok(mut stmt) = conn.prepare(&format!("SELECT provider_thread_id, payload_json FROM {P}provider_threads")) else { return HashMap::new() };
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)));
     let rows: Vec<(String, String)> = rows.map(|r| r.filter_map(Result::ok).collect()).unwrap_or_default();
-    rows.into_iter().filter_map(|(id, p)| Some((id, serde_json::from_str::<Value>(&p).ok()?["nativeThreadRef"]["nativeId"].as_str()?.to_string()))).collect()
+    rows.into_iter().filter_map(|(id, p)| Some((id, parse_json(&p)?["nativeThreadRef"].str("nativeId")?.to_string()))).collect()
 }
 
 fn newer(conn: &Connection, roots: &Roots) -> Result<Vec<Found>, String> {
@@ -61,7 +61,7 @@ fn newer(conn: &Connection, roots: &Roots) -> Result<Vec<Found>, String> {
     for (id, project, title, provider, active, updated, payload) in rows.filter_map(Result::ok) {
         let p: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
         let first: Option<String> = conn.query_row(&format!("SELECT payload_json FROM {P}messages WHERE thread_id = ?1 AND role = 'user' ORDER BY created_at LIMIT 1"), [&id], |r| r.get(0)).ok();
-        let Some(first) = first.and_then(|f| serde_json::from_str::<Value>(&f).ok()) else { continue };
+        let Some(first) = first.and_then(|f| parse_json(&f)) else { continue };
         if p["lineage"]["relationshipToParent"] == "subagent" {
             continue;
         }
@@ -70,7 +70,7 @@ fn newer(conn: &Connection, roots: &Roots) -> Result<Vec<Found>, String> {
             name: name_or(Some(&title), &said(first.text("text"))),
             origin: "T3 Code".into(),
             ai: ai.into(),
-            project: projects.get(&project).cloned().or_else(|| p["worktreePath"].as_str().map(str::to_string)),
+            project: projects.get(&project).cloned().or_else(|| p.owned("worktreePath")),
             updated: time_of(&json!(updated)).unwrap_or(0.0),
             session: session(roots, ai, active.as_ref().and_then(|a| natives.get(a)).map(String::as_str)),
             id,
@@ -90,7 +90,7 @@ fn older(conn: &Connection, roots: &Roots) -> Result<Vec<Found>, String> {
         let Ok(first) = conn.query_row("SELECT text FROM projection_thread_messages WHERE thread_id = ?1 AND role = 'user' ORDER BY created_at LIMIT 1", [&id], |r| r.get::<_, String>(0)) else { continue };
         let ran: Option<(String, Option<String>)> = conn.query_row("SELECT provider_name, resume_cursor_json FROM provider_session_runtime WHERE thread_id = ?1", [&id], |r| Ok((r.get(0)?, r.get(1)?))).ok();
         let ai = ai_of(ran.as_ref().map(|(p, _)| p.as_str()).unwrap_or(""));
-        let cursor: Value = ran.and_then(|(_, c)| serde_json::from_str(&c?).ok()).unwrap_or(Value::Null);
+        let cursor: Value = ran.and_then(|(_, c)| parse_json(&c?)).unwrap_or(Value::Null);
         let native = ["resume", "sessionId", "threadId"].iter().find_map(|k| cursor[*k].as_str());
         out.push(Found {
             name: name_or(Some(&title), &said(&first)),
@@ -130,7 +130,7 @@ fn texts(v: &Value) -> Value {
     match v {
         Value::String(_) | Value::Array(_) => v.clone(),
         Value::Object(o) => {
-            let said: Vec<&str> = ["stdout", "stderr", "output", "text", "content"].iter().filter_map(|k| o.get(*k)?.as_str()).filter(|s| !s.trim().is_empty()).collect();
+            let said: Vec<&str> = ["stdout", "stderr", "output", "text", "content"].iter().filter_map(|k| o.get(*k)?.as_str()).nonblank().collect();
             json!(said.join("\n"))
         }
         _ => Value::Null,
@@ -148,7 +148,7 @@ fn step(log: &mut Log, kind: &str, d: &Value) {
             log.tool_out(call, &texts(&d["output"]), failed || d["exitCode"].as_i64().is_some_and(|c| c != 0));
         }
         "dynamic_tool" => {
-            log.tool(d["toolName"].as_str().unwrap_or("tool"), &d["input"], call);
+            log.tool(d.str("toolName").unwrap_or("tool"), &d["input"], call);
             log.tool_out(call, &texts(&d["output"]), failed);
         }
         "file_change" => log.tool("Edit", &json!({"path": d["fileName"]}), call),

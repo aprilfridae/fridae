@@ -1,16 +1,17 @@
 //! Voice messages' speech to text, on this computer: `rbx stt` (NVIDIA's Parakeet TDT 0.6B v3 run by sherpa-onnx,
 //! int8 on the CPU). The model is fetched once, on the first voice message, into the app's own `stt` folder beside
 //! the knowledge index; the recording never leaves the computer.
+use crate::prelude::*;
 use crate::paths::{self, Start};
 use crate::{agents::BUS, attach, procs, promo::EngineLine};
-use crate::store_util::{err_json, lock, read_all};
+use crate::store_util::read_all;
 use serde_json::{Value, json};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, MutexGuard, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -56,7 +57,7 @@ pub fn status() -> Value {
 /// Starts fetching the model unless it is in place or on its way. Returns the status.
 pub fn setup() -> Value {
     if !model_present() && begin() {
-        let data = dir().display().to_string();
+        let data = dir().shown();
         let mut c = paths::cli(&["stt", "setup", "--data", &data, "--json-progress"]);
         paths::own_group(&mut c);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -156,7 +157,7 @@ impl Worker {
     fn spawn(mut cmd: Command) -> Result<Self, String> {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         paths::own_group(&mut cmd);
-        let mut child = cmd.start().map_err(|e| format!("Could not start the speech tools: {e}"))?;
+        let mut child = cmd.start().context("Could not start the speech tools")?;
         procs::record("stt", child.id());
         let mut writer = child.stdin.take().unwrap();
         let mut reader = BufReader::new(child.stdout.take().unwrap());
@@ -247,7 +248,7 @@ impl Worker {
         }
         let reply = match self.output.recv_timeout(timeout) {
             Ok(v) => v,
-            Err(mpsc::RecvTimeoutError::Timeout) => return Err("The speech tools took too long to answer.".to_string()),
+            Err(mpsc::RecvTimeoutError::Timeout) => bail!("The speech tools took too long to answer."),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(self.stopped_message()),
         };
         self.last = Instant::now();
@@ -280,7 +281,7 @@ fn ready(slot: &mut Option<Worker>) -> Result<&mut Worker, String> {
         worker.last = Instant::now();
         return Ok(worker);
     }
-    let cmd = paths::cli(&["stt", "serve", "--data", &dir().display().to_string()]);
+    let cmd = paths::cli(&["stt", "serve", "--data", &dir().shown()]);
     let worker = Worker::spawn(cmd)?;
     let pid = worker.child.id();
     thread::spawn(move || {

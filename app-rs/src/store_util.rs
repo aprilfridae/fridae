@@ -8,13 +8,13 @@ use std::{
     hash::{BuildHasherDefault, Hasher},
     io::{BufReader, Read, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+use crate::prelude::*;
 use crate::paths;
 
 #[derive(Default, Clone, Copy)]
@@ -239,7 +239,7 @@ pub fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
 }
 
 /// Trimmed text, or nothing when that leaves nothing.
-pub fn trimmed(v: Option<String>) -> Option<String> { v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string) }
+pub fn trimmed(v: Option<String>) -> Option<String> { v.as_deref().map(str::trim).nonempty().map(str::to_string) }
 
 /// On one line, with single spaces.
 pub(crate) fn flat_ws(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") }
@@ -266,7 +266,7 @@ pub(crate) fn read_all<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread
 
 /// Returns a trimmed, non-empty string if `v` is a JSON string.
 pub fn opt_str(v: &Value) -> Option<String> {
-    v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+    v.as_str().map(str::trim).nonempty().map(str::to_string)
 }
 
 /// Extracts and trims non-empty string field `k` from JSON object `v`.
@@ -406,7 +406,7 @@ pub(crate) fn err_json(msg: impl AsRef<str>) -> Value {
 
 /// Returns trimmed single-line text capped to `max` chars, or `None` when empty/non-string.
 pub(crate) fn clean_opt_line(v: &Value, max: usize) -> Option<String> {
-    opt_str(v).map(|s| sanitize_single_line(&s, max)).filter(|s| !s.is_empty())
+    opt_str(v).map(|s| sanitize_single_line(&s, max)).nonempty()
 }
 
 /// Combined byte length of all keys and values in a notepad map.

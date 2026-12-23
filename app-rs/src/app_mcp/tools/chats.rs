@@ -12,6 +12,7 @@ use super::{
     READ_IDEM, chat_chip, cursor_of, cut, max_len, opt_bool, opt_choice, opt_int, opt_text, page,
     reads, starts_threads, text, words, writes_threads,
 };
+use crate::prelude::*;
 use crate::agents::{self, Agent, Ask, Sender};
 use crate::app_mcp::{
     Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, chat_link,
@@ -19,7 +20,7 @@ use crate::app_mcp::{
     tool_def, trim_opt_str,
 };
 use crate::{chat_index, paths, projects};
-use crate::store_util::{Fields, flat_ws};
+use crate::store_util::flat_ws;
 
 const MAX_MESSAGE: usize = 120_000;
 const READ_BUDGET: usize = 30_000;
@@ -164,12 +165,12 @@ fn open_item(a: &Agent) -> Value {
 }
 
 fn saved_item(c: &Value, items: Option<usize>) -> Value {
-    let (id, title) = (c.text("id"), c["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("Chat"));
+    let (id, title) = (c.text("id"), c.str("name").nonempty().unwrap_or("Chat"));
     let subagent = !c["parent"].is_null() || !c["role"].is_null() || !c["team"].is_null();
-    json!({"chatId": id, "projectId": c["project"].as_str().map(project_id), "title": title, "link": chat_link(id, title),
-           "status": "closed", "latestRunId": null, "ai": c["ai"].as_str().unwrap_or("claude"), "model": c["model"].as_str(),
-           "runtimeMode": "full-access", "interactionMode": "default", "parentChatId": c["parent"].as_str(),
-           "subagent": subagent, "itemCount": items.unwrap_or_else(|| c["messages"].as_u64().unwrap_or(0) as usize), "updatedAt": c["updated"].as_f64().unwrap_or(0.0)})
+    json!({"chatId": id, "projectId": c.str("project").map(project_id), "title": title, "link": chat_link(id, title),
+           "status": "closed", "latestRunId": null, "ai": c.str("ai").unwrap_or("claude"), "model": c.str("model"),
+           "runtimeMode": "full-access", "interactionMode": "default", "parentChatId": c.str("parent"),
+           "subagent": subagent, "itemCount": items.unwrap_or_else(|| c.uint("messages") as usize), "updatedAt": c.float("updated")})
 }
 
 fn saved_file(id: &str) -> Option<Value> {
@@ -223,7 +224,7 @@ fn list_inner(call: &Call, args: &Map<String, Value>, cached_remote: bool) -> Ou
     let mut chats: Vec<Value> = if machine_filter.is_none() {
         let mut local: Vec<_> = agents::agents().iter().filter(|a| in_scope(&scope, a.project().as_deref())).map(|a| open_item(a)).collect();
         if statuses.iter().any(|s| s == "closed") {
-            local.extend(agents::history().iter().filter(|c| in_scope(&scope, c["project"].as_str())).map(|c| saved_item(c, None)));
+            local.extend(agents::history().iter().filter(|c| in_scope(&scope, c.str("project"))).map(|c| saved_item(c, None)));
         }
         local
     } else { Vec::new() };
@@ -233,7 +234,7 @@ fn list_inner(call: &Call, args: &Map<String, Value>, cached_remote: bool) -> Ou
         chats.extend(remote.into_iter().filter(|rc| match &want_pid {
             None => true,
             Some(None) => rc["projectId"].is_null(),
-            Some(Some(pid)) => rc["projectId"].as_str() == Some(pid.as_str()),
+            Some(Some(pid)) => rc.str("projectId") == Some(pid.as_str()),
         }));
     }
     chats.retain(|c| {
@@ -241,7 +242,7 @@ fn list_inner(call: &Call, args: &Map<String, Value>, cached_remote: bool) -> Ou
             && (subagents || c["subagent"] != true)
             && title_has.as_ref().is_none_or(|t| c.text("title").to_lowercase().contains(t))
     });
-    chats.sort_by(|a, b| b["updatedAt"].as_f64().unwrap_or(0.0).total_cmp(&a["updatedAt"].as_f64().unwrap_or(0.0)));
+    chats.sort_by(|a, b| b.float("updatedAt").total_cmp(&a.float("updatedAt")));
     let (shown, next) = page(&chats, cursor_of(args)?, limit);
     let project = match &scope { Some(Some(p)) => json!(project_id(p)), _ => Value::Null };
     Ok(json!({"projectId": project, "currentChatId": caller.agent.id, "chats": shown, "nextCursor": next, "total": chats.len()}))
@@ -340,12 +341,12 @@ fn search(call: &Call, args: &Map<String, Value>) -> Outcome {
 pub(crate) const SOME_WORDS: &str = "No chat had every word; these have some.";
 
 fn read_item(position: usize, e: &Value, offset: usize, max: usize) -> Value {
-    let full = match e["text"].as_str() {
+    let full = match e.str("text") {
         Some(t) => Some(t.to_string()),
         None => {
             let mut rest = e.as_object().cloned().unwrap_or_default();
             rest.remove("kind");
-            if matches!(e["kind"].as_str(), Some("appcard" | "appcard_done")) { rest.remove("card"); }
+            if matches!(e.str("kind"), Some("appcard" | "appcard_done")) { rest.remove("card"); }
             (!rest.is_empty()).then(|| Value::Object(rest).to_string())
         }
     };
@@ -377,7 +378,7 @@ fn relay_remote_chat(
 fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
     access::read_caller(call.scope)?;
     let id = text(args, "chatId").ok_or_else(|| fail("target_required", "Pass chatId."))?;
-    if let Some(res) = relay_remote_chat(call, id, |m, r| crate::chat_relay::read_remote_chat(m, r, args), |o, _| o["chat"]["title"].as_str().unwrap_or("Chat").into()) {
+    if let Some(res) = relay_remote_chat(call, id, |m, r| crate::chat_relay::read_remote_chat(m, r, args), |o, _| o["chat"].str("title").unwrap_or("Chat").into()) {
         return res;
     }
     let (mut chat, events, closed) = match agents::get(id) {
@@ -388,7 +389,7 @@ fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
             (item, a.log_snapshot(), false)
         }
         None => {
-            let d = saved_file(id).filter(|d| d["id"].as_str() == Some(paths::base_name(id).as_str())).ok_or_else(|| access::chat_not_found(id))?;
+            let d = saved_file(id).filter(|d| d.str("id") == Some(paths::base_name(id).as_str())).ok_or_else(|| access::chat_not_found(id))?;
             let events: Vec<_> = d["events"].as_array().cloned().unwrap_or_default().into_iter().filter(|e| e["kind"].is_string()).collect();
             let messages = events.iter().filter(|e| e["kind"] == "user").count();
             let summary = json!({"id": d["id"], "name": d["name"], "project": d["project"], "ai": d["ai"], "model": d["model"], "parent": d["parent"], "role": d["role"], "team": d["team"], "updated": d["updated"], "messages": messages});
@@ -407,7 +408,7 @@ fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
     let offset = opt_int(args, "textOffset", 0, i64::MAX)?.unwrap_or(0) as usize;
     let around = opt_int(args, "around", 0, i64::MAX)?.map(|a| a as usize);
     let radius = opt_int(args, "radius", 1, 50)?.unwrap_or(6) as usize;
-    let viewed: Vec<_> = events.iter().enumerate().filter(|(_, e)| view == "activity" || matches!(e["kind"].as_str(), Some("user" | "text" | "error"))).collect();
+    let viewed: Vec<_> = events.iter().enumerate().filter(|(_, e)| view == "activity" || matches!(e.str("kind"), Some("user" | "text" | "error"))).collect();
     let (picked, has_more, newest_first) = if let Some(item_id) = text(args, "itemId") {
         let pos = item_id.strip_prefix('i').and_then(|p| p.parse::<usize>().ok());
         let hit = viewed.iter().find(|(p, _)| Some(*p) == pos).copied().ok_or_else(|| fail("invalid_request", "That item is not in this chat's view. Read the chat again for item ids."))?;
@@ -495,7 +496,7 @@ fn account_of(a: &Agent) -> String {
     let place = a.log_snapshot().iter().rev().find(|e| e["kind"] == "account_pick").and_then(|e| e["account"].as_u64()).unwrap_or(1);
     if place <= 1 { return String::new(); }
     crate::accounts::state()[a.ai().as_str()].items("accounts")
-        .find(|x| x["n"].as_u64() == Some(place)).and_then(|x| x["name"].as_str()).unwrap_or("").into()
+        .find(|x| x["n"].as_u64() == Some(place)).and_then(|x| x.str("name")).unwrap_or("").into()
 }
 
 #[allow(clippy::type_complexity)]
@@ -545,7 +546,7 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
             None => (None, default_project(&caller).and_then(|p| project_name(&p))),
         };
         let res = crate::chat_relay::launch_remote_chat(&machine, &title, remote_id, by_name.as_deref(), ai.as_deref(), model.as_deref(), effort.as_deref(), runtime.as_str(), message.as_deref(), &caller.agent.id, caller.limits.runtime.as_str()).map_err(relay_err)?;
-        if let Some(qid) = res["chatId"].as_str() { call.links(vec![chat_chip(qid, res["title"].as_str().unwrap_or(&title))]); }
+        if let Some(qid) = res.str("chatId") { call.links(vec![chat_chip(qid, res.str("title").unwrap_or(&title))]); }
         return Ok(res);
     }
     let project = match (explicit_project_id, scratch) {
@@ -601,7 +602,7 @@ fn send(call: &Call, args: &Map<String, Value>) -> Outcome {
     max_len("message", &message, MAX_MESSAGE)?;
     let mode_str = opt_choice(args, "mode", &["auto", "restart"])?.unwrap_or_else(|| "auto".into());
     if let Some(raw) = text(args, "chatId")
-        && let Some(res) = relay_remote_chat(call, raw, |m, r| crate::chat_relay::send_remote_chat(m, r, &message, &mode_str, &caller.agent.id, caller.limits.runtime.as_str()), |o, _| o["title"].as_str().unwrap_or("Chat").into())
+        && let Some(res) = relay_remote_chat(call, raw, |m, r| crate::chat_relay::send_remote_chat(m, r, &message, &mode_str, &caller.agent.id, caller.limits.runtime.as_str()), |o, _| o.str("title").unwrap_or("Chat").into())
     { return res; }
     let target = access::resolve_chat(&caller, text(args, "chatId"), false)?;
     if target.id == caller.agent.id { return Err(fail("invalid_request", "A chat cannot send to itself.")); }
@@ -631,7 +632,7 @@ fn interrupt(call: &Call, args: &Map<String, Value>) -> Outcome {
     opt_text(args, "reason")?;
     opt_bool(args, "stop")?;
     if let Some(raw) = text(args, "chatId")
-        && let Some(res) = relay_remote_chat(call, raw, |m, r| crate::chat_relay::interrupt_remote_chat(m, r, &caller.agent.id, caller.limits.runtime.as_str()), |o, _| o["title"].as_str().unwrap_or("Chat").into())
+        && let Some(res) = relay_remote_chat(call, raw, |m, r| crate::chat_relay::interrupt_remote_chat(m, r, &caller.agent.id, caller.limits.runtime.as_str()), |o, _| o.str("title").unwrap_or("Chat").into())
     { return res; }
     let target = resolve_writable_target(&caller, args, false)?;
     call.links(vec![chip(&target)]);

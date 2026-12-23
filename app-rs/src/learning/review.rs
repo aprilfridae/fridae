@@ -2,12 +2,13 @@
 //! validates JSON items, applies/proposes them via `rbx learn`, and posts a `learned` event.
 
 use super::{char_len, cut_end, finish_prompt, push_section};
+use crate::prelude::*;
 use crate::{
     agents::Writer,
     learning::validate::{self, Span},
     paths::{self, PATHS},
     skill_usage::knowledge,
-    store_util::{Fields, flat_ws},
+    store_util::flat_ws,
 };
 use serde_json::{Value, json};
 use std::{collections::{BTreeMap, HashSet}, fs, path::{Path, PathBuf}, time::Duration};
@@ -75,7 +76,7 @@ pub fn reviewer_writer_with(chat_writer: &Writer, default_ai: &str, model_of: &d
 pub fn model_label(model: Option<&str>, ai: &str) -> String {
     let m = model.unwrap_or(ai);
     let m = m.rsplit('/').next().unwrap_or(m);
-    let mut words: Vec<&str> = m.split('-').filter(|w| !w.is_empty()).collect();
+    let mut words: Vec<&str> = m.split('-').nonempty().collect();
     if words.len() > 1 && level_rank(words[words.len() - 1]) < 6 { words.pop(); }
     words.iter().map(|w| {
         let mut c = w.chars();
@@ -156,12 +157,12 @@ fn neutralize_untrusted_close(s: &str) -> String {
 fn build_recall_prompt(query: &str, matches: &[Value]) -> String {
     let mut excerpts = String::new();
     for m in matches.iter().take(5) {
-        excerpts.push_str(&format!("\n### {} ({}) {}\n", m["title"].as_str().unwrap_or("Untitled"), m.text("date"), m.text("link")));
+        excerpts.push_str(&format!("\n### {} ({}) {}\n", m.str("title").unwrap_or("Untitled"), m.text("date"), m.text("link")));
         if let Some(around) = m["around"].as_array() {
             for item in around.iter().take(7) {
-                excerpts.push_str(&format!("- {}: {}\n", item["role"].as_str().unwrap_or("msg"), cut_end(&crate::compact::mask(item.text("text")), 500)));
+                excerpts.push_str(&format!("- {}: {}\n", item.str("role").unwrap_or("msg"), cut_end(&crate::compact::mask(item.text("text")), 500)));
             }
-        } else if let Some(snip) = m["snippet"].as_str() {
+        } else if let Some(snip) = m.str("snippet") {
             excerpts.push_str(&format!("- snippet: {}\n", cut_end(&crate::compact::mask(snip), 400)));
         }
         if excerpts.chars().count() > 9_000 { break; }
@@ -214,7 +215,7 @@ pub(crate) fn apply_cli(propose: bool, input: &Value) -> Option<Value> {
     #[cfg(not(test))] {
         let cmd = paths::cli(&["learn", if propose { "propose" } else { "apply" }, "--json"]);
         let (out, _, ok) = crate::signin::run_fed(cmd, Duration::from_secs(90), Some(input.to_string()), "learning", &|| false)?;
-        ok.then(|| serde_json::from_str(out.trim()).ok()).flatten()
+        ok.then(|| parse_json(out.trim())).flatten()
     }
 }
 
@@ -224,7 +225,7 @@ fn is_review_learned_event(e: &Value) -> bool {
     }
     if let Some(items) = e["items"].as_array()
         && !items.is_empty()
-        && items.iter().all(|it| it["kind"].as_str() == Some("style_guide"))
+        && items.iter().all(|it| it.str("kind") == Some("style_guide"))
     {
         return false;
     }
@@ -257,7 +258,7 @@ fn skill_in_knowledge(know: &Path, name: &str) -> Option<(String, String, PathBu
             if e.file_name().to_string_lossy().eq_ignore_ascii_case(bare)
                 && let Ok(text) = fs::read_to_string(e.path().join("SKILL.md"))
             {
-                return Some((e.file_name().to_string_lossy().into_owned(), text, e.path()));
+                return Some((e.file_name().shown(), text, e.path()));
             }
         }
     }
@@ -271,7 +272,7 @@ fn skill_tree(dir: &Path) -> Vec<(String, PathBuf)> {
     let (mut out, mut stack) = (Vec::new(), vec![(dir.to_path_buf(), String::new())]);
     while let Some((d, rel)) = stack.pop() {
         for e in fs::read_dir(&d).into_iter().flatten().flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
+            let name = e.file_name().shown();
             let Ok(ft) = e.file_type() else { continue };
             if name.starts_with('.') || ft.is_symlink() { continue; }
             let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
@@ -295,7 +296,7 @@ fn skill_folder_hash(tree: &[(String, PathBuf)]) -> String {
 }
 
 fn read_vault_record(know: &Path, file: &str) -> Value {
-    fs::read_to_string(know.join(crate::categories::STATE).join(file)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({}))
+    read_json(know.join(crate::categories::STATE).join(file)).unwrap_or_else(|| json!({}))
 }
 
 fn skill_unit_of(rel: &str) -> Option<(String, String)> {
@@ -307,7 +308,7 @@ fn skill_unit_of(rel: &str) -> Option<(String, String)> {
 
 fn is_untouched_shipped_or_vault(know: &Path, skill_dir: &Path) -> bool {
     let Ok(r) = skill_dir.strip_prefix(know) else { return false };
-    let rel = r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+    let rel = r.components().map(|c| c.as_os_str().shown()).collect::<Vec<_>>().join("/");
     let Some(local_name_os) = skill_dir.file_name() else { return false };
     let local_skill_name = local_name_os.to_string_lossy();
     let tree = skill_tree(skill_dir);
@@ -368,7 +369,7 @@ fn words(s: &str) -> HashSet<String> {
 fn nearby(project: Option<&str>, span: &Span, loaded: &[String]) -> Vec<(String, String)> {
     let want = words(&span.user.join(" "));
     let mut scored: Vec<_> = crate::skills::names(project).into_iter().filter_map(|v| {
-        let id = v["id"].as_str()?.to_string();
+        let id = v.str("id")?.to_string();
         let d = v.text("description").to_string();
         (!loaded.iter().any(|l| l.eq_ignore_ascii_case(&id))).then(|| (words(&format!("{id} {d}")).intersection(&want).count(), id, d))
     }).collect();
@@ -394,7 +395,7 @@ fn notes_for(project: Option<&str>, span: &Span) -> Vec<(String, String)> {
 fn categories_line(know: &Path) -> String {
     let mut cats: Vec<String> = ["Roblox", "UI and UX", "Coding workflow", "Product and UX research", "Documents", "Art and assets", "Writing"].iter().map(|s| (*s).into()).collect();
     for e in fs::read_dir(know).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
+        let n = e.file_name().shown();
         if e.path().is_dir() && !n.starts_with(['.', '_']) && n != crate::categories::SKILLS && !cats.iter().any(|c| c.eq_ignore_ascii_case(&n)) {
             cats.push(n);
         }
@@ -457,7 +458,7 @@ pub fn run(agent_id: &str, why: Why) -> Option<Value> {
         match apply_cli(ask_first, &input) {
             Some(Value::Array(rows)) => for (row, item) in rows.iter().zip(kept.iter()) {
                 if row["ok"] == true { shown.push(chip_item(row)); }
-                else { dropped.push(validate::dropped_json(item, row["why"].as_str().unwrap_or("Not saved."))); }
+                else { dropped.push(validate::dropped_json(item, row.str("why").unwrap_or("Not saved."))); }
             },
             _ => return finish(base(json!({"by": by, "quiet": why == Why::Due, "error": "What the review found could not be saved."}))),
         }
@@ -517,10 +518,10 @@ pub fn merge() {
     let mut routine_skills = crate::routines::referenced_skills();
     routine_skills.extend(crate::server_agents::referenced_skills());
     let skills: Vec<_> = summary.items("items")
-        .filter(|it| it["state"] == "active" && it["pinned"] != true && matches!(it["made_by"].as_str(), Some("reviewer" | "ai"))
-            && !it["name"].as_str().is_some_and(|n| routine_skills.iter().any(|rs| rs.eq_ignore_ascii_case(n)))
-            && !it["key"].as_str().is_some_and(|k| routine_skills.iter().any(|rs| rs.eq_ignore_ascii_case(k))))
-        .filter_map(|it| Some((it["name"].as_str()?.to_string(), fs::read_to_string(it["path"].as_str()?).ok()?)))
+        .filter(|it| it["state"] == "active" && it["pinned"] != true && matches!(it.str("made_by"), Some("reviewer" | "ai"))
+            && !it.str("name").is_some_and(|n| routine_skills.iter().any(|rs| rs.eq_ignore_ascii_case(n)))
+            && !it.str("key").is_some_and(|k| routine_skills.iter().any(|rs| rs.eq_ignore_ascii_case(k))))
+        .filter_map(|it| Some((it.str("name")?.to_string(), fs::read_to_string(it.str("path")?).ok()?)))
         .collect();
     let Some(writer) = reviewer_writer_with(&Writer::default(), &paths::default_ai(), &reviewer_model) else { return };
     for g in overlapping(&skills, 0.7).into_iter().take(2) {
@@ -536,10 +537,10 @@ pub fn merge() {
         for it in summary.items("items") {
             let name = it.text("name");
             if covered.iter().any(|c| c.eq_ignore_ascii_case(name)) && these.iter().any(|(n, _)| n == name)
-                && let Some(dir) = it["path"].as_str().and_then(|p| Path::new(p).parent())
+                && let Some(dir) = it.str("path").and_then(|p| Path::new(p).parent())
                 && let Some((out, _, true)) = crate::signin::run_limited(paths::cli(&["learn", "archive", &dir.to_string_lossy(), "--by", "cleanup", "--why", "Merged into one skill", "--json"]), Duration::from_secs(20))
                 && let Ok(v) = serde_json::from_str::<Value>(out.trim()) && v["ok"] == true
-                && let (Some(key), Some(to)) = (it["key"].as_str(), v["path"].as_str())
+                && let (Some(key), Some(to)) = (it.str("key"), v.str("path"))
             {
                 crate::skill_usage::mark_archived_in(&know, key, Path::new(to), paths::now_secs());
             }

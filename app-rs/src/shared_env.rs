@@ -13,8 +13,8 @@ use std::{
 
 use serde_json::Value;
 
+use crate::prelude::*;
 use crate::paths;
-use crate::store_util::Fields;
 
 /// Environment variable naming the shared file in every agent process.
 pub const ENV_VAR: &str = "FRIDAE_SHARED_ENV";
@@ -36,7 +36,7 @@ pub fn path() -> PathBuf {
     return paths::PATHS.home.join(FILE_NAME);
     #[cfg(not(test))]
     env::var_os(ENV_VAR)
-        .filter(|v| !v.is_empty())
+        .nonempty()
         .map(PathBuf::from)
         .unwrap_or_else(|| paths::PATHS.home.join(FILE_NAME))
 }
@@ -218,7 +218,7 @@ fn discover() -> Vec<(String, String)> {
         set("GITHUB_PERSONAL_ACCESS_TOKEN", t);
     }
     for key in paths::all_provider_keys() {
-        if let Some(v) = env::var(key).ok().filter(|v| !v.trim().is_empty()) {
+        if let Some(v) = env::var(key).ok().nonblank() {
             set(key, v);
         }
     }
@@ -257,7 +257,7 @@ pub(crate) fn shared_github_token() -> Option<String> {
 
 pub(crate) fn host_github_token() -> Option<String> {
     for key in ["GH_TOKEN", "GITHUB_TOKEN"] {
-        if let Some(v) = env::var(key).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+        if let Some(v) = env::var(key).ok().map(|v| v.trim().to_string()).nonempty() {
             return Some(v);
         }
     }
@@ -281,18 +281,18 @@ fn gh_config_dirs() -> Vec<PathBuf> {
             dirs.push(p);
         }
     };
-    if let Some(d) = env::var_os("GH_CONFIG_DIR").filter(|v| !v.is_empty()) {
+    if let Some(d) = env::var_os("GH_CONFIG_DIR").nonempty() {
         push(PathBuf::from(d));
     }
-    if let Some(d) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+    if let Some(d) = env::var_os("XDG_CONFIG_HOME").nonempty() {
         push(PathBuf::from(d).join("gh"));
     }
-    if let Some(h) = env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from) {
+    if let Some(h) = env::var_os("HOME").nonempty().map(PathBuf::from) {
         push(h.join(".config").join("gh"));
         push(h.join("Library").join("Application Support").join("GitHub CLI"));
         push(h.join("AppData").join("Roaming").join("GitHub CLI"));
     }
-    if let Some(d) = env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+    if let Some(d) = env::var_os("APPDATA").nonempty() {
         push(PathBuf::from(d).join("GitHub CLI"));
     }
     dirs
@@ -334,7 +334,7 @@ fn mcp_envs() -> Vec<(String, String)> {
         }
         if let Some(env) = server["env"].as_object() {
             for (k, v) in env {
-                if let Some(v) = v.as_str().filter(|v| !v.trim().is_empty()) {
+                if let Some(v) = v.as_str().nonblank() {
                     out.push((k.clone(), v.to_string()));
                 }
             }

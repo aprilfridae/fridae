@@ -1,11 +1,10 @@
 //! Looks questions up in the knowledge base (one `rbx lookup` for all of them), and tells whether a quote really
 //! stands in the text it is said to come from.
 
+use crate::prelude::*;
 use crate::paths::{self, Start};
-use crate::store_util::Fields;
-use regex::Regex;
 use serde_json::{Value, json};
-use std::{collections::HashSet, io::{Read, Write}, process::Stdio, sync::{LazyLock, mpsc}, thread, time::Duration};
+use std::{io::{Read, Write}, process::Stdio, sync::mpsc, thread, time::Duration};
 
 pub const PER_PART: usize = 3;
 const SEARCH_LIMIT: Duration = Duration::from_secs(15);
@@ -58,10 +57,10 @@ pub fn quote_found(quote: &str, passage: &str) -> bool {
 
 /// Parse `rbx lookup` JSON output into ordered `Part` results.
 pub fn parse_lookup(asked: &[String], out: &str) -> Result<Vec<Part>, String> {
-    let v: Value = serde_json::from_str(out.trim()).map_err(|e| format!("the lookup's answer did not read: {e}"))?;
+    let v: Value = serde_json::from_str(out.trim()).context("the lookup's answer did not read")?;
     let got = v["parts"].as_array().ok_or("the lookup gave no parts")?;
     if !got.is_empty() && got.iter().all(|p| p["error"].is_string()) {
-        return Err(format!("every part failed: {}", got[0].text("error")));
+        bail!("every part failed: {}", got[0].text("error"));
     }
     let s = |h: &Value, k: &str| h.text(k).trim().to_string();
     Ok(asked.iter().enumerate().map(|(i, q)| Part {
@@ -77,7 +76,7 @@ pub fn search_cli(project: &str, asked: &[String]) -> Result<Vec<Part>, String> 
     let mut cmd = paths::cli(&["lookup"]);
     cmd.env("RBXKIT_PROJECT", project).env("FRIDAE_RAG_FILE", crate::rag::endpoint_file())
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = cmd.start().map_err(|e| format!("could not start the search: {e}"))?;
+    let mut child = cmd.start().context("could not start the search")?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(json!({"queries": asked, "k": PER_PART}).to_string().as_bytes());
     }
@@ -87,7 +86,7 @@ pub fn search_cli(project: &str, asked: &[String]) -> Result<Vec<Part>, String> 
     match rx.recv_timeout(SEARCH_LIMIT) {
         Ok(out) => {
             if !child.wait().map(|s| s.success()).unwrap_or(false) && out.trim().is_empty() {
-                return Err("the search ended with an error".into());
+                bail!("the search ended with an error");
             }
             parse_lookup(asked, &out)
         }

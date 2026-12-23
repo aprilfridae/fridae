@@ -5,8 +5,8 @@ use std::sync::Mutex;
 
 use serde_json::{Map, Value, json};
 
+use crate::prelude::*;
 use crate::agents::BUS;
-use crate::store_util::{Fields, lock};
 
 /// Fridae's built-in themes (ids as the page's `THEME_ORDER` in ui/index.html, and their names).
 pub const THEMES: [(&str, &str); 12] = [
@@ -40,10 +40,10 @@ pub fn settings_changed(keys: &[&str]) {
 pub fn theme_set(theme_id: Option<&str>, appearance: Option<&str>) {
     let mut ev = Map::new();
     if let Some(id) = theme_id {
-        ev.insert("themeId".into(), json!(id));
+        ev.set("themeId", json!(id));
     }
     if let Some(mode) = appearance {
-        ev.insert("appearance".into(), json!(mode));
+        ev.set("appearance", json!(mode));
     }
     BUS.put("theme_set", Value::Object(ev));
 }

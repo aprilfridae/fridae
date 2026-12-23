@@ -4,6 +4,7 @@
 mod intent;
 pub(crate) use intent::{Access, turn_picks};
 
+use crate::prelude::*;
 use crate::paths::Start as _;
 use std::{
     fs,
@@ -19,7 +20,6 @@ use crate::{
     paths, projects,
     promo::{self, AUDIO_EXT, VIDEO_EXT},
 };
-use crate::store_util::{Fields, err_json, lock};
 
 /// The styles the promo tool knows (rbxpromo.recipe.STYLES).
 pub const STYLES: [&str; 8] = ["hype", "cinematic", "meme", "countdown", "update-log", "lyric", "showcase", "pov"];
@@ -59,7 +59,7 @@ pub fn list_in(dir: &Path) -> Vec<Value> {
     let mut cards: Vec<(i64, f64, Value)> = promo::card_files(dir)
         .into_iter()
         .filter_map(|(id, _, m)| promo::card_at(dir, &id, m))
-        .map(|c| (iso_secs(c.text("created")).unwrap_or(0), c["mtime"].as_f64().unwrap_or(0.0), c))
+        .map(|c| (iso_secs(c.text("created")).unwrap_or(0), c.float("mtime"), c))
         .collect();
     cards.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
     cards.into_iter().map(|(_, _, c)| c).collect()
@@ -70,7 +70,7 @@ pub fn list_filtered_in(dir: &Path, agent: &str) -> Vec<Value> {
     let mut cards = list_in(dir);
     let filter = agent.trim();
     if !filter.is_empty() {
-        cards.retain(|c| c["agent"].as_str() == Some(filter));
+        cards.retain(|c| c.str("agent") == Some(filter));
     }
     cards
 }
@@ -127,15 +127,15 @@ pub(crate) fn access(project: Option<&str>) -> Access {
 fn check_file(path: &str, exts: &[&str], what: &str) -> Result<String, String> {
     let name = paths::base_name(path);
     if path.chars().any(char::is_control) {
-        return Err(format!("The {what} {name} has an unusual name. Rename it and choose it again."));
+        bail!("The {what} {name} has an unusual name. Rename it and choose it again.");
     }
     let p = Path::new(path);
     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     if !exts.contains(&ext.as_str()) {
-        return Err(format!("{name} is not a {what} this can use ({}).", exts.join(", ")));
+        bail!("{name} is not a {what} this can use ({}).", exts.join(", "));
     }
     if !p.is_file() {
-        return Err(format!("The {what} {name} is no longer there. Choose it again."));
+        bail!("The {what} {name} is no longer there. Choose it again.");
     }
     Ok(path.to_string())
 }
@@ -148,11 +148,11 @@ fn text(body: &Value, key: &str) -> String {
 pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<Start, String> {
     for key in ["music", "reference", "project", "agent"] {
         if !body[key].is_null() && !body[key].is_string() {
-            return Err(format!("Invalid {key}."));
+            bail!("Invalid {key}.");
         }
     }
     if !body["in_chat"].is_null() && !body["in_chat"].is_boolean() {
-        return Err("Invalid chat selection.".into());
+        bail!("Invalid chat selection.");
     }
     let list = |key: &str| match &body[key] {
         Value::Null => Ok(&[][..]),
@@ -162,18 +162,18 @@ pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<St
     let clips = list("clips")?;
     let refs = list("references")?;
     if refs.len() > 12 {
-        return Err("Use at most 12 references.".into());
+        bail!("Use at most 12 references.");
     }
     let mut references = Vec::new();
     for item in refs {
         let raw = item
             .as_str()
-            .or_else(|| item["url"].as_str())
-            .or_else(|| item["path"].as_str())
+            .or_else(|| item.str("url"))
+            .or_else(|| item.str("path"))
             .ok_or("Choose a reference video or paste a link.")?;
         let value = raw.trim();
         if value.is_empty() || raw.chars().any(char::is_control) {
-            return Err("Invalid reference video or link.".into());
+            bail!("Invalid reference video or link.");
         }
         let lower = value.to_ascii_lowercase();
         if lower.starts_with("https://") || lower.starts_with("http://") {
@@ -183,7 +183,7 @@ pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<St
         }
     }
     if clips.len() > MAX_CLIPS {
-        return Err(format!("Use at most {MAX_CLIPS} clips."));
+        bail!("Use at most {MAX_CLIPS} clips.");
     }
     let clips = clips
         .iter()
@@ -197,34 +197,34 @@ pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<St
     let reference = optional("reference", &VIDEO_EXT, "reference video")?;
     let guide_id = text(body, "guide_id");
     let guide_name = text(body, "guide_name");
-    let auto_learn = body.get("auto_learn").and_then(Value::as_bool).unwrap_or(false);
+    let auto_learn = body.flag("auto_learn");
     let style = text(body, "style");
     if !style.is_empty() && style != "custom" && !STYLES.contains(&style.as_str()) {
-        return Err(format!("Unknown style {style}."));
+        bail!("Unknown style {style}.");
     }
     let length = match body.get("length") {
         None | Some(Value::Null) => 0,
         Some(v) => match v.as_u64() {
             Some(0) => 0,
             Some(n) if (MIN_LENGTH..=MAX_LENGTH).contains(&n) => n,
-            _ => return Err("The length must be Auto or between 10 and 60 seconds.".into()),
+            _ => bail!("The length must be Auto or between 10 and 60 seconds."),
         },
     };
     let brief = text(body, "brief");
     if brief.is_empty() {
-        return Err("Say what the short should show.".into());
+        bail!("Say what the short should show.");
     }
     let voice_text = text(body, "voice_text");
     if brief.chars().count() > MAX_TEXT || voice_text.chars().count() > MAX_TEXT {
-        return Err("That text is too long.".into());
+        bail!("That text is too long.");
     }
     let voice_model = text(body, "voice_model");
     if !voice_model.is_empty() && voice_model != "none" && !crate::tts::is_valid_voice(&voice_model) {
-        return Err(format!("Unknown voice {voice_model}."));
+        bail!("Unknown voice {voice_model}.");
     }
     let voice_tone = text(body, "voice_tone");
     if !voice_tone.is_empty() && !crate::tts::TONES.contains(&voice_tone.as_str()) {
-        return Err(format!("Unknown voice tone {voice_tone}."));
+        bail!("Unknown voice tone {voice_tone}.");
     }
     let voice_best_of = match body.get("voice_best_of") {
         None | Some(Value::Null) => None,
@@ -237,14 +237,14 @@ pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<St
     let project = match text(body, "project") {
         p if p.is_empty() => None,
         p if known_project(&p) => Some(p),
-        _ => return Err("That project is no longer in the list. Choose it again.".into()),
+        _ => bail!("That project is no longer in the list. Choose it again."),
     };
     let agent = match text(body, "agent") {
         a if a.is_empty() => None,
         a => Some(a),
     };
     let in_chat = body.get("in_chat").and_then(Value::as_bool).unwrap_or(agent.is_some());
-    let mute_game_sound = body["mute_game_sound"].as_bool().unwrap_or(false);
+    let mute_game_sound = body.flag("mute_game_sound");
     Ok(Start {
         clips, music, reference, references, guide_id, guide_name, auto_learn, style, length, voice_text,
         voice_model, voice_tone, voice_best_of, brief, project, agent, in_chat, mute_game_sound,
@@ -320,7 +320,7 @@ pub fn title(brief: &str) -> String {
 /// supplied and `in_chat` is true, or opens a new background chat otherwise.
 pub fn start(body: &Value) -> Value {
     let known = projects::list();
-    let s = match validate(body, |p| known.iter().any(|k| k["path"].as_str() == Some(p))) {
+    let s = match validate(body, |p| known.iter().any(|k| k.str("path") == Some(p))) {
         Ok(s) => s,
         Err(e) => return err_json(e),
     };
@@ -387,7 +387,7 @@ fn start_once(
     else {
         return launch();
     };
-    let Some(id) = id.as_str().map(str::trim).filter(|id| !id.is_empty()) else {
+    let Some(id) = id.as_str().map(str::trim).nonempty() else {
         return err_json("Invalid request id.");
     };
     // Bind the receipt to the whole request so changed inputs cannot replay a different production.
@@ -433,7 +433,7 @@ pub fn styles() -> Value {
         Ok(v) => {
             let items: Vec<Value> = v.items("styles")
                 .filter_map(|s| {
-                    let name = s["name"].as_str().filter(|n| STYLES.contains(n))?;
+                    let name = s.str("name").filter(|n| STYLES.contains(n))?;
                     Some(json!({"name": name, "about": s.text("about"), "url": format!("/media/promo-style/{name}")}))
                 })
                 .collect();

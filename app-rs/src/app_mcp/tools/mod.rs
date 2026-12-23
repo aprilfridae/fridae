@@ -11,9 +11,9 @@ pub mod projects;
 pub mod settings;
 pub mod theme;
 mod swarm;
-use crate::store_util::Fields;
 pub(super) use swarm::failure_label as swarm_failure_label;
 
+use crate::prelude::*;
 use serde_json::{Map, Value, json};
 
 use super::{Access, Failure, Hints, Labels, Summary, ToolDef, fail};
@@ -68,10 +68,9 @@ pub fn now_block(projects: &[Value], chats: &[Value], current: &str) -> String {
         .map(|c| {
             let id = s(c, "chatId");
             let title = if id == current { "(this chat)".to_string() } else { clean(c, "title") };
-            let project = c["projectId"].as_str().unwrap_or("no project");
-            let where_suffix = c["machineName"]
-                .as_str()
-                .filter(|m| !m.is_empty())
+            let project = c.str("projectId").unwrap_or("no project");
+            let where_suffix = c.str("machineName")
+                .nonempty()
                 .map(|m| format!(" · on {}", sanitize_now_text(m)))
                 .unwrap_or_default();
             format!("- {title} · {id} · {project} · {}{where_suffix}", s(c, "ai"))
@@ -124,7 +123,7 @@ pub fn now_block(projects: &[Value], chats: &[Value], current: &str) -> String {
 pub(crate) fn default_project(caller: &super::access::Caller) -> Option<String> {
     caller.agent.project().or_else(|| {
         crate::agents::is_protected_standing_chat(&caller.agent.id)
-            .then(|| crate::projects::list().into_iter().find_map(|p| p["path"].as_str().map(str::to_string)))
+            .then(|| crate::projects::list().into_iter().find_map(|p| p.owned("path")))
             .flatten()
     })
 }

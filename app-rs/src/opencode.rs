@@ -3,6 +3,7 @@
 //! Runs isolated under app-owned XDG/config directories on `127.0.0.1:0` with a random per-run password,
 //! session-scoped permission rules, per-chat prefixed MCP servers, and warm session/MCP caches.
 
+use crate::prelude::*;
 #[cfg(test)]
 use crate::paths::Start;
 use std::{
@@ -20,7 +21,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     antigravity::Out, compact::Failed,
     live::{app_data_dir, backoff_secs, debug_env, is_http_server, is_picture_tool, push_blocked, push_tool_out, push_unique, run_captured, under_key},
-    paths, procs, store_util::{Fields, StrErr, atomic_write_json_fast, atomic_write_json_pretty, clamp_chars, err_json, lock},
+    paths, procs, store_util::{atomic_write_json_fast, atomic_write_json_pretty, clamp_chars},
 };
 
 static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>, u32)> = Mutex::new((Vec::new(), None, 0));
@@ -73,12 +74,12 @@ fn users_xdg() -> Vec<(String, String)> {
         let temp = env::temp_dir();
         v.extend([("TEMP", temp.clone()), ("TMP", temp)]);
     }
-    v.into_iter().map(|(k, dflt)| (k.to_string(), env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| dflt.display().to_string()))).collect()
+    v.into_iter().map(|(k, dflt)| (k.to_string(), env::var(k).ok().nonempty().unwrap_or_else(|| dflt.shown()))).collect()
 }
 
 fn shell_program() -> PathBuf {
     #[cfg(windows)]
-    return env::var_os("SystemRoot").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+    return env::var_os("SystemRoot").nonempty().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
     #[cfg(not(windows))]
     shell_wrapper()
 }
@@ -317,13 +318,13 @@ fn users_default() -> Option<String> {
     if cfg!(test) {
         return None;
     }
-    let dir = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".config")).join("opencode");
+    let dir = env::var_os("XDG_CONFIG_HOME").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".config")).join("opencode");
     ["opencode.jsonc", "opencode.json"].iter().find_map(|f| fs::read_to_string(dir.join(f)).ok()).and_then(|t| model_setting(&t))
 }
 
 fn model_setting(text: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(&crate::cursor::loose_json(text)).ok()?;
-    v["model"].as_str().map(str::trim).filter(|m| m.contains('/')).map(|m| m.split('#').next().unwrap_or(m).to_string())
+    let v: Value = parse_json(&crate::cursor::loose_json(text))?;
+    v.str("model").map(str::trim).filter(|m| m.contains('/')).map(|m| m.split('#').next().unwrap_or(m).to_string())
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -340,13 +341,13 @@ fn prices_from_saved(v: &Value) -> Prices {
     Prices {
         known: true,
         free: v.items("free").filter_map(Value::as_str).filter(ok).map(str::to_string).collect(),
-        default: v["default"].as_str().filter(ok).map(str::to_string),
+        default: v.str("default").filter(ok).map(str::to_string),
     }
 }
 
 fn prices() -> Prices {
     let mut g = lock(&PRICES);
-    g.get_or_insert_with(|| fs::read_to_string(prices_file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| prices_from_saved(&v)).unwrap_or_default()).clone()
+    g.get_or_insert_with(|| read_json(prices_file()).map(|v| prices_from_saved(&v)).unwrap_or_default()).clone()
 }
 
 fn with_answer(old: &Prices, free: Vec<String>, default: Option<String>) -> Prices {
@@ -473,12 +474,12 @@ fn free_from(answer: &Value) -> Vec<String> {
     let zero = |c: &Value| c["input"].as_f64() == Some(0.0) && c["output"].as_f64() == Some(0.0);
     answer.items("data")
         .filter(|m| m["providerID"] == "opencode" && m["cost"].as_array().is_some_and(|c| !c.is_empty() && c.iter().all(zero)))
-        .filter_map(|m| m["id"].as_str().map(|id| format!("opencode/{id}"))).collect()
+        .filter_map(|m| m.str("id").map(|id| format!("opencode/{id}"))).collect()
 }
 
 fn default_from(answer: &Value) -> Option<String> {
     let d = &answer["data"];
-    Some(format!("{}/{}", d["providerID"].as_str()?, d["id"].as_str()?)).filter(|m| crate::expert_ai::model_id_ok(m))
+    Some(format!("{}/{}", d.str("providerID")?, d.str("id")?)).filter(|m| crate::expert_ai::model_id_ok(m))
 }
 
 fn note_costs(conn: Conn) {
@@ -611,7 +612,7 @@ const DOT_DEPTH: usize = 8;
 const SECRET_ACTIONS: [&str; 6] = ["read", "glob", "grep", "list", "edit", "external_directory"];
 
 fn as_pattern(path: &Path) -> String {
-    let s = path.display().to_string();
+    let s = path.shown();
     #[cfg(windows)]
     let s = {
         let s = s.replace('\\', "/");
@@ -757,7 +758,7 @@ pub struct Folders<'a> {
     pub reads: Vec<PathBuf>,
 }
 
-fn allowable(dir: &Path) -> Vec<String> { if dir.display().to_string().contains(['*', '?']) { Vec::new() } else { spellings(dir) } }
+fn allowable(dir: &Path) -> Vec<String> { if dir.shown().contains(['*', '?']) { Vec::new() } else { spellings(dir) } }
 
 fn rel_forms(bases: &[String], p: &str, only_parent_sub: bool) -> Vec<String> {
     let mut forms = vec![p.to_string()];
@@ -848,7 +849,7 @@ pub fn permissions(full: bool, agent_id: &str, allowed: &[String], folders: &Fol
     if blind() {
         let inside = |p: &str, of: &str| under_key(&p.to_lowercase(), &of.to_lowercase());
         let is_protected = |p: &str| protect.iter().any(|x| !x.contains(['*', '?']) && inside(p, x));
-        let denies: Vec<String> = r.iter().filter(|x| x["action"] == "edit" && x["effect"] == "deny").filter_map(|x| x["resource"].as_str()).filter(|x| x.contains('?')).map(str::to_string).collect();
+        let denies: Vec<String> = r.iter().filter(|x| x["action"] == "edit" && x["effect"] == "deny").filter_map(|x| x.str("resource")).filter(|x| x.contains('?')).map(str::to_string).collect();
         let mut back: Vec<String> = Vec::new();
         if full {
             for p in protect.iter().filter(|p| p.starts_with('/')) {
@@ -934,9 +935,9 @@ fn same_shaped(pattern: &str, original: &str) -> Vec<String> {
     }
     let own = Path::new(original).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     fs::read_dir(parent).into_iter().flatten().flatten()
-        .map(|e| e.file_name().to_string_lossy().to_string())
+        .map(|e| e.file_name().shown())
         .filter(|n| n.to_lowercase() != own && wild_match(last, n))
-        .take(200).map(|n| parent.join(n).display().to_string()).collect()
+        .take(200).map(|n| parent.join(n).shown()).collect()
 }
 
 #[cfg(test)]
@@ -959,8 +960,8 @@ fn any_case_all(pattern: &str) -> Vec<String> {
 }
 
 fn relative_pattern(base: &str, pattern: &str) -> Option<String> {
-    let b: Vec<&str> = base.split('/').filter(|c| !c.is_empty()).collect();
-    let p: Vec<&str> = pattern.split('/').filter(|c| !c.is_empty()).collect();
+    let b: Vec<&str> = base.split('/').nonempty().collect();
+    let p: Vec<&str> = pattern.split('/').nonempty().collect();
     let same = |x: &&str, y: &&str| if cfg!(windows) { x.to_lowercase() == y.to_lowercase() } else { x == y };
     let common = b.iter().zip(&p).take_while(|(x, y)| same(x, y)).count();
     if common == 0 {
@@ -997,9 +998,9 @@ pub fn servers_config(agent_id: &str, servers: &Value, extra: &[(String, String)
     let mut out = Vec::new();
     for (name, s) in servers.as_object().unwrap_or(&Map::new()) {
         if is_http_server(s) {
-            let Some(url) = s["url"].as_str().filter(|u| !u.is_empty()) else { continue };
+            let Some(url) = s.str("url").nonempty() else { continue };
             let mut remote = json!({"type": "remote", "url": url, "oauth": false, "timeout": {"execution": 900_000}});
-            if let Some(hdrs) = s["headers"].as_object().filter(|m| !m.is_empty()) {
+            if let Some(hdrs) = s["headers"].as_object().nonempty() {
                 remote["headers"] = Value::Object(hdrs.clone());
             }
             out.push((server_name(agent_id, name), remote));
@@ -1030,7 +1031,7 @@ pub fn servers_config(agent_id: &str, servers: &Value, extra: &[(String, String)
 
 /// Standing instructions tailored for OpenCode's directory and permission model.
 pub fn instructions(project: Option<&str>, allowed: &[String], full: bool) -> String {
-    let game = match project.filter(|p| !p.is_empty()) {
+    let game = match project.nonempty() {
         Some(p) => format!("Your working directory is the project's folder, {p}."),
         None => "Your working directory is a scratch folder the app keeps for this chat; this chat has no project.".to_string(),
     };
@@ -1093,7 +1094,7 @@ fn ensure_for(dir: &Path) -> Result<Conn, String> {
     let server = start_server_in(&exe, dir)?;
     if crate::agents::shutting() {
         end_server(server);
-        return Err("Fridae is closing.".into());
+        bail!("Fridae is closing.");
     }
     let conn = server.conn();
     lock(&SERVERS).insert(dir.to_path_buf(), server);
@@ -1203,7 +1204,7 @@ fn start_server_in(exe: &Path, dir: &Path) -> Result<Server, String> {
     cmd.env("OPENCODE_PASSWORD", &pw).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     paths::quiet(&mut cmd);
     paths::own_group(&mut cmd);
-    let mut child = paths::end_with_app(&mut cmd).map_err(|e| format!("Could not start OpenCode: {e}"))?;
+    let mut child = paths::end_with_app(&mut cmd).context("Could not start OpenCode")?;
     procs::record("opencode", child.id());
     let (tx, rx) = mpsc::channel::<u16>();
     let stdout = child.stdout.take();
@@ -1246,16 +1247,16 @@ fn start_server_in(exe: &Path, dir: &Path) -> Result<Server, String> {
     let with = call(&conn, "GET", "/api/info", None).map(|(s, _)| s);
     if with == Ok(404) {
         abandon(child, dir);
-        return Err("Fridae needs OpenCode 2 or newer. Run `opencode upgrade` in a terminal, then send your message again.".into());
+        bail!("Fridae needs OpenCode 2 or newer. Run `opencode upgrade` in a terminal, then send your message again.");
     }
     let without = [unauthenticated(port, "/api/info"), unauthenticated(port, "/api/event")];
     if with != Ok(200) || without != [Some(401), Some(401)] {
         abandon(child, dir);
         let fmt_opt = |o: Option<u16>| o.map_or_else(|| "nothing".into(), |s| s.to_string());
-        return Err(format!(
+        bail!(
             "OpenCode's server did not check its password the way Fridae requires (answered {} with it, {} and {} without it), so Fridae ended it. Updating OpenCode may help.",
             fmt_opt(with.ok()), fmt_opt(without[0]), fmt_opt(without[1])
-        ));
+        );
     }
     Ok(Server { dir: dir.to_path_buf(), child, port, auth, last_used: Instant::now() })
 }
@@ -1356,7 +1357,7 @@ fn sweep_helpers(dir: &Path) {
     if !prefix.exists() {
         return;
     }
-    let groups: Vec<u32> = procs::orphans_under(&prefix.display().to_string()).into_iter().map(|(pid, pgid)| if pgid == pid { pgid } else { pid }).collect();
+    let groups: Vec<u32> = procs::orphans_under(&prefix.shown()).into_iter().map(|(pid, pgid)| if pgid == pid { pgid } else { pid }).collect();
     if !groups.is_empty() {
         paths::end_trees(&groups);
     }
@@ -1391,7 +1392,7 @@ fn call(conn: &Conn, method: &str, path: &str, body: Option<&Value>) -> Result<(
 
 fn connect(conn: &Conn, read_timeout: Duration) -> Result<TcpStream, String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], conn.port));
-    let s = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| format!("OpenCode's server did not answer: {e}"))?;
+    let s = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).context("OpenCode's server did not answer")?;
     let _ = s.set_read_timeout(Some(read_timeout));
     let _ = s.set_write_timeout(Some(Duration::from_secs(10)));
     let _ = s.set_nodelay(true);
@@ -1428,7 +1429,7 @@ fn read_head<R: BufRead>(r: &mut R) -> Result<(u16, Vec<(String, String)>), Stri
             break;
         }
         if headers.len() > 200 {
-            return Err("OpenCode's server sent too many headers.".into());
+            bail!("OpenCode's server sent too many headers.");
         }
         if let Some((k, v)) = line.trim_end().split_once(':') {
             headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
@@ -1493,7 +1494,7 @@ fn request(conn: &Conn, method: &str, path: &str, body: Option<&Value>, timeout:
     };
     limit.str_err()?;
     if bytes.len() as u64 > BODY_CAP {
-        return Err("OpenCode's server sent an answer too large to read.".into());
+        bail!("OpenCode's server sent an answer too large to read.");
     }
     Ok((status, String::from_utf8_lossy(&bytes).to_string()))
 }
@@ -1510,7 +1511,7 @@ impl Events {
         let (status, headers) = read_head(&mut r)?;
         let _ = s.set_read_timeout(Some(SILENCE));
         if status != 200 {
-            return Err(format!("OpenCode's event stream answered {status}."));
+            bail!("OpenCode's event stream answered {status}.");
         }
         let body: Box<dyn Read + Send> = if chunked(&headers) { Box::new(Chunked { inner: r, left: 0, done: false }) } else { Box::new(r) };
         Ok(Events { r: BufReader::new(body) })
@@ -1521,9 +1522,9 @@ impl Events {
         loop {
             line.clear();
             match capped_line(&mut self.r, &mut line, EVENT_CAP as u64) {
-                Ok(0) => return Ok(serde_json::from_str::<Value>(&std::mem::take(&mut data)).ok()),
+                Ok(0) => return Ok(parse_json(&std::mem::take(&mut data))),
                 Ok(_) => {}
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Err("silent".into()),
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => bail!("silent"),
                 Err(e) => return Err(e.to_string()),
             }
             let l = line.trim_end_matches(['\r', '\n']);
@@ -1545,7 +1546,7 @@ impl Events {
                 }
                 data.push_str(d.strip_prefix(' ').unwrap_or(d));
                 if data.len() > EVENT_CAP {
-                    return Err("an event from OpenCode's server was too large".into());
+                    bail!("an event from OpenCode's server was too large");
                 }
             }
         }
@@ -1556,7 +1557,7 @@ fn quote(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-fn at(dir: &Path) -> String { format!("?location%5Bdirectory%5D={}", quote(&dir.display().to_string())) }
+fn at(dir: &Path) -> String { format!("?location%5Bdirectory%5D={}", quote(&dir.shown())) }
 /// The workspace-scoped URL for one OpenCode MCP server (`GET`/`PUT`/`DELETE /api/experimental/mcp/<name>`).
 fn mcp_url(name: &str, location: &str) -> String {
     let q = if location.is_empty() { String::new() } else { at(Path::new(location)) };
@@ -1564,7 +1565,7 @@ fn mcp_url(name: &str, location: &str) -> String {
 }
 fn session_url(session: &str, suffix: &str) -> String { format!("/api/session/{}{suffix}", quote(session)) }
 fn interrupt_session(conn: &Conn, session: &str) { let _ = request(conn, "POST", &session_url(session, "/interrupt"), None, Duration::from_secs(5)); }
-fn said(v: &Value) -> String { clamp_chars(v["message"].as_str().or(v["error"]["message"].as_str()).or(v.as_str()).unwrap_or(""), 300) }
+fn said(v: &Value) -> String { clamp_chars(v.str("message").or(v["error"].str("message")).or(v.as_str()).unwrap_or(""), 300) }
 
 // -------------------------------------------------------------------- turns
 
@@ -1668,7 +1669,7 @@ fn steers_waiting(conn: &Conn, session: &str) -> Vec<(String, String)> {
     let v = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
     v.items("data")
         .filter(|i| i["type"] == "user" && i["delivery"] == "steer")
-        .filter_map(|i| Some((i["id"].as_str()?.to_string(), i["payload"]["text"].as_str()?.to_string())))
+        .filter_map(|i| Some((i.str("id")?.to_string(), i["payload"].str("text")?.to_string())))
         .collect()
 }
 
@@ -1702,8 +1703,8 @@ fn steer_left(me: &Active) -> Vec<String> {
 }
 
 fn reported_model(model: &Value) -> Option<String> {
-    let provider = model["providerID"].as_str()?;
-    let id = model["modelID"].as_str().or_else(|| model["id"].as_str())?;
+    let provider = model.str("providerID")?;
+    let id = model.str("modelID").or_else(|| model.str("id"))?;
     (!provider.is_empty() && !id.is_empty()).then(|| format!("{provider}/{id}"))
 }
 
@@ -1768,12 +1769,12 @@ fn put_session_cfg(conn: &Conn, session: &str, path: &str, body: &Value, label: 
 fn sync_mcp_servers(conn: &Conn, spec: &Spec, put: &mut impl FnMut(Out)) {
     let mut extra = users_xdg();
     for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
-        if let Some(v) = env::var(k).ok().filter(|v| !v.is_empty()) {
+        if let Some(v) = env::var(k).ok().nonempty() {
             extra.push((k.to_string(), v));
         }
     }
     let mine = servers_config(&spec.agent_id, &spec.servers, &extra, spec.toolbox.as_ref());
-    let (loc_key, loc_q, prefix) = (spec.location.display().to_string(), at(&spec.location), chat_prefix(&spec.agent_id));
+    let (loc_key, loc_q, prefix) = (spec.location.shown(), at(&spec.location), chat_prefix(&spec.agent_id));
     let want_names: HashSet<&str> = mine.iter().map(|(n, _)| n.as_str()).collect();
     let (to_delete, to_put): (Vec<String>, Vec<(&String, &Value)>) = {
         let reg = lock(&MCP_REGISTERED);
@@ -1834,11 +1835,11 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
     deny_secrets(&mut rules, &paths::app_secrets(), folders.location);
     let model = spec.model.as_deref().and_then(model_ref);
     let (mut session, mut created_session) = (None, false);
-    if let Some(id) = spec.session.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(id) = spec.session.as_deref().nonempty() {
         match call(&conn, "PATCH", &session_url(id, ""), Some(&json!({"permissions": rules}))) {
             Ok((s, _)) if s < 300 => session = Some(id.to_string()),
             Ok((404, _)) => {}
-            Ok((s, v)) => return Err(format!("OpenCode could not reopen this chat ({s}): {}", said(&v))),
+            Ok((s, v)) => bail!("OpenCode could not reopen this chat ({s}): {}", said(&v)),
             Err(e) => return Err(e),
         }
     }
@@ -1850,7 +1851,7 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
                 body["model"] = m.clone();
             }
             let v = call_ok(&conn, "POST", "/api/session", Some(&body), |s| s == 200, "OpenCode could not start a chat")?;
-            let id = v["data"]["id"].as_str().ok_or_else(|| format!("OpenCode could not start a chat (200): {}", said(&v)))?;
+            let id = v["data"].str("id").ok_or_else(|| format!("OpenCode could not start a chat (200): {}", said(&v)))?;
             created_session = true;
             id.to_string()
         }
@@ -1866,7 +1867,7 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
     let shown = call_ok(&conn, "GET", &session_url(&session, ""), None, |s| s == 200, "OpenCode could not show this chat")?;
     if let Some(id) = reported_model(&shown["data"]["model"]) { put(Out::Model(id)); }
     if !rules_match(&shown["data"]["permissions"], &rules) {
-        return Err("OpenCode did not take this chat's rules, so Fridae did not send the message. Updating OpenCode may help.".into());
+        bail!("OpenCode did not take this chat's rules, so Fridae did not send the message. Updating OpenCode may help.");
     }
     let env_vars = shell_environment();
     let (env_hash, instr_hash) = (hash_map(&env_vars), hash_str(&spec.instructions));
@@ -1887,7 +1888,7 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
     let (route, body) = if compact_only { ("compact", json!({})) } else { ("prompt", json!({"text": spec.text})) };
     match call(&conn, "POST", &session_url(&session, &format!("/{route}")), Some(&body)) {
         Ok((s, _)) if (compact_only && s < 300) || s == 200 => {}
-        Ok((409, _)) => return Err("OpenCode is still busy with this chat's last message. Wait a moment, or press Stop, then send again.".into()),
+        Ok((409, _)) => bail!("OpenCode is still busy with this chat's last message. Wait a moment, or press Stop, then send again."),
         Ok((s, v)) => {
             if !compact_only && (400..500).contains(&s)
                 && let Some(why) = prompt_failure(&v, spec.model.as_deref())
@@ -1896,7 +1897,7 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
                 put(Out::Finished);
                 return Ok(Ended::default());
             }
-            return Err(format!("{} ({s}): {}", if compact_only { "OpenCode could not compact this chat" } else { "OpenCode did not take the message" }, said(&v)));
+            bail!("{} ({s}): {}", if compact_only { "OpenCode could not compact this chat" } else { "OpenCode did not take the message" }, said(&v));
         }
         Err(e) => return Err(e),
     }
@@ -2007,7 +2008,7 @@ fn reconnect(conn: &Conn, session: &str) -> Option<(Events, bool)> {
 
 fn active_sessions(conn: &Conn) -> Option<Value> {
     let (status, text) = request(conn, "GET", "/api/session/active", None, Duration::from_secs(3)).ok()?;
-    (status == 200).then(|| serde_json::from_str::<Value>(&text).ok().map(|v| v["data"].clone())).flatten()
+    (status == 200).then(|| parse_json(&text).map(|v| v["data"].clone())).flatten()
 }
 
 fn give_up(conn: &Conn, session: &str, me: &Active, why: &str) -> Ended {
@@ -2165,8 +2166,8 @@ fn write_only_on(conn: &Conn, model: &str, prompt: &str, cancel: &AtomicBool, fo
     }
     drop(one);
     let session = match call(conn, "POST", "/api/session", Some(&body)) {
-        Ok((200, v)) if v["data"]["id"].is_string() => v["data"]["id"].as_str().unwrap().to_string(),
-        Ok((s, v)) => return Err(format!("OpenCode could not start the writer ({s}): {}", said(&v)).into()),
+        Ok((200, v)) if v["data"]["id"].is_string() => v["data"].str("id").unwrap().to_string(),
+        Ok((s, v)) => bail!("OpenCode could not start the writer ({s}): {}", said(&v)),
         Err(e) => return Err(servers(e)),
     };
     lock(&WRITING).push(session.clone());
@@ -2178,15 +2179,15 @@ fn write_only_on(conn: &Conn, model: &str, prompt: &str, cancel: &AtomicBool, fo
 
 fn written_in(conn: &Conn, session: &str, rules: &[Value], model: &str, prompt: &str, cancel: &AtomicBool) -> Result<Written, Failed> {
     if !rules_intact(conn, session, rules) {
-        return Err("OpenCode did not take the writer's rules, so nothing was sent to it.".into());
+        bail!("OpenCode did not take the writer's rules, so nothing was sent to it.");
     }
     if cancel.load(Ordering::SeqCst) {
-        return Err("It was not started in time.".into());
+        bail!("It was not started in time.");
     }
     let mut events = Events::open(conn).map_err(servers)?;
     match call(conn, "POST", &session_url(session, "/prompt"), Some(&json!({"text": prompt}))) {
         Ok((200, _)) => {}
-        Ok((s, v)) => return Err(format!("OpenCode did not take the text ({s}): {}", said(&v)).into()),
+        Ok((s, v)) => bail!("OpenCode did not take the text ({s}): {}", said(&v)),
         Err(e) => return Err(servers(e)),
     }
     let mut turn = Turn::new("", &json!({}), Some(model.to_string()));
@@ -2226,7 +2227,7 @@ fn written_in(conn: &Conn, session: &str, rules: &[Value], model: &str, prompt: 
     }
     let text = texts.join("\n\n").trim().to_string();
     if text.is_empty() {
-        return Err("It wrote nothing.".into());
+        bail!("It wrote nothing.");
     }
     Ok(Written { text, usage })
 }
@@ -2245,12 +2246,12 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 fn sweep_writers(conn: &Conn, folder: &Path, now: f64) {
-    let path = format!("/api/session?limit=100&directory={}", quote(&folder.display().to_string()));
+    let path = format!("/api/session?limit=100&directory={}", quote(&folder.shown()));
     let Ok((200, v)) = call(conn, "GET", &path, None) else { return };
     let at_work = lock(&WRITING).clone();
     for s in v.items("data") {
-        let Some(id) = s["id"].as_str() else { continue };
-        let here = s["location"]["directory"].as_str().is_some_and(|d| same_folder(Path::new(d), folder));
+        let Some(id) = s.str("id") else { continue };
+        let here = s["location"].str("directory").is_some_and(|d| same_folder(Path::new(d), folder));
         let old = s["time"]["created"].as_f64().is_some_and(|ms| now - ms / 1000.0 > WRITER_LEFT.as_secs_f64());
         if here && old && s["title"] == WRITER_TITLE && !at_work.iter().any(|w| w == id) {
             let _ = request(conn, "DELETE", &session_url(id, ""), None, Duration::from_secs(10));
@@ -2339,7 +2340,7 @@ pub fn note_refused(agent_id: &str, refused: &[Value]) {
         if set.len() >= 64 {
             break;
         }
-        if let Some(c) = r["command"].as_str() {
+        if let Some(c) = r.str("command") {
             set.insert(c.to_string());
         }
     }
@@ -2438,7 +2439,7 @@ pub fn decide_search(search: Option<&str>, location: &Path, secrets: &[PathBuf])
     let root = if asked.is_empty() { location.to_path_buf() } else if p.is_absolute() { p.to_path_buf() } else { location.join(p) };
     let Ok(root) = root.canonicalize() else { return Decision::refuse("That search was not run: its folder was not found.") };
     let key = |q: &Path| {
-        let t = q.display().to_string();
+        let t = q.shown();
         if cfg!(windows) || paths::case_blind() { t.to_lowercase() } else { t }
     };
     let under = |inner: &Path, outer: &Path| {
@@ -2500,11 +2501,11 @@ pub fn decide(action: &str, resources: &[String], allowed: &[String]) -> Decisio
         if blocked.is_empty() && !form {
             return Decision { once: true, message: String::new(), blocked, refused };
         }
-        let names: Vec<&str> = blocked.iter().filter_map(|b| b["name"].as_str()).collect();
+        let names: Vec<&str> = blocked.iter().filter_map(|b| b.str("name")).collect();
         let message = if names.is_empty() {
             format!(
                 "Not run, because {} The user was shown it and may let it run once. Allowed programs run here without asking when called by their plain name, with no $, backquotes, backslashes or redirection to files, and outside single quotes only letters, digits and _ @ % + = : , . / - ! (and ~ or ^ right after a letter, as in HEAD~1); put anything else (*, braces, a leading ~) in single quotes. Run it that way if you can; otherwise say in one line what you wanted to run and why, and carry on with the rest.",
-                refused.iter().filter_map(|r| r["reason"].as_str()).next().unwrap_or("of how it is written.")
+                refused.iter().filter_map(|r| r.str("reason")).next().unwrap_or("of how it is written.")
             )
         } else {
             format!("The user has not allowed {} here, so it was not run. Do not try another way to run it; say in one line what you wanted to run and why, and carry on with the rest.", names.join(", "))
@@ -2584,7 +2585,7 @@ impl Turn {
     pub fn feed(&mut self, session: &str, e: &Value) -> Step {
         let mut step = Step::default();
         let d = &e["data"];
-        if d["sessionID"].as_str() != Some(session) {
+        if d.str("sessionID") != Some(session) {
             return step;
         }
         if let Some(model) = reported_model(&d["model"]) { step.outs.push(Out::Model(model)); }
@@ -2595,7 +2596,7 @@ impl Turn {
                 step.outs.push(Out::Starting("thinking"));
             }
             k @ ("session.reasoning.delta" | "session.text.delta") => {
-                if let Some(piece) = d["delta"].as_str().filter(|t| !t.is_empty()) {
+                if let Some(piece) = d.str("delta").nonempty() {
                     step.outs.push(if k == "session.text.delta" { Out::TextDelta(piece.into()) } else { Out::ThinkingDelta(piece.into()) });
                 }
             }
@@ -2605,11 +2606,11 @@ impl Turn {
                 }
             }
             "session.tool.called" => {
-                let raw_name = d["name"].as_str().unwrap_or_else(|| self.tools.get(d.text("id")).map(String::as_str).unwrap_or(""));
+                let raw_name = d.str("name").unwrap_or_else(|| self.tools.get(d.text("id")).map(String::as_str).unwrap_or(""));
                 let Some(name) = self.tool_name(raw_name) else { return step };
-                if let Some(id) = d["id"].as_str() {
+                if let Some(id) = d.str("id") {
                     self.tools.insert(id.to_string(), name.clone());
-                    if let Some(c) = d["input"]["command"].as_str().filter(|_| name == "run_command") {
+                    if let Some(c) = d["input"].str("command").filter(|_| name == "run_command") {
                         self.commands.insert(id.to_string(), c.to_string());
                     }
                     if matches!(name.as_str(), "Grep" | "Glob") {
@@ -2619,7 +2620,7 @@ impl Turn {
                 push_tool_out(&mut step.outs, name, d["input"].is_object().then(|| d["input"].clone()));
             }
             "session.tool.input.started" => {
-                if let (Some(id), Some(n)) = (d["id"].as_str(), d["name"].as_str()) {
+                if let (Some(id), Some(n)) = (d.str("id"), d.str("name")) {
                     self.tools.insert(id.to_string(), n.to_string());
                     self.open.insert(id.to_string());
                 }
@@ -2646,7 +2647,7 @@ impl Turn {
                 self.usage.output += out_t + reas;
                 self.usage.cache_read += cr;
                 self.usage.cache_write += cw;
-                self.cost += d["cost"].as_f64().unwrap_or(0.0);
+                self.cost += d.float("cost");
                 if t.is_object() {
                     self.last_step = Some(inp + cr + cw + out_t);
                 }
@@ -2660,7 +2661,7 @@ impl Turn {
                     self.last_step = None;
                     ("done", None)
                 } else {
-                    ("failed", d["error"]["message"].as_str().or(d["error"].as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                    ("failed", d["error"].str("message").or(d.str("error")).map(str::trim).nonempty().map(str::to_string))
                 };
                 step.outs.push(Out::Compaction { state, error });
                 if self.compact_only {
@@ -2670,13 +2671,13 @@ impl Turn {
             }
             "permission.asked" => {
                 let mut resources: Vec<String> = d.items("resources").filter_map(Value::as_str).map(str::to_string).collect();
-                let src_id = d["source"]["id"].as_str();
+                let src_id = d["source"].str("id");
                 if d["action"] == "shell"
                     && let Some(c) = src_id.and_then(|id| self.commands.get(id))
                 {
                     push_unique(&mut resources, c.clone());
                 }
-                let search = if matches!(d["action"].as_str(), Some("grep" | "glob")) { src_id.and_then(|id| self.searches.get(id)).cloned() } else { None };
+                let search = if matches!(d.str("action"), Some("grep" | "glob")) { src_id.and_then(|id| self.searches.get(id)).cloned() } else { None };
                 step.ask = Some(Ask { id: d.text("id").to_string(), action: d.text("action").to_string(), resources, search }).filter(|a| !a.id.is_empty());
             }
             "session.execution.succeeded" => {
@@ -2713,23 +2714,23 @@ impl Turn {
 }
 
 fn picture(c: &Value) -> Option<String> {
-    if let Some(uri) = c["uri"].as_str().or(c["url"].as_str()) {
+    if let Some(uri) = c.str("uri").or(c.str("url")) {
         let (head, data) = uri.split_once(',')?;
         return (head.starts_with("data:image/") && head.ends_with(";base64") && !data.is_empty()).then(|| data.to_string());
     }
-    (c["type"] == "image").then(|| c["data"].as_str().filter(|d| !d.is_empty()).map(str::to_string)).flatten()
+    (c["type"] == "image").then(|| c.str("data").nonempty().map(str::to_string)).flatten()
 }
 
 // A provider can refuse a prompt before it emits an SSE event. Preserve the
 // reported usage failure without folding an HTTP status into the quota message.
 fn prompt_failure(body: &Value, model: Option<&str>) -> Option<String> {
     let error = body.get("error").filter(|e| !e.is_null()).unwrap_or(body);
-    let message = error["message"].as_str().or(error.as_str())?.to_lowercase();
+    let message = error.str("message").or(error.as_str())?.to_lowercase();
     (message.contains("usage limit") || message.contains("quota")).then(|| failure_text(error, model))
 }
 
 fn failure_text(err: &Value, model: Option<&str>) -> String {
-    let message = err["message"].as_str().or(err.as_str()).unwrap_or("OpenCode stopped with an error.").trim().to_string();
+    let message = err.str("message").or(err.as_str()).unwrap_or("OpenCode stopped with an error.").trim().to_string();
     match err.text("type") {
         "provider.no-route" => format!(
             "{message}. Fridae's OpenCode cannot use {} now: it is not signed in to that provider, or the model is gone. Sign in under Setup, Connections, or pick another model in the model picker.",

@@ -15,7 +15,8 @@ use std::{
 use serde_json::{Value, json};
 
 use super::MemoryStore;
-use crate::{categories, store_util::{Fx, FxMap, lock}};
+use crate::prelude::*;
+use crate::{categories, store_util::{Fx, FxMap}};
 
 #[derive(Clone, Debug)]
 pub struct SearchHit {
@@ -89,7 +90,7 @@ fn for_each_token(text: &str, mut f: impl FnMut(&str)) {
 
 fn collapse_body(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
-    for line in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    for line in body.lines().map(str::trim).nonempty() {
         if !out.is_empty() { out.push(' '); }
         out.push_str(line);
     }
@@ -442,7 +443,7 @@ pub fn search(
         return live.docs.iter().take(limit).map(|d| d.to_hit(&[], 1.0)).collect();
     }
 
-    let proj_key = project.map(str::trim).filter(|s| !s.is_empty()).map(categories::path_key);
+    let proj_key = project.map(str::trim).nonempty().map(categories::path_key);
     let guide_cap = MAX_DOCS.saturating_sub(live_len);
     let guides = if include_roblox_guides && guide_cap > 0 {
         kit_dir

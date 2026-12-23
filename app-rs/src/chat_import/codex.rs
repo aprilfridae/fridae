@@ -1,4 +1,4 @@
-use crate::store_util::Fields;
+use crate::prelude::*;
 use std::{
     collections::HashMap,
     fs,
@@ -28,13 +28,13 @@ pub fn said(text: &str) -> String {
 
 fn words(content: &Value) -> String {
     let parts = content.as_array().into_iter().flatten();
-    let text = parts.filter_map(|p| p["text"].as_str()).map(said).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
-    let picture = |p: &Value| p["type"].as_str().is_some_and(|t| t.to_lowercase().contains("image"));
+    let text = parts.filter_map(|p| p.str("text")).map(said).nonempty().collect::<Vec<_>>().join("\n\n");
+    let picture = |p: &Value| p.str("type").is_some_and(|t| t.to_lowercase().contains("image"));
     if text.is_empty() && content.as_array().is_some_and(|c| c.iter().any(picture)) { "Picture".into() } else { text }
 }
 
 fn asked(p: &Value) -> Option<String> {
-    let text = match (p["type"].as_str()?, p["role"].as_str()) {
+    let text = match (p.str("type")?, p.str("role")) {
         ("item_completed", _) if p["item"]["type"] == "UserMessage" => words(&p["item"]["content"]),
         ("user_message", _) => {
             let text = said(p.text("message"));
@@ -50,7 +50,7 @@ fn asked(p: &Value) -> Option<String> {
 /// A thread Codex started for itself. (`{"custom": name}` is a chat of the user's own, in an app built on Codex.)
 fn helper(meta: &Value) -> bool {
     let source = &meta["source"];
-    !source["subagent"].is_null() || !source["internal"].is_null() || matches!(meta["thread_source"].as_str(), Some("subagent" | "guardian_review" | "memory_consolidation"))
+    !source["subagent"].is_null() || !source["internal"].is_null() || matches!(meta.str("thread_source"), Some("subagent" | "guardian_review" | "memory_consolidation"))
 }
 
 fn origin(who: &str) -> &'static str {
@@ -75,7 +75,7 @@ fn head(path: &Path) -> Option<Value> {
 
 fn peek(path: &Path, names: &HashMap<String, String>) -> Option<Found> {
     let meta = head(path)?;
-    let id = meta["id"].as_str()?.to_string();
+    let id = meta.str("id")?.to_string();
     if helper(&meta) {
         return None;
     }
@@ -98,7 +98,7 @@ fn peek(path: &Path, names: &HashMap<String, String>) -> Option<Found> {
         name: name_or(names.get(&id).map(String::as_str), &first),
         origin: origin(meta.text("originator")).into(),
         ai: "chatgpt".into(),
-        project: meta["cwd"].as_str().map(str::to_string),
+        project: meta.owned("cwd"),
         updated: last_said(path).unwrap_or_else(|| modified(path)),
         session: Some(Session { ai: "chatgpt".into(), id: id.clone(), file: Some(path.to_path_buf()) }),
         id,
@@ -109,7 +109,7 @@ fn files(root: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let Ok(kind) = e.file_type() else { continue };
-            let name = e.file_name().to_string_lossy().to_string();
+            let name = e.file_name().shown();
             if kind.is_dir() && depth < 6 {
                 walk(&e.path(), depth + 1, out);
             } else if kind.is_file() && name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")) {
@@ -138,7 +138,7 @@ fn names(root: &Path) -> HashMap<String, String> {
     let mut out = HashMap::new();
     for line in fs::read_to_string(root.join("session_index.jsonl")).unwrap_or_default().lines() {
         let Ok(row) = serde_json::from_str::<Value>(line) else { continue };
-        if let (Some(id), Some(name)) = (row["id"].as_str(), row["thread_name"].as_str()) {
+        if let (Some(id), Some(name)) = (row.str("id"), row.str("thread_name")) {
             out.insert(id.to_string(), name.to_string());
         }
     }
@@ -173,7 +173,7 @@ enum Step {
 
 fn item_steps(item: &Value, out: &mut Vec<(Style, Step)>) {
     let call = item.text("id").to_string();
-    let failed = matches!(item["status"].as_str(), Some("failed" | "declined"));
+    let failed = matches!(item.str("status"), Some("failed" | "declined"));
     let mut tool = |name: &str, input: Value, answer: Value, error: bool| {
         out.push((Style::Items, Step::Tool(name.to_string(), input, call.clone())));
         out.push((Style::Items, Step::Out(call.clone(), answer, error)));
@@ -181,33 +181,33 @@ fn item_steps(item: &Value, out: &mut Vec<(Style, Step)>) {
     match item.text("type") {
         "UserMessage" => out.push((Style::Items, Step::User(words(&item["content"])))),
         "AgentMessage" => {
-            let text = item.items("content").filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+            let text = item.items("content").filter_map(|p| p.str("text")).collect::<Vec<_>>().join("\n\n");
             out.push((Style::Items, Step::Text(text)));
         }
         "CommandExecution" => {
-            let asked = item["parsed_cmd"].as_array().and_then(|c| c.first()).and_then(|c| c["cmd"].as_str()).map(|c| json!(c)).unwrap_or_else(|| item["command"].clone());
+            let asked = item["parsed_cmd"].as_array().and_then(|c| c.first()).and_then(|c| c.str("cmd")).map(|c| json!(c)).unwrap_or_else(|| item["command"].clone());
             tool("Bash", json!({"command": asked}), item["aggregated_output"].clone(), failed || item["exit_code"].as_i64().is_some_and(|c| c != 0));
         }
-        "McpToolCall" => tool(item["tool"].as_str().unwrap_or("tool"), item["arguments"].clone(), item["result"]["content"].clone(), failed || item["result"]["isError"] == true),
+        "McpToolCall" => tool(item.str("tool").unwrap_or("tool"), item["arguments"].clone(), item["result"]["content"].clone(), failed || item["result"]["isError"] == true),
         "FileChange" => {
             let files: Vec<&String> = item["changes"].as_object().into_iter().flatten().map(|(k, _)| k).collect();
             tool("Edit", json!({"path": files}), Value::Null, failed);
         }
         "ImageView" => tool("Read", json!({"path": item["path"]}), Value::Null, false),
         "WebSearch" => tool("WebSearch", json!({"query": item["query"]}), Value::Null, false),
-        "Extension" => tool(if item["query"].is_string() { "WebSearch" } else { item["kind"].as_str().unwrap_or("tool") }, json!({"query": item["query"]}), Value::Null, false),
+        "Extension" => tool(if item["query"].is_string() { "WebSearch" } else { item.str("kind").unwrap_or("tool") }, json!({"query": item["query"]}), Value::Null, false),
         _ => {}
     }
 }
 
 fn arguments(p: &Value) -> Value {
-    let raw = p["arguments"].as_str().or(p["input"].as_str()).unwrap_or("");
-    serde_json::from_str::<Value>(raw).ok().filter(Value::is_object).unwrap_or_else(|| json!({"command": raw}))
+    let raw = p.str("arguments").or(p.str("input")).unwrap_or("");
+    parse_json(raw).filter(Value::is_object).unwrap_or_else(|| json!({"command": raw}))
 }
 
 fn answer(output: &Value) -> Value {
     match output {
-        Value::Array(parts) => json!(parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n")),
+        Value::Array(parts) => json!(parts.iter().filter_map(|p| p.str("text")).collect::<Vec<_>>().join("\n")),
         Value::String(s) => match serde_json::from_str::<Value>(s) {
             Ok(v) if v["output"].is_string() => v["output"].clone(),
             _ => output.clone(),
@@ -219,18 +219,18 @@ fn answer(output: &Value) -> Value {
 fn steps(row: &Value, out: &mut Vec<(Style, Step)>) {
     let p = &row["payload"];
     let call = p.text("call_id").to_string();
-    match (row["type"].as_str(), p.text("type")) {
+    match (row.str("type"), p.text("type")) {
         (Some("event_msg"), "item_completed") => item_steps(&p["item"], out),
         (Some("event_msg"), "user_message") => out.push((Style::Events, Step::User(asked(p).unwrap_or_default()))),
-        (Some("event_msg"), "thread_rolled_back") => out.push((Style::Raw, Step::Undo(p["num_turns"].as_u64().unwrap_or(0)))),
+        (Some("event_msg"), "thread_rolled_back") => out.push((Style::Raw, Step::Undo(p.uint("num_turns")))),
         (Some("event_msg"), "error" | "stream_error") => out.push((Style::Raw, Step::Error(p.text("message").into()))),
         (Some("response_item"), "message") if p["role"] == "user" => out.push((Style::Raw, Step::User(asked(p).unwrap_or_default()))),
         (Some("response_item"), "message") if p["role"] == "assistant" => {
-            let text = p.items("content").filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+            let text = p.items("content").filter_map(|c| c.str("text")).collect::<Vec<_>>().join("\n\n");
             out.push((Style::Raw, Step::Text(text)));
         }
         (Some("response_item"), "function_call" | "custom_tool_call") => {
-            let name = p["name"].as_str().unwrap_or("tool");
+            let name = p.str("name").unwrap_or("tool");
             let name = if matches!(name, "shell" | "shell_command" | "exec_command" | "exec" | "container.exec") { "Bash" } else if name == "apply_patch" { "Edit" } else { name };
             let input = if name == "Edit" { json!({"path": patched(p.text("input"))}) } else { arguments(p) };
             out.push((Style::Raw, Step::Tool(name.into(), input, call)));
@@ -281,7 +281,7 @@ fn read(root: &Path, path: &Path, end: usize, deep: usize, out: &mut Vec<Step>) 
     let (mut seen, mut own) = (0, Vec::new());
     if let Some(base) = head(path).map(|m| m["history_base"].clone()).filter(Value::is_object)
         && deep < BASES_MOST
-        && let Some(id) = base["thread_id"].as_str()
+        && let Some(id) = base.str("thread_id")
         && let Some(from) = file_of(root, id)
     {
         read(root, &from, base["end_byte_offset"].as_u64().map(|n| n as usize).unwrap_or(usize::MAX), deep + 1, out)?;
@@ -299,7 +299,7 @@ fn read(root: &Path, path: &Path, end: usize, deep: usize, out: &mut Vec<Step>) 
         }
         true
     })
-    .map_err(|e| format!("Couldn't read it: {e}"))?;
+    .context("Couldn't read it")?;
     chosen(own, out);
     Ok(())
 }

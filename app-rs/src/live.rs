@@ -3,6 +3,7 @@
 //! Reads stdout on a background thread over a bounded channel, drains stderr into a tail buffer,
 //! guards PID signalling/reaping under `ending`, and ends or hands over (`adopt_strays`) stray turns.
 
+use crate::prelude::*;
 use crate::paths::Start;
 use std::{
     collections::VecDeque, ffi::OsString, io::{BufReader, Write}, path::{Path, PathBuf},
@@ -13,7 +14,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::{antigravity::Out, paths, procs, store_util::{clamp_chars, lock}};
+use crate::{antigravity::Out, paths, procs, store_util::clamp_chars};
 
 pub const CLOSE_WAIT: Duration = Duration::from_secs(5);
 pub const IDLE: Duration = Duration::from_secs(30 * 60);
@@ -33,7 +34,7 @@ type Aside = Box<dyn Fn(&[u8]) + Send>;
 
 pub(crate) fn debug_env(key: &str) -> Option<OsString> {
     #[cfg(debug_assertions)]
-    { std::env::var_os(key).filter(|v| !v.is_empty()) }
+    { std::env::var_os(key).nonempty() }
     #[cfg(not(debug_assertions))]
     { let _ = key; None }
 }
@@ -46,7 +47,7 @@ pub(crate) fn app_data_dir(home: &Path, xdg_data: Option<OsString>, sub: &str) -
     let base = if cfg!(target_os = "macos") {
         home.join("Library").join("Application Support")
     } else {
-        xdg_data.filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(".local").join("share"))
+        xdg_data.nonempty().map(PathBuf::from).unwrap_or_else(|| home.join(".local").join("share"))
     };
     base.join(paths::DATA_DIR).join(sub)
 }
@@ -56,7 +57,7 @@ pub(crate) fn is_link(path: &Path) -> bool {
 }
 
 pub(crate) fn is_http_server(server: &Value) -> bool {
-    server["type"].as_str() == Some("http") || (server["url"].is_string() && server["command"].is_null())
+    server.str("type") == Some("http") || (server["url"].is_string() && server["command"].is_null())
 }
 
 pub(crate) fn is_picture_tool(tool: &str) -> bool {
@@ -85,7 +86,7 @@ pub(crate) fn under_key(p: &str, q: &str) -> bool {
 }
 
 pub(crate) fn read_json_obj(path: &Path) -> Value {
-    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
+    read_json(path).filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
 pub(crate) fn push_blocked(list: &mut Vec<Value>, name: &str, command: &str) {

@@ -7,7 +7,7 @@
 //!    snapshots and diffs in `turns`) settle off the UI's `"done"` path while guaranteeing next-turn sends, rewinds,
 //!    forks, and reverts await any in-flight capture (`awaitsCheckpointCapture`).
 
-use crate::store_util::{err_json, lock};
+use crate::prelude::*;
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Condvar, LazyLock, Mutex},
@@ -71,7 +71,7 @@ impl CommandReceipts {
     where
         F: FnOnce() -> Value,
     {
-        let Some(raw) = client_request_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(raw) = client_request_id.map(str::trim).nonempty() else {
             return f();
         };
         if raw.len() > MAX_RECEIPT_ID_LEN {
@@ -95,7 +95,7 @@ impl CommandReceipts {
                     }
                     Some(ReceiptState::Done { mut response, .. }) => {
                         if let Some(obj) = response.as_object_mut() {
-                            obj.insert("deduplicated".into(), json!(true));
+                            obj.set("deduplicated", json!(true));
                         }
                         return response;
                     }

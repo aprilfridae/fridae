@@ -13,6 +13,7 @@ use std::{
 
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::acp::rpc_req;
 use crate::{
     acp::Host,
@@ -20,7 +21,6 @@ use crate::{
     live::{Live, is_picture_tool, push_tool_out},
     paths,
 };
-use crate::store_util::{Fields, lock};
 
 const INIT_WAIT: Duration = Duration::from_secs(30);
 const THREAD_WAIT: Duration = Duration::from_secs(30);
@@ -42,7 +42,7 @@ impl Totals {
         if !v.is_object() {
             return None;
         }
-        let n = |k: &str| v[k].as_u64().unwrap_or(0);
+        let n = |k: &str| v.uint(k);
         Some(Self {
             input: n("inputTokens"),
             output: n("outputTokens"),
@@ -129,7 +129,7 @@ fn user_input(text: &str, images: &[PathBuf]) -> Value {
     let mut items = Vec::with_capacity(1 + images.len());
     items.push(json!({"type": "text", "text": text}));
     for img in images {
-        items.push(json!({"type": "localImage", "path": img.display().to_string()}));
+        items.push(json!({"type": "localImage", "path": img.shown()}));
     }
     Value::Array(items)
 }
@@ -144,7 +144,7 @@ fn sandbox_policy(workspace: &Path, full: bool) -> Value {
     } else {
         json!({
             "type": "workspaceWrite",
-            "writableRoots": [workspace.display().to_string()],
+            "writableRoots": [workspace.shown()],
             "networkAccess": false,
         })
     }
@@ -278,7 +278,7 @@ fn rpc_call(
                 let Ok(msg) = serde_json::from_slice::<Value>(&raw) else { continue };
                 if msg.get("id").and_then(Value::as_u64) == Some(id as u64) && msg.get("method").is_none() {
                     if let Some(err) = msg.get("error").filter(|v| !v.is_null()) {
-                        let why = err["message"].as_str().unwrap_or("Codex request failed.").to_string();
+                        let why = err.str("message").unwrap_or("Codex request failed.").to_string();
                         return Err(CallErr::Rpc(why));
                     }
                     return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
@@ -330,7 +330,7 @@ impl StreamTurn {
         let mut out = Vec::new();
         match method {
             "item/agentMessage/delta" => {
-                if let Some(delta) = params["delta"].as_str().filter(|d| !d.is_empty()) {
+                if let Some(delta) = params.str("delta").nonempty() {
                     let id = params.text("itemId").to_string();
                     self.streamed_text.entry(id).or_default().push_str(delta);
                     out.push(Out::TextDelta(delta.to_string()));
@@ -338,13 +338,13 @@ impl StreamTurn {
             }
             "item/reasoning/summaryPartAdded" => {
                 let id = params.text("itemId");
-                let idx = params["summaryIndex"].as_u64().unwrap_or(0);
+                let idx = params.uint("summaryIndex");
                 if idx > 0 && self.streamed_reasoning.contains(id) {
                     out.push(Out::ThinkingDelta("\n\n".to_string()));
                 }
             }
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
-                if let Some(delta) = params["delta"].as_str().filter(|d| !d.is_empty()) {
+                if let Some(delta) = params.str("delta").nonempty() {
                     let id = params.text("itemId").to_string();
                     self.streamed_reasoning.insert(id);
                     out.push(Out::ThinkingDelta(delta.to_string()));
@@ -363,7 +363,7 @@ impl StreamTurn {
                 let tool = match kind {
                     "agentMessage" if done => {
                         let fallback = self.streamed_text.remove(&id).unwrap_or_default();
-                        let text = item["text"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or(&fallback);
+                        let text = item.str("text").nonblank().unwrap_or(&fallback);
                         if !text.trim().is_empty() {
                             out.push(Out::Text(text.trim_end().to_string()));
                         }
@@ -376,7 +376,7 @@ impl StreamTurn {
                                 .or_else(|| item["content"].as_array())
                                 .map(|arr| {
                                     arr.iter()
-                                        .filter_map(|s| s.as_str().or_else(|| s["text"].as_str()))
+                                        .filter_map(|s| s.as_str().or_else(|| s.str("text")))
                                         .collect::<Vec<_>>()
                                         .join("\n")
                                 })
@@ -388,34 +388,34 @@ impl StreamTurn {
                         None
                     }
                     "commandExecution" => {
-                        tool_args = item["command"].as_str().filter(|s| !s.trim().is_empty()).map(|c| json!({"command": c}));
+                        tool_args = item.str("command").nonblank().map(|c| json!({"command": c}));
                         Some("run_command".to_string())
                     }
                     "fileChange" => {
                         tool_args = item["changes"]
                             .as_array()
                             .and_then(|a| a.first())
-                            .and_then(|c| c["path"].as_str())
-                            .filter(|s| !s.trim().is_empty())
+                            .and_then(|c| c.str("path"))
+                            .nonblank()
                             .map(|p| json!({"path": p}));
                         Some("Edit".to_string())
                     }
                     "webSearch" => {
-                        tool_args = item["query"].as_str().filter(|s| !s.trim().is_empty()).map(|q| json!({"query": q}));
+                        tool_args = item.str("query").nonblank().map(|q| json!({"query": q}));
                         Some("WebSearch".to_string())
                     }
                     "imageView" => {
-                        tool_args = item["path"].as_str().filter(|s| !s.trim().is_empty()).map(|p| json!({"path": p}));
+                        tool_args = item.str("path").nonblank().map(|p| json!({"path": p}));
                         Some("Read".to_string())
                     }
                     "imageGeneration" if done => {
-                        if let Some(p) = item["savedPath"].as_str().filter(|s| !s.trim().is_empty()) {
+                        if let Some(p) = item.str("savedPath").nonblank() {
                             out.push(Out::Pictures(vec![p.to_string()]));
                         }
                         None
                     }
                     "mcpToolCall" => {
-                        let tname = item["tool"].as_str().or(item["name"].as_str()).unwrap_or("a tool");
+                        let tname = item.str("tool").or(item.str("name")).unwrap_or("a tool");
                         let server = item.text("server");
                         if matches!(server, "fridae" | "fridae-direct") {
                             if !done {
@@ -465,7 +465,7 @@ impl StreamTurn {
                 }
                 let last = &tu["last"];
                 let used = last["totalTokens"].as_u64().filter(|n| *n > 0).unwrap_or_else(|| {
-                    last["inputTokens"].as_u64().unwrap_or(0).saturating_add(last["outputTokens"].as_u64().unwrap_or(0))
+                    last.uint("inputTokens").saturating_add(last.uint("outputTokens"))
                 });
                 if used > 0 {
                     let max = tu["modelContextWindow"].as_u64().filter(|n| *n > 0);
@@ -474,7 +474,7 @@ impl StreamTurn {
             }
             "error" => {
                 if params["willRetry"].as_bool() != Some(true)
-                    && let Some(msg) = params["error"]["message"].as_str().filter(|s| !s.is_empty())
+                    && let Some(msg) = params["error"].str("message").nonempty()
                 {
                     self.last_error = Some(msg.to_string());
                 }
@@ -488,11 +488,10 @@ impl StreamTurn {
                         out.push(Out::Usage(delta));
                     }
                 }
-                let status = params["turn"]["status"].as_str().unwrap_or("completed");
+                let status = params["turn"].str("status").unwrap_or("completed");
                 if status == "failed" {
-                    let why = params["turn"]["error"]["message"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
+                    let why = params["turn"]["error"].str("message")
+                        .nonempty()
                         .map(str::to_string)
                         .or_else(|| self.last_error.take())
                         .unwrap_or_else(|| "ChatGPT stopped with an error.".to_string());
@@ -546,10 +545,10 @@ pub fn turn(
         Some(tid) => tid,
         None => {
             let mut resumed: Option<String> = None;
-            if let Some(sid) = resume.filter(|s| !s.is_empty()) {
+            if let Some(sid) = resume.nonempty() {
                 let mut params = json!({
                     "threadId": sid,
-                    "cwd": spec.workspace.display().to_string(),
+                    "cwd": spec.workspace.shown(),
                     "approvalPolicy": "never",
                     "sandbox": sandbox_mode(spec.full),
                 });
@@ -558,12 +557,12 @@ pub fn turn(
                 }
                 match rpc_call(live, &rx, host, spec.full, "thread/resume", params, THREAD_WAIT) {
                     Ok(res) => {
-                        let tid = res["thread"]["id"].as_str().filter(|s| !s.is_empty()).unwrap_or(sid).to_string();
+                        let tid = res["thread"].str("id").nonempty().unwrap_or(sid).to_string();
                         resumed = Some(tid);
                     }
                     Err(CallErr::Rpc(_)) => {
                         // Thread missing or incompatible on disk — start a fresh thread with handover context.
-                        if let Some(h) = fresh_handover.filter(|h| !h.is_empty()) {
+                        if let Some(h) = fresh_handover.nonempty() {
                             prompt_text = h.to_string();
                         }
                     }
@@ -574,7 +573,7 @@ pub fn turn(
                 Some(t) => t,
                 None => {
                     let mut params = json!({
-                        "cwd": spec.workspace.display().to_string(),
+                        "cwd": spec.workspace.shown(),
                         "approvalPolicy": "never",
                         "sandbox": sandbox_mode(spec.full),
                     });
@@ -582,7 +581,7 @@ pub fn turn(
                         params["model"] = json!(m);
                     }
                     match rpc_call(live, &rx, host, spec.full, "thread/start", params, THREAD_WAIT) {
-                        Ok(res) => match res["thread"]["id"].as_str().filter(|s| !s.is_empty()) {
+                        Ok(res) => match res["thread"].str("id").nonempty() {
                             Some(t) => t.to_string(),
                             None => return End { ended: true, ..Default::default() },
                         },
@@ -642,7 +641,7 @@ pub fn turn(
             Ok(Some(raw)) => {
                 let Ok(msg) = serde_json::from_slice::<Value>(&raw) else { continue };
                 let msg_id = msg.get("id").and_then(Value::as_u64);
-                let method = msg.get("method").and_then(Value::as_str);
+                let method = msg.str("method");
 
                 // Server-initiated JSON-RPC request (has both id and method)
                 if msg.get("id").is_some_and(|v| !v.is_null()) && method.is_some() {
@@ -653,14 +652,14 @@ pub fn turn(
                 // Response to our turn/start request
                 if msg_id == Some(start_req_id as u64) && method.is_none() {
                     if let Some(err) = msg.get("error").filter(|v| !v.is_null()) {
-                        let why = err["message"].as_str().unwrap_or("ChatGPT could not start this turn.").to_string();
+                        let why = err.str("message").unwrap_or("ChatGPT could not start this turn.").to_string();
                         host.heard();
                         host.out(Out::Failed(why));
                         host.out(Out::Finished);
                         completed = true;
                         break;
                     }
-                    if let Some(tid) = msg["result"]["turn"]["id"].as_str().filter(|s| !s.is_empty()) {
+                    if let Some(tid) = msg["result"]["turn"].str("id").nonempty() {
                         active_turn = Some(tid.to_string());
                         lock(&state.inner).active_turn_id = Some(tid.to_string());
                     }
@@ -687,11 +686,11 @@ pub fn turn(
                 let params = &msg["params"];
                 // Native helpers share this process. Filter before a child's turn/started
                 // can replace the lead's steer target or its completion can end our turn.
-                if params["threadId"].as_str().is_some_and(|id| id != thread_id) {
+                if params.str("threadId").is_some_and(|id| id != thread_id) {
                     continue;
                 }
                 if method == "turn/started" {
-                    if let Some(tid) = params["turn"]["id"].as_str().filter(|s| !s.is_empty()) {
+                    if let Some(tid) = params["turn"].str("id").nonempty() {
                         active_turn = Some(tid.to_string());
                         lock(&state.inner).active_turn_id = Some(tid.to_string());
                     }
@@ -701,7 +700,7 @@ pub fn turn(
                     continue;
                 }
                 if method == "turn/completed"
-                    && let Some(done_tid) = params["turn"]["id"].as_str().filter(|s| !s.is_empty())
+                    && let Some(done_tid) = params["turn"].str("id").nonempty()
                     && let Some(cur) = active_turn.as_deref()
                     && done_tid != cur
                 {
@@ -716,12 +715,12 @@ pub fn turn(
                     && params["threadId"] == thread_id.as_str()
                     && let Some(id) = active_turn.as_deref()
                     && params["turnId"] == id
-                    && let Some(model) = params["toModel"].as_str().filter(|m| crate::expert_ai::model_id_ok(m))
+                    && let Some(model) = params.str("toModel").filter(|m| crate::expert_ai::model_id_ok(m))
                 {
                     host.out(Out::Model(model.into()));
                 }
                 if method == "turn/completed"
-                    && let Some(id) = params["turn"]["id"].as_str()
+                    && let Some(id) = params["turn"].str("id")
                     && let Some(model) = crate::codex::model_used(&thread_id, started, Some(id), spec.codex_home.as_deref())
                 {
                     host.out(Out::Model(model));

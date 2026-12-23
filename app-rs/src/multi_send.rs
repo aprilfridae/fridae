@@ -10,8 +10,9 @@ use std::{collections::HashSet, path::Path, sync::Arc, thread};
 
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::{agents, orchestrator::CommandReceipts, paths, projects};
-use crate::store_util::{Fields, err_json, trim_opt};
+use crate::store_util::trim_opt;
 
 const MIN_TARGETS: usize = 2;
 const MAX_TARGETS: usize = 6;
@@ -128,7 +129,7 @@ fn build_titles(specs: &[TargetSpec], text: &str) -> Vec<String> {
 pub(crate) fn plan(body: &Value) -> Result<Plan, String> {
     let project = trim_opt(body, "project").ok_or_else(|| "Choose a project folder first.".to_string())?;
     if !Path::new(&project).is_dir() {
-        return Err("That folder does not exist.".into());
+        bail!("That folder does not exist.");
     }
     let choice=trim_opt(body,"method").unwrap_or_else(crate::extensions::method);
     let method=crate::jj::choose(Path::new(&project),&choice)?.to_string();
@@ -137,32 +138,32 @@ pub(crate) fn plan(body: &Value) -> Result<Plan, String> {
     let attachments: Vec<String> = body.items("attachments")
         .filter_map(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .nonempty()
         .map(str::to_string)
         .collect();
     if raw_text.is_empty() && attachments.is_empty() {
-        return Err("Write a message first, or attach a file.".into());
+        bail!("Write a message first, or attach a file.");
     }
     let text = if raw_text.is_empty() { ATTACHMENT_ONLY_PROMPT.to_string() } else { raw_text };
 
     let raw_targets = body["targets"].as_array().ok_or_else(|| "Choose at least 2 models to compare.".to_string())?;
     if raw_targets.len() < MIN_TARGETS {
-        return Err("Choose at least 2 models to compare.".into());
+        bail!("Choose at least 2 models to compare.");
     }
     if raw_targets.len() > MAX_TARGETS {
-        return Err("Choose up to 6 models at once.".into());
+        bail!("Choose up to 6 models at once.");
     }
     let mut specs = Vec::with_capacity(raw_targets.len());
     for (i, target) in raw_targets.iter().enumerate() {
         if !target.is_object() {
-            return Err(format!("Model {} is not valid.", i + 1));
+            bail!("Model {} is not valid.", i + 1);
         }
         let ai = target.text("ai").trim().to_ascii_lowercase();
         if ai.is_empty() {
-            return Err(format!("Model {} needs an AI.", i + 1));
+            bail!("Model {} needs an AI.", i + 1);
         }
         if !paths::AIS.contains(&ai.as_str()) {
-            return Err(format!("Unknown AI: {ai}"));
+            bail!("Unknown AI: {ai}");
         }
         specs.push(TargetSpec {
             ai,
@@ -223,7 +224,7 @@ fn abort_created(prepared: &[(Arc<agents::Agent>, agents::Ask, Launch, String)])
 fn execute(plan: &Plan) -> Value {
     let project = projects::add(&plan.project, None)
         .ok()
-        .and_then(|p| p["path"].as_str().filter(|s| !s.is_empty()).map(str::to_string))
+        .and_then(|p| p.str("path").nonempty().map(str::to_string))
         .unwrap_or_else(|| plan.project.clone());
 
     let mut prepared: Vec<(Arc<agents::Agent>, agents::Ask, Launch, String)> = Vec::with_capacity(plan.targets.len());

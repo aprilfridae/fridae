@@ -3,6 +3,7 @@
 //! and cuts long lists, so it lists only a few tools (`fridae-tool-exposure: deferred-proxy`), finds the others with
 //! `tool_search` and runs them with `tool_call`. Every other AI lists everything but those two.
 
+use crate::prelude::*;
 use std::sync::atomic::AtomicBool;
 
 use serde_json::{Map, Value, json};
@@ -62,7 +63,7 @@ fn bytes(v: &Value) -> usize {
 /// stays within `MAX_PROXY_SCHEMA_BYTES` (then name and description only; a first tool too big even so is cut to 200
 /// characters), since its client calls them through `tool_call`; others get names and descriptions.
 pub fn rank(tools: &[Searchable], query: &str, mode: Mode) -> Vec<Value> {
-    let terms: Vec<String> = query.to_lowercase().split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')).filter(|t| !t.is_empty()).map(str::to_string).collect();
+    let terms: Vec<String> = query.to_lowercase().split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')).nonempty().map(str::to_string).collect();
     let mut found: Vec<(&Searchable, u32)> = tools.iter().filter(|t| t.name != TOOL_SEARCH && t.name != TOOL_CALL).map(|t| (t, score(t, &terms))).filter(|(_, s)| *s > 0).collect();
     found.sort_by(|a, b| b.1.cmp(&a.1)); // stable, as JS's sort is
     found.truncate(MAX_RESULTS);
@@ -119,7 +120,7 @@ fn search_labels(_: &Map<String, Value>) -> (Labels, Summary) {
 }
 
 fn search_handler(call: &Call, args: &Map<String, Value>) -> Outcome {
-    let query = args.get("query").and_then(Value::as_str).ok_or_else(|| fail("invalid_request", "query is required."))?;
+    let query = args.str("query").ok_or_else(|| fail("invalid_request", "query is required."))?;
     if query.chars().count() > 500 {
         return Err(fail("invalid_request", "query must be at most 500 characters."));
     }

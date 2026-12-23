@@ -21,11 +21,11 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::{
     remote_common::{self as rc, DISCOVER_ASK, DISCOVER_PORT, LISTEN_PORT, unix_now as now},
     store_util,
 };
-use crate::store_util::{Fields, StrErr, lock};
 
 /// The guarded setting that keeps network access on across restarts.
 const SETTING: &str = "remote_listen";
@@ -529,7 +529,7 @@ pub mod cert {
         static READ: Mutex<Vec<(String, Identity)>> = Mutex::new(Vec::new());
         let fp = rc::hex(&Sha256::digest(der));
         let which = format!("{fp}:{}", rc::hex(&Sha256::digest(key)));
-        let mut read = lock(&READ);
+        let mut read = crate::prelude::lock(&READ);
         if let Some((_, identity)) = read.iter().find(|(w, _)| *w == which) {
             return Ok(Cert { identity: identity.clone(), fp });
         }
@@ -864,7 +864,7 @@ fn kept_from_devices(path: &str) -> bool {
 
 fn kept_action_from_devices(path: &str, body: &[u8]) -> bool {
     let p = clean_device_path(path);
-    let act = serde_json::from_slice::<Value>(body).ok().and_then(|v| v["action"].as_str().map(str::to_string));
+    let act = serde_json::from_slice::<Value>(body).ok().and_then(|v| v.owned("action"));
     matches!(
         (p.as_str(), act.as_deref()),
         ("/api/project", Some("open" | "pick"))

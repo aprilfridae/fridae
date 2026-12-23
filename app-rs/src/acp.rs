@@ -6,7 +6,8 @@ use std::{collections::{HashMap, HashSet}, path::{Component, Path, PathBuf}, syn
 
 use serde_json::{Value, json};
 
-use crate::{antigravity::{self, Out}, live::{Line, Live, flush_thought, push_blocked, push_tool_out, push_unique, under_key}, opencode, paths, store_util::{Fields, clamp_chars, lock}, usage};
+use crate::prelude::*;
+use crate::{antigravity::{self, Out}, live::{Line, Live, flush_thought, push_blocked, push_tool_out, push_unique, under_key}, opencode, paths, store_util::clamp_chars, usage};
 
 /// ACP protocol version supported by Fridae.
 pub const PROTOCOL: u64 = 1;
@@ -168,10 +169,10 @@ fn path_key(key: &str) -> bool {
 fn named_paths(tool: &Value, base: Option<&Path>) -> Result<Vec<PathBuf>, ()> {
     let mut texts: Vec<String> = Vec::new();
     for l in tool.items("locations") {
-        texts.push(l["path"].as_str().ok_or(())?.to_string());
+        texts.push(l.str("path").ok_or(())?.to_string());
     }
     for c in tool.items("content").filter(|c| c["type"] == "diff") {
-        texts.push(c["path"].as_str().ok_or(())?.to_string());
+        texts.push(c.str("path").ok_or(())?.to_string());
     }
     fn walk(v: &Value, key: &str, depth: usize, out: &mut Vec<String>) -> Result<(), ()> {
         match v {
@@ -207,7 +208,7 @@ fn named_paths(tool: &Value, base: Option<&Path>) -> Result<Vec<PathBuf>, ()> {
 }
 
 fn shown(tool: &Value) -> String {
-    let t = tool["title"].as_str().filter(|t| !t.trim().is_empty()).or(tool["name"].as_str()).unwrap_or("something");
+    let t = tool.str("title").nonblank().or(tool.str("name")).unwrap_or("something");
     opencode::visible(&clamp_chars(t, 120))
 }
 
@@ -217,7 +218,7 @@ fn server_tool<'a>(name: &'a str, servers: &'a [String]) -> Option<(&'a str, &'a
     by_len.sort_by_key(|s| std::cmp::Reverse(s.len()));
     by_len
         .into_iter()
-        .find_map(|s| rest.strip_prefix(s.as_str()).and_then(|t| t.strip_prefix('_')).filter(|t| !t.is_empty()).map(|t| (s.as_str(), t)))
+        .find_map(|s| rest.strip_prefix(s.as_str()).and_then(|t| t.strip_prefix('_')).nonempty().map(|t| (s.as_str(), t)))
         .filter(|(server, tool)| *server != "rbxkit" || tool.starts_with("rbx_"))
 }
 
@@ -237,7 +238,7 @@ fn lookup_text(tool: &Value) -> String {
 /// Evaluates an ACP `session/request_permission` `toolCall` against `rules` and `allowed` programs.
 pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) -> Verdict {
     let nope = |m: String| Verdict::refuse(format!("{m} {STOPPED_THERE}"));
-    if !tool.is_object() || tool["toolCallId"].as_str().is_none_or(str::is_empty) {
+    if !tool.is_object() || tool.str("toolCallId").is_none_or(str::is_empty) {
         return nope("Gemini asked to do something Fridae could not read, so it was refused.".into());
     }
     let (what, name, kind, raw) = (shown(tool), tool.text("name"), tool.text("kind"), &tool["rawInput"]);
@@ -260,7 +261,7 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) ->
     if (OWN_FOLDER_ONLY.contains(&name) || (name == "invoke_subagent" && raw["TypeName"] == "image-generator")) && !rules.images {
         return nope("Gemini asked to generate an image, which you have switched off for agents in Setup, Images (\"Agents may generate images with Gemini\"), so it was refused.".into());
     }
-    let command = raw["CommandLine"].as_str();
+    let command = raw.str("CommandLine");
     let is_command = command.is_some() || kind == "execute" || name == "run_command";
     let writes = matches!(kind, "edit" | "delete" | "move") || WRITERS.contains(&name);
     let reads = !writes && (matches!(kind, "read" | "search") || READERS.contains(&name));
@@ -277,7 +278,7 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) ->
     }
     if is_command {
         if rules.full { return Verdict::allow(); }
-        let Some(command) = command.filter(|c| !c.trim().is_empty()) else {
+        let Some(command) = command.nonblank() else {
             return nope(format!("Gemini asked to run a command Fridae could not read (\"{what}\"), so it was refused."));
         };
         let request = [command.to_string()];
@@ -341,13 +342,13 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) ->
         let card = once_card(&rules.agent_id, &text, "on this connection Gemini can read files anywhere on this computer without asking, so what it sends to the web is asked about each time.");
         return Verdict { allow: false, outs: vec![card], note: Some("[Fridae did not let your last turn look something up on the web, and the turn ended there. The user was shown it and may allow it.]".into()) };
     }
-    let plain_name = matches!(&raw["ImageName"], Value::Null) || raw["ImageName"].as_str().is_some_and(|n| !n.contains(['/', '\\']) && !n.contains(".."));
+    let plain_name = matches!(&raw["ImageName"], Value::Null) || raw.str("ImageName").is_some_and(|n| !n.contains(['/', '\\']) && !n.contains(".."));
     if OWN_FOLDER_ONLY.contains(&name) && plain_name && paths.iter().all(|p| own_scratch(p)) { return Verdict::allow(); }
     Verdict::refuse(format!("Gemini asked to use \"{what}\", which Fridae does not let it do in Ask me, so it was refused. {STOPPED_THERE} Ask again, and tell it to use the building tools."))
 }
 
 fn answer(options: &Value, allow: bool) -> Value {
-    let pick = |kind: &str| options.as_array().into_iter().flatten().find(|o| o["kind"] == kind).and_then(|o| o["optionId"].as_str()).map(str::to_string);
+    let pick = |kind: &str| options.as_array().into_iter().flatten().find(|o| o["kind"] == kind).and_then(|o| o.str("optionId")).map(str::to_string);
     match if allow { pick("allow_once") } else { None }.or_else(|| pick("reject_once")) {
         Some(id) => json!({"outcome": {"outcome": "selected", "optionId": id}}),
         None => cancelled(),
@@ -370,7 +371,7 @@ pub fn stray(line: &[u8]) -> bool {
 fn config_value_in<'a>(options: &'a Value, id: &str) -> Option<&'a str> { options.as_array()?.iter().find(|o| o["id"] == id)?.get("currentValue")?.as_str() }
 
 fn reported_model(r: &Value) -> Option<&str> {
-    config_value_in(&r["configOptions"], "model").or_else(|| r["models"]["currentModelId"].as_str()).filter(|m| !m.is_empty())
+    config_value_in(&r["configOptions"], "model").or_else(|| r["models"].str("currentModelId")).nonempty()
 }
 fn mode_in(options: &Value) -> Option<&str> { config_value_in(options, "mode") }
 
@@ -427,7 +428,7 @@ impl Turn {
         let lines: Vec<&str> = text.lines().collect();
         let fresh = lines.get(self.pictures_seen..).unwrap_or(&[]);
         self.pictures_seen = lines.len();
-        let named: Vec<String> = fresh.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        let named: Vec<String> = fresh.iter().filter_map(|l| parse_json(l))
             .flat_map(|v| v["images"].as_array().cloned().unwrap_or_default())
             .filter_map(|p| p.as_str().map(str::to_string)).collect();
         antigravity::pictures_in(&named.join("\n"))
@@ -476,7 +477,7 @@ impl Turn {
         let mut out = Vec::new();
         match u.text("sessionUpdate") {
             "agent_message_chunk" => {
-                if let Some(piece) = u["content"]["text"].as_str().filter(|_| u["content"]["type"] == "text") {
+                if let Some(piece) = u["content"].str("text").filter(|_| u["content"]["type"] == "text") {
                     flush_thought(&mut self.thought_buf, &mut out);
                     self.began = true;
                     antigravity::stream_text_delta(&mut self.text, &mut self.lead_flushed, piece, self.agent == Agent::Agy, &mut out);
@@ -484,7 +485,7 @@ impl Turn {
             }
             "agent_thought_chunk" => {
                 let first = !std::mem::replace(&mut self.thought, true);
-                let piece = u["content"]["text"].as_str().or_else(|| u["content"].as_str()).filter(|s| !s.is_empty());
+                let piece = u["content"].str("text").or_else(|| u.str("content")).nonempty();
                 if self.agent == Agent::Cursor {
                     self.flush(&mut out);
                 } else {
@@ -503,19 +504,19 @@ impl Turn {
             "tool_call" | "tool_call_update" if self.agent == Agent::Cursor => self.cursor_tool(u, &mut out),
             "current_mode_update" if self.agent == Agent::Cursor => {}
             "tool_call" | "tool_call_update" => {
-                let Some(id) = u["toolCallId"].as_str().filter(|s| !s.is_empty()) else { return out };
+                let Some(id) = u.str("toolCallId").nonempty() else { return out };
                 self.began = true;
-                let name = u["name"].as_str().filter(|n| !n.is_empty()).or(u["title"].as_str()).unwrap_or("");
+                let name = u.str("name").nonempty().or(u.str("title")).unwrap_or("");
                 let servers = self.servers.clone();
                 let ours = server_tool(name, &servers);
                 if self.seen.insert(id.to_string()) {
                     self.flush(&mut out);
-                    let housekeeping = u["rawInput"]["Path"].as_str().or(u["locations"][0]["path"].as_str()).is_some_and(|p| p.replace('\\', "/").contains("/antigravity-cli/mcp/"));
+                    let housekeeping = u["rawInput"].str("Path").or(u["locations"][0].str("path")).is_some_and(|p| p.replace('\\', "/").contains("/antigravity-cli/mcp/"));
                     let image = name == "invoke_subagent" && u["rawInput"]["TypeName"] == "image-generator";
                     match ours {
                         Some((server, tool)) => out.push(Out::ToolArgs(format!("mcp__{server}__{tool}"), u["rawInput"].clone())),
                         None if image => out.push(Out::Tool("generate_image".into())),
-                        None if !name.is_empty() && !housekeeping => push_tool_out(&mut out, name.to_string(), tool_detail(&u["rawInput"], u["title"].as_str(), name)),
+                        None if !name.is_empty() && !housekeeping => push_tool_out(&mut out, name.to_string(), tool_detail(&u["rawInput"], u.str("title"), name)),
                         None => {}
                     }
                 }
@@ -547,23 +548,23 @@ impl Turn {
                 }
                 if let Some(model) = reported_model(u) { out.push(Out::Model(model.into())); }
             }
-            "current_mode_update" if u["currentModeId"].as_str().is_some_and(|m| m != "default") => self.mode_lost = true,
+            "current_mode_update" if u.str("currentModeId").is_some_and(|m| m != "default") => self.mode_lost = true,
             _ => {}
         }
         out
     }
 
     fn cursor_tool(&mut self, u: &Value, out: &mut Vec<Out>) {
-        let Some(id) = u["toolCallId"].as_str().filter(|s| !s.is_empty()) else { return };
+        let Some(id) = u.str("toolCallId").nonempty() else { return };
         self.began = true;
         if self.seen.insert(id.to_string()) { self.flush(out); }
-        if let Some(k) = u["kind"].as_str().filter(|k| !k.is_empty()) { self.kinds.insert(id.to_string(), k.to_string()); }
+        if let Some(k) = u.str("kind").nonempty() { self.kinds.insert(id.to_string(), k.to_string()); }
         let raw = &u["rawInput"];
-        if let Some(c) = raw["command"].as_str().filter(|c| !c.trim().is_empty()) {
+        if let Some(c) = raw.str("command").nonblank() {
             self.commands.insert(id.to_string(), c.to_string());
         }
-        if let Some(tool) = raw["toolName"].as_str().filter(|t| !t.is_empty()) {
-            let server = raw["providerIdentifier"].as_str().or(raw["serverIdentifier"].as_str()).unwrap_or("");
+        if let Some(tool) = raw.str("toolName").nonempty() {
+            let server = raw.str("providerIdentifier").or(raw.str("serverIdentifier")).unwrap_or("");
             self.tools.insert(id.to_string(), if server.is_empty() { tool.to_string() } else { format!("mcp__{server}__{tool}") });
         }
         let ours = self.tools.get(id).and_then(|n| n.strip_prefix("mcp__")).and_then(|n| n.split_once("__")).filter(|(server, _)| self.servers.iter().any(|s| s == server)).map(|(_, tool)| tool.to_string());
@@ -582,7 +583,7 @@ impl Turn {
                 _ => None,
             } {
                 self.named.insert(id.to_string());
-                push_tool_out(out, label.into(), tool_detail(raw, u["title"].as_str(), ""));
+                push_tool_out(out, label.into(), tool_detail(raw, u.str("title"), ""));
             }
         }
         self.track_tool_status(id, u.text("status"), ours.as_deref(), false, out);
@@ -590,12 +591,12 @@ impl Turn {
 
     fn cursor_request(&mut self, tool: &Value) -> Verdict {
         let id = tool.text("toolCallId");
-        let kind = tool["kind"].as_str().or(self.kinds.get(id).map(String::as_str)).unwrap_or("");
+        let kind = tool.str("kind").or(self.kinds.get(id).map(String::as_str)).unwrap_or("");
         if kind == "execute" && !self.full {
-            let titled = tool["title"].as_str().map(str::trim).and_then(|t| t.strip_prefix('`')).and_then(|t| t.strip_suffix('`')).map(str::to_string);
+            let titled = tool.str("title").map(str::trim).and_then(|t| t.strip_prefix('`')).and_then(|t| t.strip_suffix('`')).map(str::to_string);
             let command = self.commands.get(id).cloned().or(titled).unwrap_or_default();
             let missing: Vec<String> = tool.items("content")
-                .filter_map(|c| c["content"]["text"].as_str()?.trim().strip_prefix("Not in allowlist:"))
+                .filter_map(|c| c["content"].str("text")?.trim().strip_prefix("Not in allowlist:"))
                 .flat_map(|list| list.split(',').filter_map(paths::program_name))
                 .collect();
             if !command.is_empty() {
@@ -664,11 +665,11 @@ fn tool_detail(raw: &Value, title: Option<&str>, skip: &str) -> Option<Value> {
 }
 
 fn compaction_error(e: &Value) -> Option<String> {
-    e.as_str().or(e["message"].as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+    e.as_str().or(e.str("message")).map(str::trim).nonempty().map(str::to_string)
 }
 
 fn command_names(u: &Value) -> Vec<String> {
-    u.items("availableCommands").filter_map(|c| c["name"].as_str()).map(|n| n.trim_start_matches('/').to_string()).collect()
+    u.items("availableCommands").filter_map(|c| c.str("name")).map(|n| n.trim_start_matches('/').to_string()).collect()
 }
 
 fn signed_out(error: &Value) -> bool {
@@ -677,7 +678,7 @@ fn signed_out(error: &Value) -> bool {
 }
 
 fn said_in(error: &Value) -> String {
-    error["data"]["message"].as_str().filter(|m| !m.trim().is_empty()).or(error["message"].as_str()).unwrap_or("").trim().to_string()
+    error["data"].str("message").nonblank().or(error.str("message")).unwrap_or("").trim().to_string()
 }
 
 // ------------------------------------------------------------------ the client
@@ -709,7 +710,7 @@ fn toolbox_server(w: &crate::app_mcp::Wire, http_ok: bool) -> Value {
         }
         return json!({"type": "http", "name": crate::app_mcp::SERVER_NAME, "url": w.url, "headers": headers});
     }
-    let exe = paths::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    let exe = paths::current_exe().map(|p| p.shown()).unwrap_or_default();
     let mut env = vec![json!({"name": "FRIDAE_MCP_ENDPOINT", "value": w.url}), json!({"name": "FRIDAE_MCP_AUTHORIZATION", "value": w.authorization()})];
     if w.deferred {
         env.push(json!({"name": "FRIDAE_MCP_TOOL_EXPOSURE", "value": "deferred-proxy"}));
@@ -731,7 +732,7 @@ pub fn servers_param(servers: &Value, toolbox: Option<&crate::app_mcp::Wire>, ht
             // An HTTP integration has no command: send ACP's HTTP entry when it is advertised, else leave it out
             // rather than handing the agent a stdio server with `"command": null`.
             if !http_ok { return None; }
-            let url = s["url"].as_str().filter(|u| !u.is_empty())?;
+            let url = s.str("url").nonempty()?;
             let headers: Vec<Value> = s["headers"].as_object().into_iter().flatten()
                 .filter_map(|(k, v)| v.as_str().map(|val| json!({"name": k, "value": val})))
                 .collect();
@@ -913,7 +914,7 @@ impl Client<'_> {
 }
 
 fn lost_session(error: &Value) -> bool {
-    error["message"].as_str().is_some_and(|m| m.contains("Failed to read session"))
+    error.str("message").is_some_and(|m| m.contains("Failed to read session"))
 }
 
 fn cursor_lost(error: &Value) -> bool {
@@ -998,7 +999,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                 r["sessionId"] = json!(id);
             }
             let (id, mut settled, init_model, init_thought) = match opened {
-                Ok(r) => match r["sessionId"].as_str().filter(|s| !s.is_empty()).map(str::to_string) {
+                Ok(r) => match r.str("sessionId").nonempty().map(str::to_string) {
                     Some(id) => {
                         c.host.heard();
                         let init_model = reported_model(&r).map(str::to_string);

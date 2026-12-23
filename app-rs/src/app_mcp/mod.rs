@@ -14,7 +14,7 @@ pub mod tools;
 #[cfg(test)]
 mod e2e_tests;
 
-use crate::store_util::lock;
+use crate::prelude::*;
 use std::sync::{Mutex, atomic::AtomicBool};
 
 use serde_json::{Map, Value, json};
@@ -74,7 +74,7 @@ pub(crate) fn prop_int(min: i64, max: Option<i64>, desc: &str) -> Value {
     with_desc(v, desc)
 }
 pub(crate) fn trim_opt_str(args: &Map<String, Value>, key: &str) -> Result<Option<String>, Failure> {
-    Ok(tools::opt_text(args, key)?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+    Ok(tools::opt_text(args, key)?.map(|s| s.trim().to_string()).nonempty())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -197,7 +197,7 @@ pub fn check_args(def: &ToolDef, args: &Map<String, Value>) -> Result<Map<String
         let named: Vec<String> = unknown.iter().take(MAX_NAMED_ARGUMENTS).map(|k| Value::String(tools::cut(k, MAX_ARGUMENT_NAME_CHARS)).to_string()).collect();
         let more = if unknown.len() > named.len() { format!(" and {} more", unknown.len() - named.len()) } else { String::new() };
         let accepted_text = if accepted.is_empty() { "none".to_string() } else { accepted.join(", ") };
-        return Err(format!("Unknown argument{} {}{more}. Accepted arguments: {accepted_text}.", if unknown.len() == 1 { "" } else { "s" }, named.join(", ")));
+        bail!("Unknown argument{} {}{more}. Accepted arguments: {accepted_text}.", if unknown.len() == 1 { "" } else { "s" }, named.join(", "));
     }
     Ok(args.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect())
 }
@@ -222,7 +222,7 @@ pub fn now_for(w: &Wire) -> Option<String> { Some(tools::now_text(&keys::global(
 
 /// Fridae's toolbox as a disk tool-list entry (stdio bridge; endpoint/key come via `Wire::bridge_env`).
 pub fn bridge_entry() -> Value {
-    let exe = crate::paths::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    let exe = crate::paths::current_exe().map(|p| p.shown()).unwrap_or_default();
     json!({"command": exe, "args": ["--mcp-bridge"]})
 }
 
@@ -325,7 +325,7 @@ pub fn call_tool(scope: &keys::Scope, name: &str, args: Value, cancelled: &Atomi
     let args = check_args(&def, &args).map_err(|m| (-32602, m))?;
     // A swarm poll must always reflect current state, even if the client repeats the start key.
     let can_replay = is_idempotent(name) && (name != "worktree_swarm" || tools::text(&args, "action") == Some("start"));
-    let replay = args.get("clientRequestId").and_then(Value::as_str).filter(|_| can_replay)
+    let replay = args.str("clientRequestId").filter(|_| can_replay)
         .map(|id| (scope.namespace.clone(), name.to_string(), id.to_string()));
     if let Some(v) = replay.as_ref().and_then(|k| replay_begin(k, cancelled)) { return Ok(v); }
     let mut guard = ReplayGuard(replay);

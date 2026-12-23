@@ -32,11 +32,11 @@ use native_tls::{TlsConnector, TlsStream};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::prelude::*;
 use crate::{
     remote_common::{self as rc, DISCOVER_ASK, DISCOVER_PORT, LISTEN_PORT, same},
     store_util,
 };
-use crate::store_util::{Fields, lock};
 
 /// How long to wait for another computer to accept a connection.
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
@@ -110,8 +110,8 @@ impl Book {
             id: text(v, "id"), name: text(v, "name"), addr: text(v, "addr"),
             port: v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(LISTEN_PORT),
             fp: text(v, "fp"),
-            token: v["token"].as_str().and_then(|b| B64.decode(b).ok()).and_then(|b| unprotect(&b, &key_dir(path))).and_then(|b| String::from_utf8(b).ok()),
-            online: false, last_seen: v["last_seen"].as_u64().unwrap_or(0), two_way: v["two_way"].as_bool().unwrap_or(false),
+            token: v.str("token").and_then(|b| B64.decode(b).ok()).and_then(|b| unprotect(&b, &key_dir(path))).and_then(|b| String::from_utf8(b).ok()),
+            online: false, last_seen: v.uint("last_seen"), two_way: v.flag("two_way"),
         }).collect();
         Book { path: path.to_path_buf(), list: Mutex::new(list) }
     }
@@ -652,7 +652,7 @@ fn hello_host(body: &Value, code: Option<&str>) -> Result<(String, u16, String, 
     if code == Some("") { return Err(rc::err_json("Type the pairing code shown on the other computer.")); }
     // a computer from finding has told us its certificate: hold it to that before sending anything. Only one typed
     // in by address is met without a pin, and the proof below ties the certificate it shows to the code.
-    let (status, hello, fp) = match call_json(&addr, port, body["fp"].as_str().filter(|f| !f.is_empty()), "GET", "/remote/hello", None, QUICK_WAIT) {
+    let (status, hello, fp) = match call_json(&addr, port, body.str("fp").nonempty(), "GET", "/remote/hello", None, QUICK_WAIT) {
         Ok(h) => h,
         Err(Fail::Changed) => return Err(rc::err_json("That computer's identity didn't match the one found. Try finding it again.")),
         Err(_) => return Err(rc::err_json(UNREACHABLE)),
@@ -679,7 +679,7 @@ pub fn pair_with(book: &Book, me: &Value, body: &Value) -> Value {
     };
     let token = answer.text("token");
     if answer["ok"] != true || token.is_empty() {
-        return rc::err_json(answer["error"].as_str().unwrap_or("That computer didn't accept the pairing. Try a new code."));
+        return rc::err_json(answer.str("error").unwrap_or("That computer didn't accept the pairing. Try a new code."));
     }
     // the host shows it knows the code too: a computer that only says yes is never saved
     if !same(answer.text("confirm"), &proof.confirm(token)) {
@@ -692,7 +692,7 @@ pub fn pair_with(book: &Book, me: &Value, body: &Value) -> Value {
 fn save_machine(book: &Book, host_id: &str, name: &str, addr: String, port: u16, fp: String, token: &str, two_way: bool) -> Option<Value> {
     protect(token.as_bytes(), &key_dir(&book.path))?;
     let m = Machine {
-        id: host_id.into(), name: Some(name).filter(|n| !n.trim().is_empty()).unwrap_or("Other computer").into(),
+        id: host_id.into(), name: Some(name).nonblank().unwrap_or("Other computer").into(),
         addr, port, fp, token: Some(token.into()), online: true, last_seen: rc::unix_now(), two_way,
     };
     let shown = m.public();
@@ -725,13 +725,13 @@ pub fn ask_to_pair(book: &Book, me: &Value, body: &Value) -> Value {
         Err(_) => return rc::err_json(UNREACHABLE),
     };
     if answer["ok"] == true {
-        return match answer["token"].as_str().filter(|t| !t.is_empty()) {
+        return match answer.str("token").nonempty() {
             Some(token) => keep(book, &host_id, &name, addr, port, fp, token, false),
             None => rc::err_json("That computer didn't accept the pairing."),
         };
     }
     if answer["waiting"] != true {
-        return rc::err_json(answer["error"].as_str().unwrap_or("That computer didn't accept the pairing."));
+        return rc::err_json(answer.str("error").unwrap_or("That computer didn't accept the pairing."));
     }
     json!({"ok": false, "waiting": true, "addr": addr, "port": port, "fp": fp, "host_id": host_id, "name": name, "req": answer["req"], "key": answer["key"], "life": answer["life"]})
 }
@@ -751,7 +751,7 @@ pub fn ask_wait(book: &Book, body: &Value) -> Value {
     };
     match v.text("state") {
         "waiting" => json!({"ok": false, "waiting": true}),
-        "allowed" => v["token"].as_str().filter(|t| !t.is_empty()).map_or_else(|| rc::err_json(BAD_REPLY), |tok| keep(book, &text("host_id"), &name, addr, port, fp, tok, false)),
+        "allowed" => v.str("token").nonempty().map_or_else(|| rc::err_json(BAD_REPLY), |tok| keep(book, &text("host_id"), &name, addr, port, fp, tok, false)),
         "refused" => rc::err_json(format!("{shown} didn't allow this computer to connect.")),
         _ => rc::err_json(format!("Nobody answered on {shown} in time. Ask again.")),
     }
@@ -995,7 +995,7 @@ pub fn discover_on(book: &Book, me_id: &str, bind: &str, targets: &[SocketAddr],
         if replies.iter().any(|r| r.id == id && r.fp == fp && r.addr == addr && r.port == port) {
             continue;
         }
-        let name = v["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or("Other computer").chars().take(80).collect();
+        let name = v.str("name").nonblank().unwrap_or("Other computer").chars().take(80).collect();
         replies.push(Reply { id: id.into(), name, addr, port, fp });
     }
 
@@ -1139,7 +1139,7 @@ pub fn api_post(path: &str, body: &Value) -> Value {
             // pairing once is enough: the other computer can reach this one too
             if answer["ok"] == true {
                 crate::remote_host::on_for_pairing();
-                if let Some(id) = answer["machine"]["id"].as_str() {
+                if let Some(id) = answer["machine"].str("id") {
                     offer_back(book(), id, me.text("name"), crate::remote_host::offer_for, crate::remote_host::withdraw);
                 }
             }
@@ -1275,7 +1275,7 @@ fn follow_remote_machine(machine_id: String, stop: Arc<AtomicBool>) {
 
 fn parse_remote_cursors(raw: Option<&str>) -> HashMap<String, (String, u64)> {
     let mut out = HashMap::new();
-    let Some(raw) = raw.filter(|s| !s.is_empty()) else { return out; };
+    let Some(raw) = raw.nonempty() else { return out; };
     for part in raw.split(',').take(64) {
         let mut it = part.splitn(3, ':');
         let (Some(id), Some(boot), Some(cur)) = (it.next(), it.next(), it.next()) else { continue; };

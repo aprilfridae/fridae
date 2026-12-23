@@ -8,11 +8,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use regex::Regex;
 use serde_json::{Map, Value, json};
 
+use crate::prelude::*;
 use crate::paths;
-use crate::store_util::lock;
 
 pub const AIS: [&str; 5] = ["claude", "gemini", "chatgpt", "cursor", "opencode"];
 pub const SETTING: &str = "second_accounts";
@@ -244,16 +243,16 @@ fn random_bytes(bytes: &mut [u8]) -> bool {
 }
 
 pub fn add(ai: &str) -> Result<String, String> {
-    if !offered(ai) { return Err("Another account is not offered for that AI here.".to_string()); }
-    if list(ai).len() >= MOST { return Err(format!("{MOST} added accounts is the most Fridae keeps for one AI. Remove one first.")); }
+    if !offered(ai) { bail!("Another account is not offered for that AI here."); }
+    if list(ai).len() >= MOST { bail!("{MOST} added accounts is the most Fridae keeps for one AI. Remove one first."); }
     let mut bytes = [0u8; 6];
-    if !random_bytes(&mut bytes) { return Err("Fridae could not make a name for the account's folder.".to_string()); }
+    if !random_bytes(&mut bytes) { bail!("Fridae could not make a name for the account's folder."); }
     let name = format!("{ai}-2-{}", paths::hex(&bytes));
     debug_assert!(name_ok(ai, &name));
     change_list(ai, |names| names.push(name.clone()));
     invalidate_usable_cache();
     note_left(ai, None);
-    if prepare_of(ai, &name).is_none() { return Err("Fridae could not make the account's folder.".to_string()); }
+    if prepare_of(ai, &name).is_none() { bail!("Fridae could not make the account's folder."); }
     let res = ready_of(ai, &name).map(|_| name).ok_or_else(|| "Fridae could not make a keychain for the account.".to_string());
     invalidate_usable_cache();
     if res.is_ok() { crate::limits::wake_watch(); }
@@ -454,14 +453,14 @@ pub(crate) fn users_claude() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("users-claude");
     #[allow(unreachable_code)]
-    std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".claude"))
+    std::env::var_os("CLAUDE_CONFIG_DIR").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".claude"))
 }
 
 pub(crate) fn users_codex() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("users-codex");
     #[allow(unreachable_code)]
-    std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"))
+    std::env::var_os("CODEX_HOME").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"))
 }
 
 pub fn prepare_of(ai: &str, name: &str) -> Option<PathBuf> {
@@ -640,7 +639,7 @@ fn keychain_lock(home: &Path) -> Arc<Mutex<()>> {
 
 fn beside(file: &Path) -> PathBuf {
     let n = NEW_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = file.file_name().map(|n| n.shown()).unwrap_or_default();
     file.with_file_name(format!(".fridae-new-{}-{n}-{name}", std::process::id()))
 }
 
@@ -881,14 +880,14 @@ fn junction(target: &Path, link: &Path) -> Result<(), String> {
         let s = fs::canonicalize(p).ok()?.to_string_lossy().replace('/', "\\");
         Some(s.strip_prefix(r"\\?\").unwrap_or(s.as_str()).to_string())
     };
-    let name = link.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = link.file_name().map(|n| n.shown()).unwrap_or_default();
     let l = link.parent().and_then(canon).map(|dir| format!("{}\\{name}", dir.trim_end_matches('\\'))).unwrap_or_else(|| plain(link));
     let t = canon(target).unwrap_or_else(|| plain(target));
     if !target.is_absolute() || !link.is_absolute() {
-        return Err(format!("not absolute: target {t:?}, link {l:?}"));
+        bail!("not absolute: target {t:?}, link {l:?}");
     }
     if [&t, &l].iter().any(|s| s.contains(['"', '\'', '%', '\r', '\n'])) {
-        return Err(format!("unsafe characters: target {t:?}, link {l:?}"));
+        bail!("unsafe characters: target {t:?}, link {l:?}");
     }
     // `cmd /C mklink` cannot parse these paths on the Windows runners (three argument forms all failed), so create
     // the junction through PowerShell's Win32 call instead. stdin is null and a kill after 10 s keeps a stuck child
@@ -900,7 +899,7 @@ fn junction(target: &Path, link: &Path) -> Result<(), String> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     paths::quiet(&mut c);
-    let mut child = c.start().map_err(|e| format!("could not start the junction command: {e}"))?;
+    let mut child = c.start().context("could not start the junction command")?;
     let (mut out, mut err) = (String::new(), String::new());
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
@@ -912,24 +911,24 @@ fn junction(target: &Path, link: &Path) -> Result<(), String> {
                 let _ = child.wait();
                 let _ = child.stdout.take().map(|mut p| p.read_to_string(&mut out));
                 let _ = child.stderr.take().map(|mut p| p.read_to_string(&mut err));
-                return Err(format!("junction command timed out after 10s (stdout {out:?}, stderr {err:?})"));
+                bail!("junction command timed out after 10s (stdout {out:?}, stderr {err:?})");
             }
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("junction command wait failed: {e}"));
+                bail!("junction command wait failed: {e}");
             }
         }
     };
     let _ = child.stdout.take().map(|mut p| p.read_to_string(&mut out));
     let _ = child.stderr.take().map(|mut p| p.read_to_string(&mut err));
     if !status.success() || fs::symlink_metadata(link).is_err() || !fs::symlink_metadata(link).is_ok_and(|m| is_link(&m)) {
-        return Err(format!("junction {l:?} -> {t:?} -> {status} (stdout {out:?}, stderr {err:?}; link exists {})", link.exists()));
+        bail!("junction {l:?} -> {t:?} -> {status} (stdout {out:?}, stderr {err:?}; link exists {})", link.exists());
     }
     if !leads_to(link, target) {
         let to = fs::read_link(link).ok();
         remove_link(link);
-        return Err(format!("junction created a link to {to:?}, not {t:?}"));
+        bail!("junction created a link to {to:?}, not {t:?}");
     }
     Ok(())
 }
@@ -1158,7 +1157,7 @@ pub fn slots_for(ai: &str, added: &[String], model: Option<&str>, now: f64) -> V
 fn offers_model(ai: &str, account: Option<&str>, model: Option<&str>) -> bool {
     #[cfg(test)]
     if STAND_IN.with(|s| s.borrow().is_some()) { return true; }
-    let Some(id) = model.filter(|s| !s.is_empty()) else { return true };
+    let Some(id) = model.nonempty() else { return true };
     match ai {
         "gemini" => crate::antigravity::offers_for(account, id),
         "opencode" => crate::opencode::offers_for(account, id),
@@ -1329,7 +1328,7 @@ pub fn resets_in(said: &str) -> Option<f64> {
 }
 
 pub fn resets_at_clock(said: &str, day_secs: f64) -> Option<f64> {
-    static CLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\breset(?:s)?(?: at)? (\d{1,2})(?::(\d{2}))?\s?(am|pm)\b").unwrap());
+    static CLOCK: Pattern = Pattern::new(r"\breset(?:s)?(?: at)? (\d{1,2})(?::(\d{2}))?\s?(am|pm)\b");
     let low = said.to_lowercase();
     let c = CLOCK.captures(&low)?;
     let after = low[c.get(0)?.end()..].trim_start();
@@ -1364,7 +1363,7 @@ pub fn day_secs(now: f64) -> Option<f64> {
 
 pub fn event_reset(event: &Value) -> Option<f64> {
     let info = &event["rate_limit_info"];
-    let reached = |v: &Value| v["status"].as_str().is_some_and(|s| s != "allowed" && s != "allowed_warning");
+    let reached = |v: &Value| v.str("status").is_some_and(|s| s != "allowed" && s != "allowed_warning");
     if reached(info) && let Some(t) = info["resetsAt"].as_f64().filter(|t| *t > 0.0) { return Some(t); }
     info["unifiedWindows"].as_object().into_iter().flatten().map(|(_, w)| w)
         .filter(|w| reached(w)).filter_map(|w| w["resetsAt"].as_f64()).filter(|t| *t > 0.0).reduce(f64::max)
@@ -1399,7 +1398,7 @@ pub fn state() -> Value {
                    "ready": usable && signed_in_of(ai, name), "changed": changed,
                    "used": used})
         }).collect();
-        let left: Vec<String> = if has_left { left(ai).iter().map(|d| d.display().to_string()).collect() } else { Vec::new() };
+        let left: Vec<String> = if has_left { left(ai).iter().map(|d| d.shown()).collect() } else { Vec::new() };
         let own_used = if has_used { used_until_of(ai, None, now) } else { None };
         out.insert(ai.to_string(), json!({"offered": offered(ai), "why_not": not_offered_why(ai), "used": own_used, "accounts": accounts, "left": left, "most": MOST}));
     }

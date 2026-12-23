@@ -3,7 +3,8 @@
 //! under `work/chat-index/<id>.json`. The index is read at the first search and brought up to date by each one; the
 //! messages themselves stay in the chats' database, where the few that are shown are looked up.
 
-use crate::{chat_db::ChatDb, paths, store_util::{Fields, FxMap, lock}};
+use crate::prelude::*;
+use crate::{chat_db::ChatDb, paths, store_util::FxMap};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
@@ -253,16 +254,16 @@ fn query_terms(text: &str) -> Vec<String> {
 // ------------------------------------------------------------------------------------------------- one chat
 
 fn unit_text(e: &Value) -> Option<(Kind, String)> {
-    match e["kind"].as_str()? {
-        "user" => Some((Kind::User, e["text"].as_str()?.into())),
-        "text" => Some((Kind::Text, e["text"].as_str()?.into())),
+    match e.str("kind")? {
+        "user" => Some((Kind::User, e.str("text")?.into())),
+        "text" => Some((Kind::Text, e.str("text")?.into())),
         "tool" => {
             let label = e.text("label");
             let detail = match &e["detail"] { Value::String(s) => s.clone(), Value::Null => String::new(), o => o.to_string() };
             let t = format!("{label} {detail}");
             (!t.trim().is_empty()).then_some((Kind::Tool, t))
         }
-        "tool_out" => Some((Kind::ToolOut, e["tail"].as_str()?.chars().take(TOOL_OUT_CHARS).collect())),
+        "tool_out" => Some((Kind::ToolOut, e.str("tail")?.chars().take(TOOL_OUT_CHARS).collect())),
         _ => None,
     }
 }
@@ -311,10 +312,10 @@ fn title_of(d: &Value) -> String {
 }
 
 fn build(id: &str, d: &Value, stamp: Stamp) -> Built {
-    let updated = d["updated"].as_f64().unwrap_or(0.0).max(0.0) as u64;
+    let updated = d.float("updated").max(0.0) as u64;
     let meta = Meta {
         title: title_of(d),
-        project: d["project"].as_str().filter(|p| !p.is_empty()).map(str::to_string),
+        project: d.str("project").nonempty().map(str::to_string),
         updated,
         archived: d["archived"] == true,
         helper: !d["parent"].is_null() || !d["role"].is_null() || !d["team"].is_null(),

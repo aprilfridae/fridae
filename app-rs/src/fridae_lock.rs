@@ -4,6 +4,7 @@
 //! so it is removed on the way out only while it still holds our words. A held one is waited for and taken over only
 //! when its holder is gone (`is_stale`): never just because it looks old. Not re-entrant.
 
+use crate::prelude::*;
 use std::{
     fs::{self, OpenOptions},
     io::{Read, Write},
@@ -166,7 +167,7 @@ pub fn is_stale(path: &Path, stale: Duration) -> bool {
     if !pid_alive(pid) {
         return true;
     }
-    let start = words.skip(1).find_map(|w| w.strip_prefix("start=")).filter(|s| !s.is_empty());
+    let start = words.skip(1).find_map(|w| w.strip_prefix("start=")).nonempty();
     if let (Some(was), Some(now)) = (start, proc_start(pid)) {
         return was != now;
     }

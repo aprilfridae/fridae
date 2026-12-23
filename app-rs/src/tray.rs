@@ -3,6 +3,7 @@
 
 use tao::event_loop::EventLoopProxy;
 
+use crate::prelude::*;
 use crate::window::Ui;
 
 pub struct Tray {
@@ -805,7 +806,7 @@ mod imp {
             }
 
             // Without AppIndicator (X11 fallback only; pure Wayland lacks GtkStatusIcon embedding).
-            if std::env::var_os("DISPLAY").filter(|v| !v.is_empty()).is_some() {
+            if std::env::var_os("DISPLAY").nonempty().is_some() {
                 let icon = (gtk.status_new_file)(file_c.as_ptr());
                 if !icon.is_null() {
                     (gtk.status_set_title)(icon, c"fridae".as_ptr());

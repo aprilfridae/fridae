@@ -4,6 +4,7 @@
 use serde_json::{Map, Value, json};
 
 use super::{opt_choice, reads, words, writes_environment};
+use crate::prelude::*;
 use crate::app_mcp::events::{MODES, THEMES};
 use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, empty_schema, events, fail, obj_schema, prop_enum, tool_def};
 
@@ -52,10 +53,10 @@ fn set(call: &Call, args: &Map<String, Value>) -> Outcome {
     events::theme_set(theme.as_deref(), mode.as_deref());
     let mut out = Map::new();
     if let Some(t) = theme {
-        out.insert("themeId".into(), json!(t));
+        out.set("themeId", json!(t));
     }
     if let Some(m) = mode {
-        out.insert("appearance".into(), json!(m));
+        out.set("appearance", json!(m));
     }
     Ok(Value::Object(out))
 }

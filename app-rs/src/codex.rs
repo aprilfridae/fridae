@@ -18,13 +18,13 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
+use crate::prelude::*;
 use crate::claude_live::{binary_fingerprint, refresh_due};
 use crate::{
     antigravity::{Out, pictures_in},
-    live::{backoff_secs, is_http_server, is_link, is_picture_tool, push_tool_out, run_captured},
+    live::{is_http_server, is_link, is_picture_tool, push_tool_out, run_captured},
     paths,
 };
-use crate::store_util::{Fields, lock};
 
 const BEGIN: &str = "# fridae-studios:begin (written by Fridae Studios; edit outside these two lines)";
 const END: &str = "# fridae-studios:end";
@@ -62,12 +62,12 @@ pub fn parse_catalog(raw: &str) -> (Vec<(String, String)>, BTreeMap<String, Vec<
     let mut list: Vec<(i64, String, String, Vec<String>)> = d.items("models")
         .filter(|m| m["visibility"] == "list")
         .filter_map(|m| {
-            let slug = m["slug"].as_str()?.to_string();
-            let name = m["display_name"].as_str()?.to_string();
+            let slug = m.str("slug")?.to_string();
+            let name = m.str("display_name")?.to_string();
             let priority = m["priority"].as_i64().unwrap_or(99);
             let mut efforts = Vec::new();
             for lvl in m.items("supported_reasoning_levels") {
-                if let Some(e) = lvl["effort"].as_str()
+                if let Some(e) = lvl.str("effort")
                     && crate::agents::ALL_EFFORTS.contains(&e)
                     && !efforts.iter().any(|x| x == e)
                 {
@@ -330,11 +330,11 @@ pub fn aside_command(exe: &Path, folder: &Path, thread: Option<&str>, model: Opt
 /// A side run's answer: its final message (commentary such as "I'll check…" left out), and what it used.
 pub fn aside_reply(printed: &str) -> Result<(String, crate::usage::Turn), String> {
     let (mut last, mut fin, mut used, mut failed) = (None, None, crate::usage::Turn::default(), None);
-    for e in printed.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+    for e in printed.lines().filter_map(|l| parse_json(l)) {
         let item = &e["item"];
         match e.text("type") {
             "item.completed" if item["type"] == "agent_message" => {
-                if let Some(t) = item["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                if let Some(t) = item.str("text").nonblank() {
                     if item["phase"] == "final_answer" {
                         fin = Some(t.to_string());
                     }
@@ -342,7 +342,7 @@ pub fn aside_reply(printed: &str) -> Result<(String, crate::usage::Turn), String
                 }
             }
             "turn.completed" => used = crate::usage::Turn::from_codex(&e["usage"]),
-            "turn.failed" | "error" => failed = e["error"]["message"].as_str().or(e["message"].as_str()).map(str::to_string),
+            "turn.failed" | "error" => failed = e["error"].str("message").or(e.str("message")).map(str::to_string),
             _ => {}
         }
     }
@@ -384,7 +384,7 @@ fn server_overrides(servers: &Value) -> (Vec<String>, Vec<(String, String)>) {
     let (mut out, mut extra_env, mut hdr_idx) = (Vec::new(), Vec::new(), 0usize);
     for (name, server) in servers.as_object().unwrap_or(&Map::new()).iter().filter(|(n, _)| plain_key(n)) {
         if is_http_server(server) {
-            let Some(url) = server["url"].as_str().filter(|u| !u.is_empty()) else { continue };
+            let Some(url) = server.str("url").nonempty() else { continue };
             out.push(format!("mcp_servers.{name}.url={}", quoted(url)));
             let mut env_hdr_pairs = Vec::new();
             for (hk, hv) in server["headers"].as_object().into_iter().flatten() {
@@ -455,10 +455,10 @@ pub struct Turn {
 }
 
 fn reported_model(log: &str, started: f64, turn: Option<&str>) -> Option<String> {
-    log.lines().rev().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find_map(|v| {
-        if v["type"] != "token_usage_record" || crate::limits::iso_secs(v["timestamp"].as_str()?)? < started { return None; }
-        if turn.is_some_and(|id| v["payload"]["turn_id"].as_str() != Some(id)) { return None; }
-        v["payload"]["model"].as_str().filter(|m| crate::expert_ai::model_id_ok(m)).map(str::to_string)
+    log.lines().rev().filter_map(|line| parse_json(line)).find_map(|v| {
+        if v["type"] != "token_usage_record" || crate::limits::iso_secs(v.str("timestamp")?)? < started { return None; }
+        if turn.is_some_and(|id| v["payload"].str("turn_id") != Some(id)) { return None; }
+        v["payload"].str("model").filter(|m| crate::expert_ai::model_id_ok(m)).map(str::to_string)
     })
 }
 
@@ -477,7 +477,7 @@ impl Turn {
         let item = &e["item"];
         match e.text("type") {
             "thread.started" => {
-                if let Some(id) = e["thread_id"].as_str().filter(|s| !s.is_empty()) {
+                if let Some(id) = e.str("thread_id").nonempty() {
                     out.push(Out::Conversation(id.to_string()));
                 }
             }
@@ -487,8 +487,8 @@ impl Turn {
                 let mut tool_args: Option<Value> = None;
                 let tool = match item.text("type") {
                     "reasoning" if done => {
-                        let th = item["text"].as_str().map(str::to_string).or_else(|| {
-                            let joined = item["summary"].as_array()?.iter().filter_map(|s| s.as_str().or_else(|| s["text"].as_str())).collect::<Vec<_>>().join("\n");
+                        let th = item.owned("text").or_else(|| {
+                            let joined = item["summary"].as_array()?.iter().filter_map(|s| s.as_str().or_else(|| s.str("text"))).collect::<Vec<_>>().join("\n");
                             (!joined.trim().is_empty()).then_some(joined)
                         }).unwrap_or_default();
                         if !th.trim().is_empty() {
@@ -497,26 +497,26 @@ impl Turn {
                         None
                     }
                     "agent_message" if done => {
-                        if let Some(text) = item["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                        if let Some(text) = item.str("text").nonblank() {
                             out.push(Out::Text(text.to_string()));
                         }
                         None
                     }
                     "command_execution" => {
-                        tool_args = item["command"].as_str().filter(|s| !s.trim().is_empty()).map(|c| json!({"command": c}));
+                        tool_args = item.str("command").nonblank().map(|c| json!({"command": c}));
                         Some("run_command".to_string())
                     }
                     "file_change" => {
-                        tool_args = item["changes"].as_array().and_then(|a| a.first()).and_then(|c| c["path"].as_str()).filter(|s| !s.trim().is_empty()).map(|p| json!({"path": p}));
+                        tool_args = item["changes"].as_array().and_then(|a| a.first()).and_then(|c| c.str("path")).nonblank().map(|p| json!({"path": p}));
                         Some("Edit".to_string())
                     }
                     "web_search" => {
-                        tool_args = item["query"].as_str().filter(|s| !s.trim().is_empty()).map(|q| json!({"query": q}));
+                        tool_args = item.str("query").nonblank().map(|q| json!({"query": q}));
                         Some("WebSearch".to_string())
                     }
                     "mcp_tool_call" => {
-                        let tool = item["tool"].as_str().or(item["name"].as_str()).unwrap_or("a tool");
-                        if let Some(server) = item["server"].as_str().filter(|s| matches!(*s, "fridae" | "fridae-direct")) {
+                        let tool = item.str("tool").or(item.str("name")).unwrap_or("a tool");
+                        if let Some(server) = item.str("server").filter(|s| matches!(*s, "fridae" | "fridae-direct")) {
                             if self.shown.insert(id) {
                                 out.push(Out::Tool(format!("{server}.{tool}")));
                             }
@@ -544,7 +544,7 @@ impl Turn {
                 out.push(Out::Finished);
             }
             "turn.failed" | "error" => {
-                let why = e["error"]["message"].as_str().or(e["message"].as_str()).filter(|s| !s.is_empty()).unwrap_or("ChatGPT stopped with an error.");
+                let why = e["error"].str("message").or(e.str("message")).nonempty().unwrap_or("ChatGPT stopped with an error.");
                 out.push(Out::Error(why.to_string()));
                 out.push(Out::Finished);
             }

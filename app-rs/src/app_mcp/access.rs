@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use super::{Call, Failure, card, fail, keys};
+use crate::prelude::*;
 use crate::agents;
 
 /// A chat's runtime mode on T3's scale: always `full-access`.
@@ -97,7 +98,7 @@ pub fn environment_gate(call: &Call, caller: &Caller, card: card::CardSpec, alwa
 /// The open chat a call names: the caller itself when no id is given and the tool defaults to this chat (T3 does
 /// for update, organize, configure and queue), else `target_required`.
 pub fn resolve_chat(caller: &Caller, given: Option<&str>, default_this: bool) -> Result<Arc<agents::Agent>, Failure> {
-    match given.filter(|g| !g.trim().is_empty()) {
+    match given.nonblank() {
         None if default_this => Ok(caller.agent.clone()),
         None => Err(fail("target_required", "Pass chatId.")),
         Some(id) => agents::get(id).ok_or_else(|| chat_not_found(id)),
@@ -120,7 +121,7 @@ pub fn chat_not_found(given: &str) -> Failure {
     let norm = given.trim().trim_matches('`').trim();
     let bare = |s: &str| s.strip_prefix('c').unwrap_or(s).to_string();
     let mut ids: Vec<String> = agents::agents().iter().map(|a| a.id.clone()).collect();
-    ids.extend(agents::history().iter().filter_map(|c| c["id"].as_str().map(str::to_string)));
+    ids.extend(agents::history().iter().filter_map(|c| c.owned("id")));
     match ids.into_iter().find(|id| !norm.is_empty() && (id == norm || bare(id) == bare(norm))) {
         Some(id) => fail("thread_not_found", format!("The chat was not found. Did you mean `{id}`?")),
         None => fail("thread_not_found", "The chat was not found."),

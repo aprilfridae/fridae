@@ -8,6 +8,7 @@
 use serde_json::{Map, Value, json};
 
 use super::{opt_bool, opt_choice, opt_int, opt_text, text, words};
+use crate::prelude::*;
 use crate::app_mcp::card::CardSpec;
 use crate::app_mcp::{
     Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, fail, obj_schema, prop_bool, prop_enum, prop_int, prop_str, prop_str_arr, prop_str_max, tool_def, trim_opt_str,
@@ -142,7 +143,7 @@ fn resolve_job(id_or_name: &str) -> Result<crate::routines::Routine, Failure> {
 fn find_in_snapshot(snap: &Value, id: Option<&str>) -> Value {
     let arr = snap["routines"].as_array();
     match id {
-        Some(want) => arr.and_then(|a| a.iter().find(|r| r["id"].as_str() == Some(want))).cloned().unwrap_or(Value::Null),
+        Some(want) => arr.and_then(|a| a.iter().find(|r| r.str("id") == Some(want))).cloned().unwrap_or(Value::Null),
         None => arr.and_then(|a| a.first()).cloned().unwrap_or(Value::Null),
     }
 }
@@ -151,7 +152,7 @@ fn check_ok(res: Value, fallback: &str) -> Result<Value, Failure> {
     if res["ok"].as_bool() == Some(true) {
         Ok(res)
     } else {
-        Err(fail("invalid_request", res["error"].as_str().unwrap_or(fallback)))
+        Err(fail("invalid_request", res.str("error").unwrap_or(fallback)))
     }
 }
 
@@ -189,28 +190,28 @@ fn run_cronjob(call: &Call, args: &Map<String, Value>) -> Outcome {
 
             let name = text(args, "name").ok_or_else(|| fail("invalid_request", "Pass `name` to create a cronjob."))?;
             let mut body = Map::new();
-            body.insert("action".into(), json!("create"));
-            body.insert("name".into(), json!(name));
-            body.insert("full_auto".into(), json!(full_auto));
-            body.insert("enabled".into(), json!(opt_bool(args, "enabled")?.unwrap_or(true)));
-            body.insert("notify".into(), json!(opt_bool(args, "notify")?.unwrap_or(true)));
+            body.set("action", json!("create"));
+            body.set("name", json!(name));
+            body.set("full_auto", json!(full_auto));
+            body.set("enabled", json!(opt_bool(args, "enabled")?.unwrap_or(true)));
+            body.set("notify", json!(opt_bool(args, "notify")?.unwrap_or(true)));
             if let Some(sched) = args.get("schedule").filter(|v| !v.is_null()) {
-                body.insert("schedule".into(), sched.clone());
+                body.set("schedule", sched.clone());
             } else {
-                body.insert("schedule".into(), json!("manual"));
+                body.set("schedule", json!("manual"));
             }
             if let Some(p) = opt_text(args, "prompt")? {
-                body.insert("prompt".into(), json!(p));
+                body.set("prompt", json!(p));
             }
             if let Some(sv) = stages_v {
-                body.insert("stages".into(), sv.clone());
+                body.set("stages", sv.clone());
             }
             let project = trim_opt_str(args, "project")?.or_else(|| caller.agent.project());
             put_opt(&mut body, "project", project);
             let mut ai = trim_opt_str(args, "ai")?;
             let mut model = trim_opt_str(args, "model")?;
             {
-                body.insert("chat_id".into(), json!(caller.agent.id));
+                body.set("chat_id", json!(caller.agent.id));
                 let provider = caller.agent.ai();
                 if model.is_none() && ai.as_ref().is_none_or(|requested| requested == &provider) {
                     model = caller.agent.model();
@@ -220,7 +221,7 @@ fn run_cronjob(call: &Call, args: &Map<String, Value>) -> Outcome {
             put_opt(&mut body, "skills", opt_str_list(args, "skills")?);
             put_opt(&mut body, "pre_check", script);
             put_opt(&mut body, "pre_check_mode", opt_choice(args, "pre_check_mode", &PRE_CHECK_MODES)?);
-            body.insert("no_agent".into(), json!(no_agent));
+            body.set("no_agent", json!(no_agent));
             put_opt(&mut body, "monitor_url", trim_opt_str(args, "monitor_url")?);
             put_opt(&mut body, "context_from", opt_str_list(args, "context_from")?);
             put_opt(&mut body, "worktree", opt_bool(args, "worktree")?);
@@ -244,15 +245,15 @@ fn run_cronjob(call: &Call, args: &Map<String, Value>) -> Outcome {
             check_writer(call, None)?;
 
             let mut body = Map::new();
-            body.insert("action".into(), json!("update"));
-            body.insert("id".into(), json!(existing.id));
+            body.set("action", json!("update"));
+            body.set("id", json!(existing.id));
             put_opt(&mut body, "name", trim_opt_str(args, "name")?);
             if let Some(sched) = args.get("schedule").filter(|v| !v.is_null()) {
-                body.insert("schedule".into(), sched.clone());
+                body.set("schedule", sched.clone());
             }
             put_opt(&mut body, "prompt", opt_text(args, "prompt")?);
             if let Some(sv) = stages_v {
-                body.insert("stages".into(), sv.clone());
+                body.set("stages", sv.clone());
             }
             put_opt(&mut body, "project", trim_opt_str(args, "project")?);
             put_opt(&mut body, "skills", opt_str_list(args, "skills")?);

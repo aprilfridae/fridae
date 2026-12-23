@@ -1,11 +1,11 @@
 //! Browser sign-in. Keep attempts and PKCE verifiers off disk. Only a pending
 //! state can reach the helper through the public callback.
+use crate::prelude::*;
 use crate::{
     agents::BUS,
     paths::{self, Start},
     shorts_publish, tts,
 };
-use crate::store_util::{Fields, err_json, lock};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -61,7 +61,7 @@ pub fn metadata() -> Option<Value> {
     let config = paths::private_dir().join("shorts-login.json");
     let origin = std::env::var("FRIDAE_SHORTS_ORIGIN").ok().or_else(|| {
         let v: Value = serde_json::from_slice(&std::fs::read(config).ok()?).ok()?;
-        v["origin"].as_str().map(str::to_string)
+        v.owned("origin")
     })?;
     let origin = origin.trim_end_matches('/');
     if !origin.strip_prefix("https://").is_some_and(|v| {
@@ -83,7 +83,7 @@ pub fn api(body: &Value) -> Value {
     if !crate::extensions::enabled("shorts") {
         return err_json("Enable Shorts first.");
     }
-    let action = body["action"].as_str().unwrap_or("status");
+    let action = body.str("action").unwrap_or("status");
     let id = body.text("attempt");
     if matches!(action, "status" | "audio" | "disconnect") {
         return helper(

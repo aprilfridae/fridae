@@ -22,8 +22,8 @@ use std::{
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::prelude::*;
 use crate::paths::{self, PATHS, VERSION};
-use crate::store_util::{Fields, StrErr, lock};
 
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
@@ -208,15 +208,13 @@ pub fn build_manifest(dir: &Path) -> Value {
     let hash = paths::hex(&combined.finalize());
 
     // Prefer built_at and version from dir/manifest.json when its hash matches our scanned files.
-    let disk_manifest = fs::read_to_string(dir.join("manifest.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .filter(|v| v["hash"].as_str() == Some(hash.as_str()));
+    let disk_manifest = read_json(dir.join("manifest.json"))
+        .filter(|v| v.str("hash") == Some(hash.as_str()));
     let built_at = disk_manifest.as_ref().and_then(|v| v["built_at"].as_u64()).unwrap_or(max_mtime);
     let version = disk_manifest
         .as_ref()
-        .and_then(|v| v["version"].as_str())
-        .filter(|s| !s.trim().is_empty())
+        .and_then(|v| v.str("version"))
+        .nonblank()
         .unwrap_or(VERSION);
 
     json!({
@@ -253,16 +251,16 @@ fn cached_manifest(dir: &Path) -> Value {
 
 fn bundled_hash_and_time(bundled: &Path) -> (String, u64) {
     let m = cached_manifest(bundled);
-    (m.text("hash").to_string(), m["built_at"].as_u64().unwrap_or(0))
+    (m.text("hash").to_string(), m.uint("built_at"))
 }
 
 fn live_valid(live: &Path, bundled: &Path) -> Option<Value> {
     if !REQUIRED_FILES.iter().all(|f| live.join(f).is_file()) {
         return None;
     }
-    let synced: Value = serde_json::from_str(&fs::read_to_string(live.join("synced.json")).ok()?).ok()?;
+    let synced: Value = parse_json(&fs::read_to_string(live.join("synced.json")).ok()?)?;
     let (kit_hash, _) = bundled_hash_and_time(bundled);
-    if kit_hash.is_empty() || synced["kit_hash"].as_str() != Some(kit_hash.as_str()) {
+    if kit_hash.is_empty() || synced.str("kit_hash") != Some(kit_hash.as_str()) {
         return None;
     }
     Some(synced)
@@ -333,8 +331,8 @@ fn with_state<T>(f: impl FnOnce(&mut Value) -> T) -> T {
             "enabled": enabled(),
             "active": synced.is_some(),
             "status": if synced.is_some() { "synced" } else { "idle" },
-            "hash": synced.as_ref().and_then(|v| v["hash"].as_str()).unwrap_or(""),
-            "source": synced.as_ref().and_then(|v| v["source"].as_str()).unwrap_or(""),
+            "hash": synced.as_ref().and_then(|v| v.str("hash")).unwrap_or(""),
+            "source": synced.as_ref().and_then(|v| v.str("source")).unwrap_or(""),
             "synced_at": synced.as_ref().and_then(|v| v["synced_at"].as_u64()).unwrap_or(0),
             "built_at": synced.as_ref().and_then(|v| v["built_at"].as_u64()).unwrap_or(0),
             "downloaded": 0,
@@ -368,22 +366,22 @@ where
     F: FnMut(&str) -> Result<Vec<u8>, String>,
 {
     if remote["ok"].as_bool() != Some(true) {
-        return Err("Remote UI manifest was not ok.".into());
+        bail!("Remote UI manifest was not ok.");
     }
     let remote_hash = remote.text("hash").trim();
     if remote_hash.len() != 64 || !remote_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("Remote UI manifest hash is invalid.".into());
+        bail!("Remote UI manifest hash is invalid.");
     }
-    let remote_built = remote["built_at"].as_u64().unwrap_or(0);
+    let remote_built = remote.uint("built_at");
     let Some(files_map) = remote["files"].as_object() else {
-        return Err("Remote UI manifest has no files.".into());
+        bail!("Remote UI manifest has no files.");
     };
     if files_map.is_empty() || files_map.len() > MAX_FILES {
-        return Err("Remote UI manifest file count out of bounds.".into());
+        bail!("Remote UI manifest file count out of bounds.");
     }
     for req in REQUIRED_FILES {
         if !files_map.contains_key(req) {
-            return Err(format!("Remote UI manifest is missing {req}."));
+            bail!("Remote UI manifest is missing {req}.");
         }
     }
 
@@ -391,7 +389,7 @@ where
     let current_live = live_valid(live, bundled);
     let active_hash = current_live
         .as_ref()
-        .and_then(|v| v["hash"].as_str())
+        .and_then(|v| v.str("hash"))
         .unwrap_or(kit_hash.as_str());
     let active_built = current_live
         .as_ref()
@@ -411,20 +409,20 @@ where
     let mut total_bytes = 0u64;
     for (rel, info) in files_map {
         if !safe_ui_rel(rel) {
-            return Err(format!("Disallowed UI path: {rel}"));
+            bail!("Disallowed UI path: {rel}");
         }
         let sha = info.text("sha256");
-        let size = info["size"].as_u64().unwrap_or(0);
+        let size = info.uint("size");
         if sha.len() != 64
             || !sha.bytes().all(|b| b.is_ascii_hexdigit())
             || (size == 0 && REQUIRED_FILES.contains(&rel.as_str()))
             || size > MAX_FILE_BYTES
         {
-            return Err(format!("Invalid checksum or size for {rel}."));
+            bail!("Invalid checksum or size for {rel}.");
         }
         total_bytes = total_bytes.saturating_add(size);
         if total_bytes > MAX_TOTAL_BYTES {
-            return Err("Remote UI bundle exceeds size limit.".into());
+            bail!("Remote UI bundle exceeds size limit.");
         }
         entries.push((rel.clone(), sha.to_string(), size));
     }
@@ -471,11 +469,11 @@ where
             }
             let raw = fetch_file(rel)?;
             if raw.len() as u64 != *want_size {
-                return Err(format!("Size mismatch for {rel}."));
+                bail!("Size mismatch for {rel}.");
             }
             let got_sha = sha256_bytes(&raw);
             if !got_sha.eq_ignore_ascii_case(want_sha) {
-                return Err(format!("Checksum mismatch for {rel}."));
+                bail!("Checksum mismatch for {rel}.");
             }
             if let Some(p) = dst.parent() {
                 fs::create_dir_all(p).str_err()?;
@@ -487,11 +485,11 @@ where
         // Verify overall manifest hash matches what the server declared.
         let built = build_manifest(&staging);
         if built.text("hash") != remote_hash {
-            return Err("Staged UI bundle hash mismatch.".into());
+            bail!("Staged UI bundle hash mismatch.");
         }
         let synced_at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let manifest_out = json!({
-            "version": remote["version"].as_str().unwrap_or(VERSION),
+            "version": remote.str("version").unwrap_or(VERSION),
             "built_at": remote_built,
             "hash": remote_hash,
             "files": remote["files"],
@@ -518,14 +516,14 @@ where
     let had_live = live.exists();
     if had_live && let Err(e) = fs::rename(live, &prev) {
         let _ = fs::remove_dir_all(&staging);
-        return Err(format!("Could not swap existing ui-live: {e}"));
+        bail!("Could not swap existing ui-live: {e}");
     }
     if let Err(e) = fs::rename(&staging, live) {
         if had_live {
             let _ = fs::rename(&prev, live);
         }
         let _ = fs::remove_dir_all(&staging);
-        return Err(format!("Could not activate staged ui-live: {e}"));
+        bail!("Could not activate staged ui-live: {e}");
     }
     let _ = fs::remove_dir_all(&prev);
     // Invalidate manifest cache so active_dir() reflects the new live bundle immediately.
@@ -573,7 +571,7 @@ pub fn sync_now() -> Value {
             Duration::from_secs(15),
         );
         if a.status != 200 {
-            return Err(format!("{} answered HTTP {} for {path}.", peer.name, a.status));
+            bail!("{} answered HTTP {} for {path}.", peer.name, a.status);
         }
         let mut raw = Vec::new();
         a.body.take(4 * 1024 * 1024).read_to_end(&mut raw).str_err()?;
@@ -594,7 +592,7 @@ pub fn sync_now() -> Value {
                 Duration::from_secs(30),
             );
             if a.status != 200 {
-                return Err(format!("Could not fetch {rel} (HTTP {}).", a.status));
+                bail!("Could not fetch {rel} (HTTP {}).", a.status);
             }
             let mut raw = Vec::new();
             a.body.take(MAX_FILE_BYTES + 1).read_to_end(&mut raw).str_err()?;
@@ -642,7 +640,7 @@ pub fn diff_is_css_only(prev: &Value, next: &Value) -> bool {
     }
     let mut css_changed = false;
     for (k, v) in b {
-        let same = a.get(k).and_then(|x| x["sha256"].as_str()) == v["sha256"].as_str();
+        let same = a.get(k).and_then(|x| x.str("sha256")) == v.str("sha256");
         if !same {
             if k == "app.css" {
                 css_changed = true;

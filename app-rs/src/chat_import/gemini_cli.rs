@@ -1,11 +1,9 @@
-use crate::store_util::Fields;
+use crate::prelude::*;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::LazyLock,
 };
 
-use regex::Regex;
 use serde_json::{Value, json};
 
 use super::{Found, Log, by_id, from_fridae, in_parallel, modified, name_or, time_of};
@@ -28,10 +26,10 @@ pub fn any(root: &Path) -> bool {
 fn read(path: &Path) -> Option<Value> {
     let text = fs::read_to_string(path).ok()?;
     if path.extension().is_some_and(|e| e == "json") {
-        return serde_json::from_str(&text).ok();
+        return parse_json(&text);
     }
     let (mut chat, mut messages) = (json!({}), Vec::new());
-    for row in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+    for row in text.lines().filter_map(|l| parse_json(l)) {
         replay(row, &mut chat, &mut messages);
     }
     chat["messages"] = json!(messages);
@@ -39,7 +37,7 @@ fn read(path: &Path) -> Option<Value> {
 }
 
 fn replay(row: Value, chat: &mut Value, messages: &mut Vec<Value>) {
-    if let Some(id) = row["$rewindTo"].as_str() {
+    if let Some(id) = row.str("$rewindTo") {
         // (to a message that isn't there: back to the start)
         messages.truncate(messages.iter().position(|m| m["id"] == id).unwrap_or(0));
     } else if row["$patch"].is_object() {
@@ -90,7 +88,7 @@ fn patch(p: &Value, messages: &mut Vec<Value>) {
 fn words(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
-        Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str().or(p.as_str())).collect::<Vec<_>>().join("\n\n"),
+        Value::Array(parts) => parts.iter().filter_map(|p| p.str("text").or(p.as_str())).collect::<Vec<_>>().join("\n\n"),
         other => other.text("text").to_string(),
     }
 }
@@ -98,7 +96,7 @@ fn words(content: &Value) -> String {
 /// What the user said. Gemini CLI also tells the model about the folder, and what hooks add, in user messages: in one of
 /// their own, or around the words that were typed.
 fn said(content: &Value) -> String {
-    static OWN: LazyLock<Regex> = LazyLock::new(|| Regex::new("(?s)<session_context>.*?</session_context>|<hook_context>.*?</hook_context>").unwrap());
+    static OWN: Pattern = Pattern::new("(?s)<session_context>.*?</session_context>|<hook_context>.*?</hook_context>");
     OWN.replace_all(&words(content), "").into_owned()
 }
 
@@ -110,11 +108,11 @@ fn found(path: &Path) -> Option<Found> {
     }
     let folder = path.parent().and_then(Path::parent).map(|d| d.join(".project_root")).and_then(|f| fs::read_to_string(f).ok()).map(|t| t.trim().to_string());
     Some(Found {
-        id: chat["sessionId"].as_str()?.to_string(),
-        name: name_or(chat["summary"].as_str(), &first),
+        id: chat.str("sessionId")?.to_string(),
+        name: name_or(chat.str("summary"), &first),
         origin: "Gemini CLI".into(),
         ai: "gemini".into(),
-        project: folder.filter(|f| !f.is_empty()),
+        project: folder.nonempty(),
         updated: time_of(&chat["lastUpdated"]).unwrap_or_else(|| modified(path)),
         session: None,
     })
@@ -130,14 +128,14 @@ pub fn load(root: &Path, id: &str) -> Result<Vec<Value>, String> {
     let mut log = Log::default();
     for m in chat.items("messages") {
         let text = words(&m["content"]);
-        match m["type"].as_str() {
+        match m.str("type") {
             Some("user") => log.user(&said(&m["content"]), Vec::new()),
             Some("gemini") => {
                 log.text(&text);
                 for t in m.items("toolCalls") {
                     let call = t.text("id");
-                    log.tool(t["name"].as_str().unwrap_or("tool"), &t["args"], call);
-                    let said = t["resultDisplay"].as_str().map(str::to_string).or_else(|| t["result"][0]["functionResponse"]["response"]["output"].as_str().map(str::to_string));
+                    log.tool(t.str("name").unwrap_or("tool"), &t["args"], call);
+                    let said = t.owned("resultDisplay").or_else(|| t["result"][0]["functionResponse"]["response"].owned("output"));
                     log.tool_out(call, &json!(said), t["status"] == "error");
                 }
             }

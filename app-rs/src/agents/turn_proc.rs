@@ -11,8 +11,8 @@ use std::{
 
 use serde_json::Value;
 
+use crate::prelude::*;
 use crate::{live::Live, paths};
-use crate::store_util::{Fields, lock};
 
 use super::{Agent, TurnPhase, lock_or_recover, working_helpers_of};
 
@@ -233,12 +233,12 @@ pub(super) fn watch_start(tp: Arc<TurnProc>) {
 
 pub(super) fn claude_open_tools(e: &Value, open: &mut HashSet<String>) {
     for b in e["message"].items("content") {
-        match (e["type"].as_str(), b["type"].as_str()) {
+        match (e.str("type"), b.str("type")) {
             (Some("assistant"), Some("tool_use")) => {
-                open.insert(b["id"].as_str().unwrap_or_default().to_string());
+                open.insert(b.text("id").to_string());
             }
             (Some("user"), Some("tool_result")) => {
-                open.remove(b["tool_use_id"].as_str().unwrap_or_default());
+                open.remove(b.text("tool_use_id"));
             }
             _ => {}
         }

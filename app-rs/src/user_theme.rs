@@ -20,8 +20,8 @@ use std::{
 
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::{agents::BUS, paths};
-use crate::store_util::{Fields, err_json, lock};
 
 /// Maximum bytes read from any single user stylesheet (guards against accidentally symlinking a huge file).
 const MAX_CSS_BYTES: u64 = 256 * 1024;
@@ -201,8 +201,8 @@ pub fn load_file_prefs_in(dir: &Path) -> Prefs {
     if let Ok(raw) = fs::read_to_string(dir.join("appearance.json"))
         && let Ok(v) = serde_json::from_str::<Value>(&raw)
     {
-        p.transparent = v["transparent"].as_bool().unwrap_or(false);
-        p.frameless_linux = v["frameless_linux"].as_bool().unwrap_or(false);
+        p.transparent = v.flag("transparent");
+        p.frameless_linux = v.flag("frameless_linux");
         p.active_user_theme = sanitize_slug(v.text("active_user_theme"));
     }
     p
@@ -252,7 +252,7 @@ fn sanitize_slug(raw: &str) -> String {
 
 fn title_case(slug: &str) -> String {
     slug.split(['-', '_'])
-        .filter(|s| !s.is_empty())
+        .nonempty()
         .map(|part| {
             let mut cs = part.chars();
             match cs.next() {
@@ -307,7 +307,7 @@ pub fn list_themes_in(dir: &Path) -> Vec<UserThemeEntry> {
             out.push(UserThemeEntry {
                 id: slug,
                 name,
-                file: path.to_string_lossy().into_owned(),
+                file: path.shown(),
             });
         }
     }
@@ -393,7 +393,7 @@ pub fn emit_reload() {
 fn apply_set_in(dir: &Path, body: &Value) -> Result<Prefs, String> {
     let _guard = lock(&SAVE_LOCK);
     let mut prefs = load_file_prefs_in(dir);
-    if let Some(a) = body.get("active").and_then(Value::as_str) {
+    if let Some(a) = body.str("active") {
         prefs.active_user_theme = sanitize_slug(a);
     }
     if let Some(t) = body.get("transparent").and_then(Value::as_bool) {
@@ -420,7 +420,7 @@ pub fn handle_post(body: &Value) -> Value {
             if let Err(e) = init_templates_in(&dir) {
                 return err_json(e);
             }
-            if body["open"].as_bool().unwrap_or(false) {
+            if body.flag("open") {
                 let _ = paths::open_that(&dir);
             }
             emit_reload();

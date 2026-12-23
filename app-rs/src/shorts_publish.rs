@@ -5,12 +5,13 @@
 //! `paths::app_secrets()`), never returned raw to UI/tools, and automatically injected as
 //! `FRIDAE_SHORTS_CONNECTIONS_FILE` into every chat/agent's `rbxkit` MCP server so agents start
 //! authenticated with zero setup.
+use crate::prelude::*;
 use crate::{
     agents::{self, BUS},
     paths::{self, Start},
     promo,
 };
-use crate::store_util::{Fields, StrErr, err_json, lock, now_unix};
+use crate::store_util::now_unix;
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashSet,
@@ -21,7 +22,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 // A removed account should leave no refresh credentials on disk. Retain the
@@ -233,7 +234,7 @@ struct ConnStore {
 }
 
 fn read_conn_store(path: &Path) -> ConnStore {
-    let Some(val) = fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else {
+    let Some(val) = read_json(path) else {
         return ConnStore { accounts: Vec::new(), deleted: Vec::new() };
     };
     let deleted = val["deleted"].as_array().cloned().unwrap_or_default();
@@ -245,9 +246,9 @@ fn read_conn_store(path: &Path) -> ConnStore {
                 if !PLATFORMS.contains(&plat.as_str()) {
                     continue;
                 }
-                obj.insert("platform".into(), json!(plat));
-                if obj.get("id").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty()) {
-                    obj.insert("id".into(), json!(plat));
+                obj.set("platform", json!(plat));
+                if obj.str("id").is_none_or(|s| s.trim().is_empty()) {
+                    obj.set("id", json!(plat));
                 }
                 accounts.push(obj);
             }
@@ -259,14 +260,14 @@ fn read_conn_store(path: &Path) -> ConnStore {
     if let Some(map) = val["platforms"].as_object() {
         for &pid in &PLATFORMS {
             if let Some(mut obj) = map.get(pid).and_then(Value::as_object).cloned() {
-                let has_any = obj.get("connected").and_then(Value::as_bool).unwrap_or(false)
-                    || obj.get("handle").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
-                    || obj.get("access_token").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+                let has_any = obj.flag("connected")
+                    || obj.str("handle").is_some_and(|s| !s.trim().is_empty())
+                    || obj.str("access_token").is_some_and(|s| !s.trim().is_empty());
                 if !has_any {
                     continue;
                 }
-                obj.insert("id".into(), json!(pid));
-                obj.insert("platform".into(), json!(pid));
+                obj.set("id", json!(pid));
+                obj.set("platform", json!(pid));
                 accounts.push(obj);
             }
         }
@@ -276,7 +277,7 @@ fn read_conn_store(path: &Path) -> ConnStore {
 
 fn write_conn_store(path: &Path, store: &ConnStore) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Could not create private folder: {e}"))?;
+        fs::create_dir_all(parent).context("Could not create private folder")?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -287,25 +288,25 @@ fn write_conn_store(path: &Path, store: &ConnStore) -> Result<(), String> {
     let deleted: Vec<Value> = store.deleted.iter().take(20).cloned().collect();
     let bytes = serde_json::to_vec_pretty(&json!({"accounts": accounts, "deleted": deleted})).str_err()?;
     // private=true creates the temp file atomically with mode 0600 before writing any secret bytes.
-    paths::write_atomic_file(path, &bytes, true).map_err(|e| format!("Could not save connections: {e}"))
+    paths::write_atomic_file(path, &bytes, true).context("Could not save connections")
 }
 
 fn account_has_token(rec: &Map<String, Value>) -> bool {
-    rec.get("access_token").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty())
+    rec.str("access_token").is_some_and(|t| !t.trim().is_empty())
 }
 
 fn account_ready(rec: &Map<String, Value>) -> bool {
-    rec.get("connected").and_then(Value::as_bool).unwrap_or(false)
-        && !rec.get("expired").and_then(Value::as_bool).unwrap_or(false)
+    rec.flag("connected")
+        && !rec.flag("expired")
         && account_has_token(rec)
 }
 
 fn public_account(rec: &Map<String, Value>) -> Value {
-    let pid = rec.get("platform").and_then(Value::as_str).unwrap_or("youtube");
+    let pid = rec.str("platform").unwrap_or("youtube");
     let (name, mode, label, note, scopes) = platform_meta(pid);
-    let id = rec.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(pid);
-    let connected = rec.get("connected").and_then(Value::as_bool).unwrap_or(false);
-    let expired = rec.get("expired").and_then(Value::as_bool).unwrap_or(false);
+    let id = rec.str("id").nonempty().unwrap_or(pid);
+    let connected = rec.flag("connected");
+    let expired = rec.flag("expired");
     let handle = rec.text("handle");
     let account_name = rec.text("account_name");
     let last_checked = rec.text("last_checked");
@@ -335,37 +336,37 @@ pub(crate) fn list_connections_in(path: &Path) -> Vec<Value> {
 fn apply_account_fields(rec: &mut Map<String, Value>, body: &Value, is_new: bool) {
     let new_token = body.filled("access_token");
     if let Some(tok) = new_token {
-        rec.insert("access_token".into(), json!(tok));
-        rec.insert("connected".into(), json!(true));
-        rec.insert("expired".into(), json!(false));
+        rec.set("access_token", json!(tok));
+        rec.set("connected", json!(true));
+        rec.set("expired", json!(false));
     } else if is_new {
-        rec.insert("connected".into(), json!(true));
-        rec.insert("expired".into(), json!(false));
+        rec.set("connected", json!(true));
+        rec.set("expired", json!(false));
     }
-    if let Some(h) = body["handle"].as_str().map(normalize_handle).filter(|s| !s.is_empty()) {
-        if rec.get("account_name").and_then(Value::as_str).is_none_or(str::is_empty) {
-            rec.insert("account_name".into(), json!(h.trim_start_matches('@')));
+    if let Some(h) = body.str("handle").map(normalize_handle).nonempty() {
+        if rec.str("account_name").is_none_or(str::is_empty) {
+            rec.set("account_name", json!(h.trim_start_matches('@')));
         }
-        rec.insert("handle".into(), json!(h));
+        rec.set("handle", json!(h));
     }
     if let Some(an) = body.filled("account_name") {
-        rec.insert("account_name".into(), json!(an.chars().take(100).collect::<String>()));
+        rec.set("account_name", json!(an.chars().take(100).collect::<String>()));
     }
     if let Some(rtok) = body.filled("refresh_token") {
-        rec.insert("refresh_token".into(), json!(rtok));
+        rec.set("refresh_token", json!(rtok));
     }
     if let Some(ig_id) = body.filled("ig_user_id") {
-        rec.insert("ig_user_id".into(), json!(ig_id));
+        rec.set("ig_user_id", json!(ig_id));
     }
-    rec.insert("last_checked".into(), json!(now_iso()));
+    rec.set("last_checked", json!(now_iso()));
 }
 
 fn find_account_idx(accounts: &[Map<String, Value>], id: &str, plat: &str) -> Option<usize> {
     if !id.is_empty() {
-        return accounts.iter().position(|a| a.get("id").and_then(Value::as_str) == Some(id));
+        return accounts.iter().position(|a| a.str("id") == Some(id));
     }
     if !plat.is_empty() {
-        return accounts.iter().position(|a| a.get("platform").and_then(Value::as_str) == Some(plat));
+        return accounts.iter().position(|a| a.str("platform") == Some(plat));
     }
     None
 }
@@ -375,7 +376,7 @@ pub(crate) fn post_connections_in(path: &Path, body: &Value) -> Value {
 }
 
 fn post_connections_locked(path: &Path, body: &Value) -> Value {
-    let action = body["action"].as_str().unwrap_or("connect").trim();
+    let action = body.str("action").unwrap_or("connect").trim();
     let id = body.text("id").trim();
     let plat = body.text("platform").trim().to_ascii_lowercase();
     let mut store = read_conn_store(path);
@@ -388,7 +389,7 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
             }
             let mut recent = lock(&RECENT);
             let Some(pos) = recent.iter().position(|d| d.path == path && d.removed_at.elapsed() < UNDO_TTL
-                && d.entry["id"].as_str() == Some(id)) else {
+                && d.entry.str("id") == Some(id)) else {
                 return err_json("That account cannot be restored.");
             };
             let entry = &recent[pos].entry;
@@ -396,7 +397,7 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
             let Some(acct) = entry["account"].as_object().cloned() else {
                 return err_json("That account cannot be restored.");
             };
-            let restored_id = acct.get("id").and_then(Value::as_str).unwrap_or(id).to_string();
+            let restored_id = acct.str("id").unwrap_or(id).to_string();
             if store.accounts.iter().any(|a| a.get("id") == acct.get("id")
                 || (a.contains_key("provider_id") && a.get("platform") == acct.get("platform")
                     && a.get("provider_id") == acct.get("provider_id"))) {
@@ -414,14 +415,14 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
             if !PLATFORMS.contains(&plat.as_str()) {
                 return err_json("Unknown platform. Choose youtube, instagram, or tiktok.");
             }
-            let handle = body["handle"].as_str().map(normalize_handle).unwrap_or_default();
+            let handle = body.str("handle").map(normalize_handle).unwrap_or_default();
             if handle.is_empty() {
                 return err_json("Enter a handle for this account.");
             }
             let new_id = format!("{}-{}", &plat[..2], crate::remote_common::random_hex(4));
             let mut rec = Map::new();
-            rec.insert("id".into(), json!(new_id));
-            rec.insert("platform".into(), json!(plat));
+            rec.set("id", json!(new_id));
+            rec.set("platform", json!(plat));
             apply_account_fields(&mut rec, body, true);
             store.accounts.push(rec);
             if let Err(e) = write_conn_store(path, &store) {
@@ -436,15 +437,15 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
                     return err_json("Sign in again to change this account.");
                 }
                 apply_account_fields(rec, body, false);
-                changed_id = rec.get("id").and_then(Value::as_str).map(str::to_string);
+                changed_id = rec.owned("id");
             } else {
                 if !PLATFORMS.contains(&plat.as_str()) {
                     return err_json("Unknown platform. Choose youtube, instagram, or tiktok.");
                 }
                 let new_id = if !id.is_empty() { id.to_string() } else { plat.clone() };
                 let mut rec = Map::new();
-                rec.insert("id".into(), json!(new_id));
-                rec.insert("platform".into(), json!(plat));
+                rec.set("id", json!(new_id));
+                rec.set("platform", json!(plat));
                 apply_account_fields(&mut rec, body, true);
                 store.accounts.push(rec);
                 changed_id = Some(new_id);
@@ -462,12 +463,12 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
                 return json!({"ok": true, "connection": Value::Null, "connections": list, "platforms": platform_list()});
             };
             let rec = &mut store.accounts[idx];
-            rec.insert("connected".into(), json!(false));
-            rec.insert("expired".into(), json!(false));
+            rec.set("connected", json!(false));
+            rec.set("expired", json!(false));
             rec.remove("access_token");
             rec.remove("refresh_token");
-            rec.insert("last_checked".into(), json!(now_iso()));
-            changed_id = rec.get("id").and_then(Value::as_str).map(str::to_string);
+            rec.set("last_checked", json!(now_iso()));
+            changed_id = rec.owned("id");
             if let Err(e) = write_conn_store(path, &store) {
                 return err_json(e);
             }
@@ -478,7 +479,7 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
             };
             let removed = store.accounts.remove(idx);
             let rid = removed.text("id").to_string();
-            store.deleted.retain(|d| d["id"].as_str() != Some(rid.as_str()));
+            store.deleted.retain(|d| d.str("id") != Some(rid.as_str()));
 
             if let Err(e) = write_conn_store(path, &store) {
                 return err_json(e);
@@ -496,7 +497,7 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
     let list: Vec<Value> = store.accounts.iter().map(public_account).collect();
     let one = changed_id
         .as_deref()
-        .and_then(|cid| list.iter().find(|c| c["id"].as_str() == Some(cid)).cloned())
+        .and_then(|cid| list.iter().find(|c| c.str("id") == Some(cid)).cloned())
         .unwrap_or(Value::Null);
     json!({"ok": true, "connection": one, "connections": list, "platforms": platform_list()})
 }
@@ -522,19 +523,19 @@ pub fn api_post_connections(body: &Value) -> Value {
 // ------------------------------------------------------------------ schedules
 
 fn normalize_schedule_item(mut item: Value) -> Value {
-    let status = item["status"].as_str().unwrap_or("scheduled").to_string();
+    let status = item.str("status").unwrap_or("scheduled").to_string();
     let canonical = match status.as_str() {
         "queued" => "scheduled",
         "published" => "posted",
         other => other,
     };
     item["status"] = json!(canonical);
-    if item.get("account").and_then(Value::as_str).is_none_or(str::is_empty) {
+    if item.str("account").is_none_or(str::is_empty) {
         let plat = item.text("platform").to_string();
         item["account"] = json!(plat);
     }
-    if item.get("posted_at").and_then(Value::as_str).is_none_or(str::is_empty)
-        && let Some(pa) = item.get("published_at").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+    if item.str("posted_at").is_none_or(str::is_empty)
+        && let Some(pa) = item.str("published_at").nonempty().map(str::to_string)
     {
         item["posted_at"] = json!(pa);
     }
@@ -542,9 +543,7 @@ fn normalize_schedule_item(mut item: Value) -> Value {
 }
 
 fn read_schedules(path: &Path) -> Vec<Value> {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+    read_json(path)
         .and_then(|v| v["items"].as_array().cloned())
         .unwrap_or_default()
         .into_iter()
@@ -554,11 +553,11 @@ fn read_schedules(path: &Path) -> Vec<Value> {
 
 fn write_schedules(path: &Path, items: &[Value]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Could not create shorts folder: {e}"))?;
+        fs::create_dir_all(parent).context("Could not create shorts folder")?;
     }
     let bytes = serde_json::to_vec_pretty(&json!({"items": items})).str_err()?;
     if !promo::write_atomic(path, &bytes) {
-        return Err("Could not save schedule.".into());
+        bail!("Could not save schedule.");
     }
     Ok(())
 }
@@ -568,10 +567,8 @@ fn resolve_card_video(cards_root: &Path, short_id: &str) -> String {
         return String::new();
     }
     let p = cards_root.join(format!("{short_id}.json"));
-    fs::read_to_string(p)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v["video"].as_str().map(str::to_string))
+    read_json(p)
+        .and_then(|v| v.owned("video"))
         .unwrap_or_default()
 }
 
@@ -582,16 +579,16 @@ pub(crate) fn post_schedule_in(sched_path: &Path, conn_path: &Path, cards_root: 
 }
 
 fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, body: &Value) -> Value {
-    let action = body["action"].as_str().unwrap_or("schedule").trim();
+    let action = body.str("action").unwrap_or("schedule").trim();
     let mut items = read_schedules(sched_path);
     match action {
         "cancel" | "delete" => {
             let id = body.text("id").trim();
             if !id.is_empty() {
-                let Some(pos) = items.iter().position(|x| x["id"].as_str() == Some(id)) else {
+                let Some(pos) = items.iter().position(|x| x.str("id") == Some(id)) else {
                     return err_json("Scheduled item not found.");
                 };
-                if items[pos]["status"].as_str() == Some("posted") {
+                if items[pos].str("status") == Some("posted") {
                     return err_json("Posts that are already live cannot be cancelled.");
                 }
                 items.remove(pos);
@@ -601,13 +598,13 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                     return err_json("Give a schedule id or short_id to cancel.");
                 }
                 let only: Option<HashSet<String>> = body["accounts"].as_array().map(|arr| {
-                    arr.iter().filter_map(Value::as_str).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+                    arr.iter().filter_map(Value::as_str).map(|s| s.trim().to_string()).nonempty().collect()
                 });
                 items.retain(|x| {
-                    let same_short = x["short_id"].as_str() == Some(short_id);
-                    let waiting = matches!(x["status"].as_str(), Some("scheduled" | "failed"));
+                    let same_short = x.str("short_id") == Some(short_id);
+                    let waiting = matches!(x.str("status"), Some("scheduled" | "failed"));
                     let matches_acct = only.as_ref().is_none_or(|set| {
-                        x["account"].as_str().is_some_and(|a| set.contains(a))
+                        x.str("account").is_some_and(|a| set.contains(a))
                     });
                     !(same_short && waiting && matches_acct)
                 });
@@ -627,11 +624,11 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
             let mut retried = 0usize;
             for item in &mut items {
                 let matched = if !id.is_empty() {
-                    item["id"].as_str() == Some(id)
+                    item.str("id") == Some(id)
                 } else {
-                    item["short_id"].as_str() == Some(short_id)
+                    item.str("short_id") == Some(short_id)
                 };
-                if !matched || item["status"].as_str() != Some("failed") {
+                if !matched || item.str("status") != Some("failed") {
                     continue;
                 }
                 let acct_id = item.text("account");
@@ -641,7 +638,7 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                 };
                 let conn = &store.accounts[idx];
                 if !account_ready(conn) {
-                    let handle = conn.get("handle").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(acct_id);
+                    let handle = conn.str("handle").nonempty().unwrap_or(acct_id);
                     return err_json(format!("Reconnect {handle} in Settings -> Connections before retrying."));
                 }
                 item["status"] = json!("posting");
@@ -659,19 +656,19 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
         }
         "reschedule" => {
             let id = body.text("id").trim();
-            let Some(publish_at) = body["publish_at"].as_str().and_then(parse_publish_at_utc) else {
+            let Some(publish_at) = body.str("publish_at").and_then(parse_publish_at_utc) else {
                 return err_json("publish_at must be an ISO-8601 date and time.");
             };
-            let Some(item) = items.iter_mut().find(|x| x["id"].as_str() == Some(id)) else {
+            let Some(item) = items.iter_mut().find(|x| x.str("id") == Some(id)) else {
                 return err_json("Scheduled item not found.");
             };
-            if item["status"].as_str() == Some("posted") {
+            if item.str("status") == Some("posted") {
                 return err_json("Posts that are already live cannot be rescheduled.");
             }
             item["publish_at"] = json!(publish_at);
             item["status"] = json!("scheduled");
             item["error"] = json!("");
-            if let Some(cap) = body["caption"].as_str() {
+            if let Some(cap) = body.str("caption") {
                 item["caption"] = json!(cap.trim().chars().take(2200).collect::<String>());
             }
             let updated = item.clone();
@@ -684,7 +681,7 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
             let publish_at = if action == "publish_now" {
                 now_iso()
             } else {
-                let Some(utc) = body["publish_at"].as_str().and_then(parse_publish_at_utc) else {
+                let Some(utc) = body.str("publish_at").and_then(parse_publish_at_utc) else {
                     return err_json("Give publish_at as an ISO-8601 timestamp (e.g. 2026-12-18T17:00:00Z).");
                 };
                 utc
@@ -693,7 +690,7 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
             let mut target_accounts: Vec<&Map<String, Value>> = Vec::new();
             if let Some(arr) = body["accounts"].as_array() {
                 let mut seen = HashSet::new();
-                for raw_id in arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                for raw_id in arr.iter().filter_map(Value::as_str).map(str::trim).nonempty() {
                     if !seen.insert(raw_id.to_string()) {
                         continue;
                     }
@@ -702,7 +699,7 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                     };
                     let conn = &store.accounts[idx];
                     if !account_ready(conn) {
-                        let who = conn.get("handle").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(raw_id);
+                        let who = conn.str("handle").nonempty().unwrap_or(raw_id);
                         return err_json(format!("Reconnect {who} in Settings -> Connections before scheduling."));
                     }
                     target_accounts.push(conn);
@@ -721,7 +718,7 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                     find_account_idx(&store.accounts, acct_id, "")
                 } else {
                     store.accounts.iter().position(|a| {
-                        a.get("platform").and_then(Value::as_str) == Some(plat.as_str()) && account_ready(a)
+                        a.str("platform") == Some(plat.as_str()) && account_ready(a)
                     })
                 };
                 let Some(idx) = found else {
@@ -735,7 +732,7 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
             }
 
             let short_id = body.text("short_id").trim();
-            let short_title = body["short_title"].as_str().or_else(|| body["title"].as_str()).unwrap_or("Untitled Short").trim();
+            let short_title = body.str("short_title").or_else(|| body.str("title")).unwrap_or("Untitled Short").trim();
             let title = body.text("title").trim();
             let raw_video = body.text("video_path").trim();
             let video_path = if !raw_video.is_empty() && !raw_video.starts_with("/media/promo/") {
@@ -748,20 +745,20 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
             let video_url = body.text("video_url").trim();
             let chat_id = body.text("chat_id").trim();
             let caption: String = body.text("caption").trim().chars().take(2200).collect();
-            let tiktok_mode = if body["tiktok_mode"].as_str() == Some("direct") { "direct" } else { "inbox" };
+            let tiktok_mode = if body.str("tiktok_mode") == Some("direct") { "direct" } else { "inbox" };
             let status = if action == "publish_now" { "posting" } else { "scheduled" };
 
             let mut created = Vec::new();
             for conn in target_accounts {
-                let plat = conn.get("platform").and_then(Value::as_str).unwrap_or("youtube");
-                let acct_id = conn.get("id").and_then(Value::as_str).unwrap_or(plat);
+                let plat = conn.str("platform").unwrap_or("youtube");
+                let acct_id = conn.str("id").unwrap_or(plat);
                 let handle = conn.text("handle");
                 let (_, mode, _, _, _) = platform_meta(plat);
                 if !short_id.is_empty() {
                     items.retain(|x| {
-                        !(x["short_id"].as_str() == Some(short_id)
-                            && x["account"].as_str() == Some(acct_id)
-                            && x["status"].as_str() != Some("posted"))
+                        !(x.str("short_id") == Some(short_id)
+                            && x.str("account") == Some(acct_id)
+                            && x.str("status") != Some("posted"))
                     });
                 }
                 let mut item = json!({
@@ -792,7 +789,7 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
             if let Err(e) = write_schedules(sched_path, &items) {
                 return err_json(e);
             }
-            let has_youtube = created.iter().any(|c| c["platform"].as_str() == Some("youtube"));
+            let has_youtube = created.iter().any(|c| c.str("platform") == Some("youtube"));
             let first = created.into_iter().next().unwrap_or(Value::Null);
             json!({"ok": true, "item": first, "items": items, "has_youtube": has_youtube})
         }
@@ -807,7 +804,7 @@ pub(crate) fn cancel_waiting_for_short_in(sched_path: &Path, short_id: &str) -> 
         let mut removed = Vec::new();
         let mut kept = Vec::new();
         for item in items {
-            if item["short_id"].as_str() == Some(short_id) && item["status"].as_str() != Some("posted") {
+            if item.str("short_id") == Some(short_id) && item.str("status") != Some("posted") {
                 removed.push(item);
             } else {
                 kept.push(item);
@@ -826,7 +823,7 @@ pub(crate) fn restore_waiting_rows_in(sched_path: &Path, rows: Vec<Value>) -> us
     }
     with_file_lock(sched_path, || {
         let mut items = read_schedules(sched_path);
-        let mut existing: HashSet<String> = items.iter().filter_map(|x| x["id"].as_str().map(str::to_string)).collect();
+        let mut existing: HashSet<String> = items.iter().filter_map(|x| x.owned("id")).collect();
         let mut added = 0;
         for row in rows {
             let id = row.text("id").to_string();
@@ -869,14 +866,14 @@ pub fn api_get_schedule(chat_id: &str) -> Value {
     let mut items = with_file_lock(&schedules_file(), || read_schedules(&schedules_file()));
     let filter = chat_id.trim();
     if !filter.is_empty() {
-        items.retain(|x| x["chat_id"].as_str() == Some(filter));
+        items.retain(|x| x.str("chat_id") == Some(filter));
     }
     json!({"ok": true, "items": items})
 }
 
 /// POST /api/shorts/schedule
 pub fn api_post_schedule(body: &Value) -> Value {
-    let action = body["action"].as_str().unwrap_or("schedule").trim();
+    let action = body.str("action").unwrap_or("schedule").trim();
     let res = {
         let _sc = lock(&SCHED_LOCK);
         let _cn = lock(&CONN_LOCK);
@@ -894,7 +891,7 @@ pub fn api_post_schedule(body: &Value) -> Value {
 // ------------------------------------------------------------------ stats
 
 fn read_stats_file(path: &Path) -> (i64, Vec<Value>) {
-    let Some(v) = fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else {
+    let Some(v) = read_json(path) else {
         return (0, Vec::new());
     };
     let checked = v["checked"].as_i64().unwrap_or(0);
@@ -904,11 +901,11 @@ fn read_stats_file(path: &Path) -> (i64, Vec<Value>) {
 
 fn write_stats_file(path: &Path, checked: i64, records: &[Value]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Could not create shorts folder: {e}"))?;
+        fs::create_dir_all(parent).context("Could not create shorts folder")?;
     }
     let bytes = serde_json::to_vec_pretty(&json!({"checked": checked, "records": records})).str_err()?;
     if !promo::write_atomic(path, &bytes) {
-        return Err("Could not save stats.".into());
+        bail!("Could not save stats.");
     }
     Ok(())
 }
@@ -919,13 +916,13 @@ pub(crate) fn stats_in(stats_path: &Path, sched_path: &Path, since: f64, stamp_c
         let schedules = with_file_lock(sched_path, || read_schedules(sched_path));
         let mut covered: HashSet<(String, String)> = HashSet::new();
         for r in &records {
-            if let (Some(a), Some(s)) = (r["account"].as_str(), r["short"].as_str()) {
+            if let (Some(a), Some(s)) = (r.str("account"), r.str("short")) {
                 covered.insert((a.to_string(), s.to_string()));
             }
         }
         let mut changed = false;
         for item in schedules {
-            if item["status"].as_str() != Some("posted") {
+            if item.str("status") != Some("posted") {
                 continue;
             }
             let account = item.text("account").trim();
@@ -933,10 +930,9 @@ pub(crate) fn stats_in(stats_path: &Path, sched_path: &Path, since: f64, stamp_c
             if account.is_empty() || short.is_empty() || !covered.insert((account.to_string(), short.to_string())) {
                 continue;
             }
-            let t = item["posted_at"]
-                .as_str()
+            let t = item.str("posted_at")
                 .and_then(iso_secs)
-                .or_else(|| item["publish_at"].as_str().and_then(iso_secs))
+                .or_else(|| item.str("publish_at").and_then(iso_secs))
                 .unwrap_or_else(now_unix);
             let st = &item["stats"];
             records.push(json!({
@@ -959,7 +955,7 @@ pub(crate) fn stats_in(stats_path: &Path, sched_path: &Path, since: f64, stamp_c
             let _ = write_stats_file(stats_path, checked, &records);
         }
         let filtered: Vec<Value> = if since > 0.0 {
-            records.into_iter().filter(|r| r["t"].as_f64().unwrap_or(0.0) >= since).collect()
+            records.into_iter().filter(|r| r.float("t") >= since).collect()
         } else {
             records
         };
@@ -969,15 +965,15 @@ pub(crate) fn stats_in(stats_path: &Path, sched_path: &Path, since: f64, stamp_c
 
 /// GET/POST /api/shorts/stats {since?, refresh?}
 pub fn api_stats(body: &Value) -> Value {
-    let since = body["since"].as_f64().unwrap_or(0.0);
-    let refresh = body["refresh"].as_bool().unwrap_or(false);
+    let since = body.float("since");
+    let refresh = body.flag("refresh");
     let mut stamp = false;
     if refresh {
         let has_live_remote = {
             let _g = lock(&SCHED_LOCK);
             with_file_lock(&schedules_file(), || read_schedules(&schedules_file())).iter().any(|x| {
-                x["status"].as_str() == Some("posted")
-                    && x["remote_id"].as_str().is_some_and(|r| !r.trim().is_empty())
+                x.str("status") == Some("posted")
+                    && x.str("remote_id").is_some_and(|r| !r.trim().is_empty())
             })
         };
         if has_live_remote {
@@ -989,7 +985,7 @@ pub fn api_stats(body: &Value) -> Value {
                         if v["expired_accounts"].as_array().is_some_and(|a| !a.is_empty()) {
                             BUS.put("shorts_connections", json!({"action": "expired"}));
                         }
-                        if v["updated"].as_u64().unwrap_or(0) > 0 {
+                        if v.uint("updated") > 0 {
                             BUS.put("shorts_schedule", json!({"action": "stats"}));
                         }
                     }
@@ -1008,12 +1004,12 @@ pub fn api_stats(body: &Value) -> Value {
 // ------------------------------------------------------------------ background publisher
 
 pub(crate) fn has_work_due(items: &[Value], now: i64) -> bool {
-    items.iter().any(|x| match x["status"].as_str() {
+    items.iter().any(|x| match x.str("status") {
         Some("posting") => true,
         Some("scheduled") => {
-            let yt_pending = x["platform"].as_str() == Some("youtube")
-                && x["remote_id"].as_str().is_none_or(|r| r.trim().is_empty());
-            yt_pending || x["publish_at"].as_str().and_then(iso_secs).is_some_and(|ts| ts <= now)
+            let yt_pending = x.str("platform") == Some("youtube")
+                && x.str("remote_id").is_none_or(|r| r.trim().is_empty());
+            yt_pending || x.str("publish_at").and_then(iso_secs).is_some_and(|ts| ts <= now)
         }
         _ => false,
     })

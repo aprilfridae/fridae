@@ -6,7 +6,8 @@
 //! `Knowledge/.fridae-vault/community-vault.json`, and keeps them updated automatically
 //! without ever overwriting user-authored skills or personal notes.
 
-use crate::{agents, paths, store_util::{Fields, err_json, lock}};
+use crate::prelude::*;
+use crate::{agents, paths};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -159,8 +160,8 @@ fn load_state(know: &Path) -> VaultSyncState {
 
 fn save_state(know: &Path, st: &VaultSyncState) -> Result<(), String> {
     let p = state_path(know);
-    let bytes = serde_json::to_vec_pretty(st).map_err(|e| format!("Could not serialize vault state: {e}"))?;
-    paths::write_atomic_file(&p, &bytes, false).map_err(|e| format!("Could not save vault state: {e}"))
+    let bytes = serde_json::to_vec_pretty(st).context("Could not serialize vault state")?;
+    paths::write_atomic_file(&p, &bytes, false).context("Could not save vault state")
 }
 
 fn set_last_error(err: Option<String>) {
@@ -176,7 +177,7 @@ pub fn validate_repo(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().trim_matches('/');
     let mut parts = trimmed.split('/');
     let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
-        return Err("Vault repository must be in `owner/repo` format.".into());
+        bail!("Vault repository must be in `owner/repo` format.");
     };
     let ok_seg = |s: &str| {
         !s.is_empty()
@@ -187,7 +188,7 @@ pub fn validate_repo(raw: &str) -> Result<String, String> {
             && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     };
     if !ok_seg(owner) || !ok_seg(repo) {
-        return Err("Vault repository name contains invalid characters.".into());
+        bail!("Vault repository name contains invalid characters.");
     }
     Ok(format!("{owner}/{repo}"))
 }
@@ -204,7 +205,7 @@ pub fn validate_branch(raw: &str) -> Result<String, String> {
         || trimmed.contains('\\')
         || !trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'))
     {
-        return Err("Invalid vault branch name.".into());
+        bail!("Invalid vault branch name.");
     }
     Ok(trimmed.to_string())
 }
@@ -216,7 +217,7 @@ fn validate_github_url(url: &str) -> Result<(), String> {
         host.as_str(),
         "github.com" | "api.github.com" | "codeload.github.com" | "raw.githubusercontent.com" | "objects.githubusercontent.com"
     ) {
-        return Err(format!("Blocked non-GitHub host `{host}`."));
+        bail!("Blocked non-GitHub host `{host}`.");
     }
     Ok(())
 }
@@ -254,15 +255,15 @@ fn fetch_url_to_bytes(url: &str, accept: &str, etag: Option<&str>, max_bytes: u6
         let mut req = agent.get(&current).header("User-Agent", USER_AGENT).header("Accept", accept);
         if current.starts_with("https://api.github.com/") {
             req = req.header("X-GitHub-Api-Version", "2022-11-28");
-            if let Some(et) = etag.filter(|s| !s.trim().is_empty()) {
+            if let Some(et) = etag.nonblank() {
                 req = req.header("If-None-Match", et);
             }
         }
-        let mut resp = req.call().map_err(|e| format!("Network request failed: {e}"))?;
+        let mut resp = req.call().context("Network request failed")?;
         let status = resp.status().as_u16();
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             if hop == MAX_REDIRECTS {
-                return Err("Too many HTTP redirects while contacting GitHub.".into());
+                bail!("Too many HTTP redirects while contacting GitHub.");
             }
             let loc = resp
                 .headers()
@@ -282,9 +283,9 @@ fn fetch_url_to_bytes(url: &str, accept: &str, etag: Option<&str>, max_bytes: u6
             .as_reader()
             .take(max_bytes + 1)
             .read_to_end(&mut out)
-            .map_err(|e| format!("Failed reading GitHub response: {e}"))?;
+            .context("Failed reading GitHub response")?;
         if out.len() as u64 > max_bytes {
-            return Err("Vault response exceeded size limit.".into());
+            bail!("Vault response exceeded size limit.");
         }
         return Ok((status, resp_etag, out));
     }
@@ -307,11 +308,11 @@ fn download_archive_to_file(repo: &str, git_ref: &str, dest: &Path) -> Result<()
             .header("User-Agent", USER_AGENT)
             .header("Accept", "application/zip, application/octet-stream")
             .call()
-            .map_err(|e| format!("Could not download Fridae Vault archive: {e}"))?;
+            .context("Could not download Fridae Vault archive")?;
         let status = resp.status().as_u16();
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             if hop == MAX_REDIRECTS {
-                return Err("Too many redirects while downloading Fridae Vault.".into());
+                bail!("Too many redirects while downloading Fridae Vault.");
             }
             let loc = resp
                 .headers()
@@ -323,16 +324,16 @@ fn download_archive_to_file(repo: &str, git_ref: &str, dest: &Path) -> Result<()
             continue;
         }
         if status != 200 {
-            return Err(format!("GitHub returned HTTP {status} when downloading Fridae Vault."));
+            bail!("GitHub returned HTTP {status} when downloading Fridae Vault.");
         }
-        let mut f = fs::File::create(dest).map_err(|e| format!("Could not create temp archive: {e}"))?;
+        let mut f = fs::File::create(dest).context("Could not create temp archive")?;
         let mut reader = resp.body_mut().as_reader().take(MAX_ZIP_BYTES + 1);
-        let copied = io::copy(&mut reader, &mut f).map_err(|e| format!("Download interrupted: {e}"))?;
+        let copied = io::copy(&mut reader, &mut f).context("Download interrupted")?;
         if copied > MAX_ZIP_BYTES {
             let _ = fs::remove_file(dest);
-            return Err("Fridae Vault archive exceeds the 250 MB safety limit.".into());
+            bail!("Fridae Vault archive exceeds the 250 MB safety limit.");
         }
-        f.flush().map_err(|e| format!("Could not flush downloaded archive: {e}"))?;
+        f.flush().context("Could not flush downloaded archive")?;
         return Ok(());
     }
     Err("Too many redirects.".into())
@@ -382,7 +383,7 @@ pub fn fetch_remote_sha(repo: &str, branch: &str, prev_etag: Option<&str>, prev_
         if (7..=40).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok((sha, etag));
         }
-        return Err("GitHub returned an unexpected commit SHA.".into());
+        bail!("GitHub returned an unexpected commit SHA.");
     }
     // Fallback to raw vault-manifest.json hash when GitHub API is rate-limited (403/429).
     if status == 403 || status == 429 {
@@ -442,15 +443,15 @@ fn confined_path_no_symlinks(canon_know: &Path, rel: &str) -> Result<PathBuf, St
                 cur.push(seg);
                 if let Ok(meta) = fs::symlink_metadata(&cur) {
                     if meta.file_type().is_symlink() {
-                        return Err(format!("Refusing to write through symlink `{rel}`."));
+                        bail!("Refusing to write through symlink `{rel}`.");
                     }
                 }
             }
-            _ => return Err(format!("Unsafe path `{rel}`.")),
+            _ => bail!("Unsafe path `{rel}`."),
         }
     }
     if !cur.starts_with(canon_know) {
-        return Err(format!("Path `{rel}` escapes the Knowledge folder."));
+        bail!("Path `{rel}` escapes the Knowledge folder.");
     }
     Ok(cur)
 }
@@ -467,42 +468,42 @@ pub fn apply_archive_in(
     commit_sha: &str,
     overwrite_user_collisions: bool,
 ) -> Result<(VaultSyncState, ApplyReport), String> {
-    fs::create_dir_all(know).map_err(|e| format!("Could not create Knowledge folder: {e}"))?;
-    let canon_know = fs::canonicalize(know).map_err(|e| format!("Could not resolve Knowledge folder: {e}"))?;
+    fs::create_dir_all(know).context("Could not create Knowledge folder")?;
+    let canon_know = fs::canonicalize(know).context("Could not resolve Knowledge folder")?;
     let prev = load_state(&canon_know);
     let prev_skills: BTreeSet<String> = prev.skills.iter().cloned().collect();
 
-    let file = fs::File::open(zip_path).map_err(|e| format!("Could not open vault archive: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid vault archive: {e}"))?;
+    let file = fs::File::open(zip_path).context("Could not open vault archive")?;
+    let mut archive = zip::ZipArchive::new(file).context("Invalid vault archive")?;
     if archive.len() > MAX_ARCHIVE_FILES {
-        return Err("Vault archive contains too many entries.".into());
+        bail!("Vault archive contains too many entries.");
     }
 
     // Pass 1 (fail-closed): Require a valid `vault-manifest.json` at the root of the archive.
     let mut manifest: Option<RemoteManifest> = None;
     for i in 0..archive.len() {
-        let entry = archive.by_index(i).map_err(|e| format!("Archive read error: {e}"))?;
+        let entry = archive.by_index(i).context("Archive read error")?;
         if entry.is_dir() || entry.is_symlink() {
             continue;
         }
         let Some(enclosed) = entry.enclosed_name() else {
-            return Err("Vault archive contains an unsafe path.".into());
+            bail!("Vault archive contains an unsafe path.");
         };
         let mut it = enclosed.components();
         let _root = it.next();
         let rest: PathBuf = it.collect();
         if rest == Path::new("vault-manifest.json") {
             let mut buf = Vec::new();
-            entry.take(8 * 1024 * 1024).read_to_end(&mut buf).map_err(|e| format!("Could not read vault-manifest.json: {e}"))?;
+            entry.take(8 * 1024 * 1024).read_to_end(&mut buf).context("Could not read vault-manifest.json")?;
             let parsed: RemoteManifest = serde_json::from_slice(&buf)
-                .map_err(|e| format!("Malformed vault-manifest.json: {e}"))?;
+                .context("Malformed vault-manifest.json")?;
             manifest = Some(parsed);
             break;
         }
     }
     let manifest = manifest.ok_or_else(|| "Vault archive is missing a valid vault-manifest.json.".to_string())?;
     if manifest.files.is_empty() {
-        return Err("Vault manifest lists no files.".into());
+        bail!("Vault manifest lists no files.");
     }
 
     // Pass 2 (stream-stage & verify ALL entries on disk with <1 MB RSS before modifying Knowledge/).
@@ -516,7 +517,7 @@ pub fn apply_archive_in(
     let stage_root = canon_know
         .join(crate::categories::STATE)
         .join(format!("staging-{}", crate::remote_common::random_hex(6)));
-    fs::create_dir_all(&stage_root).map_err(|e| format!("Could not create vault staging dir: {e}"))?;
+    fs::create_dir_all(&stage_root).context("Could not create vault staging dir")?;
     let _stage_guard = StageGuard(stage_root.clone());
 
     struct StagedEntry {
@@ -533,15 +534,15 @@ pub fn apply_archive_in(
     let mut copy_buf = vec![0u8; 32 * 1024];
 
     for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(|e| format!("Archive read error: {e}"))?;
+        let mut entry = archive.by_index(i).context("Archive read error")?;
         if entry.is_dir() {
             continue;
         }
         if entry.is_symlink() {
-            return Err("Vault archive contains a disallowed symlink entry.".into());
+            bail!("Vault archive contains a disallowed symlink entry.");
         }
         let Some(enclosed) = entry.enclosed_name() else {
-            return Err("Vault archive contains an unsafe path.".into());
+            bail!("Vault archive contains an unsafe path.");
         };
         let mut it = enclosed.components();
         let _root = it.next(); // strip top-level `fridae-vault-<ref>/`
@@ -556,7 +557,7 @@ pub fn apply_archive_in(
             .ok_or_else(|| format!("Unlisted file `{rel_under_know}` is not present in vault-manifest.json."))?;
 
         if entry.size() > MAX_SINGLE_FILE_BYTES {
-            return Err(format!("Vault file `{rel_under_know}` exceeds maximum allowed file size."));
+            bail!("Vault file `{rel_under_know}` exceeds maximum allowed file size.");
         }
         // Pre-validate symlink-free destination confinement before any writes.
         let _ = confined_path_no_symlinks(&canon_know, &rel_under_know)?;
@@ -576,11 +577,11 @@ pub fn apply_archive_in(
             }
             entry_bytes = entry_bytes.saturating_add(n as u64);
             if entry_bytes > MAX_SINGLE_FILE_BYTES {
-                return Err(format!("Vault file `{rel_under_know}` exceeded maximum allowed size."));
+                bail!("Vault file `{rel_under_know}` exceeded maximum allowed size.");
             }
             total_extracted = total_extracted.saturating_add(n as u64);
             if total_extracted > MAX_TOTAL_EXTRACTED_BYTES {
-                return Err("Vault archive exceeded maximum extracted size limit.".into());
+                bail!("Vault archive exceeded maximum extracted size limit.");
             }
             hasher.update(&copy_buf[..n]);
             out_file
@@ -591,7 +592,7 @@ pub fn apply_archive_in(
 
         let digest = hex_lower(&hasher.finalize());
         if !expected.sha256.eq_ignore_ascii_case(&digest) {
-            return Err(format!("Integrity check failed for `{rel_under_know}`."));
+            bail!("Integrity check failed for `{rel_under_know}`.");
         }
 
         staged.push(StagedEntry {
@@ -605,7 +606,7 @@ pub fn apply_archive_in(
     }
 
     if staged.is_empty() {
-        return Err("Vault archive contained no verified skills.".into());
+        bail!("Vault archive contained no verified skills.");
     }
 
     // Pass 3 (pre-scan for collisions & local user edits so multi-file managed skills are never half-updated
@@ -670,7 +671,7 @@ pub fn apply_archive_in(
                 }
                 if fs::rename(&item.staged_path, &target).is_err() {
                     let bytes = fs::read(&item.staged_path)
-                        .map_err(|e| format!("Could not read staged file: {e}"))?;
+                        .context("Could not read staged file")?;
                     write_atomic(&target, &bytes)?;
                 }
             }
@@ -916,11 +917,11 @@ fn install_or_update_in(
     known_remote: Option<(String, Option<String>)>,
 ) -> Result<(VaultSyncState, ApplyReport), String> {
     let prev = load_state(know);
-    let repo = match repo_override.map(str::trim).filter(|s| !s.is_empty()) {
+    let repo = match repo_override.map(str::trim).nonempty() {
         Some(r) => validate_repo(r)?,
         None => validate_repo(&prev.repo).unwrap_or_else(|_| DEFAULT_REPO.to_string()),
     };
-    let branch = match branch_override.map(str::trim).filter(|s| !s.is_empty()) {
+    let branch = match branch_override.map(str::trim).nonempty() {
         Some(b) => validate_branch(b)?,
         None => validate_branch(&prev.branch).unwrap_or_else(|_| DEFAULT_BRANCH.to_string()),
     };
@@ -965,9 +966,9 @@ pub fn handle(body: &Value) -> Value {
             let _guard = lock(&OP_LOCK);
             let _busy = BusyGuard::acquire();
             set_last_error(None);
-            let repo = body["repo"].as_str();
-            let branch = body["branch"].as_str();
-            let overwrite = body["overwrite"].as_bool().unwrap_or(false);
+            let repo = body.str("repo");
+            let branch = body.str("branch");
+            let overwrite = body.flag("overwrite");
             let res = install_or_update_in(&know, repo, branch, overwrite, None);
             drop(_busy);
             match res {

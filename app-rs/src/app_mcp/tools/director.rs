@@ -3,6 +3,7 @@ use serde_json::{Map, Value, json};
 
 use super::{opt_bool, opt_choice, opt_text, text, words};
 
+use crate::prelude::*;
 use crate::app_mcp::{
     Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, fail, obj_schema, prop_bool, prop_enum, prop_str, prop_str_arr, prop_str_max, tool_def, trim_opt_str,
 };
@@ -56,7 +57,7 @@ fn opt_string_list(args: &Map<String, Value>, key: &str) -> Result<Option<Vec<St
             .iter()
             .map(|item| item.as_str().ok_or_else(|| fail("invalid_request", format!("Every entry in `{key}` must be a string."))).map(|s| s.trim().to_string()))
             .collect::<Result<Vec<_>, _>>()
-            .map(|v| Some(v.into_iter().filter(|s| !s.is_empty()).collect())),
+            .map(|v| Some(v.into_iter().nonempty().collect())),
         Some(_) => Err(fail("invalid_request", format!("`{key}` must be an array of strings."))),
     }
 }
@@ -72,7 +73,7 @@ fn put_opt<T: serde::Serialize>(body: &mut Map<String, Value>, k: &str, v: Optio
 }
 
 fn check_ok(res: Value, fallback: &str) -> Result<Value, Failure> {
-    if res["ok"] != true { Err(fail("invalid_request", res["error"].as_str().unwrap_or(fallback))) } else { Ok(res) }
+    if res["ok"] != true { Err(fail("invalid_request", res.str("error").unwrap_or(fallback))) } else { Ok(res) }
 }
 
 fn post_job_checked(body: Value, fallback: &str) -> Outcome {

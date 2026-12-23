@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::{agents, antigravity, codex, cursor, opencode, paths};
 
 /// Settings key for "The Lead may pick an AI for a job".
@@ -100,14 +101,14 @@ pub fn runs_on(ai: &str, model: Option<&str>, lead_ai: &str, lead_model: Option<
 pub fn set_entry(expert: &str, ai: &str, model: &str) -> Result<Value, String> {
     let expert = expert.trim();
     if expert.is_empty() || expert.len() > 40 || !expert.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return Err("Not an expert id.".into());
+        bail!("Not an expert id.");
     }
     let ai = ai.trim().to_ascii_lowercase();
     if !(ai.is_empty() || ai == "lead") && !crate::caps::expert_ais().contains(&ai.as_str()) {
-        return Err(format!("{} cannot run experts here.", ai_name(&ai)));
+        bail!("{} cannot run experts here.", ai_name(&ai));
     }
     let model = model.trim();
-    if !model.is_empty() && !model_id_ok(model) { return Err("Not a model id.".into()); }
+    if !model.is_empty() && !model_id_ok(model) { bail!("Not a model id."); }
     Ok(paths::update_config(|cfg| {
         let mut table = cfg.get("expert_ai").and_then(Value::as_object).cloned().unwrap_or_default();
         if ai.is_empty() || ai == "lead" {
@@ -117,17 +118,17 @@ pub fn set_entry(expert: &str, ai: &str, model: &str) -> Result<Value, String> {
             if !model.is_empty() { row["model"] = json!(model); }
             table.insert(expert.to_string(), row);
         }
-        cfg.insert("expert_ai".into(), Value::Object(table.clone()));
+        cfg.set("expert_ai", Value::Object(table.clone()));
         Value::Object(table)
     }))
 }
 
 /// `GET /api/experts` payload: roster experts, user table, AI capabilities, and Cursor gaps.
 pub fn listing() -> Value {
-    let roster: Value = std::fs::read_to_string(paths::kit_team(&paths::PATHS.kit).join("roster.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    let roster: Value = read_json(paths::kit_team(&paths::PATHS.kit).join("roster.json")).unwrap_or(Value::Null);
     let experts: Vec<Value> = roster.as_array().into_iter().flatten()
         .filter(|e| e["kind"] != "lead" && e["id"].is_string())
-        .map(|e| json!({"id": e["id"], "name": e["name"].as_str().or(e["id"].as_str()), "job": e["job"]}))
+        .map(|e| json!({"id": e["id"], "name": e.str("name").or(e.str("id")), "job": e["job"]}))
         .collect();
     let cfg = paths::guarded_settings();
     let ais: Vec<Value> = crate::caps::expert_ais().into_iter().map(|ai| {

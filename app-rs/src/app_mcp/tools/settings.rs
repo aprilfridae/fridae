@@ -4,6 +4,7 @@
 use serde_json::{Map, Value, json};
 
 use super::{ai_name, opt_bool, opt_text, reads, words, writes_environment};
+use crate::prelude::*;
 use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, empty_schema, events, fail, tool_def};
 use crate::paths;
 
@@ -85,7 +86,7 @@ impl Change {
     fn apply(&self) {
         match self {
             Change::Ai(ai) => paths::update_config(|cfg| {
-                cfg.insert("chat_ai".into(), json!(ai));
+                cfg.set("chat_ai", json!(ai));
             }),
             Change::Switch("autoUpdate", _, _, on) => crate::update::set_auto(*on),
             Change::Switch(_, key, _, on) => paths::update_config(|cfg| {

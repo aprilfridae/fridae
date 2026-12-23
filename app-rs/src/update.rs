@@ -15,6 +15,7 @@
 //! renamed over itself (one atomic step), then started again. A Mac cannot swap its own .app from a disk image, so it
 //! says a version is out and opens the release page.
 
+use crate::prelude::*;
 use crate::paths::Start;
 use std::{
     fs,
@@ -33,7 +34,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::paths::{self, EXE_NAME, FORMER_REPO, OLD_EXE_NAME, PATHS, UPDATE_PUBKEY, UPDATE_REPO, VERSION};
-use crate::store_util::{Fields, StrErr, lock};
 
 /// The program in an unpacked update: `Fridae.exe`, `Fridae`, `Fridae.app/Contents/MacOS/Fridae`, or pre-rename names.
 fn program_in(folder: &std::path::Path) -> Option<PathBuf> {
@@ -101,8 +101,8 @@ fn write_ready(payload: Value) -> Result<(), String> {
 /// `stage/files` holding the program (itself inside that folder too), or an AppImage beside the running one
 /// (`running`). Anything else in the file is never used.
 fn ready_in(stage: &Path, running: Option<&Path>) -> Option<Value> {
-    let info: Value = serde_json::from_str(&fs::read_to_string(stage.join("ready.json")).ok()?).ok()?;
-    let ok = match (info["folder"].as_str(), info["appimage"].as_str()) {
+    let info: Value = parse_json(&fs::read_to_string(stage.join("ready.json")).ok()?)?;
+    let ok = match (info.str("folder"), info.str("appimage")) {
         (Some(folder), _) => program_inside(stage, Path::new(folder)).is_some(),
         (None, Some(new)) => running.is_some_and(|r| Path::new(new) == appimage_beside(r)) && Path::new(new).is_file(),
         _ => false,
@@ -200,7 +200,7 @@ pub enum Build {
 
 /// The AppImage this copy runs from (its runtime sets `$APPIMAGE`).
 fn appimage() -> Option<PathBuf> {
-    std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_file())
+    std::env::var_os("APPIMAGE").nonempty().map(PathBuf::from).filter(|p| p.is_file())
 }
 
 pub fn this_build() -> Build {
@@ -376,11 +376,11 @@ pub fn dev_releases_manifest() -> Value {
         }));
     }
     // forget archives that are gone, so the cache never outgrows the folder
-    let listed: Vec<PathBuf> = assets.iter().filter_map(|a| a["name"].as_str().map(|n| dir.join(n))).collect();
+    let listed: Vec<PathBuf> = assets.iter().filter_map(|a| a.str("name").map(|n| dir.join(n))).collect();
     if let Some(m) = lock(&DEV_DIGESTS).as_mut() {
         m.retain(|k, _| !k.starts_with(&dir) || listed.contains(k));
     }
-    assets.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    assets.sort_by(|a, b| a.str("name").cmp(&b.str("name")));
     json!({"ok": true, "tag_name": "dev", "version": VERSION, "assets": assets})
 }
 
@@ -395,7 +395,7 @@ pub fn dev_release_file(name: &str) -> Option<PathBuf> {
 }
 
 pub fn channel() -> String {
-    match paths::load_config_arc().get("update_channel").and_then(Value::as_str) {
+    match paths::load_config_arc().str("update_channel") {
         Some("dev") => "dev".into(),
         _ => "stable".into(),
     }
@@ -404,7 +404,7 @@ pub fn channel() -> String {
 pub fn set_channel(ch: &str) {
     let norm = if ch.eq_ignore_ascii_case("dev") { "dev" } else { "stable" };
     let prev = channel();
-    paths::update_config(|cfg| cfg.insert("update_channel".into(), json!(norm)));
+    paths::update_config(|cfg| cfg.set("update_channel", json!(norm)));
     set("channel", json!(norm));
     if prev != norm {
         if let Ok(mut last) = LAST_GH_DEV_CHECK.lock() {
@@ -418,23 +418,21 @@ pub fn set_channel(ch: &str) {
 }
 
 fn installed_dev_sha() -> String {
-    fs::read_to_string(installed_marker())
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v["sha256"].as_str().map(str::to_string))
+    read_json(installed_marker())
+        .and_then(|v| v.owned("sha256"))
         .unwrap_or_default()
 }
 
 fn staged_sha() -> Option<String> {
     let info = ready_in(&stage(), appimage().as_deref())?;
-    info["sha256"].as_str().filter(|s| s.len() == 64).map(str::to_string)
+    info.str("sha256").filter(|s| s.len() == 64).map(str::to_string)
 }
 
 /// Whether the staged update should be applied on startup (newer semver on `stable`, or new asset SHA-256 on `dev`).
 pub fn should_apply_on_startup() -> bool {
     let Some(info) = ready_in(&stage(), appimage().as_deref()) else { return false };
     let ver = info.text("version");
-    if info["channel"].as_str() == Some("dev") {
+    if info.str("channel") == Some("dev") {
         let sha = info.text("sha256");
         return !sha.is_empty() && !sha.eq_ignore_ascii_case(&installed_dev_sha());
     }
@@ -464,12 +462,12 @@ fn check_lan_dev() -> Option<Found> {
     }
     let assets = rel["assets"].as_array()?;
     let asset = pick_asset(assets, this_build(), std::env::consts::ARCH)?;
-    let name = asset["name"].as_str()?.to_string();
+    let name = asset.str("name")?.to_string();
     if !safe_release_name(&name) {
         return None;
     }
     let sha256 = asset.text("digest").strip_prefix("sha256:").unwrap_or("").to_string();
-    let size = asset["size"].as_u64().unwrap_or(0);
+    let size = asset.uint("size");
     if !has_checksum(&sha256, size) {
         return None;
     }
@@ -543,7 +541,7 @@ fn check(force_github: bool) -> Result<Option<Found>, String> {
 /// The project's own addresses on GitHub: under the release repository's name, and under its name before the rename
 /// (GitHub forwards that one, and a copy from before the rename only knows it).
 fn repo_pages() -> Vec<String> {
-    [UPDATE_REPO, FORMER_REPO].iter().filter(|r| !r.is_empty()).map(|r| format!("https://github.com/{r}/")).collect()
+    [UPDATE_REPO, FORMER_REPO].iter().nonempty().map(|r| format!("https://github.com/{r}/")).collect()
 }
 
 /// A page or file of the project's own releases: under one of `ours` (each ends in "/", so a longer name that only
@@ -555,11 +553,11 @@ fn is_ours(url: &str, ours: &[&str]) -> bool {
 /// What a release (GitHub's latest-release answer) holds for a build on a processor. Only files and pages of the
 /// project's own releases (`ours`) count.
 fn release_of(rel: &Value, build: Build, arch: &str, ours: &[&str]) -> Found {
-    let Some(tag) = rel["tag_name"].as_str() else {
+    let Some(tag) = rel.str("tag_name") else {
         return Found::Nothing;
     };
     let version = tag.trim_start_matches(['v', 'V']).to_string();
-    let page = rel["html_url"].as_str().filter(|p| is_ours(p, ours)).unwrap_or("").to_string();
+    let page = rel.str("html_url").filter(|p| is_ours(p, ours)).unwrap_or("").to_string();
     let assets = rel["assets"].as_array().cloned().unwrap_or_default();
     let Some(asset) = pick_asset(&assets, build, arch) else {
         return Found::NotForThisSystem { version, page };
@@ -573,8 +571,8 @@ fn release_of(rel: &Value, build: Build, arch: &str, ours: &[&str]) -> Found {
     let sig_name = format!("{name}.sig");
     let sig_url = assets
         .iter()
-        .find(|a| a["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&sig_name)))
-        .and_then(|a| a["browser_download_url"].as_str())
+        .find(|a| a.str("name").is_some_and(|n| n.eq_ignore_ascii_case(&sig_name)))
+        .and_then(|a| a.str("browser_download_url"))
         .filter(|u| is_ours(u, ours))
         .map(str::to_string);
     Found::Release(Release {
@@ -582,7 +580,7 @@ fn release_of(rel: &Value, build: Build, arch: &str, ours: &[&str]) -> Found {
         url,
         lan_peer: None,
         name,
-        size: asset["size"].as_u64().unwrap_or(0),
+        size: asset.uint("size"),
         sha256: digest.strip_prefix("sha256:").unwrap_or("").to_string(),
         sig_url,
         notes: rel.text("body").trim().chars().take(1200).collect(),
@@ -594,13 +592,13 @@ fn release_of(rel: &Value, build: Build, arch: &str, ours: &[&str]) -> Found {
 /// The version that is downloaded and waiting to be installed, if any.
 pub fn staged_version() -> Option<String> {
     let info = ready_in(&stage(), appimage().as_deref())?;
-    Some(info.text("version").to_string()).filter(|v| !v.is_empty())
+    Some(info.text("version").to_string()).nonempty()
 }
 
 pub fn clear_stage() {
     let _ = fs::remove_dir_all(old_stage());
     // a downloaded AppImage waits beside the one it replaces (`appimage_beside`), outside the stage folder
-    if let Some(new) = fs::read_to_string(stage().join("ready.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v["appimage"].as_str().map(PathBuf::from)) {
+    if let Some(new) = read_json(stage().join("ready.json")).and_then(|v| v.str("appimage").map(PathBuf::from)) {
         if appimage().is_some_and(|a| new == appimage_beside(&a)) {
             let _ = fs::remove_file(new);
         }
@@ -611,7 +609,7 @@ pub fn clear_stage() {
 /// Where a new AppImage is downloaded: beside the running one (the same folder, so the rename over it is one step),
 /// hidden: `/apps/.Fridae.AppImage.new` for `/apps/Fridae.AppImage`.
 fn appimage_beside(running: &Path) -> PathBuf {
-    let name = running.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Fridae.AppImage".into());
+    let name = running.file_name().map(|n| n.shown()).unwrap_or_else(|| "Fridae.AppImage".into());
     running.with_file_name(format!(".{name}.new"))
 }
 
@@ -739,7 +737,7 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
                 use std::os::unix::fs::PermissionsExt;
                 fs::set_permissions(&zpath, fs::Permissions::from_mode(0o755)).str_err()?;
             }
-            return write_ready(json!({"version": info.version, "sha256": info.sha256, "channel": ch, "appimage": zpath.display().to_string()}));
+            return write_ready(json!({"version": info.version, "sha256": info.sha256, "channel": ch, "appimage": zpath.shown()}));
         }
         Archive::TarGz => {
             fs::create_dir_all(&out).str_err()?;
@@ -785,12 +783,12 @@ fn finish_folder(info: &Release, out: &Path) -> Result<(), String> {
             Some(p) => folder = p,
             None => {
                 clear_stage();
-                return Err("The update archive does not contain the program.".into());
+                bail!("The update archive does not contain the program.");
             }
         }
     }
     let ch = if info.is_dev { "dev" } else { "stable" };
-    write_ready(json!({"version": info.version, "sha256": info.sha256, "channel": ch, "folder": folder.display().to_string()}))
+    write_ready(json!({"version": info.version, "sha256": info.sha256, "channel": ch, "folder": folder.shown()}))
 }
 
 /// Swap the staged update in once this process has exited. The caller must exit right after.
@@ -800,10 +798,10 @@ pub fn apply(relaunch: bool) -> bool {
     }
     let Some(info) = ready_in(&stage(), appimage().as_deref()) else { return false };
     let sha = info.text("sha256");
-    if let Some(new) = info["appimage"].as_str() {
+    if let Some(new) = info.str("appimage") {
         return apply_appimage(Path::new(new), sha, relaunch);
     }
-    let Some(folder) = info["folder"].as_str() else { return false };
+    let Some(folder) = info.str("folder") else { return false };
     let version = info.text("version");
     // the new program installs itself, showing a splash (splash.rs); no console programs, so no console windows
     let Some(program) = program_inside(&stage(), Path::new(folder)) else { return false };
@@ -847,7 +845,7 @@ fn apply_appimage(new: &Path, sha: &str, relaunch: bool) -> bool {
 /// argument, never put into the script's text).
 fn relaunch_after_exit(pid: u32, program: &Path) -> (String, Vec<String>) {
     let script = format!("while kill -0 {pid} 2>/dev/null; do sleep 0.2; done; exec \"$0\"");
-    ("/bin/sh".into(), vec!["-c".into(), script, program.display().to_string()])
+    ("/bin/sh".into(), vec!["-c".into(), script, program.shown()])
 }
 
 /// Remove the download folder left by an installed update. The installer may still be closing, so keep trying
@@ -875,7 +873,7 @@ fn with_state<T>(f: impl FnOnce(&mut Value) -> T) -> T {
     let state = guard.get_or_insert_with(|| {
         let cfg = paths::load_config_arc();
         let auto = cfg.get("auto_update").and_then(Value::as_bool).unwrap_or(true);
-        let ch = match cfg.get("update_channel").and_then(Value::as_str) {
+        let ch = match cfg.str("update_channel") {
             Some("dev") => "dev",
             _ => "stable",
         };
@@ -896,7 +894,7 @@ fn set(key: &str, value: Value) {
 
 pub fn set_auto(on: bool) {
     set("auto", json!(on));
-    paths::update_config(|cfg| cfg.insert("auto_update".into(), json!(on)));
+    paths::update_config(|cfg| cfg.set("auto_update", json!(on)));
 }
 
 fn auto() -> bool {
@@ -917,7 +915,7 @@ fn run_with(download_too: Option<bool>, force_github: bool) {
         return;
     }
     let _lowers = paths::Lowers(&BUSY);
-    let prev_status = state()["status"].as_str().unwrap_or("idle").to_string();
+    let prev_status = state().str("status").unwrap_or("idle").to_string();
     set("status", json!("checking"));
     set("error", json!(""));
     let outcome: Result<&str, String> = (|| {
@@ -1007,7 +1005,7 @@ fn auto_apply_dev_when_idle() {
                 return;
             }
         }
-        let ver = state()["latest"].as_str().unwrap_or("dev").to_string();
+        let ver = state().str("latest").unwrap_or("dev").to_string();
         crate::agents::BUS.put("update_restarting", json!({"version": ver}));
         thread::sleep(Duration::from_secs(2));
         if !ready() || !auto() || channel() != "dev" || crate::agents::agents().iter().any(|a| a.busy()) {

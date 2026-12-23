@@ -21,8 +21,8 @@ use std::{
 
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::remote_common as rc;
-use crate::store_util::{Fields, lock};
 
 pub const NOT_RUNNING: &str = "Fridae isn't running here (start it with --headless).";
 /// Distinct exit code when another Fridae instance already owns the state directory (mirrors Ferrum/sysexits EX_CONFIG=78).
@@ -197,7 +197,7 @@ pub fn pair_main() -> i32 {
 pub fn web_url_main() -> i32 {
     run_ipc_cmd(crate::web_ui::ask_web_url(&crate::paths::private_dir(), &rc::dir(), Duration::from_secs(5)), |v| {
         for (k, label) in [("url", "Local web UI"), ("login_url", "Sign-in link"), ("token", "Access token")] {
-            if let Some(val) = v[k].as_str() {
+            if let Some(val) = v.str(k) {
                 println!("{label}: {val}");
             }
         }
@@ -234,13 +234,13 @@ pub fn enqueue_main(args: &[String]) -> i32 {
         eprintln!("Usage: fridae-headless --enqueue [--agent <name|id>] [--project <dir>] [--priority normal] [--verify <cmd>] [--title <t>] <prompt>");
         return 1;
     }
-    let final_title = payload["title"].as_str().map(str::to_string).unwrap_or_else(|| prompt.chars().take(72).collect());
+    let final_title = payload.owned("title").unwrap_or_else(|| prompt.chars().take(72).collect());
     (payload["title"], payload["prompt"]) = (json!(final_title), json!(prompt));
     run_ipc_cmd(crate::task_queue::ask_enqueue(&crate::paths::private_dir(), &rc::dir(), payload, Duration::from_secs(5)), |v| {
         if v["ok"] != true {
-            return Err(v["error"].as_str().unwrap_or("Could not enqueue task.").into());
+            return Err(v.str("error").unwrap_or("Could not enqueue task.").into());
         }
-        println!("Queued task {} ({}).", v["task"]["id"].as_str().unwrap_or("?"), final_title);
+        println!("Queued task {} ({}).", v["task"].str("id").unwrap_or("?"), final_title);
         Ok(())
     })
 }
@@ -319,7 +319,7 @@ pub fn run(version: &str, args: &[String]) -> i32 {
     };
     let (me, paired, addrs) = (rc::identity(), crate::remote_host::paired_count(), addresses());
     let code = (paired == 0).then(crate::remote_host::fresh_code).flatten();
-    print!("{}", banner(version, me["name"].as_str().unwrap_or("this computer"), &addrs, port, paired, code.as_ref()));
+    print!("{}", banner(version, me.str("name").unwrap_or("this computer"), &addrs, port, paired, code.as_ref()));
     if let Some(ws) = &web_state {
         print!("{}", crate::web_ui::banner_lines(ws.bind_host, ws.port, &addrs, &ws.access_token));
     }

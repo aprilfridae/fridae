@@ -33,9 +33,9 @@ use std::{
 
 use serde_json::Value;
 
+use crate::prelude::*;
 use crate::agents::{self, Agent};
 use crate::agy_helpers::{Reading, Shown, new_steps};
-use crate::store_util::{Fields, lock};
 
 /// One helper Claude Code started, as its files say.
 #[derive(Debug, Clone, PartialEq)]
@@ -87,7 +87,7 @@ pub fn helpers_in(dir: &Path) -> Vec<Helper> {
     let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
     let mut out = Vec::new();
     for entry in entries.flatten().take(SCAN_HELPERS) {
-        let file = entry.file_name().to_string_lossy().to_string();
+        let file = entry.file_name().shown();
         let Some(id) = file.strip_prefix("agent-").and_then(|f| f.strip_suffix(".meta.json")).filter(|id| plain(id)) else { continue };
         let path = entry.path();
         let Some(meta) = plain_file(&path) else { continue };
@@ -115,15 +115,15 @@ pub fn transcript_of(dir: &Path, helper: &str) -> PathBuf { dir.join(format!("ag
 /// thinking, the results of its calls and Claude Code's own bookkeeping entries show nothing.
 pub fn shown(entry: &Value) -> Vec<Shown> {
     let content = &entry["message"]["content"];
-    match entry["type"].as_str() {
-        Some("user") => content.as_str().map(str::trim).filter(|t| !t.is_empty()).map(|t| vec![Shown::Task(t.to_string())]).unwrap_or_default(),
+    match entry.str("type") {
+        Some("user") => content.as_str().map(str::trim).nonempty().map(|t| vec![Shown::Task(t.to_string())]).unwrap_or_default(),
         Some("assistant") => content
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|b| match b["type"].as_str() {
-                Some("text") => b["text"].as_str().filter(|t| !t.trim().is_empty()).map(|t| Shown::Text(t.to_string())),
-                Some("tool_use") => b["name"].as_str().filter(|n| !n.is_empty()).map(|n| Shown::Tool(n.to_string())),
+            .filter_map(|b| match b.str("type") {
+                Some("text") => b.str("text").nonblank().map(|t| Shown::Text(t.to_string())),
+                Some("tool_use") => b.str("name").nonempty().map(|n| Shown::Tool(n.to_string())),
                 _ => None,
             })
             .collect(),
@@ -133,7 +133,7 @@ pub fn shown(entry: &Value) -> Vec<Shown> {
 
 /// Whether an entry is the helper's or to the helper: one of those says it is at work again (a helper given more to
 /// do after it finished).
-fn moves(entry: &Value) -> bool { matches!(entry["type"].as_str(), Some("user" | "assistant")) }
+fn moves(entry: &Value) -> bool { matches!(entry.str("type"), Some("user" | "assistant")) }
 
 /// One helper being shown: its chat (`None` once it is closed, its work done), how far its conversation has been
 /// read, and when it last moved.

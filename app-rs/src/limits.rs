@@ -15,8 +15,8 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
+use crate::prelude::*;
 use crate::paths;
-use crate::store_util::{Fields, lock};
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -120,7 +120,7 @@ pub fn claude_usage_windows(resp: &Value) -> Option<Vec<Value>> {
         let w = &r[id];
         let Some(used) = w["utilization"].as_f64().filter(|u| u.is_finite()) else { continue };
         let (label, length) = claude_named(id).unwrap_or_default();
-        out.push(window(id, label, used / 100.0, w["resets_at"].as_str().and_then(iso_secs).unwrap_or(0.0), length));
+        out.push(window(id, label, used / 100.0, w.str("resets_at").and_then(iso_secs).unwrap_or(0.0), length));
     }
     for m in r.items("model_scoped") {
         let (Some(name), Some(used)) = (
@@ -129,7 +129,7 @@ pub fn claude_usage_windows(resp: &Value) -> Option<Vec<Value>> {
         ) else { continue };
         let id = scoped_id(name);
         if out.iter().any(|w| w["id"] == id.as_str()) { continue; }
-        let mut w = window(&id, &format!("Weekly · {name}"), used / 100.0, m["resets_at"].as_str().and_then(iso_secs).unwrap_or(0.0), WEEK);
+        let mut w = window(&id, &format!("Weekly · {name}"), used / 100.0, m.str("resets_at").and_then(iso_secs).unwrap_or(0.0), WEEK);
         w["scoped"] = json!(true);
         out.push(w);
     }
@@ -143,12 +143,12 @@ pub fn event_windows(event: &Value, known: &[Value]) -> Vec<Value> {
     let info = &event["rate_limit_info"];
     let mut found: Vec<(String, f64, f64)> = info["unifiedWindows"]
         .as_object().into_iter().flatten()
-        .filter_map(|(k, w)| Some((k.clone(), w["utilization"].as_f64()?, w["resetsAt"].as_f64().unwrap_or(0.0))))
+        .filter_map(|(k, w)| Some((k.clone(), w["utilization"].as_f64()?, w.float("resetsAt"))))
         .collect();
-    if let (Some(key), Some(u)) = (info["rateLimitType"].as_str(), info["utilization"].as_f64())
+    if let (Some(key), Some(u)) = (info.str("rateLimitType"), info["utilization"].as_f64())
         && !found.iter().any(|(k, ..)| k == key)
     {
-        found.push((key.to_string(), u, info["resetsAt"].as_f64().unwrap_or(0.0)));
+        found.push((key.to_string(), u, info.float("resetsAt")));
     }
     let mut out = Vec::new();
     for (key, used, resets) in found {
@@ -158,7 +158,7 @@ pub fn event_windows(event: &Value, known: &[Value]) -> Vec<Value> {
         } else if key == "seven_day_overage_included"
             && let Some(k) = known.iter().find(|w| w["scoped"] == true)
         {
-            let mut w = window(k["id"].as_str().unwrap_or_default(), k["label"].as_str().unwrap_or_default(), used, resets, WEEK);
+            let mut w = window(k.text("id"), k.text("label"), used, resets, WEEK);
             w["scoped"] = json!(true);
             out.push(w);
         }
@@ -169,14 +169,14 @@ pub fn event_windows(event: &Value, known: &[Value]) -> Vec<Value> {
 pub fn codex_windows(result: &Value) -> Vec<Value> {
     let main = &result["rateLimits"];
     let by_id = &result["rateLimitsByLimitId"];
-    let main_id = main["limitId"].as_str().unwrap_or("codex");
+    let main_id = main.str("limitId").unwrap_or("codex");
     let mut out = if main_id == "codex" && main.is_object() { codex_snapshot(main) } else { codex_snapshot(&by_id["codex"]) };
     // An extra model's snapshot must not exhaust every model on this plan.
     for (model, snap) in by_id.as_object().into_iter().flatten() {
         if model == "codex" || model.is_empty() { continue; }
         for mut w in codex_snapshot(snap) {
-            w["id"] = json!(format!("{}_model_{model}", w["id"].as_str().unwrap_or_default()));
-            w["label"] = json!(format!("{} · {model}", w["label"].as_str().unwrap_or_default()));
+            w["id"] = json!(format!("{}_model_{model}", w.text("id")));
+            w["label"] = json!(format!("{} · {model}", w.text("label")));
             out.push(w);
         }
     }
@@ -184,7 +184,7 @@ pub fn codex_windows(result: &Value) -> Vec<Value> {
 }
 
 fn codex_snapshot(snap: &Value) -> Vec<Value> {
-    let monthly = matches!(snap["planType"].as_str(), Some("free" | "go"));
+    let monthly = matches!(snap.str("planType"), Some("free" | "go"));
     let mut out = Vec::new();
     for (pos, fallback) in [("primary", if monthly { MONTH } else { SESSION }), ("secondary", WEEK)] {
         let w = &snap[pos];
@@ -195,7 +195,7 @@ fn codex_snapshot(snap: &Value) -> Vec<Value> {
             else if (length - SESSION).abs() < 1.0 { ("five_hour", "Session") }
             else { ("session", "Session") };
         if !out.iter().any(|o: &Value| o["id"] == id) {
-            out.push(window(id, label, used / 100.0, w["resetsAt"].as_f64().unwrap_or(0.0), length));
+            out.push(window(id, label, used / 100.0, w.float("resetsAt"), length));
         }
     }
     out
@@ -205,7 +205,7 @@ pub fn gemini_windows(line: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     for g in line["command"]["data"].items("groups") {
         let buckets: Vec<&Value> = g.items("buckets").collect();
-        let resets = |b: &Value| b["reset_time"].as_str().and_then(iso_secs).filter(|t| *t > 0.0).unwrap_or(0.0);
+        let resets = |b: &Value| b.str("reset_time").and_then(iso_secs).filter(|t| *t > 0.0).unwrap_or(0.0);
         let name = g.text("name").trim();
         let gemini = name.eq_ignore_ascii_case("gemini models") || name.eq_ignore_ascii_case("gemini");
         if !gemini && buckets.iter().all(|b| b["remaining_fraction"].as_f64().is_none_or(|r| r >= 1.0) && resets(b) == 0.0) {
@@ -214,7 +214,7 @@ pub fn gemini_windows(line: &Value) -> Vec<Value> {
         let short = name.strip_suffix(" models").or_else(|| name.strip_suffix(" Models")).unwrap_or(name).trim();
         for b in buckets {
             let Some(left) = b["remaining_fraction"].as_f64().filter(|r| r.is_finite()) else { continue };
-            let (id, label, length) = match b["window"].as_str() {
+            let (id, label, length) = match b.str("window") {
                 Some("5h") => ("five_hour", "Session", SESSION),
                 Some("weekly") => ("seven_day", "Weekly", WEEK),
                 _ => continue,
@@ -311,7 +311,7 @@ pub fn window_applies(window: &Value, pinned_model: Option<&str>) -> bool {
     if matches!(id, "five_hour" | "seven_day" | "monthly" | "session" | "primary" | "secondary") || !id.contains('_') {
         return true;
     }
-    let Some(pm) = pinned_model.map(str::trim).filter(|s| !s.is_empty()) else { return false };
+    let Some(pm) = pinned_model.map(str::trim).nonempty() else { return false };
     if let Some((_, model)) = id.split_once("_model_") {
         return model.eq_ignore_ascii_case(pm);
     }
@@ -327,7 +327,7 @@ pub fn window_applies(window: &Value, pinned_model: Option<&str>) -> bool {
 }
 
 fn applies_to(ai: &str, w: &Value, model: Option<&str>) -> bool {
-    if ai == "gemini" && matches!(w["id"].as_str(), Some("five_hour" | "seven_day")) {
+    if ai == "gemini" && matches!(w.str("id"), Some("five_hour" | "seven_day")) {
         return quota_pool(ai, model) == Some("gemini");
     }
     window_applies(w, model)
@@ -484,7 +484,7 @@ pub fn near(ai: &str, account: &str, share: f64, now: f64) -> Option<String> {
 pub fn near_in(store: &Map<String, Value>, ai: &str, account: &str, share: f64, now: f64) -> Option<String> {
     store.get(&key(ai, account))?.get("windows")?.as_array()?.iter()
         .find(|w| w["used"].as_f64().is_some_and(|u| u >= share) && active_window(w, now))
-        .map(|w| format!("{}@{}", w["id"].as_str().unwrap_or("limit"), w["resets"].as_f64().unwrap_or(0.0)))
+        .map(|w| format!("{}@{}", w.str("id").unwrap_or("limit"), w.float("resets")))
 }
 
 fn place(ai: &str, account: &str) -> Option<(String, u8)> {
@@ -502,14 +502,14 @@ fn named(name: &str, who: Option<&str>, n: u8) -> String {
 pub fn shape(store: &Map<String, Value>, now: f64, place: &dyn Fn(&str, &str) -> Option<(String, u8)>) -> Value {
     let mut rows: Vec<(u8, u8, Value)> = Vec::new();
     for e in store.values() {
-        let (Some(ai), Some(account)) = (e["ai"].as_str(), e["account"].as_str()) else { continue };
+        let (Some(ai), Some(account)) = (e.str("ai"), e.str("account")) else { continue };
         let Some((label, n)) = place(ai, account) else { continue };
         let windows: Vec<Value> = e.items("windows")
             .filter(|w| active_window(w, now))
             .map(|w| json!({"id": w["id"], "label": w["label"], "used": w["used"], "resets": w["resets"], "length": w["length"]}))
             .collect();
-        let mut row = json!({"ai": ai, "account": account, "label": label, "checked": e["checked"].as_f64().unwrap_or(0.0), "windows": windows});
-        if let Some(err) = e["error"].as_str().filter(|s| !s.is_empty()) { row["error"] = json!(err); }
+        let mut row = json!({"ai": ai, "account": account, "label": label, "checked": e.float("checked"), "windows": windows});
+        if let Some(err) = e.str("error").nonempty() { row["error"] = json!(err); }
         let order = ["claude", "gemini", "codex", "cursor", "opencode"].iter().position(|a| *a == ai).unwrap_or(9) as u8;
         rows.push((order, n, row));
     }
@@ -614,7 +614,7 @@ impl ClaudeGate {
 
 pub fn probe_claude(account: Option<&str>) -> Option<Said> {
     static GATE: std::sync::LazyLock<ClaudeGate> = std::sync::LazyLock::new(ClaudeGate::default);
-    GATE.run(account.filter(|s| !s.is_empty()).unwrap_or(OWN), Instant::now, || read_claude_usage(account))
+    GATE.run(account.nonempty().unwrap_or(OWN), Instant::now, || read_claude_usage(account))
 }
 
 fn read_claude_usage(account: Option<&str>) -> Option<Said> {
@@ -648,7 +648,7 @@ pub(crate) fn codex_account_request(account: Option<&str>, method: &str, params:
 pub fn probe_codex(account: Option<&str>) -> Option<Said> {
     Some(match codex_account_request(account, "account/rateLimits/read", Value::Null, PROBE_WAIT)? {
         Ok(v) if v["result"].is_object() => Said::Probed(codex_windows(&v["result"])),
-        Ok(v) if v["error"]["message"].as_str().is_some_and(|m| m.to_lowercase().contains("auth")) => Said::None,
+        Ok(v) if v["error"].str("message").is_some_and(|m| m.to_lowercase().contains("auth")) => Said::None,
         Ok(_) => Said::Failed("Codex could not read the usage limits.".into()),
         Err((why, _)) => Said::Failed(why),
     })

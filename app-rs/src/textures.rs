@@ -7,11 +7,11 @@ use image::DynamicImage;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::prelude::*;
 use crate::{
     agents::{self, BUS},
     paths,
 };
-use crate::store_util::Fields;
 
 fn dir() -> PathBuf {
     paths::work("texture-requests")
@@ -19,14 +19,14 @@ fn dir() -> PathBuf {
 
 /// Requests that are still waiting for an image.
 pub fn pending() -> Vec<Value> {
-    let mut names: Vec<String> = fs::read_dir(dir()).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    let mut names: Vec<String> = fs::read_dir(dir()).into_iter().flatten().flatten().map(|e| e.file_name().shown()).collect();
     names.sort();
     names
         .iter()
         .filter_map(|n| n.strip_suffix(".json"))
         .filter(|stem| !dir().join(format!("{stem}.png")).exists())
         .filter_map(|stem| fs::read_to_string(dir().join(format!("{stem}.json"))).ok())
-        .filter_map(|s| serde_json::from_str::<Value>(&s).ok())
+        .filter_map(|s| parse_json(&s))
         .filter(|r| r["id"].is_string())
         .collect()
 }

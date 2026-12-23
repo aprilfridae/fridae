@@ -3,6 +3,7 @@
 //! Uses `rusqlite` with `bundled` SQLite so desktop and headless builds across macOS, Windows, and
 //! Linux need no system `libsqlite3` headers and always ship with FTS5 enabled.
 
+use crate::prelude::*;
 use std::{fs, path::Path, time::Duration};
 
 use rusqlite::Connection;
@@ -31,7 +32,7 @@ pub fn open_db(path: &Path, private: bool) -> Result<Connection, String> {
 /// Applies standard Fridae pragmas to an open SQLite connection.
 pub fn configure_connection(conn: &Connection) -> Result<(), String> {
     conn.busy_timeout(Duration::from_millis(5_000))
-        .map_err(|e| format!("sqlite busy_timeout failed: {e}"))?;
+        .context("sqlite busy_timeout failed")?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
@@ -39,7 +40,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), String> {
          PRAGMA temp_store = MEMORY;
          PRAGMA cache_size = -4000;",
     )
-    .map_err(|e| format!("sqlite pragmas failed: {e}"))
+    .context("sqlite pragmas failed")
 }
 
 #[cfg(unix)]

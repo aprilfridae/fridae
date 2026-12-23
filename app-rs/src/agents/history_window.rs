@@ -1,4 +1,5 @@
 //! Presentation only. Cursors and rewind indices refer to the original log.
+use crate::prelude::*;
 use serde_json::{Value, json};
 
 pub(super) const PAGE: usize = 256;
@@ -32,7 +33,7 @@ pub(super) fn compact(log: &[Value]) -> Vec<Value> {
         // markers for counts and stream boundaries, but omit their old output.
         if i < settled
             && matches!(
-                log[i]["kind"].as_str(),
+                log[i].str("kind"),
                 Some("tool_out" | "thinking" | "thinking_meta")
             )
         {

@@ -7,8 +7,9 @@
 use serde_json::{json, Value};
 
 use super::{char_len as chars, parse_json_object};
+use crate::prelude::*;
 use crate::agents::{sender_of, Sender};
-use crate::store_util::{Fields, flat_ws};
+use crate::store_util::flat_ws;
 
 /// At most this many items are kept from one review.
 pub const MAX_ITEMS: usize = 5;
@@ -39,13 +40,13 @@ fn clip(s: &str, n: usize) -> String {
 /// the messages and replies (with the `CONTEXT_BEFORE` messages and replies before it), tool steps as one line each.
 pub fn span_of(log: &[Value], since: usize) -> Span {
     let since = since.min(log.len());
-    let talk = |e: &Value| matches!(e["kind"].as_str(), Some("user" | "text"));
+    let talk = |e: &Value| matches!(e.str("kind"), Some("user" | "text"));
     let start = log[..since].iter().enumerate().rev().filter(|(_, e)| talk(e)).take(CONTEXT_BEFORE).last().map(|(i, _)| i).unwrap_or(since);
     let mut user = Vec::new();
     let mut lines = Vec::new();
     for (i, e) in log.iter().enumerate().skip(start) {
         let text = e.text("text").trim();
-        match e["kind"].as_str() {
+        match e.str("kind") {
             Some("user") if !text.is_empty() => {
                 let who = sender_of(e);
                 let earlier = i < since;
@@ -113,7 +114,7 @@ fn caps_problem(item: &Value) -> Option<String> {
             }
         }
         "profile" => {
-            let op = item["op"].as_str().unwrap_or("add");
+            let op = item.str("op").unwrap_or("add");
             if !matches!(op, "add" | "replace" | "remove") {
                 return Some("A profile change is add, replace or remove.".into());
             }
@@ -150,7 +151,7 @@ fn caps_problem(item: &Value) -> Option<String> {
 
 /// Everything in an item that would be kept, for the safety scan.
 pub(crate) fn kept_text(item: &Value) -> String {
-    ["title", "name", "description", "text", "new"].iter().map(|k| s(item, k)).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n")
+    ["title", "name", "description", "text", "new"].iter().map(|k| s(item, k)).nonempty().collect::<Vec<_>>().join("\n")
 }
 
 fn patch_problem(item: &Value, loaded: &[(String, String)], editable: &dyn Fn(&str) -> bool) -> Option<String> {

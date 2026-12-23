@@ -4,9 +4,9 @@
 use serde_json::{Map, Value, json};
 
 use super::{READ_IDEM, ai_name, max_len, reads, words};
+use crate::prelude::*;
 use crate::app_mcp::{Call, Labels, Outcome, Summary, ToolDef, obj_schema, prop_str_max, tool_def, trim_opt_str};
 use crate::paths;
-use crate::store_util::Fields;
 
 /// How many models each AI shows when no `search` is given.
 const SHORT: usize = 12;
@@ -69,8 +69,8 @@ pub(crate) fn accounts_of(ai: &str) -> Vec<Value> {
     if crate::accounts::AIS.contains(&ai) {
         let state = crate::accounts::state();
         for a in state[ai].items("accounts") {
-            if let Some(name) = a["name"].as_str() {
-                out.push(json!({"account": name, "label": format!("Account {}", a["n"].as_u64().unwrap_or(0)), "ready": a["ready"] == true}));
+            if let Some(name) = a.str("name") {
+                out.push(json!({"account": name, "label": format!("Account {}", a.uint("n")), "ready": a["ready"] == true}));
             }
         }
     }
@@ -101,7 +101,7 @@ fn handler(_call: &Call, args: &Map<String, Value>) -> Outcome {
             let efforts: Vec<String> = if *ai == "chatgpt" {
                 let per_model = crate::codex::model_efforts();
                 for m in &mut models {
-                    if let Some(id) = m["id"].as_str()
+                    if let Some(id) = m.str("id")
                         && let Some(ef) = per_model.get(id)
                     {
                         m["efforts"] = json!(ef);

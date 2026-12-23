@@ -1,5 +1,6 @@
 //! Local HTTP bridge to the Fridae Roblox Studio plugin (`studio/plugin/FridaeStudios.lua`).
 
+use crate::prelude::*;
 use crate::paths::Start;
 use std::{
     collections::{HashMap, HashSet},
@@ -18,7 +19,6 @@ use crate::{
     paths::{self, PATHS},
     server::{body_json, forbidden, head, is_local, send_json},
 };
-use crate::store_util::{Fields, lock};
 
 pub const PORT: u16 = 34931;
 const FILE_NAME: &str = "FridaeStudios.rbxmx";
@@ -148,7 +148,7 @@ pub fn status() -> Value {
     let (listening, live, selection, place, running, errors) = with(|l| {
         let now = paths::now_secs();
         let live = allowed && live_connected(l, now);
-        let recent = l.logs.iter().filter(|e| e["level"] == "error" && now - e["t"].as_f64().unwrap_or(0.0) < 300.0).count();
+        let recent = l.logs.iter().filter(|e| e["level"] == "error" && now - e.float("t") < 300.0).count();
         (l.listening, live, if live { l.selection.clone() } else { Value::Null }, if live { l.place.clone() } else { Value::Null }, if live { l.version.clone() } else { String::new() }, recent)
     });
     json!({
@@ -188,23 +188,23 @@ fn studio_running_now() -> bool {
 
 pub fn install() -> Result<String, String> {
     let source = fs::read_to_string(PATHS.kit.join("studio/plugin/FridaeStudios.lua"))
-        .map_err(|e| format!("The plugin file is missing from the program: {e}"))?;
+        .context("The plugin file is missing from the program")?;
     let mut secret = token();
     if secret.len() < 32 {
         secret = paths::random_hex(3);
-        paths::update_config(|cfg| cfg.insert("plugin_token".into(), json!(secret)));
+        paths::update_config(|cfg| cfg.set("plugin_token", json!(secret)));
     }
     let source = source.replace("{{TOKEN}}", &secret).replace("{{PORT}}", &PORT.to_string()).replace("{{VERSION}}", PLUGIN_VERSION);
-    if source.contains("]]>") { return Err("The plugin source cannot be packaged.".into()); }
+    if source.contains("]]>") { bail!("The plugin source cannot be packaged."); }
     let model = format!(
         "<roblox version=\"4\">\n<Item class=\"Script\" referent=\"RBX0\">\n<Properties>\n<string name=\"Name\">FridaeStudios</string>\n<ProtectedString name=\"Source\"><![CDATA[{source}]]></ProtectedString>\n</Properties>\n</Item>\n</roblox>\n"
     );
     let path = plugin_file().ok_or_else(|| no_plugin_folder(std::env::consts::OS).to_string())?;
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("Could not create Studio's plugins folder: {e}"))?;
+        fs::create_dir_all(dir).context("Could not create Studio's plugins folder")?;
     }
-    fs::write(&path, model).map_err(|e| format!("Could not write the plugin: {e}"))?;
-    Ok(path.display().to_string())
+    fs::write(&path, model).context("Could not write the plugin")?;
+    Ok(path.shown())
 }
 
 pub fn remove() -> bool { plugin_file().is_some_and(|f| fs::remove_file(f).is_ok()) }
@@ -213,18 +213,18 @@ pub fn context_note(after: u64) -> (String, u64) {
     if !connected() { return (String::new(), after); }
     with(|l| {
         let mut lines = Vec::new();
-        let count = l.selection["count"].as_u64().unwrap_or(0);
+        let count = l.selection.uint("count");
         if count > 0 {
             lines.push(format!("Selected in Studio right now ({count}):"));
             for item in l.selection.items("items") {
-                let detail = item["detail"].as_str().map(|d| format!(", {d}")).unwrap_or_default();
+                let detail = item.str("detail").map(|d| format!(", {d}")).unwrap_or_default();
                 lines.push(format!("- {} ({}{detail})", item.text("path"), item.text("class")));
             }
             if count > 12 { lines.push(format!("- and {} more", count - 12)); }
         } else {
             lines.push("Nothing is selected in Studio right now.".to_string());
         }
-        let fresh: Vec<&Value> = l.logs.iter().filter(|e| e["seq"].as_u64().unwrap_or(0) > after).collect();
+        let fresh: Vec<&Value> = l.logs.iter().filter(|e| e.uint("seq") > after).collect();
         if crate::extensions::option("studioLogs") && !fresh.is_empty() {
             lines.push(format!("New in Studio's output since your last turn ({} lines, newest last):", fresh.len()));
             for e in fresh.iter().rev().take(15).rev() {
@@ -245,7 +245,7 @@ fn request(command: Value, secs: u64) -> Result<Value, String> {
 
 fn request_for(mut command: Value, wait: Duration) -> Result<Value, String> {
     if !connected() {
-        return Err("Studio is not connected. Open Studio with the Fridae plugin installed.".to_string());
+        bail!("Studio is not connected. Open Studio with the Fridae plugin installed.");
     }
     let id = with(|l| {
         l.next_id += 1;
@@ -269,7 +269,7 @@ fn request_for(mut command: Value, wait: Duration) -> Result<Value, String> {
                 l.waiting.remove(&id);
                 l.commands.retain(|c| c["id"] != id);
             }
-            return Err("Studio did not answer in time.".to_string());
+            bail!("Studio did not answer in time.");
         }
         guard = ANSWERED.wait_timeout(guard, left).unwrap().0;
     }
@@ -277,7 +277,7 @@ fn request_for(mut command: Value, wait: Duration) -> Result<Value, String> {
 
 fn answer_of(r: Value) -> Result<Value, String> {
     let result = r["result"].clone();
-    match result["error"].as_str() {
+    match result.str("error") {
         Some("unknown request") => Err("Studio's Fridae plugin is an older copy that cannot do this. Update the plugin in Setup and restart Studio.".to_string()),
         Some(e) => Err(format!("Studio's Fridae plugin failed: {e}")),
         None if r["ok"] != true => Err("Studio's Fridae plugin failed.".to_string()),
@@ -297,11 +297,11 @@ pub fn sources() -> Result<Value, String> {
         scripts.extend(page["scripts"].as_array().cloned().unwrap_or_default());
         match page["next"].as_u64() {
             Some(n) if n > from => from = n,
-            Some(_) => return Err("Studio's Fridae plugin sent the scripts out of order.".to_string()),
+            Some(_) => bail!("Studio's Fridae plugin sent the scripts out of order."),
             None => {
                 let total = page["total"].as_u64().unwrap_or(scripts.len() as u64);
                 if total != scripts.len() as u64 {
-                    return Err(format!("Studio's Fridae plugin sent {} of its {total} scripts.", scripts.len()));
+                    bail!("Studio's Fridae plugin sent {} of its {total} scripts.", scripts.len());
                 }
                 return Ok(json!({"place": page["place"], "scripts": scripts}));
             }
@@ -318,7 +318,7 @@ pub fn revert_within(since: f64, secs: u64, exact: bool) -> Value {
         Err(e) => return json!({"ok": false, "text": e}),
     };
     let res = &r["result"];
-    let (undone, scripts, blocked) = (res["undone"].as_u64().unwrap_or(0), res["scripts"].as_u64().unwrap_or(0), res["blocked"].as_str());
+    let (undone, scripts, blocked) = (res.uint("undone"), res.uint("scripts"), res.str("blocked"));
     let put_back = match scripts {
         0 => String::new(),
         1 => " 1 script was put back as it was.".to_string(),
@@ -348,7 +348,7 @@ fn sync_wait(body: &Value, wait: Duration, push_only: bool) -> Value {
             }
         }
     }
-    let dm = body["dm"].as_str().unwrap_or("Edit").to_string();
+    let dm = body.str("dm").unwrap_or("Edit").to_string();
     let is_edit = dm == "Edit";
     let (commands, chats) = {
         let mut g = LIVE.lock().unwrap();

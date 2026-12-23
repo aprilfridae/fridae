@@ -5,8 +5,8 @@
 //! administrator, no password. Fridae checks afterwards whether it finds the program (`paths::find_ai`); that, not the
 //! installer's exit code, says whether it worked. Signing in stays the AI's own, as before.
 
+use crate::prelude::*;
 use crate::paths::{self, Start};
-use crate::store_util::{err_json, lock};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Read;

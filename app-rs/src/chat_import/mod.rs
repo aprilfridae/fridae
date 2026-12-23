@@ -13,8 +13,8 @@ use std::{
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::{agents, chat_db::ChatDb, paths, projects};
-use crate::store_util::{Fields, StrErr, err_json, lock};
 
 mod claude_code;
 mod codex;
@@ -71,7 +71,7 @@ pub struct Roots {
 impl Roots {
     fn here() -> Roots {
         let home = paths::home_dir();
-        let or = |key: &str, usual: PathBuf| std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or(usual);
+        let or = |key: &str, usual: PathBuf| std::env::var_os(key).nonempty().map(PathBuf::from).unwrap_or(usual);
         Roots {
             claude: or("CLAUDE_CONFIG_DIR", home.join(".claude")),
             codex: or("CODEX_HOME", home.join(".codex")),
@@ -313,7 +313,7 @@ fn ledger_path() -> PathBuf {
 
 fn read_ledger() -> Result<BTreeMap<String, String>, String> {
     match std::fs::read(ledger_path()) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("Couldn't read the list of imported chats: {e}")),
+        Ok(b) => serde_json::from_slice(&b).context("Couldn't read the list of imported chats"),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(e) => Err(format!("Couldn't read the list of imported chats: {e}")),
     }
@@ -321,7 +321,7 @@ fn read_ledger() -> Result<BTreeMap<String, String>, String> {
 
 fn write_ledger(l: &BTreeMap<String, String>) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(l).str_err()?;
-    paths::write_atomic_file(&ledger_path(), &bytes, false).map_err(|e| format!("Couldn't note the imported chats: {e}"))
+    paths::write_atomic_file(&ledger_path(), &bytes, false).context("Couldn't note the imported chats")
 }
 
 static LEDGER_LOCK: Mutex<()> = Mutex::new(());
@@ -421,8 +421,8 @@ fn scan(source: &str, file: Option<&Path>) -> Value {
     match found.and_then(|found| listing(source, found)) {
         Ok(mut out) => {
             if let Some(p) = file {
-                out["file"] = json!(p.display().to_string());
-                out["file_name"] = json!(p.file_name().map(|n| n.to_string_lossy().to_string()));
+                out["file"] = json!(p.shown());
+                out["file_name"] = json!(p.file_name().map(|n| n.shown()));
             }
             out
         }
@@ -564,7 +564,7 @@ pub fn folder_of(folder: Option<&str>) -> Option<String> {
         _ => main,
     };
     let dir = Path::new(&main);
-    let nowhere = dir.parent().is_none() || projects::same(&main, &paths::home_dir().display().to_string()) || dir.starts_with(std::env::temp_dir()) || dir.starts_with(&paths::PATHS.work) || slashed.contains("/.t3/scratch/");
+    let nowhere = dir.parent().is_none() || projects::same(&main, &paths::home_dir().shown()) || dir.starts_with(std::env::temp_dir()) || dir.starts_with(&paths::PATHS.work) || slashed.contains("/.t3/scratch/");
     (!nowhere).then_some(main)
 }
 
@@ -593,7 +593,7 @@ type Note<'a> = &'a dyn Fn(Vec<String>, &str) -> Result<(), String>;
 
 fn store(source: &str, found: &Found, events: Vec<Value>, places: &HashMap<String, String>, note: Note<'_>) -> Result<String, String> {
     if !events.iter().any(|e| e["kind"] == "user") {
-        return Err("There are no messages in it.".into());
+        bail!("There are no messages in it.");
     }
     let project = project_for(found.project.as_deref(), places)?;
     let session = found.session.clone().filter(|s| s.file.is_some() && s.ai == found.ai);
@@ -608,7 +608,7 @@ fn store(source: &str, found: &Found, events: Vec<Value>, places: &HashMap<Strin
         project,
         updated: found.updated,
         events,
-        session: session.and_then(|s| s.file.map(|f| (s.id, f.display().to_string()))),
+        session: session.and_then(|s| s.file.map(|f| (s.id, f.shown()))),
     })?;
     Ok(id)
 }

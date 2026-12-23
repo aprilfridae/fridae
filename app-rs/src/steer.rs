@@ -14,17 +14,17 @@
 //! The hook is this program itself (`fridae --board-hook <ai> <agent id>`, `hook_main`; the flag keeps its old name so
 //! hooks already written into workspaces keep working): it starts in milliseconds and opens no console window.
 
+use crate::prelude::*;
 use crate::{
     agents::{Agent, Ask},
     paths,
 };
-use crate::store_util::lock;
 use serde_json::{Value, json};
 use std::{
     fs,
     io::{Read, Write},
     path::PathBuf,
-    sync::{Mutex, MutexGuard},
+    sync::Mutex,
 };
 
 static STEERED: Mutex<Vec<(String, String, Ask)>> = Mutex::new(Vec::new());
@@ -88,7 +88,7 @@ pub fn take_steer(agent: &str) -> Vec<String> {
     }
     let text = fs::read_to_string(&mine).unwrap_or_default();
     let _ = fs::remove_file(&mine);
-    text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v["text"].as_str().map(str::to_string)).filter(|t| !t.trim().is_empty()).collect()
+    text.lines().filter_map(|l| parse_json(l)).filter_map(|v| v.owned("text")).nonblank().collect()
 }
 
 

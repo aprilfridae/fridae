@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use crate::prelude::*;
 use crate::fridae_lock;
-use crate::store_util::lock;
 
 pub const ROBLOX: &str = "Roblox";
 pub const GAMES: &str = "Games";
@@ -77,7 +77,7 @@ fn games(know: &Path) -> Map<String, Value> {
 /// The games file read once: its links (none when there is no file yet), or None when it is there but cannot be
 /// read as one (then it is never written over: that would lose every game's link).
 fn read_json_map(path: &Path, key: Option<&str>) -> Option<Map<String, Value>> {
-    let v = serde_json::from_str::<Value>(&std::fs::read_to_string(path).ok()?).ok()?;
+    let v = parse_json(&std::fs::read_to_string(path).ok()?)?;
     match key {
         Some(k) => v.get(k).and_then(Value::as_object).cloned(),
         None => v.as_object().cloned(),
@@ -86,7 +86,7 @@ fn read_json_map(path: &Path, key: Option<&str>) -> Option<Map<String, Value>> {
 
 fn read_games(know: &Path) -> Option<Map<String, Value>> {
     match std::fs::read_to_string(games_file(know)) {
-        Ok(s) => serde_json::from_str::<Value>(&s).ok().and_then(|v| v.as_object().cloned()),
+        Ok(s) => parse_json(&s).and_then(|v| v.as_object().cloned()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Map::new()),
         Err(_) => None,
     }
@@ -116,11 +116,11 @@ pub fn game_folder(know: &Path, project: &str, name: &str) -> String {
         return f.to_string();
     }
     let taken: HashSet<String> = have.iter().filter(|(k, _)| **k != key).filter_map(|(_, v)| v.as_str().map(str::to_lowercase)).collect();
-    let want = Some(safe_name(name)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Game".to_string());
+    let want = Some(safe_name(name)).nonempty().unwrap_or_else(|| "Game".to_string());
     let mut folder = want.clone();
     if taken.contains(&folder.to_lowercase()) {
         let base = project.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
-        folder = Some(safe_name(&format!("{want} ({base})"))).filter(|n| !n.is_empty()).unwrap_or_else(|| want.clone());
+        folder = Some(safe_name(&format!("{want} ({base})"))).nonempty().unwrap_or_else(|| want.clone());
     }
     let mut n = 2;
     while taken.contains(&folder.to_lowercase()) {
@@ -182,7 +182,7 @@ pub fn yours(know: &Path) -> Vec<String> {
     let mut stack = vec![(know.to_path_buf(), String::new(), 0usize)];
     while let Some((dir, rel, depth)) = stack.pop() {
         for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
+            let name = e.file_name().shown();
             let Ok(ft) = e.file_type() else { continue };
             if name.starts_with('.') || ft.is_symlink() {
                 continue;
@@ -209,7 +209,7 @@ pub fn yours(know: &Path) -> Vec<String> {
 pub fn left(home: &Path) -> Vec<Value> {
     let Some(map) = read_json_map(&knowledge(home).join(STATE).join("sorted.json"), Some("left")) else { return Vec::new() };
     let mut out: Vec<Value> = map.iter().map(|(p, v)| serde_json::json!({"path": p, "reason": v.get("reason").cloned().unwrap_or(Value::Null), "at": v.get("at").cloned().unwrap_or(Value::Null)})).collect();
-    out.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    out.sort_by(|a, b| a.str("path").cmp(&b.str("path")));
     out
 }
 

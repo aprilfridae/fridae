@@ -1,8 +1,8 @@
 //! Overview's Knowledge graph: indexes Markdown notes, skills, and unified memory entries into
 //! `{notes, links, categories}`, resolves `[[wikilinks]]`, and safely serves/opens note files.
 
+use crate::prelude::*;
 use crate::{paths::PATHS, projects};
-use crate::store_util::{err_json, lock};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
@@ -38,7 +38,7 @@ pub fn sources() -> Vec<Source> {
     let all = crate::notes::all_dir(home);
     if all != know { out.push(Source { root: all, shelf: "yours".into(), kind: Kind::Fixed("Other".into()) }); }
     for p in projects::list() {
-        let (Some(path), Some(name)) = (p["path"].as_str(), p["name"].as_str()) else { continue };
+        let (Some(path), Some(name)) = (p.str("path"), p.str("name")) else { continue };
         let kind = if p["roblox"] == true { Kind::Game(name.into()) } else { Kind::Fixed(name.into()) };
         out.push(Source { root: Path::new(path).join(".fridae").join("notes"), shelf: "game".into(), kind });
     }
@@ -104,7 +104,7 @@ pub fn place_of(source: &Source, rel: &str) -> Option<Place> {
 
 fn walk(root: &Path, dir: &Path, depth: usize, budget: &mut usize, out: &mut Vec<(PathBuf, String)>) {
     if depth > MAX_DEPTH { return; }
-    let rel_of = |p: &Path| p.strip_prefix(root).unwrap_or(p).iter().map(|s| s.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    let rel_of = |p: &Path| p.strip_prefix(root).unwrap_or(p).iter().map(|s| s.shown()).collect::<Vec<_>>();
     let here = rel_of(dir);
     if here.len() == 3 && here[1] == crate::categories::SKILLS {
         let skill = dir.join("SKILL.md");
@@ -119,7 +119,7 @@ fn walk(root: &Path, dir: &Path, depth: usize, budget: &mut usize, out: &mut Vec
     *budget -= entries.len();
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
-        let name = e.file_name().to_string_lossy().into_owned();
+        let name = e.file_name().shown();
         let Ok(ft) = e.file_type() else { continue };
         if name.starts_with('.') || ft.is_symlink() { continue; }
         let path = e.path();
@@ -143,7 +143,7 @@ fn found(sources: &[Source]) -> Vec<Found> {
             if let Some((ship, vault)) = &given && place.shelf == "vault" && !ship.contains(&rel) && !vault.contains(&rel) {
                 place.shelf = "yours".into();
             }
-            let title = place.title.clone().unwrap_or_else(|| path.file_stem().map(|t| t.to_string_lossy().into_owned()).unwrap_or_default());
+            let title = place.title.clone().unwrap_or_else(|| path.file_stem().map(|t| t.shown()).unwrap_or_default());
             let low = rel.to_lowercase();
             let rel = low.strip_suffix(".md").unwrap_or(&low).to_string();
             out.push(Found { path, rel, source: k, title, place });
@@ -153,10 +153,9 @@ fn found(sources: &[Source]) -> Vec<Found> {
 }
 
 fn category_order(notes: &[Found]) -> Vec<String> {
-    let table: Vec<String> = fs::read_to_string(PATHS.kit.join("vault").join("Fridae").join("Data").join("categories.json")).ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    let table: Vec<String> = read_json(PATHS.kit.join("vault").join("Fridae").join("Data").join("categories.json"))
         .and_then(|v| v["categories"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect::<Vec<_>>()))
-        .filter(|t| !t.is_empty())
+        .nonempty()
         .unwrap_or_else(|| CATEGORY_ORDER.iter().map(|c| (*c).into()).collect());
     let mut have = Vec::new();
     for n in notes { if !have.contains(&n.place.category) { have.push(n.place.category.clone()); } }
@@ -251,7 +250,7 @@ fn build(sources: &[Source], notes: &[Found]) -> (Value, HashMap<String, Value>)
             let pair = (i.min(j), i.max(j));
             if i != j && pairs.insert(pair) { links.push(json!([pair.0, pair.1])); }
         }
-        targets.insert(n.path.display().to_string(), Value::Object(mine));
+        targets.insert(n.path.shown(), Value::Object(mine));
     }
     let categories = category_order(notes);
     let learned: Vec<_> = sources.iter().map(|s| (s.kind == Kind::Knowledge).then(|| crate::skill_usage::learned_in(&s.root))).collect();
@@ -268,7 +267,7 @@ fn build(sources: &[Source], notes: &[Found]) -> (Value, HashMap<String, Value>)
             }
         }
         json!({"id": i, "title": n.title, "group": p.category, "category": p.category, "section": p.section, "sectionKind": p.section_kind,
-               "kind": p.kind, "shelf": p.shelf, "path": n.path.display().to_string(), "madeBy": made_by, "uses": uses, "state": state})
+               "kind": p.kind, "shelf": p.shelf, "path": n.path.shown(), "madeBy": made_by, "uses": uses, "state": state})
     }).collect();
     (json!({"notes": notes_json, "links": links, "categories": categories}), targets)
 }
@@ -322,8 +321,8 @@ fn append_unified_memory(value: &mut Value, mem: &[crate::memory::MemoryEntry]) 
                               "kind": e.kind.as_str(), "shelf": "memory", "path": format!("memory://{}", e.id), "madeBy": made_by, "uses": 0, "state": "active"}));
         next_id += 1;
     }
-    obj.insert("notes".into(), Value::Array(notes_vec));
-    obj.insert("categories".into(), json!(cats_vec));
+    obj.set("notes", Value::Array(notes_vec));
+    obj.set("categories", json!(cats_vec));
 }
 
 /// GET /api/knowledge-graph.

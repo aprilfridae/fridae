@@ -4,8 +4,8 @@
 //! selected by the caller and performs a single bounded HTTPS operation. It never
 //! follows redirects and never includes credentials in returned errors.
 
+use crate::prelude::*;
 use crate::memory::encode_query_component;
-use crate::store_util::Fields;
 use std::{collections::HashSet, io::Read, sync::LazyLock, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
@@ -57,14 +57,14 @@ fn request_with_base(
         "gitlab" | "gitlab.com" => "gitlab",
         "linear" => "linear",
         "jira" | "jira-cloud" | "jira cloud" => "jira",
-        _ => return Err("Unsupported issue tracker provider.".into()),
+        _ => bail!("Unsupported issue tracker provider."),
     };
     let action = body
         .text("action")
         .trim()
         .to_ascii_lowercase();
     if !matches!(action.as_str(), "list" | "create" | "comment" | "status") {
-        return Err("Unsupported issue tracker action.".into());
+        bail!("Unsupported issue tracker action.");
     }
     match canonical {
         "github" => {
@@ -111,10 +111,10 @@ fn http_agent() -> ureq::Agent {
 fn checked_token<'a>(who: &str, token: &'a str) -> Result<&'a str, String> {
     let token = token.trim();
     if token.is_empty() {
-        return Err(format!("{who} token is missing."));
+        bail!("{who} token is missing.");
     }
     if token.len() > 8192 || token.chars().any(|c| c.is_control()) {
-        return Err(format!("{who} token is invalid."));
+        bail!("{who} token is invalid.");
     }
     Ok(token)
 }
@@ -194,7 +194,7 @@ fn send(
             "POST" => agent.post(url),
             "PATCH" => agent.patch(url),
             "PUT" => agent.put(url),
-            _ => return Err("Unsupported request method.".into()),
+            _ => bail!("Unsupported request method."),
         };
         for (name, value) in headers {
             req = req.header(*name, value.as_str());
@@ -202,7 +202,7 @@ fn send(
         let bytes = serde_json::to_vec(payload.ok_or("Missing request body.")?)
             .map_err(|_| "Could not prepare the request.")?;
         if bytes.len() > MAX_REQUEST_BODY {
-            return Err("The request is too large.".into());
+            bail!("The request is too large.");
         }
         req.header("Content-Type", "application/json")
             .send(bytes.as_slice())
@@ -216,7 +216,7 @@ fn send(
         .read_to_end(&mut buf)
         .map_err(|_| format!("Could not read the reply from {who}."))?;
     if buf.len() > MAX_RESPONSE {
-        return Err(format!("The reply from {who} is too large."));
+        bail!("The reply from {who} is too large.");
     }
     let json = if buf.is_empty() {
         Value::Null
@@ -262,7 +262,7 @@ fn provider_message(provider: &str, value: &Value) -> String {
         "Linear" => {
             if let Some(errors) = value.get("errors").and_then(Value::as_array) {
                 for err in errors {
-                    if let Some(msg) = err.get("message").and_then(Value::as_str) {
+                    if let Some(msg) = err.str("message") {
                         parts.push(msg.to_string());
                     }
                 }
@@ -289,9 +289,9 @@ fn provider_message(provider: &str, value: &Value) -> String {
 
 fn expect_ok(provider: &str, reply: Reply, secrets: &[String]) -> Result<Value, String> {
     if (300..400).contains(&reply.status) {
-        return Err(format!(
+        bail!(
             "{provider} returned a redirect, which is not allowed."
-        ));
+        );
     }
     if (200..300).contains(&reply.status) {
         return Ok(reply.json);
@@ -343,8 +343,7 @@ fn id_string(value: &Value) -> String {
 
 fn str_or(value: &Value, key: &str, fallback: &str) -> String {
     value
-        .get(key)
-        .and_then(Value::as_str)
+        .str(key)
         .unwrap_or(fallback)
         .to_string()
 }
@@ -391,7 +390,7 @@ fn required_text(body: &Value, key: &str, missing: &str, max: usize) -> Result<S
         return Err(missing.into());
     }
     if value.len() > max {
-        return Err("Text field is too long.".into());
+        bail!("Text field is too long.");
     }
     Ok(value)
 }
@@ -434,10 +433,10 @@ fn id_text(body: &Value) -> Result<String, String> {
     let value = match body.get("id") {
         Some(Value::String(s)) => s.trim().to_string(),
         Some(Value::Number(n)) => n.to_string(),
-        _ => return Err("Issue id is required.".into()),
+        _ => bail!("Issue id is required."),
     };
     if value.is_empty() || value.len() > MAX_ID {
-        return Err("Invalid issue id.".into());
+        bail!("Invalid issue id.");
     }
     Ok(value)
 }
@@ -451,7 +450,7 @@ fn validate_segment(segment: &str) -> Result<(), String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     {
-        return Err("Invalid repository scope.".into());
+        bail!("Invalid repository scope.");
     }
     Ok(())
 }
@@ -459,11 +458,11 @@ fn validate_segment(segment: &str) -> Result<(), String> {
 fn split_scope(scope: &str, min: usize, max: usize) -> Result<Vec<String>, String> {
     let raw = scope.trim();
     if raw.is_empty() || raw.len() > 256 {
-        return Err("Invalid repository scope.".into());
+        bail!("Invalid repository scope.");
     }
     let parts: Vec<&str> = raw.split('/').collect();
     if parts.len() < min || parts.len() > max {
-        return Err("Invalid repository scope.".into());
+        bail!("Invalid repository scope.");
     }
     for part in &parts {
         validate_segment(part)?;
@@ -474,11 +473,11 @@ fn split_scope(scope: &str, min: usize, max: usize) -> Result<Vec<String>, Strin
 fn strip_number_id(id: &str) -> Result<String, String> {
     let raw = id.trim().trim_start_matches('#');
     if raw.is_empty() || raw.len() > 20 || !raw.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("Invalid issue id.".into());
+        bail!("Invalid issue id.");
     }
     let n: u64 = raw.parse().map_err(|_| "Invalid issue id.".to_string())?;
     if n == 0 {
-        return Err("Invalid issue id.".into());
+        bail!("Invalid issue id.");
     }
     Ok(n.to_string())
 }
@@ -530,7 +529,7 @@ fn github_request(
             let mut issues = Vec::new();
             for item in items {
                 if item.get("pull_request").is_some()
-                    || item["repository_url"].as_str().is_some_and(|u| {
+                    || item.str("repository_url").is_some_and(|u| {
                         !u.eq_ignore_ascii_case(&format!("{base}/repos/{repo_path}"))
                     })
                 {
@@ -584,7 +583,7 @@ fn github_request(
             let mapped = match state.to_ascii_lowercase().as_str() {
                 "open" | "opened" | "reopen" => "open",
                 "closed" | "close" => "closed",
-                _ => return Err("Unknown GitHub issue state.".into()),
+                _ => bail!("Unknown GitHub issue state."),
             };
             let url = format!("{base}/repos/{repo_path}/issues/{id}");
             let payload = json!({"state": mapped});
@@ -689,7 +688,7 @@ fn gitlab_request(
             let event = match state.to_ascii_lowercase().as_str() {
                 "opened" | "open" | "reopen" | "reopened" => "reopen",
                 "closed" | "close" => "close",
-                _ => return Err("Unknown GitLab issue state.".into()),
+                _ => bail!("Unknown GitLab issue state."),
             };
             let url = format!("{base}/projects/{project}/issues/{id}");
             let payload = json!({"state_event": event});
@@ -769,7 +768,7 @@ fn linear_scope(scope: &str) -> Result<String, String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     {
-        return Err("Invalid Linear team key.".into());
+        bail!("Invalid Linear team key.");
     }
     Ok(key.to_string())
 }
@@ -780,7 +779,7 @@ fn linear_issue_id(body: &Value) -> Result<String, String> {
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     {
-        return Err("Invalid issue id.".into());
+        bail!("Invalid issue id.");
     }
     Ok(id)
 }
@@ -822,7 +821,7 @@ fn linear_graphql(
         if !errors.is_empty() {
             let mut parts = Vec::new();
             for err in errors {
-                if let Some(msg) = err.get("message").and_then(Value::as_str) {
+                if let Some(msg) = err.str("message") {
                     parts.push(msg.to_string());
                 }
             }
@@ -871,11 +870,11 @@ fn linear_team_info(
     )?;
     let team = &value["data"]["teams"]["nodes"][0];
     if !team.is_object() {
-        return Err("Linear team was not found.".into());
+        bail!("Linear team was not found.");
     }
     let team_id = id_string(&team["id"]);
     if team_id.is_empty() {
-        return Err("Linear team was not found.".into());
+        bail!("Linear team was not found.");
     }
     Ok((team_id, linear_state_list(team)))
 }
@@ -898,7 +897,7 @@ fn linear_resolve_issue(
     )?;
     let issue_id = id_string(&value["data"]["issue"]["id"]);
     if issue_id.is_empty() {
-        return Err("Linear issue was not found.".into());
+        bail!("Linear issue was not found.");
     }
     Ok(issue_id)
 }
@@ -942,9 +941,7 @@ fn linear_request(
                         identifier
                     };
                     let title = str_or(node, "title", "");
-                    let state_name = node["state"]["name"]
-                        .as_str()
-                        .map(str::to_string)
+                    let state_name = node["state"].owned("name")
                         .or_else(|| {
                             let id = id_string(&node["state"]["id"]);
                             (!id.is_empty()).then_some(id)
@@ -963,7 +960,7 @@ fn linear_request(
                 }
             }
             if !value["data"]["teams"]["nodes"][0].is_object() {
-                return Err("Linear team was not found.".into());
+                bail!("Linear team was not found.");
             }
             let mut states = linear_state_list(&value["data"]["teams"]["nodes"][0]);
             if states.is_empty() {
@@ -993,7 +990,7 @@ fn linear_request(
                 &secrets,
             )?;
             if value["data"]["issueCreate"]["success"].as_bool() != Some(true) {
-                return Err("Linear did not create the issue.".into());
+                bail!("Linear did not create the issue.");
             }
             Ok(ok_value())
         }
@@ -1009,7 +1006,7 @@ fn linear_request(
                 &secrets,
             )?;
             if value["data"]["commentCreate"]["success"].as_bool() != Some(true) {
-                return Err("Linear did not add the comment.".into());
+                bail!("Linear did not add the comment.");
             }
             Ok(ok_value())
         }
@@ -1028,7 +1025,7 @@ fn linear_request(
             )?;
             let issue_id = id_string(&value["data"]["issue"]["id"]);
             if issue_id.is_empty() {
-                return Err("Linear issue was not found.".into());
+                bail!("Linear issue was not found.");
             }
             let states = linear_state_list(&value["data"]["teams"]["nodes"][0]);
             let wanted_lower = want.to_ascii_lowercase();
@@ -1042,7 +1039,7 @@ fn linear_request(
             };
             let state_id = state.text("id").to_string();
             if state_id.is_empty() {
-                return Err("Linear state is invalid.".into());
+                bail!("Linear state is invalid.");
             }
             let value = linear_graphql(
                 endpoint,
@@ -1052,7 +1049,7 @@ fn linear_request(
                 &secrets,
             )?;
             if value["data"]["issueUpdate"]["success"].as_bool() != Some(true) {
-                return Err("Linear did not update the issue.".into());
+                bail!("Linear did not update the issue.");
             }
             Ok(ok_value())
         }
@@ -1071,10 +1068,10 @@ struct JiraTransition {
 fn jira_host(site: &str) -> Result<String, String> {
     let host = site.trim().to_ascii_lowercase();
     if host.is_empty() || host.len() > 253 {
-        return Err("Invalid Jira site. Use a *.atlassian.net host.".into());
+        bail!("Invalid Jira site. Use a *.atlassian.net host.");
     }
     let Some(label) = host.strip_suffix(".atlassian.net") else {
-        return Err("Invalid Jira site. Use a *.atlassian.net host.".into());
+        bail!("Invalid Jira site. Use a *.atlassian.net host.");
     };
     if label.is_empty()
         || label.len() > 63
@@ -1085,7 +1082,7 @@ fn jira_host(site: &str) -> Result<String, String> {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     {
-        return Err("Invalid Jira site. Use a *.atlassian.net host.".into());
+        bail!("Invalid Jira site. Use a *.atlassian.net host.");
     }
     Ok(host)
 }
@@ -1098,7 +1095,7 @@ fn jira_key(value: &str, label: &str) -> Result<String, String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     {
-        return Err(format!("Invalid {label}."));
+        bail!("Invalid {label}.");
     }
     Ok(key.to_string())
 }
@@ -1106,7 +1103,7 @@ fn jira_key(value: &str, label: &str) -> Result<String, String> {
 fn jira_auth(token: &str, email: &str) -> Result<(String, Vec<String>), String> {
     let email = email.trim();
     if email.is_empty() || email.len() > 320 || email.chars().any(|c| c.is_control()) {
-        return Err("Jira email is required.".into());
+        bail!("Jira email is required.");
     }
     let basic = B64.encode(format!("{email}:{token}"));
     let auth = format!("Basic {basic}");
@@ -1150,7 +1147,7 @@ fn adf_walk(value: &Value, out: &mut String) {
         Value::Object(map) => {
             let ty = map.text("type");
             if ty == "text" {
-                if let Some(text) = map.get("text").and_then(Value::as_str) {
+                if let Some(text) = map.str("text") {
                     out.push_str(text);
                 }
                 return;
@@ -1259,10 +1256,8 @@ fn jira_fetch_transitions(
                 continue;
             }
             let to_name = str_or(&item["to"], "name", "");
-            let name = item["name"]
-                .as_str()
-                .map(str::to_string)
-                .filter(|s| !s.is_empty())
+            let name = item.owned("name")
+                .nonempty()
                 .unwrap_or_else(|| to_name.clone());
             out.push(JiraTransition { id, name, to_name });
         }

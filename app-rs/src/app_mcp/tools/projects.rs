@@ -6,11 +6,12 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use super::{cursor_of, max_len, opt_bool, opt_choice, opt_int, opt_text, page, project_chip, reads, text, words, writes_environment};
+use crate::prelude::*;
 use crate::app_mcp::{
     Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, chat_link, events, fail, obj_schema, project_id, project_link, prop_bool, prop_enum, prop_int, prop_str, prop_str_max, tool_def, trim_opt_str,
 };
 use crate::{agents, projects};
-use crate::store_util::{Fields, flat_ws};
+use crate::store_util::flat_ws;
 
 pub fn defs() -> Vec<ToolDef> {
     vec![
@@ -58,7 +59,7 @@ fn item(d: &Value) -> Value {
 
 /// The folder of the project an id names (a project whose folder is gone is not listed, as on the page).
 pub(crate) fn path_of(id: &str) -> Option<String> {
-    projects::list().iter().filter_map(|p| p["path"].as_str()).find(|p| project_id(p) == id.trim()).map(str::to_string)
+    projects::list().iter().filter_map(|p| p.str("path")).find(|p| project_id(p) == id.trim()).map(str::to_string)
 }
 
 pub(crate) fn not_found() -> Failure {
@@ -81,8 +82,8 @@ fn chats_in(path: &str) -> Vec<Value> {
         .map(|a| json!({"chatId": a.id, "title": a.name(), "link": chat_link(&a.id, &a.name()), "open": true}))
         .collect();
     let saved = agents::history();
-    for c in saved.iter().filter(|c| c["project"].as_str().is_some_and(|p| projects::same(p, path))).take(SAVED_MOST) {
-        let (id, title) = (c.text("id"), c["name"].as_str().unwrap_or("Chat"));
+    for c in saved.iter().filter(|c| c.str("project").is_some_and(|p| projects::same(p, path))).take(SAVED_MOST) {
+        let (id, title) = (c.text("id"), c.str("name").unwrap_or("Chat"));
         out.push(json!({"chatId": id, "title": title, "link": chat_link(id, title), "open": false}));
     }
     out
@@ -157,17 +158,17 @@ fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
                 let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
                     return Err(fail("invalid_request", "workspaceRoot must name a folder inside another."));
                 };
-                let parent_str = parent.display().to_string();
+                let parent_str = parent.shown();
                 if !crate::paths::on_local_disk(&parent_str) {
                     return Err(fail("invalid_request", "workspaceRoot must name a folder on a local disk."));
                 }
-                let name = name.to_string_lossy().to_string();
+                let name = name.shown();
                 let card = CardSpec { title: "Make a project".into(), text: format!("Make a new project folder {} in {}.", quote(&name), parent.display()), allow: "Make it".into() };
                 // a new folder in the user's projects folders goes ahead in Full auto; one anywhere else an AI names is
                 // always asked about (it could be made anywhere the app may write)
-                let usual = [projects::default_parent(), projects::default_parent_plain()].iter().any(|p| projects::same(&p.display().to_string(), &parent.display().to_string()));
+                let usual = [projects::default_parent(), projects::default_parent_plain()].iter().any(|p| projects::same(&p.shown(), &parent.shown()));
                 access::environment_gate(call, &caller, card, !usual)?;
-                projects::create(&name, Some(&parent.display().to_string()), git, kind.as_deref())
+                projects::create(&name, Some(&parent.shown()), git, kind.as_deref())
             } else {
                 return Err(fail("invalid_request", "That folder does not exist. Pass createWorkspaceRootIfMissing: true to make it."));
             }
@@ -175,11 +176,11 @@ fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
     };
     let d = made.map_err(|e| fail("invalid_request", e))?;
     let path = d.text("path").to_string();
-    if projects::describe(&path)["name"].as_str() != Some(title.as_str()) {
+    if projects::describe(&path).str("name") != Some(title.as_str()) {
         let _ = projects::rename(&path, &title);
     }
     let mut out = changed(call, &projects::describe(&path));
-    if let Some(note) = d["note"].as_str().filter(|n| !n.is_empty()) {
+    if let Some(note) = d.str("note").nonempty() {
         out["note"] = json!(note);
     }
     Ok(out)

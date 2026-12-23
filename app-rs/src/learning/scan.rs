@@ -2,7 +2,8 @@
 //! secrets, prompt injection and commands that send data out. The same check as Python's `rbxlearn.scan`, kept in
 //! step by `tests/data/scan_cases.json`.
 
-use crate::store_util::{flat_ws, lock};
+use crate::prelude::*;
+use crate::store_util::flat_ws;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -21,8 +22,8 @@ pub struct Finding {
 /// What the scan finds in `text`. Secrets are what `compact::mask` would hide, but not the user's name or home
 /// folder, which are fine in notes.
 pub fn scan(text: &str) -> Vec<Finding> {
-    let home = crate::paths::home_dir().to_string_lossy().to_string();
-    let user = std::env::var("USER").ok().filter(|u| !u.trim().is_empty()).or_else(|| std::env::var("USERNAME").ok().filter(|u| !u.trim().is_empty()));
+    let home = crate::paths::home_dir().shown();
+    let user = std::env::var("USER").ok().nonblank().or_else(|| std::env::var("USERNAME").ok().nonblank());
     scan_with(text, &home, user.as_deref())
 }
 
@@ -63,7 +64,7 @@ static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:https?|ftp)://").unwrap());
+static URL: Pattern = Pattern::new(r"(?i)\b(?:https?|ftp)://");
 
 /// What a finding says it found: short, on one line, anything secret masked.
 fn shown(s: &str) -> String {

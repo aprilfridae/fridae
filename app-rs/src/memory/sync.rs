@@ -15,8 +15,8 @@ use std::{
 use serde_json::{Map, Value, json};
 
 use super::{MemoryEntry, MemoryStore, local_node_id, now_ms};
+use crate::prelude::*;
 use crate::remote_common;
-use crate::store_util::{Fields, lock};
 
 const SYNC_STATE_FILE: &str = "sync_state.json";
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
@@ -47,13 +47,12 @@ where
         if m["paired"].as_bool() != Some(true) || m["online"].as_bool() != Some(true) {
             continue;
         }
-        let Some(id) = m["id"].as_str().filter(|s| !s.is_empty()) else { continue };
+        let Some(id) = m.str("id").nonempty() else { continue };
         let Some(st) = fetch_status(id) else { continue };
         if st["always_on_capable"].as_bool() == Some(true) {
-            let name = m["name"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| st["here"].as_str().filter(|s| !s.trim().is_empty()))
+            let name = m.str("name")
+                .nonblank()
+                .or_else(|| st.str("here").nonblank())
                 .unwrap_or(id)
                 .to_string();
             return Some(ServerPeer { id: id.to_string(), name });
@@ -219,8 +218,8 @@ pub fn handle_sync_post_on(store: &MemoryStore, body: &Value) -> Value {
         .map(|arr| arr.iter().filter_map(MemoryEntry::from_json).collect())
         .unwrap_or_default();
     let merged = store.merge_remote(&incoming).unwrap_or(0);
-    let peer_since = body["since"].as_u64().unwrap_or(0);
-    let peer_seq = body["since_seq"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
+    let peer_since = body.uint("since");
+    let peer_seq = body.uint("since_seq").min(u32::MAX as u64) as u32;
     let peer_id = body.text("since_id");
     let (outbound, has_more) = delta_since_cursor(store, peer_since, peer_seq, peer_id);
     json!({

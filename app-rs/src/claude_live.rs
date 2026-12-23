@@ -16,8 +16,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 pub use crate::live::{CLOSE_WAIT, IDLE, KEEP, Line, Live};
+use crate::prelude::*;
 use crate::{live::backoff_secs, paths};
-use crate::store_util::{Fields, lock};
 
 const REFRESH_TTL_SECS: u64 = 5 * 60;
 const BINARY_CHECK_SECS: u64 = 30;
@@ -65,9 +65,9 @@ pub(crate) fn refresh_due(empty: bool, elapsed_secs: Option<u64>, failures: u32,
 
 fn model_choices(reply: &Value) -> Vec<(String, String)> {
     reply.items("models").filter_map(|m| {
-        let value = m["value"].as_str()?;
-        let id = m["resolvedModel"].as_str().filter(|id| crate::expert_ai::model_id_ok(id)).unwrap_or(value);
-        let label = m["displayName"].as_str()?.trim();
+        let value = m.str("value")?;
+        let id = m.str("resolvedModel").filter(|id| crate::expert_ai::model_id_ok(id)).unwrap_or(value);
+        let label = m.str("displayName")?.trim();
         (value != "default" && crate::expert_ai::model_id_ok(id) && !label.is_empty())
             .then(|| (id.to_string(), label.to_string()))
     }).collect()

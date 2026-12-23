@@ -16,8 +16,8 @@ use std::{
 use serde_json::json;
 
 use super::{Failure, fail};
+use crate::prelude::*;
 use crate::agents;
-use crate::store_util::lock;
 
 /// What the card says: a title naming the action ("Rename project"), one plain sentence, and the allow button's words
 /// ("Rename it"; the quieter button is always "Don't").

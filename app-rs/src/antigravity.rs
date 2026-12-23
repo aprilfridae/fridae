@@ -6,8 +6,8 @@ use std::{collections::{HashMap, HashSet}, fs, io::Read, path::{Path, PathBuf}, 
 
 use serde_json::{Map, Value, json};
 
+use crate::prelude::*;
 use crate::{live::{debug_env, debug_path, is_link, is_picture_tool, read_json_obj, under_key}, paths};
-use crate::store_util::{Fields, lock};
 
 type Lists = HashMap<String, Vec<(String, String)>>;
 static MODELS: Mutex<Option<Lists>> = Mutex::new(None);
@@ -47,8 +47,8 @@ fn keep_in(lists: &mut Lists, account: Option<&str>, list: Vec<(String, String)>
 }
 
 fn menu_list(lists: &Lists, account: Option<&str>) -> Vec<(String, String)> {
-    lists.get(account.unwrap_or_default()).filter(|l| !l.is_empty())
-        .or_else(|| lists.get("").filter(|l| !l.is_empty()))
+    lists.get(account.unwrap_or_default()).nonempty()
+        .or_else(|| lists.get("").nonempty())
         .or_else(|| lists.values().find(|l| !l.is_empty()))
         .cloned()
         .unwrap_or_default()
@@ -100,7 +100,7 @@ fn cli_log_names(home: &Path) -> Vec<(String, PathBuf)> {
         .flatten()
         .flatten()
         .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
+            let name = e.file_name().shown();
             name.starts_with("cli-").then(|| (name, e.path()))
         })
         .collect()
@@ -240,7 +240,7 @@ pub fn models_and_places() -> (Vec<(String, String)>, Value) {
     with_lists(|lists| {
         let primary_menu = menu_list(lists, start);
         let mut out = Map::with_capacity(list.len() + 1);
-        out.insert("1".into(), json!(menu_list(lists, None)));
+        out.set("1", json!(menu_list(lists, None)));
         for (i, name) in list.iter().enumerate() {
             out.insert((i + 2).to_string(), json!(menu_list(lists, Some(name))));
         }
@@ -402,7 +402,7 @@ pub fn strip_goal_markers(raw: &str) -> String {
 fn refused_card(step: &Value) -> Option<Value> {
     let info = &step["tool_info"];
     let said = info["error"].text("message");
-    let command = info["parameters"]["CommandLine"].as_str().filter(|c| !c.trim().is_empty())?;
+    let command = info["parameters"].str("CommandLine").nonblank()?;
     (said.contains("unsandboxed") && said.contains("deny rule"))
         .then(|| json!({"command": command, "shown": crate::opencode::visible(command), "reason": ASK_ME_COMMAND_REASON, "once": false, "no_once": ASK_ME_COMMAND_WAY}))
 }
@@ -449,8 +449,8 @@ pub fn hook_in_place(workspace: &Path) -> bool {
     }
     let Some(ours) = crate::steer::hook_command("gemini", "x") else { return false };
     let prefix = &ours[..ours.len() - 1];
-    let cfg = fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
-    cfg[HOOK_NAME].items("PreInvocation").filter_map(|h| h["command"].as_str())
+    let cfg = read_json(&path).unwrap_or_default();
+    cfg[HOOK_NAME].items("PreInvocation").filter_map(|h| h.str("command"))
         .any(|c| c.strip_prefix(prefix).is_some_and(|id| !id.is_empty() && id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')))
 }
 
@@ -504,10 +504,10 @@ pub(crate) fn write_servers(workspace: &Path, servers: &Value) {
         }
         let mut server = server.clone();
         if let Some(o) = server.as_object_mut() {
-            if o.get("type").and_then(Value::as_str) != Some("http") {
+            if o.str("type") != Some("http") {
                 o.remove("type");
             }
-            o.insert("timeoutSeconds".into(), json!(900));
+            o.set("timeoutSeconds", json!(900));
             if let Some(env) = o.get_mut("env").and_then(Value::as_object_mut) {
                 env.retain(|k, _| !PER_CHAT_ENV.contains(&k.as_str()) && (name != af_name || !AGY_FAST_PER_CHAT_ENV.contains(&k.as_str())));
             }
@@ -703,7 +703,7 @@ impl Generated {
         let settled = |p: &PathBuf| ended || p.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_millis() >= 1500);
         let new: Vec<PathBuf> = Self::images(&dir).into_iter().filter(|p| !self.known.contains(p) && settled(p)).take(4).collect();
         self.known.extend(new.iter().cloned());
-        new.iter().map(|p| p.display().to_string()).collect()
+        new.iter().map(|p| p.shown()).collect()
     }
 }
 
@@ -754,7 +754,7 @@ impl Turn {
         let mut earlier: Vec<i64> = self.texts.keys().copied().filter(|&i| i < before).collect();
         earlier.sort_unstable();
         for i in earlier {
-            if let Some(text) = self.texts.remove(&i).filter(|t| !t.trim().is_empty()) && self.shown.insert(i) {
+            if let Some(text) = self.texts.remove(&i).nonblank() && self.shown.insert(i) {
                 self.emit_text(i, text, out);
             }
         }
@@ -764,7 +764,7 @@ impl Turn {
         let mut out = Vec::new();
         self.began.get_or_insert_with(SystemTime::now);
         let step = &e["step_update"];
-        if let Some(id) = e["conversation_id"].as_str().or(step["conversation_id"].as_str()).or(e["result"]["conversation_id"].as_str()).filter(|s| !s.is_empty()) {
+        if let Some(id) = e.str("conversation_id").or(step.str("conversation_id")).or(e["result"].str("conversation_id")).nonempty() {
             out.push(Out::Conversation(id.to_string()));
             if let Some(dir) = conversation_dir(&self.data.clone().unwrap_or_else(data_dir), id) {
                 if !std::mem::replace(&mut self.helpers, true) {
@@ -782,7 +782,7 @@ impl Turn {
         };
         match e.text("event") {
             "init" => {
-                let model = e["init"]["model"].as_str().filter(|m| !m.is_empty());
+                let model = e["init"].str("model").nonempty();
                 if let Some(model) = model { out.push(Out::Model(model.into())); }
             }
             "step_update" => {
@@ -791,9 +791,9 @@ impl Turn {
                 match step.text("step_type") {
                     "tool" => {
                         let params = &step["tool_info"]["parameters"];
-                        let name = step["tool_name"].as_str().or(step["tool_info"]["name"].as_str()).unwrap_or("");
-                        let shown_as = if name == "call_mcp_tool" { params["ToolName"].as_str().or(done.then_some("a tool")) } else { Some(name) };
-                        let housekeeping = params["Path"].as_str().is_some_and(|p| p.replace('\\', "/").contains("/antigravity-cli/mcp/"));
+                        let name = step.str("tool_name").or(step["tool_info"].str("name")).unwrap_or("");
+                        let shown_as = if name == "call_mcp_tool" { params.str("ToolName").or(done.then_some("a tool")) } else { Some(name) };
+                        let housekeeping = params.str("Path").is_some_and(|p| p.replace('\\', "/").contains("/antigravity-cli/mcp/"));
                         if let Some(label) = shown_as.filter(|l| !l.is_empty() && !housekeeping)
                             && self.shown.insert(index)
                         {
@@ -805,7 +805,7 @@ impl Turn {
                         {
                             out.push(Out::Refused(vec![card]));
                         }
-                        if done && params["ToolName"].as_str().is_some_and(is_picture_tool) {
+                        if done && params.str("ToolName").is_some_and(is_picture_tool) {
                             let pictures = pictures_in(step["tool_info"].text("output"));
                             if !pictures.is_empty() {
                                 out.push(Out::Pictures(pictures));
@@ -820,7 +820,7 @@ impl Turn {
                         }
                     }
                     "agent_response" => {
-                        if let Some(piece) = step["text_delta"].as_str() {
+                        if let Some(piece) = step.str("text_delta") {
                             let buf = self.texts.entry(index).or_default();
                             let mut flushed = self.lead_flushed.contains(&index);
                             stream_text_delta(buf, &mut flushed, piece, true, &mut out);
@@ -829,14 +829,14 @@ impl Turn {
                             }
                         }
                         if done && self.shown.insert(index)
-                            && let Some(text) = self.texts.remove(&index).filter(|t| !t.trim().is_empty())
+                            && let Some(text) = self.texts.remove(&index).nonblank()
                         {
                             self.emit_text(index, text, &mut out);
                         }
                     }
                     _ => {}
                 }
-                if matches!(step["state"].as_str(), Some("DONE" | "ERROR")) {
+                if matches!(step.str("state"), Some("DONE" | "ERROR")) {
                     check_pictures(&mut self.made, &mut out, false);
                 }
             }
@@ -851,7 +851,7 @@ impl Turn {
                     }
                 }
                 if !self.said_something && self.quota_err.is_none()
-                    && let Some(text) = r["response"].as_str().filter(|t| !t.trim().is_empty())
+                    && let Some(text) = r.str("response").nonblank()
                 {
                     if let Some(quota) = quota_in_text(text) {
                         self.quota_err.get_or_insert(quota);
@@ -864,7 +864,7 @@ impl Turn {
                 if let Some(quota) = self.quota_err.take() {
                     out.push(Out::Failed(quota));
                 } else if !matches!(status, "SUCCESS" | "") {
-                    let why = r["error"]["message"].as_str().or(r["error"].as_str()).filter(|s| !s.is_empty());
+                    let why = r["error"].str("message").or(r.str("error")).nonempty();
                     match why.filter(|w| quota_reached(w)) {
                         Some(quota) => out.push(Out::Failed(quota.to_string())),
                         None => out.push(Out::Error(why.map(str::to_string).unwrap_or_else(|| format!("Gemini stopped: {}.", status.to_lowercase())))),
@@ -907,7 +907,7 @@ pub fn quota_in_text(text: &str) -> Option<String> {
         return None;
     }
     let whole = text.trim();
-    for line in whole.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    for line in whole.lines().map(str::trim).nonempty() {
         let had_warn = line.starts_with('⚠') || line.starts_with("Error:") || line.starts_with("Warning:");
         let clean = strip_level_prefix(line.trim_start_matches(|c: char| matches!(c, '⚠' | '\u{fe0f}') || c.is_whitespace()).trim()).trim();
         let low = clean.to_ascii_lowercase();

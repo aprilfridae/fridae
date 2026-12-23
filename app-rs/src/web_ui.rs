@@ -25,8 +25,8 @@ use std::{
 
 use serde_json::Value;
 
+use crate::prelude::*;
 use crate::remote_common as rc;
-use crate::store_util::{Fields, lock};
 
 /// True only in the headless Linux server build (never macOS, Windows, or desktop GUI builds).
 pub const ENABLED_ON_THIS_BUILD: bool = cfg!(all(target_os = "linux", not(feature = "window")));
@@ -58,10 +58,10 @@ impl Default for WebConfig {
 
 fn parse_allowed_hosts(raw: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
-    for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+    for part in raw.split(',').map(str::trim).nonempty() {
         let h = part.to_ascii_lowercase();
         if parse_host_header(&h).is_none() || h.contains(':') {
-            return Err(format!("Invalid allowed host `{part}` (expected hostname without port or scheme)."));
+            bail!("Invalid allowed host `{part}` (expected hostname without port or scheme).");
         }
         if !out.contains(&h) {
             out.push(h);
@@ -371,7 +371,7 @@ fn escape_html(s: &str) -> String {
 /// Self-contained Fridae-styled sign-in gate HTML served to unauthenticated browsers on the headless Linux web UI.
 pub fn login_page_html(host_name: &str, version: &str, error_msg: Option<&str>) -> String {
     let (name_html, ver_html) = (escape_html(host_name), escape_html(version));
-    let err_html = match error_msg.filter(|e| !e.is_empty()) {
+    let err_html = match error_msg.nonempty() {
         Some(e) => format!(r#"<p id="err" class="err" role="alert">{}</p>"#, escape_html(e)),
         None => r#"<p id="err" class="err" role="alert" hidden></p>"#.into(),
     };

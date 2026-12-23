@@ -10,8 +10,8 @@ use std::sync::{
 
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::paths;
-use crate::store_util::lock;
 
 /// The setting's key in the settings file: on unless set to false.
 pub const KEY: &str = "alerts";

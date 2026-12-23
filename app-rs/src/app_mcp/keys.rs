@@ -4,7 +4,7 @@
 //! live credential is held in memory alone (the role of T3's ProviderSessionManager) so a kept AI process can be
 //! handed the same key again, and is never written anywhere. App restart: all keys are new.
 
-use crate::store_util::lock;
+use crate::prelude::*;
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
@@ -210,7 +210,7 @@ impl Registry {
 
     fn raws(&self) -> Vec<String> {
         let inner = self.lock();
-        inner.live.values().map(|(_, raw)| raw.clone()).chain(inner.retired.iter().cloned()).filter(|r| !r.is_empty()).collect()
+        inner.live.values().map(|(_, raw)| raw.clone()).chain(inner.retired.iter().cloned()).nonempty().collect()
     }
 
     #[cfg(test)]

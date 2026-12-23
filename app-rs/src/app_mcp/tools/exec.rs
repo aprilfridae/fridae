@@ -18,11 +18,11 @@ use std::{
 use serde_json::{Map, Value, json};
 
 use super::{max_len, opt_int, text, words, writes_threads};
+use crate::prelude::*;
 use crate::app_mcp::{
     Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, call_tool, exposure, fail, keys, listable, obj_schema, prop_int, prop_str_max, registry, tool_def,
 };
 use crate::paths::{self, Start};
-use crate::store_util::{Fields, lock};
 
 const MAX_CODE_CHARS: usize = 65_536;
 const DEFAULT_TIMEOUT_SECS: i64 = 30;
@@ -193,7 +193,7 @@ fn read_rpc_line(stream: &TcpStream) -> Option<String> {
 }
 
 fn handle_rpc_request(ctx: &RpcContext, calls_used: &mut usize, req: &Value) -> Value {
-    if req.get("token").and_then(Value::as_str) != Some(ctx.token.as_str()) {
+    if req.str("token") != Some(ctx.token.as_str()) {
         return json!({"ok": false, "code": "capability_denied", "error": "Invalid RPC token."});
     }
     if ctx.cancelled.load(Ordering::SeqCst) {
@@ -240,11 +240,11 @@ fn handle_rpc_request(ctx: &RpcContext, calls_used: &mut usize, req: &Value) -> 
                     json!({"ok": true, "result": result})
                 }
                 Ok(v) => {
-                    let raw = v["content"][0]["text"].as_str().unwrap_or("Tool call failed.");
+                    let raw = v["content"][0].str("text").unwrap_or("Tool call failed.");
                     if let Ok(parsed) = serde_json::from_str::<Value>(raw)
-                        && let Some(msg) = parsed.get("message").and_then(Value::as_str)
+                        && let Some(msg) = parsed.str("message")
                     {
-                        let code = parsed.get("code").and_then(Value::as_str).unwrap_or("orchestration_error");
+                        let code = parsed.str("code").unwrap_or("orchestration_error");
                         json!({"ok": false, "code": code, "error": msg})
                     } else {
                         json!({"ok": false, "code": "orchestration_error", "error": raw})
@@ -252,7 +252,7 @@ fn handle_rpc_request(ctx: &RpcContext, calls_used: &mut usize, req: &Value) -> 
                 }
                 Err((code, msg)) => json!({"ok": false, "code": format!("rpc_{code}"), "error": msg}),
             };
-            let ok = reply.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            let ok = reply.flag("ok");
             lock(&ctx.call_log).push(json!({"tool": name, "ok": ok, "ms": ms}));
             reply
         }

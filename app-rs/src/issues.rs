@@ -60,8 +60,8 @@ mod tests {
 }
 
 mod providers;
+use crate::prelude::*;
 use crate::{github, paths, projects};
-use crate::store_util::{Fields, err_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -147,7 +147,7 @@ fn handle_checked(body: &Value) -> Result<Value, String> {
         .ok_or("Open a saved project first.")?;
     let project = path.as_str();
     if !TRACKERS.contains(&provider) {
-        return Err("Unknown issue tracker.".into());
+        bail!("Unknown issue tracker.");
     }
     let file = tracker_file(project, provider);
     let saved: Option<Connection> = match fs::read(&file) {
@@ -155,7 +155,7 @@ fn handle_checked(body: &Value) -> Result<Value, String> {
             Some(serde_json::from_slice(&b).map_err(|_| "Could not read tracker configuration.")?)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return Err("Could not open tracker settings.".into()),
+        Err(_) => bail!("Could not open tracker settings."),
     };
     if action == "settings" {
         let hint = if saved.is_none() && matches!(provider, "github" | "gitlab") {
@@ -192,10 +192,10 @@ fn handle_checked(body: &Value) -> Result<Value, String> {
         saved.ok_or("Connect this issue tracker first.")?
     };
     if !scope_ok(provider, &config.scope) {
-        return Err("Enter a valid repository or project key.".into());
+        bail!("Enter a valid repository or project key.");
     }
     if provider == "jira" && (!jira_host(&config.site) || !config.email.contains('@')) {
-        return Err("Enter your Jira Cloud host and account email.".into());
+        bail!("Enter your Jira Cloud host and account email.");
     }
     let token = if provider == "github" && config.token.is_empty() {
         github::read_token().ok_or("Sign in to GitHub or enter a token.")?
@@ -203,16 +203,16 @@ fn handle_checked(body: &Value) -> Result<Value, String> {
         config.token.clone()
     };
     if token.is_empty() || token.len() > 8192 || token.chars().any(char::is_control) {
-        return Err("Enter a valid access token.".into());
+        bail!("Enter a valid access token.");
     }
     if !matches!(action, "list" | "comment" | "status" | "connect" | "create") {
-        return Err("Unknown issue action.".into());
+        bail!("Unknown issue action.");
     }
     if (action == "create" && field("title").is_empty())
         || (action == "comment" && field("comment").is_empty())
         || (matches!(action, "comment" | "status") && field("id").is_empty())
     {
-        return Err("Missing issue details.".into());
+        bail!("Missing issue details.");
     }
     let check = json!({"action":"list"});
     let mut result = providers::request(
@@ -224,11 +224,11 @@ fn handle_checked(body: &Value) -> Result<Value, String> {
         if connecting { &check } else { body },
     )?;
     if action == "status" && !field("state").is_empty() && result["states"].is_array() {
-        return Err("That status is unavailable. Refresh the issue and try again.".into());
+        bail!("That status is unavailable. Refresh the issue and try again.");
     }
     if connecting {
         if !projects::known(project) {
-            return Err("Project removed.".into());
+            bail!("Project removed.");
         }
         crate::task_queue::write_private_json_700(&file, &config)
             .map_err(|_| "Could not save issue tracker settings.")?;

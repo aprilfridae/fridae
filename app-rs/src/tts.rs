@@ -3,9 +3,10 @@
 //! `rbx tts` runs Caramel-2 locally on Apple Silicon (MLX), NVIDIA GPU (MLX-CUDA / PyTorch), or CPU
 //! (PyTorch). Weights (~2.4 GB) and an isolated runtime live under `<app_data>/tts/caramel-2/` beside
 //! `stt/` and `rag/`, so nothing is installed system-wide and speech never leaves this computer.
+use crate::prelude::*;
 use crate::paths::{self, Start};
 use crate::{agents::BUS, procs, promo::EngineLine};
-use crate::store_util::{Fields, StrErr, err_json, lock, read_all};
+use crate::store_util::read_all;
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -14,7 +15,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, MutexGuard, atomic::{AtomicU64, Ordering}, mpsc},
+    sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -67,20 +68,18 @@ pub fn elevenlabs_file() -> PathBuf {
 }
 
 fn read_el_store(path: &Path) -> Map<String, Value> {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+    read_json(path)
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default()
 }
 
 fn write_el_store(path: &Path, obj: &Map<String, Value>) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Could not create private folder: {e}"))?;
+        fs::create_dir_all(parent).context("Could not create private folder")?;
     }
     let bytes = serde_json::to_vec_pretty(&Value::Object(obj.clone())).str_err()?;
     if !crate::promo::write_atomic(path, &bytes) {
-        return Err("Could not save ElevenLabs settings.".into());
+        bail!("Could not save ElevenLabs settings.");
     }
     #[cfg(unix)]
     {
@@ -94,7 +93,7 @@ pub fn elevenlabs_api_key() -> Option<String> {
     let saved = read_el_store(&elevenlabs_file())
         .filled("api_key")
         .map(str::to_string);
-    saved.or_else(|| std::env::var("ELEVENLABS_API_KEY").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+    saved.or_else(|| std::env::var("ELEVENLABS_API_KEY").ok().map(|s| s.trim().to_string()).nonempty())
 }
 
 fn mask_api_key(key: &str) -> String {
@@ -114,7 +113,7 @@ fn el_model_list_json() -> Value {
 pub(crate) fn elevenlabs_status_in(path: &Path, env_key: Option<&str>) -> Value {
     let raw = read_el_store(path);
     let saved_key = raw.filled("api_key");
-    let env_k = env_key.map(str::trim).filter(|s| !s.is_empty());
+    let env_k = env_key.map(str::trim).nonempty();
     let (key, source) = match (saved_key, env_k) {
         (Some(k), _) => (Some(k), "saved"),
         (None, Some(k)) => (Some(k), "env"),
@@ -122,8 +121,7 @@ pub(crate) fn elevenlabs_status_in(path: &Path, env_key: Option<&str>) -> Value 
     };
     let connected = key.is_some();
     let model_id = raw
-        .get("model_id")
-        .and_then(Value::as_str)
+        .str("model_id")
         .filter(|m| is_valid_el_model(m))
         .unwrap_or(ELEVENLABS_DEFAULT_MODEL);
     let voices: Vec<Value> = raw
@@ -138,8 +136,8 @@ pub(crate) fn elevenlabs_status_in(path: &Path, env_key: Option<&str>) -> Value 
         "model_id": model_id,
         "models": el_model_list_json(),
         "tier": raw.text("tier"),
-        "character_count": raw.get("character_count").and_then(Value::as_u64).unwrap_or(0),
-        "character_limit": raw.get("character_limit").and_then(Value::as_u64).unwrap_or(0),
+        "character_count": raw.uint("character_count"),
+        "character_limit": raw.uint("character_limit"),
         "voice_count": voices.len(),
         "voices": voices,
         "agent_access": if connected {
@@ -166,16 +164,16 @@ fn fetch_elevenlabs_profile_and_voices(api_key: &str) -> Result<(String, u64, u6
             .call(),
     ).map_err(|_| "Could not reach ElevenLabs. Check your internet connection.".to_string())?;
     if u_code == 401 || u_code == 403 {
-        return Err("ElevenLabs rejected that API key. Check the key and try again.".into());
+        bail!("ElevenLabs rejected that API key. Check the key and try again.");
     }
     if !(200..300).contains(&u_code) {
-        let msg = u_val["detail"]["message"].as_str().or_else(|| u_val["detail"].as_str()).unwrap_or("");
+        let msg = u_val["detail"].str("message").or_else(|| u_val.str("detail")).unwrap_or("");
         return Err(if msg.is_empty() { format!("ElevenLabs returned HTTP {u_code}.") } else { format!("ElevenLabs error: {msg}") });
     }
     let sub = &u_val["subscription"];
     let tier = sub.text("tier").trim().to_string();
-    let char_count = sub["character_count"].as_u64().unwrap_or(0);
-    let char_limit = sub["character_limit"].as_u64().unwrap_or(0);
+    let char_count = sub.uint("character_count");
+    let char_limit = sub.uint("character_limit");
 
     let (v_code, v_val) = crate::github::answer(
         agent.get(&format!("{ELEVENLABS_API}/voices"))
@@ -187,9 +185,9 @@ fn fetch_elevenlabs_profile_and_voices(api_key: &str) -> Result<(String, u64, u6
     let mut voices = Vec::new();
     if (200..300).contains(&v_code) {
         for v in v_val.items("voices").take(60) {
-            let Some(vid) = v["voice_id"].as_str().map(str::trim).filter(|id| is_elevenlabs_voice(&format!("elevenlabs:{id}"))) else { continue };
+            let Some(vid) = v.str("voice_id").map(str::trim).filter(|id| is_elevenlabs_voice(&format!("elevenlabs:{id}"))) else { continue };
             let name = v.filled("name").unwrap_or(vid);
-            let category = v["category"].as_str().unwrap_or("premade");
+            let category = v.str("category").unwrap_or("premade");
             voices.push(json!({
                 "id": format!("elevenlabs:{vid}"),
                 "voice_id": vid,
@@ -212,7 +210,7 @@ pub(crate) fn elevenlabs_pause_text(text: &str) -> String {
 
 /// POST /api/tts/elevenlabs {action: "connect"|"refresh"|"model"|"disconnect", api_key?, model_id?}
 pub fn elevenlabs_post(body: &Value) -> Value {
-    let action = body["action"].as_str().unwrap_or("connect").trim();
+    let action = body.str("action").unwrap_or("connect").trim();
     let path = elevenlabs_file();
     let env_k = std::env::var("ELEVENLABS_API_KEY").ok();
     match action {
@@ -237,7 +235,7 @@ pub fn elevenlabs_post(body: &Value) -> Value {
             {
                 let _g = lock(&ELEVENLABS_LOCK);
                 let mut raw = read_el_store(&path);
-                raw.insert("model_id".into(), json!(model_id));
+                raw.set("model_id", json!(model_id));
                 if let Err(e) = write_el_store(&path, &raw) {
                     return err_json(e);
                 }
@@ -249,10 +247,10 @@ pub fn elevenlabs_post(body: &Value) -> Value {
         "connect" | "refresh" => {
             let existing_key = {
                 let _g = lock(&ELEVENLABS_LOCK);
-                read_el_store(&path).get("api_key").and_then(Value::as_str).map(str::to_string)
+                read_el_store(&path).owned("api_key")
             };
             let asked_key = body.filled("api_key").map(str::to_string);
-            let key = match asked_key.clone().or(existing_key).or_else(|| env_k.clone().filter(|s| !s.trim().is_empty())) {
+            let key = match asked_key.clone().or(existing_key).or_else(|| env_k.clone().nonblank()) {
                 Some(k) => k,
                 None => return err_json("Enter your ElevenLabs API key first."),
             };
@@ -264,17 +262,17 @@ pub fn elevenlabs_post(body: &Value) -> Value {
                 let _g = lock(&ELEVENLABS_LOCK);
                 let mut raw = read_el_store(&path);
                 if let Some(k) = asked_key {
-                    raw.insert("api_key".into(), json!(k));
+                    raw.set("api_key", json!(k));
                 }
-                if let Some(m) = body["model_id"].as_str().map(str::trim).filter(|m| is_valid_el_model(m)) {
-                    raw.insert("model_id".into(), json!(m));
-                } else if !raw.get("model_id").and_then(Value::as_str).is_some_and(is_valid_el_model) {
-                    raw.insert("model_id".into(), json!(ELEVENLABS_DEFAULT_MODEL));
+                if let Some(m) = body.str("model_id").map(str::trim).filter(|m| is_valid_el_model(m)) {
+                    raw.set("model_id", json!(m));
+                } else if !raw.str("model_id").is_some_and(is_valid_el_model) {
+                    raw.set("model_id", json!(ELEVENLABS_DEFAULT_MODEL));
                 }
-                raw.insert("tier".into(), json!(tier));
-                raw.insert("character_count".into(), json!(char_count));
-                raw.insert("character_limit".into(), json!(char_limit));
-                raw.insert("voices".into(), Value::Array(voices));
+                raw.set("tier", json!(tier));
+                raw.set("character_count", json!(char_count));
+                raw.set("character_limit", json!(char_limit));
+                raw.set("voices", Value::Array(voices));
                 if let Err(e) = write_el_store(&path, &raw) {
                     return err_json(e);
                 }
@@ -298,8 +296,7 @@ fn speak_elevenlabs(req: &SpeakReq) -> Value {
     let model_id = {
         let _g = lock(&ELEVENLABS_LOCK);
         read_el_store(&elevenlabs_file())
-            .get("model_id")
-            .and_then(Value::as_str)
+            .str("model_id")
             .filter(|m| is_valid_el_model(m))
             .unwrap_or(ELEVENLABS_DEFAULT_MODEL)
             .to_string()
@@ -332,7 +329,7 @@ fn speak_elevenlabs(req: &SpeakReq) -> Value {
         if !(200..300).contains(&code) {
             let err_text = resp.body_mut().read_to_string().unwrap_or_default();
             let parsed = serde_json::from_str::<Value>(&err_text).unwrap_or(Value::Null);
-            let msg = parsed["detail"]["message"].as_str().or_else(|| parsed["detail"].as_str()).unwrap_or("");
+            let msg = parsed["detail"].str("message").or_else(|| parsed.str("detail")).unwrap_or("");
             let human = if code == 401 || code == 403 {
                 "ElevenLabs rejected your API key. Update it in Settings -> Connections.".into()
             } else if !msg.is_empty() {
@@ -524,7 +521,7 @@ fn probe_cli() -> Option<Value> {
             return Some(val.clone());
         }
     }
-    let data = dir().display().to_string();
+    let data = dir().shown();
     let out = paths::cli(&["tts", "check", "--data", &data, "--json"]).run_output().ok()?;
     if !out.status.success() {
         return None;
@@ -564,9 +561,9 @@ pub fn status() -> Value {
     let weights = weights_present() && !running;
     let runtime = probed.as_ref().and_then(|v| v["runtime"].as_bool()).unwrap_or(false) && !running;
     let model = probed.as_ref().and_then(|v| v["model"].as_bool()).unwrap_or(false) && weights && !running;
-    let backend = probed.as_ref().and_then(|v| v["backend"].as_str()).unwrap_or("").to_string();
-    let hardware = probed.as_ref().and_then(|v| v["hardware"].as_str()).unwrap_or("").to_string();
-    let folder = dir().join(MODEL_ID).display().to_string();
+    let backend = probed.as_ref().and_then(|v| v.str("backend")).unwrap_or("").to_string();
+    let hardware = probed.as_ref().and_then(|v| v.str("hardware")).unwrap_or("").to_string();
+    let folder = dir().join(MODEL_ID).shown();
     let env_k = std::env::var("ELEVENLABS_API_KEY").ok();
     let el = {
         let _g = lock(&ELEVENLABS_LOCK);
@@ -579,7 +576,7 @@ pub fn status() -> Value {
         .cloned()
         .unwrap_or_else(|| voice_catalog().as_array().cloned().unwrap_or_default());
     for (i, id) in SUPERTONIC.iter().enumerate() {
-        if !voices_arr.iter().any(|v| v["id"].as_str() == Some(*id)) {
+        if !voices_arr.iter().any(|v| v.str("id") == Some(*id)) {
             voices_arr.push(json!({"id": id, "label": format!("Supertonic 3 · {}", i + 1),
                                    "engine": "supertonic-3", "sample_rate": 44100}));
         }
@@ -587,7 +584,7 @@ pub fn status() -> Value {
     if let Some(el_voices) = el.get("voices").and_then(Value::as_array) {
         for ev in el_voices {
             let eid = ev.text("id");
-            if !eid.is_empty() && !voices_arr.iter().any(|v| v["id"].as_str() == Some(eid)) {
+            if !eid.is_empty() && !voices_arr.iter().any(|v| v.str("id") == Some(eid)) {
                 voices_arr.push(ev.clone());
             }
         }
@@ -672,7 +669,7 @@ fn shorts_engine() -> PathBuf {
     #[cfg(windows)]
     {
         std::env::var_os("LOCALAPPDATA")
-            .filter(|v| !v.is_empty())
+            .nonempty()
             .map(PathBuf::from)
             .unwrap_or_else(|| paths::home_dir().join("AppData").join("Local"))
             .join("Fridae Studios")
@@ -681,7 +678,7 @@ fn shorts_engine() -> PathBuf {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         std::env::var_os("XDG_DATA_HOME")
-            .filter(|v| !v.is_empty())
+            .nonempty()
             .map(PathBuf::from)
             .unwrap_or_else(|| paths::home_dir().join(".local/share"))
             .join("Fridae Studios")
@@ -695,7 +692,7 @@ fn supertonic_command(mode: &str) -> Result<Command, String> {
     let cwd = root.join("renderer");
     let script = cwd.join("scripts/supertonic.mjs");
     if !node.is_file() || !script.is_file() || !cwd.join("node_modules/sherpa-onnx-node/package.json").is_file() {
-        return Err("Install or update the Shorts engine first.".into());
+        bail!("Install or update the Shorts engine first.");
     }
     let mut cmd = Command::new(node);
     paths::quiet(&mut cmd);
@@ -728,31 +725,31 @@ fn supertonic_ready() -> bool {
 fn remove_supertonic_in(engine_root: &Path, pack_name: &str) -> Result<(), String> {
     let mut comps = Path::new(pack_name).components();
     if !matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(_)), None)) || pack_name.is_empty() {
-        return Err("Invalid Supertonic 3 pack name.".into());
+        bail!("Invalid Supertonic 3 pack name.");
     }
     let voices = engine_root.join("voices");
     let Ok(v_meta) = fs::symlink_metadata(&voices) else {
         return Ok(());
     };
     if v_meta.file_type().is_symlink() || !v_meta.is_dir() {
-        return Err("Refusing to remove Supertonic 3 files through an unexpected link.".into());
+        bail!("Refusing to remove Supertonic 3 files through an unexpected link.");
     }
     let target = voices.join(pack_name);
     let Ok(t_meta) = fs::symlink_metadata(&target) else {
         return Ok(());
     };
     if t_meta.file_type().is_symlink() || !t_meta.is_dir() {
-        return Err("Refusing to remove Supertonic 3 files through an unexpected link.".into());
+        bail!("Refusing to remove Supertonic 3 files through an unexpected link.");
     }
-    let real_engine = engine_root.canonicalize().map_err(|e| format!("Could not resolve engine folder: {e}"))?;
-    let real_voices = voices.canonicalize().map_err(|e| format!("Could not resolve voices folder: {e}"))?;
-    let real_target = target.canonicalize().map_err(|e| format!("Could not resolve Supertonic 3 folder: {e}"))?;
+    let real_engine = engine_root.canonicalize().context("Could not resolve engine folder")?;
+    let real_voices = voices.canonicalize().context("Could not resolve voices folder")?;
+    let real_target = target.canonicalize().context("Could not resolve Supertonic 3 folder")?;
     if !real_voices.starts_with(&real_engine) || real_voices == real_engine
         || !real_target.starts_with(&real_voices) || real_target == real_voices
     {
-        return Err("Refusing to remove files outside the Shorts voice folder.".into());
+        bail!("Refusing to remove files outside the Shorts voice folder.");
     }
-    fs::remove_dir_all(&real_target).map_err(|e| format!("Could not remove Supertonic 3 files: {e}"))
+    fs::remove_dir_all(&real_target).context("Could not remove Supertonic 3 files")
 }
 
 pub fn remove_supertonic() -> Value {
@@ -856,7 +853,7 @@ pub fn setup() -> Value {
         st["model"] == true
     };
     if !already_ready && begin_setup(false) {
-        let data = dir().display().to_string();
+        let data = dir().shown();
         let mut c = paths::cli(&["tts", "setup", "--data", &data, "--json-progress"]);
         paths::own_group(&mut c);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -884,7 +881,7 @@ impl Worker {
     fn spawn(mut cmd: Command) -> Result<Self, String> {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         paths::own_group(&mut cmd);
-        let mut child = cmd.start().map_err(|e| format!("Could not start the Caramel-2 voice worker: {e}"))?;
+        let mut child = cmd.start().context("Could not start the Caramel-2 voice worker")?;
         procs::record("tts", child.id());
         let mut writer = child.stdin.take().unwrap();
         let mut reader = BufReader::new(child.stdout.take().unwrap());
@@ -959,7 +956,7 @@ impl Worker {
         }
         let reply = match self.output.recv_timeout(timeout) {
             Ok(v) => v,
-            Err(mpsc::RecvTimeoutError::Timeout) => return Err("Caramel-2 took too long to generate speech.".into()),
+            Err(mpsc::RecvTimeoutError::Timeout) => bail!("Caramel-2 took too long to generate speech."),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(self.stopped_message()),
         };
         self.last = Instant::now();
@@ -994,7 +991,7 @@ fn ready(slot: &mut Option<Worker>, onnx: bool) -> Result<&mut Worker, String> {
     let cmd = if onnx {
         supertonic_command("--serve")?
     } else {
-        paths::cli(&["tts", "serve", "--data", &dir().display().to_string()])
+        paths::cli(&["tts", "serve", "--data", &dir().shown()])
     };
     let worker = Worker::spawn(cmd)?;
     let pid = worker.child.id();
@@ -1022,10 +1019,10 @@ pub(crate) struct SpeakReq {
 pub(crate) fn validate_speak(body: &Value, defaults: &TtsSettings) -> Result<SpeakReq, String> {
     let text = body.text("text").trim().to_string();
     if text.is_empty() {
-        return Err("There is no text to speak.".into());
+        bail!("There is no text to speak.");
     }
     if text.chars().count() > MAX_TEXT_CHARS {
-        return Err(format!("Text is too long (max {MAX_TEXT_CHARS} characters)."));
+        bail!("Text is too long (max {MAX_TEXT_CHARS} characters).");
     }
     let default_voice = if SUPERTONIC.contains(&defaults.voice.as_str()) || VOICES.contains(&defaults.voice.as_str()) || is_elevenlabs_voice(&defaults.voice) {
         defaults.voice.as_str()
@@ -1034,12 +1031,12 @@ pub(crate) fn validate_speak(body: &Value, defaults: &TtsSettings) -> Result<Spe
     };
     let voice = match body.filled("voice") {
         Some(v) if SUPERTONIC.contains(&v) || VOICES.contains(&v) || is_elevenlabs_voice(v) => v.to_string(),
-        Some(v) => return Err(format!("Unknown voice '{v}'. Choose from: supertonic-0..9, {}, or an elevenlabs:<id> voice.", VOICES.join(", "))),
+        Some(v) => bail!("Unknown voice '{v}'. Choose from: supertonic-0..9, {}, or an elevenlabs:<id> voice.", VOICES.join(", ")),
         None => default_voice.to_string(),
     };
     let tone = match body.filled("tone") {
         Some(t) if TONES.contains(&t) => t.to_string(),
-        Some(t) => return Err(format!("Unknown tone '{t}'. Choose from: {}.", TONES.join(", "))),
+        Some(t) => bail!("Unknown tone '{t}'. Choose from: {}.", TONES.join(", ")),
         None => defaults.tone.clone(),
     };
     let seed = body.get("seed").and_then(Value::as_i64).unwrap_or(697);
@@ -1090,7 +1087,7 @@ pub fn speak(body: &Value) -> Value {
         "seed": req.seed,
         "steps": req.steps,
         "best_of": req.best_of,
-        "out": out_wav.display().to_string(),
+        "out": out_wav.shown(),
     });
 
     let reply = {
@@ -1112,7 +1109,7 @@ pub fn speak(body: &Value) -> Value {
 
     if reply["ok"] != true {
         let _ = fs::remove_file(&out_wav);
-        let msg = reply["error"].as_str().unwrap_or("The selected voice failed to generate speech.");
+        let msg = reply.str("error").unwrap_or("The selected voice failed to generate speech.");
         let needs_install = msg.contains("needs installation") || msg.contains("No Caramel-2 backend") || msg.contains("not installed") || msg.contains("needs repair");
         if needs_install {
             invalidate_probe();

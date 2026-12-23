@@ -9,8 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::prelude::*;
 use crate::paths;
-use crate::store_util::{err_json, lock};
 
 const STALE_AFTER: f64 = 14.0 * 86400.0;
 const ARCHIVE_AFTER: f64 = 30.0 * 86400.0;
@@ -174,7 +174,7 @@ fn key_of(know: &Path, path: &Path) -> Option<String> {
             d.strip_prefix(&k).ok()?.to_path_buf()
         }
     };
-    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().shown()).collect();
     (!parts.is_empty() && parts.iter().all(|p| !p.is_empty() && p != "..")).then(|| parts.join("/"))
 }
 
@@ -183,7 +183,7 @@ fn scan_ledger_creates(know: &Path, skill_only: bool, mut visit: impl FnMut(Stri
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         if v["action"] != "create" || (skill_only && v["kind"] != "skill") { continue; }
-        if let Some(path) = v["path"].as_str()
+        if let Some(path) = v.str("path")
             && let Some(key) = key_of(know, Path::new(path))
         {
             visit(key, &v);
@@ -194,10 +194,10 @@ fn scan_ledger_creates(know: &Path, skill_only: bool, mut visit: impl FnMut(Stri
 fn made_and_chats_from_ledger(know: &Path) -> (HashMap<String, (String, f64)>, HashMap<String, String>) {
     let (mut made, mut chats) = (HashMap::new(), HashMap::new());
     scan_ledger_creates(know, true, |key, v| {
-        if let Some(by) = v["by"].as_str() {
-            made.entry(key.clone()).or_insert_with(|| (made_by_of(by), v["at"].as_f64().unwrap_or(0.0)));
+        if let Some(by) = v.str("by") {
+            made.entry(key.clone()).or_insert_with(|| (made_by_of(by), v.float("at")));
         }
-        if let Some(chat) = v["chat"].as_str() {
+        if let Some(chat) = v.str("chat") {
             chats.entry(key).or_insert_with(|| chat.to_string());
         }
     });
@@ -207,7 +207,7 @@ fn made_and_chats_from_ledger(know: &Path) -> (HashMap<String, (String, f64)>, H
 pub(crate) fn learned_in(know: &Path) -> (HashMap<String, String>, BTreeMap<String, Item>) {
     let mut made = HashMap::new();
     scan_ledger_creates(know, false, |key, v| {
-        if let Some(by) = v["by"].as_str() {
+        if let Some(by) = v.str("by") {
             made.entry(key).or_insert_with(|| made_by_of(by));
         }
     });
@@ -326,7 +326,7 @@ fn learn_cli(args: &[String]) -> Option<Value> {
     if let Some(v) = MOVER.with(|m| m.borrow().as_ref().map(|f| f(args))) { return v; }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let (out, _, ok) = crate::signin::run_limited(paths::cli(&args), Duration::from_secs(30))?;
-    ok.then(|| serde_json::from_str(out.trim()).ok()).flatten()
+    ok.then(|| parse_json(out.trim())).flatten()
 }
 
 fn learn_move(know: &Path, args: &[&str]) -> Option<String> {
@@ -344,7 +344,7 @@ fn run_archives(know: &Path, changes: &[Change]) -> Vec<(String, SkillState, Opt
     if going.is_empty() { return Vec::new(); }
     let why = format!("Cleaned up: {} skill{} archived", going.len(), if going.len() == 1 { "" } else { "s" });
     going.into_iter().map(|c| {
-        let dir = key_path(know, &c.key).to_string_lossy().into_owned();
+        let dir = key_path(know, &c.key).shown();
         let to = learn_move(know, &["learn", "archive", &dir, "--by", "cleanup", "--why", &why, "--json"]);
         (c.key.clone(), c.from, to)
     }).collect()
@@ -462,7 +462,7 @@ fn restore_in(know: &Path, key: &str, now: f64) -> Value {
         else { return err_json("That skill is not put away."); };
         it
     };
-    let away = key_path(know, &it.archived_to).to_string_lossy().into_owned();
+    let away = key_path(know, &it.archived_to).shown();
     let Some(back) = learn_move(know, &["learn", "restore", &away, "--by", "user", "--json"]) else {
         return err_json("The skill could not be put back.");
     };
@@ -477,7 +477,7 @@ pub fn summary() -> Value {
     let mut v = summary_in(&knowledge());
     v["on"] = json!(paths::skills_cleanup_on());
     for it in v["items"].as_array_mut().into_iter().flatten() {
-        let name = it["chat"].as_str().filter(|c| !c.is_empty()).and_then(crate::agents::get).map(|a| a.name());
+        let name = it.str("chat").nonempty().and_then(crate::agents::get).map(|a| a.name());
         it["chat_name"] = json!(name.unwrap_or_default());
     }
     v
@@ -514,7 +514,7 @@ fn summary_in(know: &Path) -> Value {
             "last_failure_at": it.last_failure_at, "needs_refinement": needs_refinement(&it),
         }));
     }
-    items.sort_by_key(|v| match v["state"].as_str() { Some("stale") => 0, Some("archived") => 1, _ => 2 });
+    items.sort_by_key(|v| match v.str("state") { Some("stale") => 0, Some("archived") => 1, _ => 2 });
     json!({"active": active, "stale": stale, "archived": archived, "items": items})
 }
 

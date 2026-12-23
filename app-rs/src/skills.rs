@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Arc, Condvar, LazyLock, Mutex, MutexGuard,
+        Arc, Condvar, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime},
@@ -13,8 +13,8 @@ use std::{
 
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::paths::{self, PATHS};
-use crate::store_util::{Fields, err_json, lock};
 
 const KEEP: Duration = Duration::from_secs(600);
 const LIMIT: Duration = Duration::from_secs(8);
@@ -140,7 +140,7 @@ fn listed_project(project: Option<&str>) -> Option<String> {
 }
 
 fn users_claude() -> PathBuf {
-    std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".claude"))
+    std::env::var_os("CLAUDE_CONFIG_DIR").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".claude"))
 }
 
 fn watched(project: Option<&str>) -> Vec<PathBuf> {
@@ -168,7 +168,7 @@ pub fn kit_roots(kit: &Path) -> Vec<PathBuf> {
     let vault = kit.join("vault");
     let mut cats: Vec<String> = std::fs::read_dir(&vault).into_iter().flatten().flatten()
         .filter(|e| e.path().join("Skills").is_dir())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .map(|e| e.file_name().shown())
         .filter(|n| !n.starts_with(['.', '_']))
         .collect();
     cats.sort_by_key(|c| (c != "Fridae", c.to_lowercase()));
@@ -188,11 +188,11 @@ fn hash_names(mut names: Vec<String>) -> u64 {
 fn knowledge_names(know: &Path) -> u64 {
     let mut names = Vec::new();
     for c in std::fs::read_dir(know).into_iter().flatten().flatten() {
-        let cat = c.file_name().to_string_lossy().into_owned();
+        let cat = c.file_name().shown();
         if cat.starts_with('.') || !c.path().is_dir() { continue; }
         let dir = if cat == "Skills" { c.path() } else { c.path().join("Skills") };
         for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let n = e.file_name().to_string_lossy().into_owned();
+            let n = e.file_name().shown();
             if !n.starts_with('.') { names.push(format!("{cat}/{n}")); }
         }
     }
@@ -205,7 +205,7 @@ fn fingerprint(paths: &[PathBuf]) -> Vec<Option<SystemTime>> {
 
 fn library_names(dir: &Path) -> u64 {
     hash_names(std::fs::read_dir(dir).into_iter().flatten().flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with('.')).collect())
+        .map(|e| e.file_name().shown()).filter(|n| !n.starts_with('.')).collect())
 }
 
 fn print_of(project: Option<&str>) -> Print {
@@ -250,7 +250,7 @@ fn make(ai: &str, kind: &str, project: Option<&str>, claude_config: Option<&Path
 fn catalog_args(ai: &str, kind: &str, project: Option<&str>, claude_config: Option<&Path>) -> Vec<String> {
     let mut args: Vec<String> = ["catalog", "--ai", ai, "--project", project.unwrap_or(""), "--no-import"].iter().map(|a| (*a).to_string()).collect();
     if !kind.is_empty() { args.extend(["--kind".into(), kind.into()]); }
-    if let Some(config) = claude_config.map(|p| p.display().to_string()).filter(|c| !c.is_empty()) {
+    if let Some(config) = claude_config.map(|p| p.shown()).nonempty() {
         args.extend(["--claude-config".into(), config]);
     }
     args
@@ -285,7 +285,7 @@ pub fn catalog(ai: &str, kind: &'static str, project: Option<&str>, claude_confi
     let kind = if matches!(kind, "game" | "plain") { kind } else { "" };
     let listed = listed_project(project);
     let config = claude_config.map(Path::to_path_buf);
-    let key = (format!("{who}/{kind}"), listed.clone().unwrap_or_default(), config.as_ref().map(|p| p.display().to_string()).unwrap_or_default());
+    let key = (format!("{who}/{kind}"), listed.clone().unwrap_or_default(), config.as_ref().map(|p| p.shown()).unwrap_or_default());
     let of = listed.clone();
     CATALOGS.get_first(key, Arc::new(move || print_of(of.as_deref())), Box::new(move || make(who, kind, listed.as_deref(), config.as_deref())))
         .map_or_else(String::new, |text| text.to_string())
@@ -311,7 +311,7 @@ impl Index {
     fn from_json(v: &Value) -> Index {
         let text = |e: &Value, k: &str| e.text(k).to_string();
         let entries: Vec<Entry> = v.as_array().into_iter().flatten()
-            .filter(|e| e["id"].as_str().is_some_and(|i| !i.is_empty()))
+            .filter(|e| e.str("id").is_some_and(|i| !i.is_empty()))
             .map(|e| {
                 let examples: Vec<String> = e.items("examples").filter_map(Value::as_str).map(str::to_string).collect();
                 let (id, description) = (text(e, "id"), text(e, "description"));
@@ -320,7 +320,7 @@ impl Index {
                     words: words(&all).into_iter().collect(),
                     id, description, examples, applies: text(e, "applies"),
                     pinned: e["pinned"] == true, native: e["claude_native"] == true,
-                    key: e["dir"].as_str().and_then(crate::skill_usage::key_for_dir),
+                    key: e.str("dir").and_then(crate::skill_usage::key_for_dir),
                 }
             })
             .collect();
@@ -426,7 +426,7 @@ fn index_args(project: Option<&str>, config: &str) -> Vec<String> {
 fn index_for(project: Option<&str>, claude_config: Option<&Path>) -> Option<Arc<Index>> {
     let listed = listed_project(project);
     let project = listed.as_deref();
-    let config = claude_config.map(|p| p.display().to_string()).unwrap_or_default();
+    let config = claude_config.map(|p| p.shown()).unwrap_or_default();
     let args = index_args(project, &config);
     let key = (project.unwrap_or("").to_string(), config);
     let owned = project.map(str::to_string);
@@ -443,7 +443,7 @@ fn index_for(project: Option<&str>, claude_config: Option<&Path>) -> Option<Arc<
     #[cfg(not(test))]
     INDEX.get(key, print, Box::new(move || {
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        Some(Index::from_json(&serde_json::from_str::<Value>(run(command(&refs), LIMIT)?.trim()).ok()?))
+        Some(Index::from_json(&parse_json(run(command(&refs), LIMIT)?.trim())?))
     }))
 }
 
@@ -478,11 +478,11 @@ pub fn warm_all(projects: Vec<Option<String>>) {
         }
         if asked.is_empty() { return; }
         for ((_, warmed), text) in asked.iter().zip(answers(&asked)) {
-            let print = |project: &str| print_of(Some(project).filter(|p| !p.is_empty()));
+            let print = |project: &str| print_of(Some(project).nonempty());
             match warmed {
                 Warmed::Catalog(key) => CATALOGS.put(key, text.map(|text| (print(&key.1), text))),
                 Warmed::Index(key) => {
-                    let index = text.and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| Index::from_json(&v));
+                    let index = text.and_then(|t| parse_json(&t)).map(|v| Index::from_json(&v));
                     INDEX.put(key, index.map(|index| (print(&key.0), index)));
                 }
             }
@@ -589,7 +589,7 @@ pub fn skill_loads(tool: &str, input: &Value) -> Vec<String> {
     let short = tool.rsplit("__").next().unwrap_or(tool);
     let (one, many) = if short.ends_with("rbx_skill") {
         let has_name = !input["name"].is_null() || !input["names"].is_null();
-        let action = input["action"].as_str().map(|a| a.trim().to_lowercase()).unwrap_or_else(|| if has_name { "load".into() } else { String::new() });
+        let action = input.str("action").map(|a| a.trim().to_lowercase()).unwrap_or_else(|| if has_name { "load".into() } else { String::new() });
         if action != "load" { return Vec::new(); }
         ("name", "names")
     } else if short.ends_with("rbx_guide") {
@@ -599,7 +599,7 @@ pub fn skill_loads(tool: &str, input: &Value) -> Vec<String> {
     };
     let mut out = Vec::new();
     let names = input[one].as_str().into_iter().chain(input[many].as_array().into_iter().flatten().filter_map(Value::as_str));
-    for n in names.map(|n| n.trim().trim_start_matches('/').to_lowercase()).filter(|n| !n.is_empty()) {
+    for n in names.map(|n| n.trim().trim_start_matches('/').to_lowercase()).nonempty() {
         if !out.contains(&n) { out.push(n); }
     }
     out
@@ -625,7 +625,7 @@ fn cli(args: &[&str]) -> Option<String> {
     run(command(args), CLI_LIMIT)
 }
 
-fn cli_json(args: &[&str]) -> Option<Value> { serde_json::from_str(cli(args)?.trim()).ok() }
+fn cli_json(args: &[&str]) -> Option<Value> { parse_json(cli(args)?.trim()) }
 fn refusal(why: &str) -> Value { err_json(why) }
 
 pub fn api_get() -> Value {
@@ -657,7 +657,7 @@ fn changes_app_skill(dec: &Value, choice: &str, index: &Value) -> bool {
     if !matches!(choice, "replace" | "merge") || dec["kind"] == "note" { return false; }
     let (a, a_dir) = (dec.text("a"), dec.text("a_dir"));
     index.as_array().into_iter().flatten().filter(|s| s["owner"] == "app").any(|s| {
-        (!a_dir.is_empty() && s["dir"].as_str() == Some(a_dir)) || (!a.is_empty() && s["id"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(a)))
+        (!a_dir.is_empty() && s.str("dir") == Some(a_dir)) || (!a.is_empty() && s.str("id").is_some_and(|id| id.eq_ignore_ascii_case(a)))
     })
 }
 
@@ -667,7 +667,7 @@ fn decide(id: &str, choice: &str, merged: &str) -> Value {
     if !CHOICES.contains(&choice) { return refusal("Choose keep, replace, merge or keep_both."); }
     if choice == "merge" && merged.trim().is_empty() { return refusal("A merge needs the merged SKILL.md."); }
     let Some(open) = open_decisions() else { return refusal("The decisions could not be read.") };
-    let Some(dec) = open.iter().find(|d| !id.is_empty() && d["id"].as_str() == Some(id)) else {
+    let Some(dec) = open.iter().find(|d| !id.is_empty() && d.str("id") == Some(id)) else {
         return refusal(&format!("No open decision '{id}'."));
     };
     if matches!(choice, "replace" | "merge") {
@@ -692,7 +692,7 @@ fn settle(id: &str, choice: &str, merged: &str) -> Value {
     } else {
         None
     };
-    let path = file.as_ref().map(|f| f.display().to_string()).unwrap_or_default();
+    let path = file.as_ref().map(|f| f.shown()).unwrap_or_default();
     let mut args = vec!["decide", id, choice, "--json"];
     if file.is_some() { args.extend_from_slice(&["--merged-file", &path]); }
     let out = cli_json(&args).unwrap_or_else(|| refusal("The decision could not be saved."));
@@ -702,11 +702,11 @@ fn settle(id: &str, choice: &str, merged: &str) -> Value {
 
 fn accept_all() -> Value {
     let Some(open) = open_decisions() else { return refusal("The decisions could not be read.") };
-    let choice_of = |d: &Value| d["recommendation"]["choice"].as_str().filter(|c| ADVICE.contains(c)).map(str::to_string);
+    let choice_of = |d: &Value| d["recommendation"].str("choice").filter(|c| ADVICE.contains(c)).map(str::to_string);
     let index = open.iter().filter_map(choice_of).any(|c| c != "keep").then(|| cli_json(&["index", "--json"])).flatten().unwrap_or(Value::Null);
     let (mut done, mut failed) = (Vec::new(), Vec::new());
     for d in &open {
-        let (Some(choice), Some(id)) = (choice_of(d), d["id"].as_str()) else { continue };
+        let (Some(choice), Some(id)) = (choice_of(d), d.str("id")) else { continue };
         if choice != "keep" && (index.is_null() || changes_app_skill(d, &choice, &index)) {
             failed.push(json!({"id": id, "error": if index.is_null() { "The skills could not be read." } else { APP_SKILL }}));
             continue;
@@ -715,7 +715,7 @@ fn accept_all() -> Value {
         if out["ok"] == true {
             done.push(id.to_string());
         } else {
-            failed.push(json!({"id": id, "error": out["error"].as_str().unwrap_or("It could not be settled.")}));
+            failed.push(json!({"id": id, "error": out.str("error").unwrap_or("It could not be settled.")}));
         }
     }
     json!({"ok": true, "done": done, "failed": failed})
@@ -797,8 +797,8 @@ pub struct Advice {
 }
 
 pub fn parse_advice(text: &str) -> Option<Advice> {
-    let v: Value = serde_json::from_str(text.get(text.find('{')?..=text.rfind('}')?)?).ok()?;
-    let choice = v["choice"].as_str().map(str::trim).filter(|c| ADVICE.contains(c))?.to_string();
+    let v: Value = parse_json(text.get(text.find('{')?..=text.rfind('}')?)?)?;
+    let choice = v.str("choice").map(str::trim).filter(|c| ADVICE.contains(c))?.to_string();
     let merged = if choice == "merge" { v.text("merged").trim().to_string() } else { String::new() };
     if choice == "merge" && merged.is_empty() { return None; }
     Some(Advice { choice, why: v.text("why").trim().to_string(), merged })
@@ -859,7 +859,7 @@ fn advise_next(advise: &dyn Fn(&str) -> crate::compact::Outcome, tried: &mut Has
         if dec[k].is_string() { rec[k] = dec[k].clone(); }
     }
     if let Some(file) = write_temp_work("advice", "json", &rec.to_string()) {
-        let path = file.display().to_string();
+        let path = file.shown();
         if cli(&["decide", &id, "advise", "--json-file", &path, "--json"]).is_none() {
             eprintln!("skill advice: the recommendation for {id} could not be stored");
         }
@@ -880,7 +880,7 @@ fn upkeep_cli() -> Option<Value> {
     let out = CLI.with(|c| c.borrow().as_ref().and_then(|f| f(&args.iter().map(|a| (*a).to_string()).collect::<Vec<_>>())));
     #[cfg(not(test))]
     let out = run(paths::cli(&args), CLI_LIMIT);
-    serde_json::from_str(out?.trim()).ok()
+    parse_json(out?.trim())
 }
 
 fn check_notes() -> Value {

@@ -9,8 +9,8 @@ use std::{fs, path::PathBuf, sync::Mutex};
 
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::{fridae_lock, paths};
-use crate::store_util::{Fields, lock};
 
 pub const COLUMNS: [&str; 4] = ["todo", "doing", "needs", "done"];
 /// Reads and writes of the board file from this app go one at a time.
@@ -28,7 +28,7 @@ fn read(project: &str) -> Option<Value> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(json!({"cards": []})),
         Err(_) => return None,
     };
-    serde_json::from_str::<Value>(&text).ok().filter(|v| v["cards"].is_array())
+    parse_json(&text).filter(|v| v["cards"].is_array())
 }
 
 fn load(project: &str) -> Value {
@@ -80,13 +80,13 @@ pub fn act(project: &str, body: &Value) -> Value {
     if !paths::on_local_disk(project) || !std::path::Path::new(project).is_dir() {
         return json!({"ok": false});
     }
-    let text = |k: &str, max: usize| body[k].as_str().map(|s| s.trim().chars().take(max).collect::<String>());
-    let column = body["column"].as_str().filter(|c| COLUMNS.contains(c)).map(str::to_string);
+    let text = |k: &str, max: usize| body.str(k).map(|s| s.trim().chars().take(max).collect::<String>());
+    let column = body.str("column").filter(|c| COLUMNS.contains(c)).map(str::to_string);
     let id = body.text("id").to_string();
     let now = paths::now_secs();
     let ok = change(project, |cards| match body.text("action") {
         "add" => {
-            let Some(title) = text("title", 120).filter(|t| !t.is_empty()) else { return false };
+            let Some(title) = text("title", 120).nonempty() else { return false };
             cards.push(json!({"id": paths::random_hex(1)[..6].to_string(), "title": title, "note": text("note", 600).unwrap_or_default(),
                 "column": column.unwrap_or_else(|| "todo".into()), "by": "you", "created": now, "updated": now}));
             true
@@ -98,7 +98,7 @@ pub fn act(project: &str, body: &Value) -> Value {
             if let Some(col) = column {
                 c["column"] = json!(col);
             }
-            if let Some(t) = text("title", 120).filter(|t| !t.is_empty()) {
+            if let Some(t) = text("title", 120).nonempty() {
                 c["title"] = json!(t);
             }
             if let Some(n) = text("note", 600) {
@@ -140,7 +140,7 @@ pub fn track(project: &str, chat: &str, chat_name: &str, column: &str, title: Op
         c["column"] = json!(column);
         c["by"] = json!(chat_name);
         c["updated"] = json!(now);
-        if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
+        if let Some(t) = title.map(str::trim).nonempty() {
             c["title"] = json!(t.chars().take(120).collect::<String>());
         }
         if let Some(n) = note {

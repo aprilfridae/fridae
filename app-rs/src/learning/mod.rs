@@ -11,8 +11,8 @@ use std::{collections::{HashMap, HashSet}, path::Path, sync::{Arc, LazyLock, Mut
 
 use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::{agents::{Agent, Sender, sender_of}, paths};
-use crate::store_util::{Fields, err_json, lock};
 
 /// Review due thresholds and `/learn <source>` prompt template.
 pub const DUE_MESSAGES: usize = 10;
@@ -122,23 +122,23 @@ fn ledger(know: &Path) -> std::path::PathBuf { know.join(".fridae-learning").joi
 
 fn ledger_tail(know: &Path) -> Vec<Value> {
     let Some((text, skipped)) = read_tail_text(&ledger(know), 512 * 1024) else { return Vec::new() };
-    text.lines().skip(usize::from(skipped)).filter_map(|l| serde_json::from_str(l).ok()).collect()
+    text.lines().skip(usize::from(skipped)).filter_map(|l| parse_json(l)).collect()
 }
 
 /// Whether `chat`'s own AI wrote a non-undo ledger entry after `t`.
 pub fn ai_saved_since(know: &Path, chat: &str, t: f64) -> bool {
     let by = format!("ai:{chat}");
-    ledger_tail(know).iter().any(|l| l["by"] == by.as_str() && l["at"].as_f64().unwrap_or(0.0) > t && l["action"] != "undo")
+    ledger_tail(know).iter().any(|l| l["by"] == by.as_str() && l.float("at") > t && l["action"] != "undo")
 }
 
 /// Skills created by `chat`'s AI at or after `t`, formatted as chip items.
 pub fn skills_made_since(know: &Path, chat: &str, t: f64) -> Vec<Value> {
     let by = format!("ai:{chat}");
     ledger_tail(know).iter()
-        .filter(|l| l["by"] == by.as_str() && l["kind"] == "skill" && l["action"] == "create" && l["at"].as_f64().unwrap_or(0.0) >= t)
+        .filter(|l| l["by"] == by.as_str() && l["kind"] == "skill" && l["action"] == "create" && l.float("at") >= t)
         .map(|l| {
             let path = l.text("path");
-            let name = Path::new(path).parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let name = Path::new(path).parent().and_then(|p| p.file_name()).map(|n| n.shown()).unwrap_or_default();
             json!({"id": l["id"], "kind": "skill_new", "title": name, "summary": format!("New skill: {name}"), "status": "saved", "entry": l["id"], "path": path, "flag": l["flag"]})
         })
         .collect()
@@ -213,7 +213,7 @@ pub fn ask_now(agent: &Arc<Agent>) -> Value {
 pub fn source_message(source: &str) -> Result<String, String> {
     let s = source.trim();
     if s.is_empty() || s.chars().count() > 2000 || s.contains('\0') {
-        return Err("Give a folder or a link after /learn.".into());
+        bail!("Give a folder or a link after /learn.");
     }
     Ok(LEARN_SOURCE.trim().replace("{source}", s))
 }

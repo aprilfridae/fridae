@@ -1,4 +1,5 @@
 //! Bounded in-memory event bus for SSE and `/api/events` streaming.
+use crate::prelude::*;
 use std::{
     collections::VecDeque,
     sync::{Arc, Condvar, Mutex},
@@ -48,7 +49,7 @@ impl BusState {
         let id = self.next_id;
         self.next_id += 1;
         if kind == "error" {
-            if let Some(t) = ev.get("text").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            if let Some(t) = ev.str("text").nonempty() {
                 if self.errors.len() >= ERROR_RING_CAP {
                     self.errors.pop_front();
                 }
@@ -56,8 +57,8 @@ impl BusState {
             }
         }
         let is_global = ev.get("agent").is_none_or(Value::is_null);
-        ev.insert("kind".into(), Value::String(kind.to_string()));
-        ev.insert("id".into(), Value::from(id));
+        ev.set("kind", Value::String(kind.to_string()));
+        ev.set("id", Value::from(id));
         let json: Arc<str> = match serde_json::to_string(&Value::Object(ev)) { Ok(s) => Arc::from(s), Err(_) => Arc::from("{}") };
         self.items.push_back(BusEvent { id, is_terminal: terminal_kind(kind), is_global, json });
         while self.items.len() > BUS_CAP {
@@ -131,7 +132,7 @@ impl Bus {
     pub fn after(&self, n: usize, wait: f64) -> Vec<Value> {
         self.after_events(n, wait)
             .into_iter()
-            .filter_map(|e| serde_json::from_str::<Value>(&e.json).ok())
+            .filter_map(|e| parse_json(&e.json))
             .collect()
     }
 
@@ -165,8 +166,8 @@ pub fn events_for_page(after: usize, wait: f64, recent: bool) -> Vec<BusEvent> {
     replay_after(&BUS, &live, after, wait, recent)
         .into_iter()
         .map(|val| {
-            let id = val["id"].as_u64().unwrap_or(0) as usize;
-            let is_terminal = val["kind"].as_str().is_some_and(terminal_kind);
+            let id = val.uint("id") as usize;
+            let is_terminal = val.str("kind").is_some_and(terminal_kind);
             let is_global = val.get("agent").is_none_or(Value::is_null);
             let json: Arc<str> = match serde_json::to_string(&val) { Ok(s) => Arc::from(s), Err(_) => Arc::from("{}") };
             BusEvent { id, is_terminal, is_global, json }
@@ -192,7 +193,7 @@ fn replay_after(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: f64, 
             .items
             .iter()
             .filter(|e| e.is_global)
-            .filter_map(|e| serde_json::from_str::<Value>(&e.json).ok())
+            .filter_map(|e| parse_json(&e.json))
             .collect();
         (last_id, globals)
     };
@@ -213,7 +214,7 @@ fn replay_after(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: f64, 
     for (idx, ev) in out.iter_mut().enumerate() {
         let id = if total <= cap { base + idx + 1 } else { ((idx + 1) * cap / total).max(1) };
         if let Some(o) = ev.as_object_mut() {
-            o.insert("id".into(), json!(id));
+            o.set("id", json!(id));
         }
     }
     out

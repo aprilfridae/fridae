@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{MemoryEntry, MemoryKind, MemoryStore, clean_legacy_content, clip_bytes, clip_chars, local_node_id, now_ms};
+use crate::prelude::*;
 use crate::{categories, paths::{self, PATHS}, projects, remote_common};
-use crate::store_util::Fields;
 
 const MARKER_FILE: &str = "migration.json";
 
@@ -46,7 +46,7 @@ fn sha256_file(path: &Path) -> Option<String> {
 }
 
 fn read_json_file(path: &Path) -> Option<Value> {
-    fs::read_to_string(path).ok().and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    read_json(path)
 }
 
 fn recorded_hashes(know: &Path) -> BTreeMap<String, Vec<String>> {
@@ -66,7 +66,7 @@ fn read_games_map(know: &Path) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     if let Some(Value::Object(obj)) = read_json_file(&know.join(categories::STATE).join("games.json")) {
         for (k, v) in obj {
-            if let Some(folder) = v.as_str().filter(|s| !s.is_empty()) {
+            if let Some(folder) = v.as_str().nonempty() {
                 map.insert(folder.to_string(), k);
             }
         }
@@ -114,7 +114,7 @@ fn title_from_md(path: &Path, content: &str) -> String {
     content
         .lines()
         .find_map(|l| l.trim().strip_prefix("# ").map(str::trim))
-        .filter(|s| !s.is_empty())
+        .nonempty()
         .map(str::to_string)
         .unwrap_or_else(|| path.file_stem().and_then(|s| s.to_str()).unwrap_or("Note").to_string())
 }
@@ -133,7 +133,7 @@ fn walk_knowledge_notes(
     }
     let Ok(rd) = fs::read_dir(dir) else { return };
     for entry in rd.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
+        let name = entry.file_name().shown();
         if name.starts_with('.') || name.starts_with('_') {
             continue;
         }
@@ -188,7 +188,7 @@ fn migrate_project_dir_notes(project: &str, store: &MemoryStore, report: &mut Mi
     let Ok(rd) = fs::read_dir(&notes_dir) else { return };
     let proj_name = Path::new(project).file_name().and_then(|s| s.to_str()).unwrap_or("Project");
     for entry in rd.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
+        let name = entry.file_name().shown();
         if !name.ends_with(".md") || name.starts_with('.') {
             continue;
         }
@@ -211,8 +211,8 @@ fn migrate_project_dir_notes(project: &str, store: &MemoryStore, report: &mut Mi
 fn migrate_list_notepads(path: &Path, key: &str, kind_tag: &str, store: &MemoryStore, report: &mut MigrationReport) {
     let Some(v) = read_json_file(path) else { return };
     for item in v[key].as_array().or_else(|| v.as_array()).into_iter().flatten() {
-        let id = item["id"].as_str().unwrap_or(kind_tag);
-        let name = item["name"].as_str().unwrap_or(id);
+        let id = item.str("id").unwrap_or(kind_tag);
+        let name = item.str("name").unwrap_or(id);
         for (k, val) in item["notepad"].as_object().into_iter().flatten() {
             if let Some(text) = val.as_str() {
                 let mid = format!("reflection/{kind_tag}/{id}/{k}");
@@ -266,7 +266,7 @@ pub fn migrate_from(
     // 4. Legacy <home>/notes/*.md
     if old_notes.is_dir() {
         for entry in fs::read_dir(&old_notes).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
+            let name = entry.file_name().shown();
             if !name.ends_with(".md") || name.starts_with('.') || name == "About you.md" || name == "House rules.md" || !entry.file_type().is_ok_and(|t| t.is_file()) {
                 continue;
             }

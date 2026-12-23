@@ -114,8 +114,8 @@ mod tray;
 #[cfg(feature = "window")]
 mod window;
 
+use crate::prelude::*;
 use crate::paths::Start;
-use crate::store_util::Fields;
 use std::{env, fs, thread, time::Duration};
 
 
@@ -123,7 +123,7 @@ use paths::{APP, PATHS, VERSION};
 
 /// Developer aid: send one message with no window, write the events to a file, and quit.
 fn self_test(message: &str) {
-    let var = |k: &str| env::var(k).ok().filter(|v| !v.is_empty());
+    let var = |k: &str| env::var(k).ok().nonempty();
     let who = var("RBXKIT_OPEN").and_then(|id| agents::open_chat(&id)).or_else(|| agents::agents().first().cloned());
     let Some(who) = who else { return };
     if let Some(p) = var("RBXKIT_PROJECT") {
@@ -178,7 +178,7 @@ fn app_start() -> Option<String> {
     procs::reap_orphans();
     paths::start_settings(); // the guarded settings: the copy outside the AIs' folders wins (paths::GUARDED)
     opencode::reap();
-    let testing = env::var("RBXKIT_SELFTEST").ok().filter(|v| !v.is_empty());
+    let testing = env::var("RBXKIT_SELFTEST").ok().nonempty();
     agents::new_agent(None);
     agents::keep_awake();
     agents::keep_lives();

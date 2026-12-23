@@ -3,7 +3,7 @@
 //! (`FRIDAE_MCP_ENDPOINT`, with `FRIDAE_MCP_AUTHORIZATION` and, when set, `FRIDAE_MCP_TOOL_EXPOSURE`), and every message
 //! of each answer is written to stdout as one line. The key arrives in the environment only and is never printed.
 
-use crate::store_util::{StrErr, lock};
+use crate::prelude::*;
 use std::io::{BufRead, Read, Write};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -114,7 +114,7 @@ fn header<'a>(headers: &'a Headers, name: &str) -> Option<&'a str> {
 
 /// The protocol version an initialize answer names.
 fn protocol_version_of(entry: &Value) -> Option<String> {
-    entry.get("result").and_then(|r| r.get("protocolVersion")).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string)
+    entry.get("result").and_then(|r| r.get("protocolVersion")).and_then(Value::as_str).nonempty().map(str::to_string)
 }
 
 /// The JSON-RPC messages of an answer: its body as JSON, or the `data:` of each server-sent event.
@@ -125,7 +125,7 @@ fn payloads(answer: &HttpAnswer) -> Result<Vec<Value>, String> {
         if text.trim().is_empty() {
             return Ok(Vec::new());
         }
-        return serde_json::from_str(&text).map(|v| vec![v]).map_err(|e| format!("Invalid JSON in the answer: {e}"));
+        return serde_json::from_str(&text).map(|v| vec![v]).context("Invalid JSON in the answer");
     }
     let mut out = Vec::new();
     let mut data: Vec<String> = Vec::new();
@@ -134,7 +134,7 @@ fn payloads(answer: &HttpAnswer) -> Result<Vec<Value>, String> {
             let joined = data.join("\n");
             data.clear();
             if !joined.trim().is_empty() {
-                out.push(serde_json::from_str(&joined).map_err(|e| format!("Invalid JSON in an event: {e}"))?);
+                out.push(serde_json::from_str(&joined).context("Invalid JSON in an event")?);
             }
         }
         Ok(())
@@ -341,7 +341,7 @@ pub fn run(input: impl BufRead, output: Arc<Mutex<dyn Write + Send>>, cfg: &Brid
                 continue;
             }
             let id = parsed.get("id").cloned();
-            let method = parsed.get("method").and_then(Value::as_str).map(str::to_string);
+            let method = parsed.owned("method");
             let is_response = id.is_some() && (parsed.get("result").is_some() || parsed.get("error").is_some());
             let handshake = matches!(method.as_deref(), Some("initialize") | Some("notifications/initialized"));
             if is_response {

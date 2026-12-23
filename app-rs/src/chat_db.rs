@@ -15,8 +15,8 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
+use crate::prelude::*;
 use crate::{db, paths};
-use crate::store_util::{Fields, StrErr, lock};
 
 pub const DB_FILE: &str = "chats.db";
 
@@ -72,7 +72,7 @@ fn mark_of(kind: &str, payload: &str) -> Option<Value> {
     if kind == "changes" {
         return Some(json!({"kind": kind, "turn": serde_json::from_str::<Turn>(payload).ok()?.turn}));
     }
-    let mut mark: Value = serde_json::from_str(payload).ok()?;
+    let mut mark: Value = parse_json(payload)?;
     if kind == "user" && let Some(m) = mark.as_object_mut() {
         m.retain(|k, _| matches!(k.as_str(), "kind" | "auto" | "steered" | "model_note" | "model_swap" | "model_told"));
     }
@@ -127,18 +127,16 @@ impl ChatRecord {
     }
 
     pub fn from_json(id_fallback: &str, state: &str, d: &Value) -> Self {
-        let id = d["id"]
-            .as_str()
-            .filter(|s| !s.is_empty())
+        let id = d.str("id")
+            .nonempty()
             .unwrap_or(id_fallback)
             .to_string();
-        let name = d["name"]
-            .as_str()
-            .filter(|s| !s.is_empty())
+        let name = d.str("name")
+            .nonempty()
             .unwrap_or("Chat")
             .to_string();
-        let s_opt = |k: &str| d[k].as_str().map(str::to_string);
-        let b_or = |k: &str| d[k].as_bool().unwrap_or(false);
+        let s_opt = |k: &str| d.owned(k);
+        let b_or = |k: &str| d.flag(k);
         let events = d["events"].as_array();
         let user_count = d["user_count"].as_u64().map(|n| n as usize).unwrap_or_else(|| {
             events
@@ -191,11 +189,11 @@ impl ChatRecord {
             parent: s_opt("parent"),
             team: s_opt("team"),
             result_written: b_or("result_written"),
-            ai: d["ai"].as_str().filter(|s| !s.is_empty()).unwrap_or("claude").to_string(),
+            ai: d.str("ai").nonempty().unwrap_or("claude").to_string(),
             model: s_opt("model"),
-            account: d["account"].as_u64().unwrap_or(0).min(u8::MAX as u64) as u8,
+            account: d.uint("account").min(u8::MAX as u64) as u8,
             account_name: s_opt("account_name"),
-            account_at: d["account_at"].as_f64().unwrap_or(0.0),
+            account_at: d.float("account_at"),
             account_pinned: b_or("account_pinned"),
             account_pick: s_opt("account_pick"),
             handover: s_opt("handover"),
@@ -209,12 +207,12 @@ impl ChatRecord {
                 .map(str::to_string),
             unread: d["unread"] == true,
             snooze_until: d["snooze_until"].as_f64().filter(|t| t.is_finite() && *t > 0.0).unwrap_or(0.0),
-            group: d["group"].as_str().map(crate::agents::group_name),
-            root: d["root"].as_str().filter(|r| !r.is_empty()).map(str::to_string),
+            group: d.str("group").map(crate::agents::group_name),
+            root: d.str("root").nonempty().map(str::to_string),
             tree_json,
             tree_borrowed,
             tree_wanted,
-            updated: d["updated"].as_f64().unwrap_or(0.0),
+            updated: d.float("updated"),
             user_count,
             queued_json,
             extra_json,
@@ -267,67 +265,67 @@ impl ChatRecord {
                 o.insert(k, v);
             }
         }
-        o.insert("id".into(), json!(self.id));
-        o.insert("name".into(), json!(self.name));
-        o.insert("session".into(), json!(self.session));
-        o.insert("project".into(), json!(self.project));
-        o.insert("role".into(), json!(self.role));
-        o.insert("expert".into(), json!(self.expert));
-        o.insert("expert_text".into(), json!(self.expert_text));
-        o.insert("parent".into(), json!(self.parent));
-        o.insert("team".into(), json!(self.team));
-        o.insert("result_written".into(), json!(self.result_written));
-        o.insert("ai".into(), json!(self.ai));
-        o.insert("model".into(), json!(self.model));
-        o.insert("account".into(), json!(self.account));
-        o.insert("account_name".into(), json!(self.account_name));
-        o.insert("account_at".into(), json!(self.account_at));
-        o.insert("account_pinned".into(), json!(self.account_pinned));
-        o.insert("account_pick".into(), json!(self.account_pick));
-        o.insert("handover".into(), json!(self.handover));
+        o.set("id", json!(self.id));
+        o.set("name", json!(self.name));
+        o.set("session", json!(self.session));
+        o.set("project", json!(self.project));
+        o.set("role", json!(self.role));
+        o.set("expert", json!(self.expert));
+        o.set("expert_text", json!(self.expert_text));
+        o.set("parent", json!(self.parent));
+        o.set("team", json!(self.team));
+        o.set("result_written", json!(self.result_written));
+        o.set("ai", json!(self.ai));
+        o.set("model", json!(self.model));
+        o.set("account", json!(self.account));
+        o.set("account_name", json!(self.account_name));
+        o.set("account_at", json!(self.account_at));
+        o.set("account_pinned", json!(self.account_pinned));
+        o.set("account_pick", json!(self.account_pick));
+        o.set("handover", json!(self.handover));
         let hs = self
             .handover_summary_json
             .as_deref()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .and_then(|s| parse_json(s))
             .unwrap_or(Value::Null);
-        o.insert("handover_summary".into(), hs);
+        o.set("handover_summary", hs);
         let carry = self
             .carry_json
             .as_deref()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .and_then(|s| parse_json(s))
             .unwrap_or(Value::Null);
-        o.insert("carry".into(), carry);
-        o.insert("carry_fallback".into(), json!(self.carry_fallback));
-        o.insert("pinned".into(), json!(self.pinned));
-        o.insert("archived".into(), json!(self.archived));
-        o.insert("persistent".into(), json!(self.persistent));
-        o.insert("agent_owner".into(), json!(self.agent_owner));
-        o.insert("unread".into(), json!(self.unread));
-        o.insert("snooze_until".into(), json!(self.snooze_until));
-        o.insert("group".into(), json!(self.group));
-        o.insert("root".into(), json!(self.root));
+        o.set("carry", carry);
+        o.set("carry_fallback", json!(self.carry_fallback));
+        o.set("pinned", json!(self.pinned));
+        o.set("archived", json!(self.archived));
+        o.set("persistent", json!(self.persistent));
+        o.set("agent_owner", json!(self.agent_owner));
+        o.set("unread", json!(self.unread));
+        o.set("snooze_until", json!(self.snooze_until));
+        o.set("group", json!(self.group));
+        o.set("root", json!(self.root));
         if let Some(tv) = self
             .tree_json
             .as_deref()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .and_then(|s| parse_json(s))
             .filter(|v| !v.is_null())
         {
-            o.insert("tree".into(), tv);
+            o.set("tree", tv);
         }
         if self.tree_borrowed {
-            o.insert("tree_borrowed".into(), json!(true));
+            o.set("tree_borrowed", json!(true));
         }
         if self.tree_wanted {
-            o.insert("tree_wanted".into(), json!(true));
+            o.set("tree_wanted", json!(true));
         }
-        o.insert("updated".into(), json!(self.updated));
-        o.insert("user_count".into(), json!(self.user_count));
+        o.set("updated", json!(self.updated));
+        o.set("user_count", json!(self.user_count));
         if let Ok(Value::Array(q)) = serde_json::from_str::<Value>(&self.queued_json)
             && !q.is_empty()
         {
-            o.insert("queued".into(), Value::Array(q));
+            o.set("queued", Value::Array(q));
         }
-        o.insert("events".into(), Value::Array(events));
+        o.set("events", Value::Array(events));
         Value::Object(o)
     }
 }
@@ -390,16 +388,16 @@ fn init_chat_schema(conn: &Connection) -> Result<(), String> {
              rev INTEGER NOT NULL DEFAULT 0
          );",
     )
-    .map_err(|e| format!("could not initialize chats sqlite schema: {e}"))?;
+    .context("could not initialize chats sqlite schema")?;
 
     let mut cols: HashSet<String> = HashSet::new();
     {
         let mut stmt = conn
             .prepare_cached("PRAGMA table_info(chats)")
-            .map_err(|e| format!("could not inspect chats sqlite schema: {e}"))?;
+            .context("could not inspect chats sqlite schema")?;
         let rows = stmt
             .query_map([], |r| r.get::<_, String>(1))
-            .map_err(|e| format!("could not read chats sqlite schema: {e}"))?;
+            .context("could not read chats sqlite schema")?;
         for name in rows.flatten() {
             cols.insert(name);
         }
@@ -452,7 +450,7 @@ fn init_chat_schema(conn: &Connection) -> Result<(), String> {
          );
          PRAGMA user_version = 2;",
     )
-    .map_err(|e| format!("could not initialize chats sqlite indexes: {e}"))
+    .context("could not initialize chats sqlite indexes")
 }
 
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatRecord> {
@@ -570,7 +568,7 @@ fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Value)> 
 
 /// The words of an event the full-text index has.
 fn fts_unit_for_event(ev: &Value) -> Option<(&'static str, &str)> {
-    let (kind, words) = match ev["kind"].as_str()? {
+    let (kind, words) = match ev.str("kind")? {
         "user" => ("user", &ev["text"]),
         "text" => ("text", &ev["text"]),
         "tool" => ("tool", if ev["label"].is_string() { &ev["label"] } else { &ev["text"] }),
@@ -636,7 +634,7 @@ fn upsert_chat_header_tx(tx: &rusqlite::Transaction<'_>, rec: &ChatRecord) -> Re
              tree_wanted = excluded.tree_wanted,
              rev = chats.rev + 1",
     )
-    .map_err(|e| format!("prepare chat header failed: {e}"))?
+    .context("prepare chat header failed")?
     .execute(params![
             rec.id,
             rec.state,
@@ -686,7 +684,7 @@ fn event_count(conn: &Connection, chat_id: &str) -> Result<usize, String> {
     conn.prepare_cached("SELECT coalesce(max(seq) + 1, 0) FROM chat_events WHERE chat_id = ?1")
         .and_then(|mut s| s.query_row(params![chat_id], |r| r.get::<_, u32>(0)))
         .map(|n| n as usize)
-        .map_err(|e| format!("count chat events failed: {e}"))
+        .context("count chat events failed")
 }
 
 /// Take a chat's rows numbered `seqs` (-1 is its name) out of the full-text index. They are found in the table the
@@ -695,7 +693,7 @@ fn forget_words(conn: &Connection, chat_id: &str, seqs: std::ops::RangeInclusive
     conn.prepare_cached("DELETE FROM chat_fts WHERE rowid IN (SELECT id FROM chat_fts_content WHERE c0 = ?1 AND c1 BETWEEN ?2 AND ?3)")
         .and_then(|mut s| s.execute(params![chat_id, seqs.start(), seqs.end()]))
         .map(|_| ())
-        .map_err(|e| format!("could not trim chat_fts: {e}"))
+        .context("could not trim chat_fts")
 }
 const ALL_ROWS: std::ops::RangeInclusive<i64> = -1..=i64::MAX;
 
@@ -705,7 +703,7 @@ fn index_words(conn: &Connection, chat_id: &str, seq: i64, kind: &str, body: &st
     conn.prepare_cached("INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, ?2, ?3, ?4)")
         .and_then(|mut s| s.execute(params![chat_id, seq, kind, body]))
         .map(|_| ())
-        .map_err(|e| format!("insert chat_fts failed: {e}"))
+        .context("insert chat_fts failed")
 }
 
 fn save_chat_events_tx(
@@ -718,10 +716,10 @@ fn save_chat_events_tx(
 ) -> Result<bool, String> {
     let old: Option<(String, String)> = tx
         .prepare_cached("SELECT state, name FROM chats WHERE id = ?1")
-        .map_err(|e| format!("prepare chat lookup failed: {e}"))?
+        .context("prepare chat lookup failed")?
         .query_row(params![rec.id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()
-        .map_err(|e| format!("read chat state failed: {e}"))?;
+        .context("read chat state failed")?;
     let prev_count = event_count(tx, &rec.id)?;
 
     // The caller only cloned the tail; if SQLite is missing rows before `start_seq`,
@@ -734,7 +732,7 @@ fn save_chat_events_tx(
 
     if prev_count > start_seq {
         tx.execute("DELETE FROM chat_events WHERE chat_id = ?1 AND seq >= ?2", params![rec.id, start_seq as i64])
-            .map_err(|e| format!("could not trim chat_events: {e}"))?;
+            .context("could not trim chat_events")?;
         forget_words(tx, &rec.id, start_seq as i64..=i64::MAX)?;
     }
 
@@ -751,22 +749,22 @@ fn save_chat_events_tx(
     // (the events changed where they are, `chat_db::MARKS`, are none the index has words of)
     for (seq, ev) in edits {
         tx.prepare_cached("UPDATE chat_events SET kind = ?3, payload_json = ?4 WHERE chat_id = ?1 AND seq = ?2")
-            .and_then(|mut s| s.execute(params![rec.id, *seq as i64, ev["kind"].as_str(), ev.to_string()]))
-            .map_err(|e| format!("update chat_event failed: {e}"))?;
+            .and_then(|mut s| s.execute(params![rec.id, *seq as i64, ev.str("kind"), ev.to_string()]))
+            .context("update chat_event failed")?;
     }
     if !tail_events.is_empty() {
         let mut ins_ev = tx
             .prepare_cached(
                 "INSERT OR REPLACE INTO chat_events (chat_id, seq, kind, payload_json) VALUES (?1, ?2, ?3, ?4)",
             )
-            .map_err(|e| format!("prepare chat_events failed: {e}"))?;
+            .context("prepare chat_events failed")?;
         for (i, ev) in tail_events.iter().enumerate() {
             let seq = (start_seq + i) as i64;
             let kind = ev.text("kind");
-            let payload = serde_json::to_string(ev).map_err(|e| format!("serialize event failed: {e}"))?;
+            let payload = serde_json::to_string(ev).context("serialize event failed")?;
             ins_ev
                 .execute(params![rec.id, seq, kind, payload])
-                .map_err(|e| format!("insert chat_event failed: {e}"))?;
+                .context("insert chat_event failed")?;
             if active && let Some((fts_kind, body)) = fts_unit_for_event(ev) {
                 index_words(tx, &rec.id, seq, fts_kind, body)?;
             }
@@ -784,15 +782,15 @@ fn rebuild_fts_for_chat_tx(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> Res
     let row: Option<(String, String)> = tx
         .query_row("SELECT state, name FROM chats WHERE id = ?1", params![chat_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()
-        .map_err(|e| format!("read chat state failed: {e}"))?;
+        .context("read chat state failed")?;
     let Some((_, name)) = row.filter(|(state, _)| state == "active") else { return Ok(()) };
     index_words(tx, chat_id, -1, "title", &name)?;
     let mut stmt = tx
         .prepare_cached("SELECT seq, payload_json FROM chat_events WHERE chat_id = ?1 ORDER BY seq ASC")
-        .map_err(|e| format!("select events for fts failed: {e}"))?;
+        .context("select events for fts failed")?;
     let rows: Vec<(i64, String)> = stmt
         .query_map(params![chat_id], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(|e| format!("query events for fts failed: {e}"))?
+        .context("query events for fts failed")?
         .filter_map(Result::ok)
         .collect();
     for (seq, payload) in rows {
@@ -975,7 +973,7 @@ impl ChatDb {
     fn with_conn<T>(&self, create_if_missing: bool, sync_legacy: bool, f: impl FnOnce(&mut Connection) -> Result<T, String>) -> Result<T, String> {
         let db_path = self.db_path();
         if !create_if_missing && !db_path.is_file() && !self.has_legacy_json() {
-            return Err("chats db does not exist".into());
+            bail!("chats db does not exist");
         }
         let mut guard = lock(&self.slot);
         let needs_open = match guard.as_ref() {
@@ -1097,13 +1095,13 @@ impl ChatDb {
             .map(|(rel, (_, _, cid, _))| (rel.clone(), cid.clone()))
             .collect();
         if !vanished.is_empty() {
-            let tx = conn.transaction().map_err(|e| format!("legacy vanish tx failed: {e}"))?;
+            let tx = conn.transaction().context("legacy vanish tx failed")?;
             for (rel, cid) in &vanished {
                 let _ = forget_words(&tx, cid, ALL_ROWS);
                 let _ = tx.execute("DELETE FROM chats WHERE id = ?1", params![cid]);
                 let _ = tx.execute("DELETE FROM legacy_imports WHERE rel_path = ?1", params![rel]);
             }
-            tx.commit().map_err(|e| format!("legacy vanish commit failed: {e}"))?;
+            tx.commit().context("legacy vanish commit failed")?;
             self.bump_gen();
         }
 
@@ -1117,7 +1115,7 @@ impl ChatDb {
                 .collect();
 
             if !todo.is_empty() {
-                let tx = conn.transaction().map_err(|e| format!("legacy import tx failed: {e}"))?;
+                let tx = conn.transaction().context("legacy import tx failed")?;
                 for (rel, state, path, mt, sz) in todo {
                     let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
                     let Ok(raw) = fs::read_to_string(&path) else { continue };
@@ -1135,9 +1133,9 @@ impl ChatDb {
                         "INSERT OR REPLACE INTO legacy_imports (rel_path, mtime_ns, size, chat_id, sqlite_touched) VALUES (?1, ?2, ?3, ?4, 0)",
                         params![rel, mt, sz, rec.id],
                     )
-                    .map_err(|e| format!("record legacy import failed: {e}"))?;
+                    .context("record legacy import failed")?;
                 }
-                tx.commit().map_err(|e| format!("legacy import commit failed: {e}"))?;
+                tx.commit().context("legacy import commit failed")?;
                 self.bump_gen();
             }
         }
@@ -1154,10 +1152,10 @@ impl ChatDb {
                     .unwrap_or_default()
                     .lines()
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .nonempty()
                     .map(str::to_string)
                     .collect();
-                let tx = conn.transaction().map_err(|e| format!("open_txt import tx failed: {e}"))?;
+                let tx = conn.transaction().context("open_txt import tx failed")?;
                 let existing: i64 = tx.query_row("SELECT count(*) FROM open_chats", [], |r| r.get(0)).unwrap_or(0);
                 if existing == 0 {
                     for (pos, cid) in ids.iter().enumerate() {
@@ -1165,15 +1163,15 @@ impl ChatDb {
                             "INSERT OR REPLACE INTO open_chats (pos, chat_id) VALUES (?1, ?2)",
                             params![pos as i64, cid],
                         )
-                        .map_err(|e| format!("insert open_chat failed: {e}"))?;
+                        .context("insert open_chat failed")?;
                     }
                 }
                 tx.execute(
                     "INSERT OR REPLACE INTO meta (key, value) VALUES ('migrated_open_txt', '1')",
                     [],
                 )
-                .map_err(|e| format!("record open_txt meta failed: {e}"))?;
-                tx.commit().map_err(|e| format!("open_txt import commit failed: {e}"))?;
+                .context("record open_txt meta failed")?;
+                tx.commit().context("open_txt import commit failed")?;
             }
         }
 
@@ -1184,13 +1182,13 @@ impl ChatDb {
     pub fn save_chat(&self, rec: &ChatRecord, events: &[Value], clean_prefix: usize) -> Result<(), String> {
         let res = self.with_conn(true, false, |conn| {
             let any_legacy = self.any_legacy.load(Ordering::Relaxed);
-            let tx = conn.transaction().map_err(|e| format!("save_chat tx failed: {e}"))?;
+            let tx = conn.transaction().context("save_chat tx failed")?;
             let start = clean_prefix.min(events.len());
             if !save_chat_events_tx(&tx, rec, &events[start..], start, &[], any_legacy)? {
                 // SQLite is missing rows before `clean_prefix`, so rewrite the full history.
                 save_chat_events_tx(&tx, rec, events, 0, &[], any_legacy)?;
             }
-            tx.commit().map_err(|e| format!("save_chat commit failed: {e}"))
+            tx.commit().context("save_chat commit failed")
         });
         if res.is_ok() {
             self.bump_gen();
@@ -1206,11 +1204,11 @@ impl ChatDb {
     pub fn save_changes(&self, rec: &ChatRecord, tail_events: &[Value], start_seq: usize, edits: &[(usize, Value)]) -> Result<bool, String> {
         let res = self.with_conn(true, false, |conn| {
             let any_legacy = self.any_legacy.load(Ordering::Relaxed);
-            let tx = conn.transaction().map_err(|e| format!("save_changes tx failed: {e}"))?;
+            let tx = conn.transaction().context("save_changes tx failed")?;
             if !save_chat_events_tx(&tx, rec, tail_events, start_seq, edits, any_legacy)? {
                 return Ok(false);
             }
-            tx.commit().map_err(|e| format!("save_changes commit failed: {e}"))?;
+            tx.commit().context("save_changes commit failed")?;
             Ok(true)
         });
         if res.as_ref().is_ok_and(|&saved| saved) {
@@ -1331,7 +1329,7 @@ impl ChatDb {
                 .query_map(params![rec.id], |r| r.get::<_, String>(0))
                 .str_err()?
                 .filter_map(Result::ok)
-                .filter_map(|s| serde_json::from_str::<Value>(&s).ok())
+                .filter_map(|s| parse_json(&s))
                 .collect();
             Ok(Some(rec.to_full_json(events)))
         })
@@ -1389,7 +1387,7 @@ impl ChatDb {
                 .prepare_cached(&format!("SELECT seq, kind, payload_json FROM chat_events WHERE chat_id = ?1 AND seq {side} ?2 AND kind IN ('user', 'text') ORDER BY seq {order}"))
                 .str_err()?;
             let rows = stmt.query_map(params![chat_id, at as i64], |r| Ok((r.get::<_, u32>(0)?, r.get(1)?, r.get::<_, String>(2)?))).str_err()?;
-            let text = |payload: String| serde_json::from_str::<Value>(&payload).ok()?["text"].as_str().filter(|t| !t.trim().is_empty()).map(str::to_string);
+            let text = |payload: String| parse_json(&payload)?.str("text").nonblank().map(str::to_string);
             Ok(rows.flatten().filter_map(|(at, kind, payload)| Some((at as usize, kind, text(payload)?))).take(most).collect())
         })
         .unwrap_or_default()
@@ -1553,14 +1551,14 @@ impl ChatDb {
                     params![id, i64::from(value.as_bool().unwrap_or(false))],
                 ),
                 "agent_owner" => {
-                    let owner = value.as_str().map(str::trim).filter(|s| !s.is_empty());
+                    let owner = value.as_str().map(str::trim).nonempty();
                     tx.execute(
                         "UPDATE chats SET agent_owner = ?2, rev = rev + 1 WHERE id = ?1 AND state = 'active'",
                         params![id, owner],
                     )
                 }
                 "name" => {
-                    let name = value.as_str().filter(|s| !s.is_empty()).unwrap_or("Chat");
+                    let name = value.as_str().nonempty().unwrap_or("Chat");
                     let n = tx.execute(
                         "UPDATE chats SET name = ?2, rev = rev + 1 WHERE id = ?1 AND state = 'active'",
                         params![id, name],
@@ -1597,7 +1595,7 @@ impl ChatDb {
                     )
                 }
                 "root" => {
-                    let root = value.as_str().filter(|s| !s.is_empty());
+                    let root = value.as_str().nonempty();
                     tx.execute(
                         "UPDATE chats SET root = ?2, rev = rev + 1 WHERE id = ?1 AND state = 'active'",
                         params![id, root],
@@ -1905,8 +1903,8 @@ impl ChatDb {
                     .str_err()?
                     .filter_map(Result::ok)
                     .filter_map(|(seq, kind, payload)| {
-                        let ev: Value = serde_json::from_str(&payload).ok()?;
-                        let text = ev["text"].as_str()?.to_string();
+                        let ev: Value = parse_json(&payload)?;
+                        let text = ev.str("text")?.to_string();
                         Some((seq.max(0) as usize, kind, text))
                     })
                     .collect();

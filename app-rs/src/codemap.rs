@@ -10,8 +10,8 @@
 //! more build after it, and a project built moments ago is not built again (`AGAIN_AFTER`). A build that fails says why
 //! in the map's `state.json`, and a chat goes on without the map.
 
+use crate::prelude::*;
 use crate::paths::{self, Start};
-use crate::store_util::lock;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -170,7 +170,7 @@ fn work() {
 /// One `rbx codemap build`, ended if it runs past `LIMIT`.
 fn build(project: &str) {
     let out = dir(project);
-    let (p, o) = (project.to_string(), out.display().to_string());
+    let (p, o) = (project.to_string(), out.shown());
     let mut c = paths::cli(&["codemap", "build", "--project", &p, "--out", &o]);
     // the same map from the same code every time (Graphify groups files with a hash-ordered method)
     c.env("PYTHONHASHSEED", "0");
@@ -219,7 +219,7 @@ pub fn view(project: &str) -> Value {
     }
     let d = dir(project);
     let state = read(&d.join("state.json"));
-    let built = state["built"].as_u64().unwrap_or(0);
+    let built = state.uint("built");
     let stale = if state["timed_out"] == true { RETRY_TIMED_OUT_SECS } else { STALE_SECS };
     // a poll while its build waits or runs asks for nothing more (the build under way is the fresh map)
     if !lock(&PLAN).busy(project.trim()) && (state.is_null() || crate::remote_common::unix_now().saturating_sub(built) > stale) {
@@ -278,7 +278,7 @@ pub fn files(project: &str, most: usize) -> Vec<String> {
                 if looked > LIST_LOOKED || out.len() >= most {
                     return out;
                 }
-                let name = e.file_name().to_string_lossy().to_string();
+                let name = e.file_name().shown();
                 let Ok(kind) = e.file_type() else { continue };
                 let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
                 if kind.is_symlink() || SKIP_DIRS.iter().any(|d| d.eq_ignore_ascii_case(&name)) {

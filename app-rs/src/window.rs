@@ -1,6 +1,6 @@
 //! The app's window (the `window` feature): the page in a native web view, its own top bar's presses, and the
 //! event loop. Without the feature the app is only ever headless (headless.rs).
-use crate::store_util::lock;
+use crate::prelude::*;
 use super::*;
 
 use tao::{
@@ -76,10 +76,10 @@ fn place_file() -> std::path::PathBuf {
 /// The kept place, if there is one that makes sense (a size no smaller than the window allows, numbers that are numbers).
 /// Missing/null `x`/`y` (e.g. Wayland where global coordinates are unavailable) restores size and maximised state only.
 fn place_from(text: &str) -> Option<Place> {
-    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let v: serde_json::Value = parse_json(text)?;
     let w = v["w"].as_f64()?;
     let h = v["h"].as_f64()?;
-    let max = v["max"].as_bool().unwrap_or(false);
+    let max = v.flag("max");
     let place = |n: f64| n.is_finite() && n.abs() <= 100_000.0;
     let size = |n: f64| n.is_finite() && (300.0..=100_000.0).contains(&n);
     if !size(w) || !size(h) {

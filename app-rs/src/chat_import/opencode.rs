@@ -1,4 +1,4 @@
-use crate::store_util::{Fields, StrErr};
+use crate::prelude::*;
 use std::{
     collections::HashMap,
     fs,
@@ -24,7 +24,7 @@ pub fn databases(root: &Path) -> Vec<PathBuf> {
 
 fn first_said(conn: &Connection, sql: &str, id: &str) -> String {
     let data: Option<String> = conn.query_row(sql, [id], |r| r.get(0)).ok();
-    data.and_then(|d| serde_json::from_str::<Value>(&d).ok()).and_then(|v| v["text"].as_str().map(str::to_string)).unwrap_or_default()
+    data.and_then(|d| parse_json(&d)).and_then(|v| v.owned("text")).unwrap_or_default()
 }
 
 const FIRST_V2: &str = "SELECT data FROM session_message WHERE session_id = ?1 AND type = 'user' ORDER BY seq LIMIT 1";
@@ -72,7 +72,7 @@ pub fn list(root: &Path) -> Result<Vec<Found>, String> {
 fn rows(conn: &Connection, sql: &str, id: &str) -> Result<Vec<(String, Value)>, String> {
     let mut stmt = conn.prepare(sql).str_err()?;
     let rows = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).str_err()?;
-    Ok(rows.filter_map(Result::ok).filter_map(|(k, d)| Some((k, serde_json::from_str(&d).ok()?))).collect())
+    Ok(rows.filter_map(Result::ok).filter_map(|(k, d)| Some((k, parse_json(&d)?))).collect())
 }
 
 fn tool(log: &mut Log, name: &str, call: &str, state: &Value) {
@@ -83,13 +83,13 @@ fn tool(log: &mut Log, name: &str, call: &str, state: &Value) {
 }
 
 fn pictures(files: &Value) -> Vec<String> {
-    let images = files.as_array().into_iter().flatten().filter(|f| f["mime"].as_str().is_some_and(|m| m.starts_with("image/")));
-    images.filter_map(|f| f["data"].as_str().or(f["url"].as_str().filter(|u| u.starts_with("data:")))).take(8).filter_map(crate::attach::save_chat_image_b64).collect()
+    let images = files.as_array().into_iter().flatten().filter(|f| f.str("mime").is_some_and(|m| m.starts_with("image/")));
+    images.filter_map(|f| f.str("data").or(f.str("url").filter(|u| u.starts_with("data:")))).take(8).filter_map(crate::attach::save_chat_image_b64).collect()
 }
 
 fn undone_from(conn: &Connection, table: &str, id: &str) -> Option<String> {
     let data: Option<String> = conn.query_row(&format!("SELECT revert FROM {table} WHERE id = ?1"), [id], |r| r.get(0)).ok()?;
-    serde_json::from_str::<Value>(&data?).ok()?["messageID"].as_str().map(str::to_string)
+    parse_json(&data?)?.owned("messageID")
 }
 
 fn newer(conn: &Connection, id: &str) -> Result<Vec<Value>, String> {
@@ -111,9 +111,9 @@ fn newer(conn: &Connection, id: &str) -> Result<Vec<Value>, String> {
             "user" => log.user(d.text("text"), pictures(&d["files"])),
             "assistant" => {
                 for c in parts.get(&message).into_iter().chain(d["content"].as_array()).flatten() {
-                    match c["type"].as_str() {
+                    match c.str("type") {
                         Some("text") => log.text(c.text("text")),
-                        Some("tool") => tool(&mut log, c["name"].as_str().unwrap_or("tool"), c.text("id"), &c["state"]),
+                        Some("tool") => tool(&mut log, c.str("name").unwrap_or("tool"), c.text("id"), &c["state"]),
                         _ => {}
                     }
                 }
@@ -136,15 +136,15 @@ fn older(conn: &Connection, id: &str) -> Result<Vec<Value>, String> {
         }
         let own: Vec<&Value> = parts.iter().filter(|(k, _)| *k == mid).map(|(_, p)| p).collect();
         if m["role"] == "user" {
-            let text = own.iter().filter(|p| p["type"] == "text" && p["synthetic"] != true && p["ignored"] != true).filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+            let text = own.iter().filter(|p| p["type"] == "text" && p["synthetic"] != true && p["ignored"] != true).filter_map(|p| p.str("text")).collect::<Vec<_>>().join("\n\n");
             let files: Vec<Value> = own.iter().filter(|p| p["type"] == "file").map(|p| (*p).clone()).collect();
             log.user(&text, pictures(&json!(files)));
             continue;
         }
         for p in own {
-            match p["type"].as_str() {
+            match p.str("type") {
                 Some("text") => log.text(p.text("text")),
-                Some("tool") => tool(&mut log, p["tool"].as_str().unwrap_or("tool"), p.text("callID"), &p["state"]),
+                Some("tool") => tool(&mut log, p.str("tool").unwrap_or("tool"), p.text("callID"), &p["state"]),
                 _ => {}
             }
         }

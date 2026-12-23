@@ -24,8 +24,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::prelude::*;
 use crate::{categories, db, learning, paths::{self, PATHS}, remote_common};
-use crate::store_util::{Fields, err_json, lock};
 
 const STORE_DIR: &str = "memory";
 const DB_FILE: &str = "memory.db";
@@ -93,27 +93,27 @@ impl MemoryEntry {
 
     pub fn to_json(&self) -> Value {
         let mut o = Map::new();
-        o.insert("id".into(), json!(self.id));
-        o.insert("kind".into(), json!(self.kind.as_str()));
-        o.insert("title".into(), json!(self.title));
-        o.insert("content".into(), json!(self.content));
+        o.set("id", json!(self.id));
+        o.set("kind", json!(self.kind.as_str()));
+        o.set("title", json!(self.title));
+        o.set("content", json!(self.content));
         if let Some(p) = &self.project {
-            o.insert("project".into(), json!(p));
+            o.set("project", json!(p));
         }
-        o.insert("tags".into(), json!(self.tags));
-        o.insert("source".into(), json!(self.source));
-        o.insert("hlc_ms".into(), json!(self.hlc_ms));
-        o.insert("hlc_seq".into(), json!(self.hlc_seq));
-        o.insert("node_id".into(), json!(self.node_id));
+        o.set("tags", json!(self.tags));
+        o.set("source", json!(self.source));
+        o.set("hlc_ms", json!(self.hlc_ms));
+        o.set("hlc_seq", json!(self.hlc_seq));
+        o.set("node_id", json!(self.node_id));
         if self.deleted {
-            o.insert("deleted".into(), json!(true));
+            o.set("deleted", json!(true));
         }
         Value::Object(o)
     }
 
     pub fn from_json(v: &Value) -> Option<Self> {
-        let id = sanitize_id(v["id"].as_str()?)?;
-        let kind = MemoryKind::parse(v["kind"].as_str()?)?;
+        let id = sanitize_id(v.str("id")?)?;
+        let kind = MemoryKind::parse(v.str("kind")?)?;
         let title = clip_chars(v.text("title"), MAX_TITLE_CHARS);
         let content = clip_bytes(v.text("content"), MAX_CONTENT_BYTES);
         let project = v.filled("project")
@@ -121,7 +121,7 @@ impl MemoryEntry {
         let mut tags = Vec::new();
         if let Some(arr) = v["tags"].as_array() {
             for item in arr.iter().take(MAX_TAGS) {
-                if let Some(t) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(t) = item.as_str().map(str::trim).nonempty() {
                     let clean = clip_chars(t, MAX_TAG_CHARS);
                     if !clean.is_empty() && !tags.contains(&clean) {
                         tags.push(clean);
@@ -129,11 +129,11 @@ impl MemoryEntry {
                 }
             }
         }
-        let source = clip_chars(v["source"].as_str().unwrap_or("user"), 64);
-        let hlc_ms = v["hlc_ms"].as_u64().unwrap_or(0);
-        let hlc_seq = v["hlc_seq"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
-        let node_id = clip_chars(v["node_id"].as_str().unwrap_or("local"), 64);
-        let deleted = v["deleted"].as_bool().unwrap_or(false);
+        let source = clip_chars(v.str("source").unwrap_or("user"), 64);
+        let hlc_ms = v.uint("hlc_ms");
+        let hlc_seq = v.uint("hlc_seq").min(u32::MAX as u64) as u32;
+        let node_id = clip_chars(v.str("node_id").unwrap_or("local"), 64);
+        let deleted = v.flag("deleted");
         Some(MemoryEntry { id, kind, title, content, project, tags, source, hlc_ms, hlc_seq, node_id, deleted })
     }
 }
@@ -143,7 +143,7 @@ pub fn now_ms() -> u64 {
 }
 
 pub fn local_node_id() -> String {
-    remote_common::identity()["id"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or("local").to_string()
+    remote_common::identity().str("id").nonblank().unwrap_or("local").to_string()
 }
 
 pub fn store_dir() -> PathBuf {
@@ -151,7 +151,7 @@ pub fn store_dir() -> PathBuf {
 }
 
 pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), String> {
-    fs::create_dir_all(dir).map_err(|e| format!("could not create memory directory: {e}"))?;
+    fs::create_dir_all(dir).context("could not create memory directory")?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -197,7 +197,7 @@ pub fn sanitize_id(raw: &str) -> Option<String> {
 pub fn validate_safe(title: &str, content: &str) -> Result<(), String> {
     for text in [title, content] {
         if let Some(f) = learning::scan::scan(text).into_iter().next() {
-            return Err(format!("Blocked {} in memory entry: {}", f.kind, f.what));
+            bail!("Blocked {} in memory entry: {}", f.kind, f.what);
         }
     }
     Ok(())
@@ -263,7 +263,7 @@ fn init_memory_schema(conn: &Connection) -> Result<(), String> {
          );
          PRAGMA user_version = 1;",
     )
-    .map_err(|e| format!("could not initialize memory sqlite schema: {e}"))
+    .context("could not initialize memory sqlite schema")
 }
 
 fn write_entry_tx(tx: &rusqlite::Transaction<'_>, entry: &MemoryEntry) -> Result<(), String> {
@@ -296,16 +296,16 @@ fn write_entry_tx(tx: &rusqlite::Transaction<'_>, entry: &MemoryEntry) -> Result
             if entry.deleted { 1i64 } else { 0i64 },
         ],
     )
-    .map_err(|e| format!("could not write memory row: {e}"))?;
+    .context("could not write memory row")?;
     tx.execute("DELETE FROM memory_fts WHERE id = ?1", params![entry.id])
-        .map_err(|e| format!("could not update memory fts: {e}"))?;
+        .context("could not update memory fts")?;
     if !entry.deleted {
         let tags_text = entry.tags.join(" ");
         tx.execute(
             "INSERT INTO memory_fts (id, title, tags, content) VALUES (?1, ?2, ?3, ?4)",
             params![entry.id, entry.title, tags_text, entry.content],
         )
-        .map_err(|e| format!("could not insert memory fts: {e}"))?;
+        .context("could not insert memory fts")?;
     }
     Ok(())
 }
@@ -370,16 +370,16 @@ fn open_and_init_memory_db(dir: &Path) -> Result<Connection, String> {
     let migrated: Option<String> = conn
         .query_row("SELECT value FROM meta WHERE key = 'migrated_from_json'", [], |r| r.get(0))
         .optional()
-        .map_err(|e| format!("could not read memory meta: {e}"))?;
+        .context("could not read memory meta")?;
     let legacy_path = dir.join(LEGACY_ENTRIES_FILE);
     if migrated.is_none() && legacy_path.is_file() {
         let legacy = read_legacy_json_entries(&legacy_path);
-        let tx = conn.transaction().map_err(|e| format!("memory migration tx failed: {e}"))?;
+        let tx = conn.transaction().context("memory migration tx failed")?;
         for entry in &legacy {
             let exists: Option<i64> = tx
                 .query_row("SELECT 1 FROM memory_entries WHERE id = ?1", params![entry.id], |r| r.get(0))
                 .optional()
-                .map_err(|e| format!("memory migration check failed: {e}"))?;
+                .context("memory migration check failed")?;
             if exists.is_none() {
                 write_entry_tx(&tx, entry)?;
             }
@@ -388,8 +388,8 @@ fn open_and_init_memory_db(dir: &Path) -> Result<Connection, String> {
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('migrated_from_json', '1')",
             [],
         )
-        .map_err(|e| format!("memory migration meta write failed: {e}"))?;
-        tx.commit().map_err(|e| format!("memory migration commit failed: {e}"))?;
+        .context("memory migration meta write failed")?;
+        tx.commit().context("memory migration commit failed")?;
     }
     Ok(conn)
 }
@@ -470,11 +470,11 @@ impl MemoryStore {
             *guard = Some(open_and_init_memory_db(&self.dir)?);
         }
         let conn = guard.as_mut().expect("connection initialized");
-        let tx = conn.transaction().map_err(|e| format!("could not start memory tx: {e}"))?;
+        let tx = conn.transaction().context("could not start memory tx")?;
         for entry in touched {
             write_entry_tx(&tx, entry)?;
         }
-        tx.commit().map_err(|e| format!("could not commit memory tx: {e}"))?;
+        tx.commit().context("could not commit memory tx")?;
         #[cfg(unix)]
         db::set_private_db_perms(&self.dir.join(DB_FILE));
         Ok(())
@@ -585,8 +585,8 @@ impl MemoryStore {
             kind,
             title,
             content,
-            project: project.map(str::trim).filter(|s| !s.is_empty()).map(categories::path_key),
-            tags: tags.into_iter().take(MAX_TAGS).map(|t| clip_chars(&t, MAX_TAG_CHARS)).filter(|t| !t.is_empty()).collect(),
+            project: project.map(str::trim).nonempty().map(categories::path_key),
+            tags: tags.into_iter().take(MAX_TAGS).map(|t| clip_chars(&t, MAX_TAG_CHARS)).nonempty().collect(),
             source: clip_chars(source, 64),
             hlc_ms,
             hlc_seq,
@@ -595,7 +595,7 @@ impl MemoryStore {
         };
         let mut g = lock(&self.entries);
         if !g.contains_key(&id) && g.len() >= MAX_ENTRIES {
-            return Err("Memory store reached maximum entry limit.".into());
+            bail!("Memory store reached maximum entry limit.");
         }
         g.insert(id, entry.clone());
         self.persist_entries(&[&entry])?;
@@ -683,7 +683,7 @@ impl MemoryStore {
     }
 
     pub fn list_json(&self, kind: Option<MemoryKind>, project: Option<&str>) -> Value {
-        let proj_key = project.map(str::trim).filter(|s| !s.is_empty()).map(categories::path_key);
+        let proj_key = project.map(str::trim).nonempty().map(categories::path_key);
         let live = self.all_live();
         let mut counts = BTreeMap::new();
         for e in &live {
@@ -709,7 +709,7 @@ impl MemoryStore {
 /// Normalizes a project path into slash-separated segments with no leading/empty components.
 pub fn clean_project_key(project: &str) -> String {
     let raw = categories::path_key(project).replace('\\', "/");
-    raw.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/")
+    raw.split('/').nonempty().collect::<Vec<_>>().join("/")
 }
 
 /// Builds a valid `sanitize_id`-compliant ID under `prefix`, hashing deterministically if over `MAX_ID_CHARS`.
@@ -762,13 +762,13 @@ pub fn encode_query_component(s: &str) -> String {
 /// Builds `/api/memory?...` query path for forwarding desktop reads to the paired server.
 pub fn build_memory_query(kind: Option<&str>, project: Option<&str>, q: Option<&str>, include_guides: bool, limit: usize) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(k) = kind.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(k) = kind.map(str::trim).nonempty() {
         parts.push(format!("kind={}", encode_query_component(k)));
     }
-    if let Some(p) = project.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(p) = project.map(str::trim).nonempty() {
         parts.push(format!("project={}", encode_query_component(p)));
     }
-    if let Some(qs) = q.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(qs) = q.map(str::trim).nonempty() {
         parts.push(format!("q={}", encode_query_component(qs)));
     }
     if include_guides {
@@ -814,7 +814,7 @@ fn refresh_cache_async<T: Clone + Send + 'static>(
 #[cfg_attr(not(feature = "window"), allow(dead_code))]
 fn refresh_about_async() {
     refresh_cache_async(&REFRESHING_ABOUT, &REMOTE_ABOUT_CACHE, "/api/about-you", |v| {
-        v["text"].as_str().map(|t| {
+        v.str("text").map(|t| {
             let clean = t.trim_end_matches(['\r', '\n']);
             Some(if clean.trim().is_empty() { String::new() } else { clean.to_string() })
         })
@@ -869,8 +869,8 @@ pub fn extract_house_rules_from_json(v: &Value, project: Option<&str>) -> Option
     let mut all = None;
     let mut game = None;
     for item in entries {
-        let Some(id) = item["id"].as_str() else { continue };
-        let Some(content) = item["content"].as_str() else { continue };
+        let Some(id) = item.str("id") else { continue };
+        let Some(content) = item.str("content") else { continue };
         if id == "rule/global" {
             all = Some(content.to_string());
         } else if proj_id.as_deref() == Some(id) {
@@ -929,9 +929,8 @@ pub fn write_about_you(text: &str) -> Result<Value, String> {
                 }
                 return Ok(v);
             }
-            return Err(v["why"]
-                .as_str()
-                .or_else(|| v["error"].as_str())
+            return Err(v.str("why")
+                .or_else(|| v.str("error"))
                 .unwrap_or("Could not save About you on server.")
                 .to_string());
         }
@@ -953,8 +952,8 @@ pub fn api_get(kind: Option<&str>, project: Option<&str>, q: Option<&str>, inclu
         if let Some(mut v) = sync::remote_get(&peer.id, &path) {
             if v["ok"].as_bool() == Some(true) {
                 if let Some(sync_obj) = v.get_mut("sync").and_then(Value::as_object_mut) {
-                    sync_obj.insert("source".into(), json!("network"));
-                    sync_obj.insert("server".into(), json!(peer.name));
+                    sync_obj.set("source", json!("network"));
+                    sync_obj.set("server", json!(peer.name));
                 } else {
                     v["sync"] = json!({"source": "network", "server": peer.name});
                 }
@@ -963,7 +962,7 @@ pub fn api_get(kind: Option<&str>, project: Option<&str>, q: Option<&str>, inclu
         }
     }
     let mem = MemoryStore::shared();
-    if let Some(query_str) = q.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(query_str) = q.map(str::trim).nonempty() {
         let hits = search::search(mem, Some(&PATHS.kit), query_str, project, include_guides, limit.clamp(1, 50));
         return json!({
             "ok": true,
@@ -978,13 +977,13 @@ pub fn api_get(kind: Option<&str>, project: Option<&str>, q: Option<&str>, inclu
 
 /// HTTP `POST /api/memory` handler (proxies writes/searches to paired always-on server on desktop).
 pub fn api_post(body: &Value) -> Value {
-    let action = body["action"].as_str().unwrap_or("upsert").trim().to_ascii_lowercase();
+    let action = body.str("action").unwrap_or("upsert").trim().to_ascii_lowercase();
     if let Some(peer) = sync::primary_server_peer() {
         if let Some(v) = sync::remote_post(&peer.id, "/api/memory", body) {
             if v["ok"].as_bool() == Some(true) {
                 match action.as_str() {
                     "delete" => {
-                        if let Some(id) = body["id"].as_str() {
+                        if let Some(id) = body.str("id") {
                             let _ = MemoryStore::shared().delete(id);
                         }
                     }
@@ -1003,8 +1002,8 @@ pub fn api_post(body: &Value) -> Value {
     match action.as_str() {
         "search" => {
             let q = body.text("query");
-            let project = body["project"].as_str();
-            let include_guides = body["include_guides"].as_bool().unwrap_or(false);
+            let project = body.str("project");
+            let include_guides = body.flag("include_guides");
             let limit = body["limit"].as_u64().unwrap_or(12).clamp(1, 50) as usize;
             let hits = search::search(mem, Some(&PATHS.kit), q, project, include_guides, limit);
             json!({"ok": true, "hits": hits.iter().map(search::SearchHit::to_json).collect::<Vec<_>>()})
@@ -1021,7 +1020,7 @@ pub fn api_post(body: &Value) -> Value {
             }
         }
         "upsert" => {
-            let Some(kind) = body["kind"].as_str().and_then(MemoryKind::parse) else {
+            let Some(kind) = body.str("kind").and_then(MemoryKind::parse) else {
                 return err_json("Invalid memory kind (expected about, rule, note, or reflection).");
             };
             let title = body.text("title").trim();

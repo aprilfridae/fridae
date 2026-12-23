@@ -5,6 +5,7 @@
 //! dialog is the desktop's own dialog program: `zenity` (GNOME and most desktops) or else `kdialog` (KDE). When
 //! neither is installed the picker says so in the log and returns nothing (the window's typed path fields still work).
 
+use crate::prelude::*;
 use std::path::PathBuf;
 
 /// What the dialog asks for.
@@ -59,7 +60,7 @@ impl Dialog {
     }
 
     pub fn pick_files(self) -> Option<Vec<PathBuf>> {
-        Some(self.show(Kind::Files)).filter(|v| !v.is_empty())
+        Some(self.show(Kind::Files)).nonempty()
     }
 
     pub fn save_file(self) -> Option<PathBuf> {
@@ -125,7 +126,7 @@ pub fn zenity_args(d: &Dialog, kind: Kind) -> Vec<String> {
     match (&d.directory, &d.file_name, kind) {
         (Some(dir), Some(name), Kind::Save) => a.push(format!("--filename={}", unix_join(dir, name))),
         (None, Some(name), Kind::Save) => a.push(format!("--filename={name}")),
-        (Some(dir), _, _) => a.push(format!("--filename={}/", dir.display().to_string().trim_end_matches('/'))),
+        (Some(dir), _, _) => a.push(format!("--filename={}/", dir.shown().trim_end_matches('/'))),
         _ => {}
     }
     if kind != Kind::Folder {
@@ -146,7 +147,7 @@ pub fn kdialog_args(d: &Dialog, kind: Kind) -> Vec<String> {
     let start = match (&d.directory, &d.file_name, kind) {
         (Some(dir), Some(name), Kind::Save) => unix_join(dir, name),
         (None, Some(name), Kind::Save) => name.clone(),
-        (Some(dir), _, _) => dir.display().to_string(),
+        (Some(dir), _, _) => dir.shown(),
         _ => ".".to_string(),
     };
     // a starting place that begins with "-" would be read as one of kdialog's options: it is written as "./-..."
@@ -169,7 +170,7 @@ pub fn kdialog_args(d: &Dialog, kind: Kind) -> Vec<String> {
 
 /// A folder and a file name joined with "/" (these programs are Linux's; tests run everywhere).
 fn unix_join(dir: &std::path::Path, name: &str) -> String {
-    format!("{}/{name}", dir.display().to_string().trim_end_matches('/'))
+    format!("{}/{name}", dir.shown().trim_end_matches('/'))
 }
 
 fn globs(exts: &[String]) -> String {
@@ -179,7 +180,7 @@ fn globs(exts: &[String]) -> String {
 /// The paths a dialog program printed, one per line.
 #[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
 pub fn parse_output(out: &str) -> Vec<PathBuf> {
-    out.lines().map(|l| l.trim_end_matches('\r')).filter(|l| !l.trim().is_empty()).map(PathBuf::from).collect()
+    out.lines().map(|l| l.trim_end_matches('\r')).nonblank().map(PathBuf::from).collect()
 }
 
 #[cfg(test)]

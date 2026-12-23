@@ -1,8 +1,8 @@
 //! "Undo the night": puts an overnight run's project files back to the git checkpoint taken when the night began, and
 //! Roblox Studio's scripts back by time through the Fridae plugin (saving the scripts as they are to disk first).
 
+use crate::prelude::*;
 use crate::{paths::{self, Start}, plugin, projects};
-use crate::store_util::{Fields, StrErr};
 use serde_json::Value;
 use std::{fs, path::{Path, PathBuf}};
 
@@ -54,7 +54,7 @@ impl StudioLink for Live {
         let file = paths::work("tmp").join(format!("before-undo-{}.json", paths::random_hex(1)));
         fs::create_dir_all(file.parent().unwrap_or(Path::new("."))).str_err()?;
         fs::write(&file, serde_json::to_vec(&data).str_err()?).str_err()?;
-        let out = paths::cli(&["project", "save_scripts", "--from", &file.display().to_string(), "--out", &folder.display().to_string()]).run_output();
+        let out = paths::cli(&["project", "save_scripts", "--from", &file.shown(), "--out", &folder.shown()]).run_output();
         let _ = fs::remove_file(&file);
         match out {
             Ok(o) if o.status.success() => Ok(()),
@@ -73,7 +73,7 @@ pub(crate) enum StudioOutcome { Restored, NothingChanged, NoSnapshot, Failed }
 pub(crate) fn studio_outcome(r: &Value) -> StudioOutcome {
     if r["no_snapshot"] == true { StudioOutcome::NoSnapshot }
     else if r["ok"] != true || r["blocked"].is_string() { StudioOutcome::Failed }
-    else if r["undone"].as_u64().unwrap_or(0) == 0 && r["scripts"].as_u64().unwrap_or(0) == 0 { StudioOutcome::NothingChanged }
+    else if r.uint("undone") == 0 && r.uint("scripts") == 0 { StudioOutcome::NothingChanged }
     else { StudioOutcome::Restored }
 }
 
@@ -98,7 +98,7 @@ fn before_undo_folder(project: Option<&str>, stamp: &str) -> PathBuf {
 }
 
 fn shown(folder: &Path, project: Option<&str>) -> String {
-    project.and_then(|p| folder.strip_prefix(p).ok()).map_or_else(|| folder.display().to_string(), |r| r.display().to_string().replace('\\', "/"))
+    project.and_then(|p| folder.strip_prefix(p).ok()).map_or_else(|| folder.shown(), |r| r.shown().replace('\\', "/"))
 }
 
 fn refused(why: String) -> PutBack {
@@ -128,7 +128,7 @@ pub fn put_back(cp: &Checkpoint, link: &dyn StudioLink) -> PutBack {
         let r = link.revert(cp.at, cp.exact);
         match studio_outcome(&r) {
             StudioOutcome::NoSnapshot => { let _ = fs::remove_dir_all(&folder); return refused(STUDIO_RESTARTED.into()); }
-            StudioOutcome::Failed => { out.studio_ok = false; out.lines.push(format!("Studio: {}", r["text"].as_str().unwrap_or("it did not answer."))); }
+            StudioOutcome::Failed => { out.studio_ok = false; out.lines.push(format!("Studio: {}", r.str("text").unwrap_or("it did not answer."))); }
             StudioOutcome::NothingChanged if cp.exact => out.lines.push("Studio: nothing there had changed since then.".into()),
             StudioOutcome::NothingChanged | StudioOutcome::Restored => out.lines.push(format!("Studio: {}", r.text("text"))),
         }
