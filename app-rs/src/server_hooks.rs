@@ -1662,48 +1662,17 @@ pub fn handle_inbound_webhook(
 // ------------------------------------------------------------------ Dedicated Webhook Rate Limiter
 
 const MAX_WEBHOOK_FAILS: usize = 15;
-const WEBHOOK_RATE_WINDOW: Duration = Duration::from_secs(300);
-const MAX_WEBHOOK_RATE_PEERS: usize = 512;
-
-static WEBHOOK_RATE: LazyLock<Mutex<HashMap<String, VecDeque<Instant>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn prune_rate_queue(q: &mut VecDeque<Instant>, now: Instant) {
-    while q.front().is_some_and(|t| now.duration_since(*t) > WEBHOOK_RATE_WINDOW) {
-        q.pop_front();
-    }
-}
+static WEBHOOK_RATE: rc::FailLimit = rc::FailLimit::new(Duration::from_secs(300), MAX_WEBHOOK_FAILS, 512);
 
 /// Returns `true` if `peer` is within the dedicated inbound webhook failure rate limit
 /// (15 failures per 5 minutes -> `false` => HTTP 429). Isolated from `web_ui::WebState`.
-pub fn check_webhook_rate(peer: &str) -> bool {
-    let mut map = lock(&WEBHOOK_RATE);
-    let Some(q) = map.get_mut(peer) else { return true };
-    prune_rate_queue(q, Instant::now());
-    q.len() < MAX_WEBHOOK_FAILS
-}
+pub fn check_webhook_rate(peer: &str) -> bool { !WEBHOOK_RATE.reached(peer) }
 
 /// Records an inbound webhook authentication/routing failure (`401`/`403`/`404`) for `peer`.
-pub fn record_webhook_failure(peer: &str) {
-    let mut map = lock(&WEBHOOK_RATE);
-    let now = Instant::now();
-    if map.len() >= MAX_WEBHOOK_RATE_PEERS && !map.contains_key(peer) {
-        map.retain(|_, q| q.back().is_some_and(|t| now.duration_since(*t) <= WEBHOOK_RATE_WINDOW));
-        if map.len() >= MAX_WEBHOOK_RATE_PEERS
-            && let Some(oldest_key) = map.iter().min_by_key(|(_, q)| q.back().copied()).map(|(k, _)| k.clone())
-        {
-            map.remove(&oldest_key);
-        }
-    }
-    let q = map.entry(peer.to_string()).or_default();
-    prune_rate_queue(q, now);
-    if q.len() < MAX_WEBHOOK_FAILS { q.push_back(now); }
-}
+pub fn record_webhook_failure(peer: &str) { WEBHOOK_RATE.record(peer); }
 
 /// Clears recorded webhook failures for `peer` after a valid webhook delivery.
-pub fn clear_webhook_failures(peer: &str) {
-    lock(&WEBHOOK_RATE).remove(peer);
-}
+pub fn clear_webhook_failures(peer: &str) { WEBHOOK_RATE.clear(peer); }
 
 // ------------------------------------------------------------------ Outbound Notifications
 

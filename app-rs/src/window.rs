@@ -816,53 +816,34 @@ fn disable_wk_60fps_in_prefs_with_class(
 
     exception::catch(AssertUnwindSafe(|| unsafe {
         const KEY: &str = "PreferPageRenderingUpdatesNear60FPSEnabled";
-        let key_sel = sel!(key);
+        // the throttle's own entry in one of WebKit's lists of features
+        let throttle_in = |list: *mut AnyObject| -> Option<&AnyObject> {
+            let list = list.as_ref()?;
+            let count: usize = msg_send![list, count];
+            (0..count).find_map(|i| {
+                let feat: *mut AnyObject = msg_send![list, objectAtIndex: i];
+                let feat = feat.as_ref()?;
+                let has_key: Bool = msg_send![feat, respondsToSelector: sel!(key)];
+                let key: *mut NSString = if has_key.as_bool() { msg_send![feat, key] } else { return None };
+                (key.as_ref()?.to_string() == KEY).then_some(feat)
+            })
+        };
 
         let has_feats: Bool = msg_send![prefs_cls, respondsToSelector: sel!(_features)];
         let has_set_feat: Bool = msg_send![prefs, respondsToSelector: sel!(_setEnabled:forFeature:)];
         if has_feats.as_bool() && has_set_feat.as_bool() {
-            let list: *mut AnyObject = msg_send![prefs_cls, _features];
-            if !list.is_null() {
-                let count: usize = msg_send![&*list, count];
-                for i in 0..count {
-                    let feat: *mut AnyObject = msg_send![&*list, objectAtIndex: i];
-                    if feat.is_null() {
-                        continue;
-                    }
-                    let has_key: Bool = msg_send![&*feat, respondsToSelector: key_sel];
-                    if !has_key.as_bool() {
-                        continue;
-                    }
-                    let key: *mut NSString = msg_send![&*feat, key];
-                    if !key.is_null() && (&*key).to_string() == KEY {
-                        let _: () = msg_send![prefs, _setEnabled: Bool::NO, forFeature: &*feat];
-                        return true;
-                    }
-                }
+            if let Some(feat) = throttle_in(msg_send![prefs_cls, _features]) {
+                let _: () = msg_send![prefs, _setEnabled: Bool::NO, forFeature: feat];
+                return true;
             }
         }
 
         let has_exp: Bool = msg_send![prefs_cls, respondsToSelector: sel!(_experimentalFeatures)];
         let has_set_exp: Bool = msg_send![prefs, respondsToSelector: sel!(_setEnabled:forExperimentalFeature:)];
         if has_exp.as_bool() && has_set_exp.as_bool() {
-            let list: *mut AnyObject = msg_send![prefs_cls, _experimentalFeatures];
-            if !list.is_null() {
-                let count: usize = msg_send![&*list, count];
-                for i in 0..count {
-                    let feat: *mut AnyObject = msg_send![&*list, objectAtIndex: i];
-                    if feat.is_null() {
-                        continue;
-                    }
-                    let has_key: Bool = msg_send![&*feat, respondsToSelector: key_sel];
-                    if !has_key.as_bool() {
-                        continue;
-                    }
-                    let key: *mut NSString = msg_send![&*feat, key];
-                    if !key.is_null() && (&*key).to_string() == KEY {
-                        let _: () = msg_send![prefs, _setEnabled: Bool::NO, forExperimentalFeature: &*feat];
-                        return true;
-                    }
-                }
+            if let Some(feat) = throttle_in(msg_send![prefs_cls, _experimentalFeatures]) {
+                let _: () = msg_send![prefs, _setEnabled: Bool::NO, forExperimentalFeature: feat];
+                return true;
             }
         }
         false

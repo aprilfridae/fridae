@@ -22,6 +22,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::prelude::*;
+use crate::app_mcp::tools::chats::{NOT_IN_VIEW, Part, read_part};
 use crate::{
     agents::{self, Agent, Ask, Sender},
     app_mcp::{access, chat_link, project_id, run_id},
@@ -42,7 +43,6 @@ const PERSIST_MIN_INTERVAL: Duration = Duration::from_secs(2);
 const STREAM_DEBOUNCE: Duration = Duration::from_millis(250);
 #[cfg(all(feature = "window", not(test)))]
 const STREAM_HEARTBEAT: Duration = Duration::from_secs(25);
-const READ_BUDGET: usize = 30_000;
 
 /// Splits a remote-qualified chat id `<machine_id>~<chat_id>` into `(machine_id, raw_chat_id)`.
 pub fn split_qualified(id: &str) -> Option<(&str, &str)> {
@@ -413,60 +413,14 @@ impl RelayHub {
             (json!(chat["status"] == "closed"), if chat["status"] == "working" { chat["latestRunId"].clone() } else { Value::Null }, json!(machine_name), json!(online));
 
         let u64_p = |k: &str| params.get(k).and_then(Value::as_u64);
-        let view = params.str("view").unwrap_or("messages");
         let (limit, max) = (u64_p("limit").unwrap_or(20).clamp(1, 100) as usize, u64_p("maxCharsPerItem").unwrap_or(4_000).clamp(1, 20_000) as usize);
         let (after, before) = (params.get("afterPosition").and_then(Value::as_i64), params.get("beforePosition").and_then(Value::as_i64));
         let (offset, around, radius) = (u64_p("textOffset").unwrap_or(0) as usize, u64_p("around").map(|a| a as usize), u64_p("radius").unwrap_or(6).clamp(1, 50) as usize);
         let item_id = params.filled("itemId");
 
-        let viewed: Vec<(usize, &Value)> = events.iter().enumerate().map(|(i, e)| (base_position + i, e))
-            .filter(|(_, e)| view == "activity" || matches!(e.str("kind"), Some("user" | "text" | "error"))).collect();
-
-        let (picked, has_more, newest_first): (Vec<(usize, &Value)>, bool, bool) = if let Some(iid) = item_id {
-            let pos = iid.strip_prefix('i').and_then(|p| p.parse::<usize>().ok());
-            let hit = viewed.iter().find(|(p, _)| Some(*p) == pos).copied()
-                .ok_or_else(|| err("invalid_request", "That item is not in this chat's view. Read the chat again for item ids."))?;
-            (vec![hit], false, false)
-        } else if let Some(c) = around {
-            let before_v: Vec<_> = viewed.iter().filter(|(p, _)| *p < c).copied().collect();
-            let later: Vec<_> = viewed.iter().filter(|(p, _)| *p >= c).copied().collect();
-            let take = radius + usize::from(later.first().is_some_and(|(p, _)| *p == c));
-            let window = before_v.iter().skip(before_v.len().saturating_sub(radius)).chain(later.iter().take(take)).copied().collect();
-            (window, later.len() > take, false)
-        } else if let Some(a) = after {
-            let later: Vec<_> = viewed.iter().filter(|(p, _)| *p as i64 > a).copied().collect();
-            (later.iter().take(limit).copied().collect(), later.len() > limit, false)
-        } else {
-            let upto = before.map_or(usize::MAX, |b| usize::try_from(b).unwrap_or(0));
-            let earlier: Vec<_> = viewed.iter().filter(|(p, _)| *p < upto).copied().collect();
-            (earlier.iter().skip(earlier.len().saturating_sub(limit)).copied().collect(), false, true)
-        };
-
-        let item_offset = if item_id.is_some() { offset } else { 0 };
-        // Format each item once. Trimming only drops items from either end and each item's serialised size is known
-        // up front, so a page is never re-formatted (chars().skip().take()) or re-serialised per item removed.
-        let items: Vec<Value> = picked.iter().map(|(p, e)| format_read_item(*p, e, item_offset, max)).collect();
-        let item_lens: Vec<usize> = items.iter().map(|v| v.to_string().len() + 1).collect();
-        let (mut start, mut end) = (0usize, picked.len());
-        // A generous upper bound for everything but the items (keys, chat, positions, booleans); over-trimming by a
-        // few bytes is harmless and keeps the real response comfortably inside READ_BUDGET.
-        let mut size = json!(chat).to_string().len() + 160 + item_lens.iter().sum::<usize>();
-        let mut has_more = has_more;
-        while size > READ_BUDGET && end > start {
-            // a window keeps what is nearest its position
-            let drop_first = around.map_or(newest_first, |c| c.abs_diff(picked[start].0) > c.abs_diff(picked[end - 1].0));
-            if drop_first { size -= item_lens[start]; start += 1; } else { end -= 1; size -= item_lens[end]; }
-            has_more = true;
-        }
-        let kept = &picked[start..end];
-        let earlier = kept.first().filter(|(first, _)| viewed.iter().any(|(p, _)| p < first)).map(|(p, _)| json!(p)).unwrap_or(Value::Null);
-        Ok(json!({
-            "chat": chat,
-            "items": items[start..end].to_vec(),
-            "nextPosition": kept.last().map(|(p, _)| json!(p)).unwrap_or(Value::Null),
-            "hasMore": has_more,
-            "earlierPosition": earlier,
-        }))
+        let activity = params.str("view") == Some("activity");
+        let part = Part { activity, item: item_id, offset: if item_id.is_some() { offset } else { 0 }, limit, max, after, before, around, radius };
+        read_part(&chat, &events, base_position, &part).ok_or_else(|| err("invalid_request", NOT_IN_VIEW))
     }
 
     /// Waits on the live streamed status of a remote chat until idle/closed or timeout.
@@ -569,32 +523,6 @@ fn qualify_command_result(res: &mut Value, machine_id: &str, machine_name: &str)
         obj.set("machine", json!(machine_id));
         obj.set("machineName", json!(machine_name));
     }
-}
-
-fn format_read_item(position: usize, e: &Value, offset: usize, max: usize) -> Value {
-    let full: Option<String> = match e.str("text") {
-        Some(t) => Some(t.to_string()),
-        None => {
-            let mut rest = e.as_object().cloned().unwrap_or_default();
-            rest.remove("kind");
-            if matches!(e.str("kind"), Some("appcard" | "appcard_done")) {
-                rest.remove("card");
-            }
-            (!rest.is_empty()).then(|| Value::Object(rest).to_string())
-        }
-    };
-    let mut item = json!({"position": position, "itemId": format!("i{position}"), "type": e.text("kind"), "text": null, "textTruncated": false});
-    if let Some(full) = full {
-        let total = full.chars().count();
-        let shown: String = full.chars().skip(offset).take(max).collect();
-        let end = offset + shown.chars().count();
-        item["text"] = json!(shown);
-        if end < total {
-            item["textTruncated"] = json!(true);
-            item["nextTextOffset"] = json!(end);
-        }
-    }
-    item
 }
 
 fn resolve_target_chat(payload: &Value) -> Result<Arc<Agent>, (String, String)> {

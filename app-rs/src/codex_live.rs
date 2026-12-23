@@ -159,24 +159,22 @@ fn state_of(live: &Arc<Live>) -> Arc<CodexState> {
     s
 }
 
+/// The state of a kept Codex process with the thread and the turn it is in, while it is in one.
+fn active(live: &Arc<Live>) -> Option<(Arc<CodexState>, String, String)> {
+    let state = live.state().filter(|_| !live.exited())?.downcast::<CodexState>().ok()?;
+    let (thread, turn) = {
+        let g = lock(&state.inner);
+        (g.thread_id.clone()?, g.active_turn_id.clone()?)
+    };
+    Some((state, thread, turn))
+}
+
 /// Sends a native `turn/steer` JSON-RPC request to the active turn of a kept Codex process.
 ///
 /// Returns `true` if the steer was written to stdin for the active `(threadId, turnId)`. If Codex later
 /// rejects it (e.g. racing with `turn/completed`), the turn loop returns it in `End::rejected_steers`.
 pub fn steer(live: &Arc<Live>, text: &str) -> bool {
-    if live.exited() {
-        return false;
-    }
-    let Some(state) = live.state().and_then(|s| s.downcast::<CodexState>().ok()) else {
-        return false;
-    };
-    let (thread_id, turn_id) = {
-        let g = lock(&state.inner);
-        match (g.thread_id.clone(), g.active_turn_id.clone()) {
-            (Some(th), Some(tu)) => (th, tu),
-            _ => return false,
-        }
-    };
+    let Some((state, thread_id, turn_id)) = active(live) else { return false };
     let id = live.next_request();
     {
         let mut g = lock(&state.inner);
@@ -203,19 +201,7 @@ pub fn steer(live: &Arc<Live>, text: &str) -> bool {
 
 /// Sends a clean `turn/interrupt` for the active turn without killing the kept Codex process.
 pub fn interrupt(live: &Arc<Live>) -> bool {
-    if live.exited() {
-        return false;
-    }
-    let Some(state) = live.state().and_then(|s| s.downcast::<CodexState>().ok()) else {
-        return false;
-    };
-    let (thread_id, turn_id) = {
-        let g = lock(&state.inner);
-        match (g.thread_id.clone(), g.active_turn_id.clone()) {
-            (Some(th), Some(tu)) => (th, tu),
-            _ => return false,
-        }
-    };
+    let Some((_, thread_id, turn_id)) = active(live) else { return false };
     let id = live.next_request();
     live.write(&rpc_req(id, "turn/interrupt", json!({"threadId": thread_id, "turnId": turn_id}))).is_ok()
 }
@@ -387,27 +373,6 @@ impl StreamTurn {
                         }
                         None
                     }
-                    "commandExecution" => {
-                        tool_args = item.str("command").nonblank().map(|c| json!({"command": c}));
-                        Some("run_command".to_string())
-                    }
-                    "fileChange" => {
-                        tool_args = item["changes"]
-                            .as_array()
-                            .and_then(|a| a.first())
-                            .and_then(|c| c.str("path"))
-                            .nonblank()
-                            .map(|p| json!({"path": p}));
-                        Some("Edit".to_string())
-                    }
-                    "webSearch" => {
-                        tool_args = item.str("query").nonblank().map(|q| json!({"query": q}));
-                        Some("WebSearch".to_string())
-                    }
-                    "imageView" => {
-                        tool_args = item.str("path").nonblank().map(|p| json!({"path": p}));
-                        Some("Read".to_string())
-                    }
                     "imageGeneration" if done => {
                         if let Some(p) = item.str("savedPath").nonblank() {
                             out.push(Out::Pictures(vec![p.to_string()]));
@@ -444,7 +409,10 @@ impl StreamTurn {
                         out.push(Out::Compaction { state: if done { "done" } else { "running" }, error: None });
                         None
                     }
-                    _ => None,
+                    kind => crate::codex::own_tool(kind, item).map(|(name, args)| {
+                        tool_args = args;
+                        name.to_string()
+                    }),
                 };
                 if let Some(name) = tool {
                     if !done {

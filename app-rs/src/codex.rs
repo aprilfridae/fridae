@@ -212,6 +212,36 @@ pub fn default_model() -> Option<String> {
     list.iter().find(|(id, _)| id.contains("astra")).or(list.first()).map(|(id, _)| id.clone())
 }
 
+/// What a step of Codex's own tools is called in the chat, and what it was given. `codex exec` and the app server name
+/// the same steps in their own way.
+pub(crate) fn own_tool(kind: &str, item: &Value) -> Option<(&'static str, Option<Value>)> {
+    let given = |of: &Value, key: &str| of.str(key).nonblank().map(|v| json!({key: v}));
+    Some(match kind {
+        "command_execution" | "commandExecution" => ("run_command", given(item, "command")),
+        "file_change" | "fileChange" => ("Edit", given(&item["changes"][0], "path")),
+        "web_search" | "webSearch" => ("WebSearch", given(item, "query")),
+        "imageView" => ("Read", given(item, "path")),
+        _ => return None,
+    })
+}
+
+/// Gives a run its MCP servers and the app's own toolbox as `-c` overrides.
+fn add_servers(cmd: &mut Command, servers: &Value, toolbox: Option<&crate::app_mcp::Wire>) {
+    let (overrides, extra_env) = server_overrides(servers);
+    for o in overrides {
+        cmd.args(["-c", &o]);
+    }
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    if let Some(w) = toolbox {
+        for o in toolbox_overrides(&w.url) {
+            cmd.args(["-c", &o]);
+        }
+        cmd.env("FRIDAE_MCP_KEY", &w.raw);
+    }
+}
+
 /// Builds the `codex exec` (or `codex exec resume`) command for one turn in `workspace` with per-turn `-c` MCP overrides.
 ///
 /// Uses `-c sandbox_mode="workspace-write"` in Ask me (so both `exec` and `exec resume` accept it — `exec resume`
@@ -250,19 +280,7 @@ pub fn command(
     for img in images {
         cmd.arg("-i").arg(img);
     }
-    let (overrides, extra_env) = server_overrides(servers);
-    for o in overrides {
-        cmd.args(["-c", &o]);
-    }
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
-    if let Some(w) = toolbox {
-        for o in toolbox_overrides(&w.url) {
-            cmd.args(["-c", &o]);
-        }
-        cmd.env("FRIDAE_MCP_KEY", &w.raw);
-    }
+    add_servers(&mut cmd, servers, toolbox);
     if let Some(id) = thread {
         cmd.arg(id);
     }
@@ -285,19 +303,7 @@ pub fn app_server_command(
     let mut cmd = Command::new(exe);
     cmd.args(["app-server", "--stdio"]);
     cmd.args(["-c", if full { "sandbox_mode=\"danger-full-access\"" } else { "sandbox_mode=\"workspace-write\"" }]);
-    let (overrides, extra_env) = server_overrides(servers);
-    for o in overrides {
-        cmd.args(["-c", &o]);
-    }
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
-    if let Some(w) = toolbox {
-        for o in toolbox_overrides(&w.url) {
-            cmd.args(["-c", &o]);
-        }
-        cmd.env("FRIDAE_MCP_KEY", &w.raw);
-    }
+    add_servers(&mut cmd, servers, toolbox);
     cmd.current_dir(workspace);
     cmd
 }
@@ -502,18 +508,6 @@ impl Turn {
                         }
                         None
                     }
-                    "command_execution" => {
-                        tool_args = item.str("command").nonblank().map(|c| json!({"command": c}));
-                        Some("run_command".to_string())
-                    }
-                    "file_change" => {
-                        tool_args = item["changes"].as_array().and_then(|a| a.first()).and_then(|c| c.str("path")).nonblank().map(|p| json!({"path": p}));
-                        Some("Edit".to_string())
-                    }
-                    "web_search" => {
-                        tool_args = item.str("query").nonblank().map(|q| json!({"query": q}));
-                        Some("WebSearch".to_string())
-                    }
                     "mcp_tool_call" => {
                         let tool = item.str("tool").or(item.str("name")).unwrap_or("a tool");
                         if let Some(server) = item.str("server").filter(|s| matches!(*s, "fridae" | "fridae-direct")) {
@@ -533,7 +527,10 @@ impl Turn {
                         }
                         Some(tool.to_string())
                     }
-                    _ => None,
+                    kind => own_tool(kind, item).map(|(name, args)| {
+                        tool_args = args;
+                        name.to_string()
+                    }),
                 };
                 if let Some(name) = tool.filter(|_| self.shown.insert(id)) {
                     push_tool_out(&mut out, name, tool_args);

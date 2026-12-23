@@ -393,11 +393,33 @@ fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
     let offset = opt_int(args, "textOffset", 0, i64::MAX)?.unwrap_or(0) as usize;
     let around = opt_int(args, "around", 0, i64::MAX)?.map(|a| a as usize);
     let radius = opt_int(args, "radius", 1, 50)?.unwrap_or(6) as usize;
-    let viewed: Vec<_> = events.iter().enumerate().filter(|(_, e)| view == "activity" || matches!(e.str("kind"), Some("user" | "text" | "error"))).collect();
-    let (picked, has_more, newest_first) = if let Some(item_id) = text(args, "itemId") {
-        let pos = item_id.strip_prefix('i').and_then(|p| p.parse::<usize>().ok());
-        let hit = viewed.iter().find(|(p, _)| Some(*p) == pos).copied().ok_or_else(|| fail("invalid_request", "That item is not in this chat's view. Read the chat again for item ids."))?;
-        (vec![hit], false, false)
+    let part = Part { activity: view == "activity", item: text(args, "itemId"), offset: if args.contains_key("itemId") { offset } else { 0 }, limit, max, after, before, around, radius };
+    read_part(&chat, &events, 0, &part).ok_or_else(|| fail("invalid_request", NOT_IN_VIEW))
+}
+
+/// Which items of a chat `chat_read` is asked for, and how much of each.
+pub(crate) struct Part<'a> {
+    pub activity: bool,
+    pub item: Option<&'a str>,
+    pub offset: usize,
+    pub limit: usize,
+    pub max: usize,
+    pub after: Option<i64>,
+    pub before: Option<i64>,
+    pub around: Option<usize>,
+    pub radius: usize,
+}
+
+pub(crate) const NOT_IN_VIEW: &str = "That item is not in this chat's view. Read the chat again for item ids.";
+
+/// `chat_read`'s answer from a chat's events, the first of them at position `base`: the items asked for, fewer when they
+/// would not fit. None when the one item asked for is not in view.
+pub(crate) fn read_part(chat: &Value, events: &[Value], base: usize, part: &Part) -> Option<Value> {
+    let Part { limit, around, radius, .. } = *part;
+    let viewed: Vec<_> = events.iter().enumerate().map(|(i, e)| (base + i, e)).filter(|(_, e)| part.activity || matches!(e.str("kind"), Some("user" | "text" | "error"))).collect();
+    let (picked, has_more, newest_first) = if let Some(item) = part.item {
+        let pos = item.strip_prefix('i').and_then(|p| p.parse::<usize>().ok());
+        (vec![viewed.iter().find(|(p, _)| Some(*p) == pos).copied()?], false, false)
     } else if let Some(c) = around {
         let before_v: Vec<_> = viewed.iter().filter(|(p, _)| *p < c).copied().collect();
         let mut window: Vec<_> = before_v.iter().skip(before_v.len().saturating_sub(radius)).copied().collect();
@@ -405,18 +427,17 @@ fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
         let take = radius + usize::from(later.first().is_some_and(|(p, _)| *p == c));
         window.extend(later.iter().take(take).copied());
         (window, later.len() > take, false)
-    } else if let Some(a) = after {
+    } else if let Some(a) = part.after {
         let later: Vec<_> = viewed.iter().filter(|(p, _)| *p as i64 > a).copied().collect();
         (later.iter().take(limit).copied().collect(), later.len() > limit, false)
     } else {
-        let upto = before.map_or(usize::MAX, |b| usize::try_from(b).unwrap_or(0));
+        let upto = part.before.map_or(usize::MAX, |b| usize::try_from(b).unwrap_or(0));
         let earlier: Vec<_> = viewed.iter().filter(|(p, _)| *p < upto).copied().collect();
         (earlier.iter().skip(earlier.len().saturating_sub(limit)).copied().collect(), false, true)
     };
-    let item_offset = if args.contains_key("itemId") { offset } else { 0 };
     // Format each item once; trimming drops items from either end using sizes known up front instead of
     // re-formatting and re-serialising the whole page for every removal.
-    let items: Vec<_> = picked.iter().map(|(p, e)| read_item(*p, e, item_offset, max)).collect();
+    let items: Vec<_> = picked.iter().map(|(p, e)| read_item(*p, e, part.offset, part.max)).collect();
     let item_lens: Vec<usize> = items.iter().map(|v| v.to_string().len() + 1).collect();
     let (mut start, mut end) = (0usize, picked.len());
     // generous upper bound for everything but the items (keys, chat, positions, booleans)
@@ -429,7 +450,7 @@ fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
     }
     let kept = &picked[start..end];
     let earlier = kept.first().filter(|(f, _)| viewed.iter().any(|(p, _)| p < f)).map_or(Value::Null, |(p, _)| json!(p));
-    Ok(json!({"chat": chat, "items": items[start..end].to_vec(), "nextPosition": kept.last().map_or(Value::Null, |(p, _)| json!(p)), "hasMore": has_more, "earlierPosition": earlier}))
+    Some(json!({"chat": chat, "items": items[start..end].to_vec(), "nextPosition": kept.last().map_or(Value::Null, |(p, _)| json!(p)), "hasMore": has_more, "earlierPosition": earlier}))
 }
 
 /// Clamp `chat_wait`'s timeout to `[0, WAIT_MAX_MS]` (default `WAIT_DEFAULT_MS`).

@@ -9,10 +9,12 @@
 //! against every code in the five minutes a code lasts.
 
 use std::{
+    collections::{BTreeMap, VecDeque},
     fs,
     io::{self, BufRead},
     net::{IpAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
+    sync::Mutex,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -437,6 +439,53 @@ pub(crate) fn ipv4_adapters() -> Vec<(std::net::Ipv4Addr, u8)> {
         }
         out
     }
+}
+
+/// Counts failed attempts by who made them. With `most` of them inside `window`, that one is turned away. At most
+/// `peers` are kept in mind.
+pub(crate) struct FailLimit {
+    window: Duration,
+    most: usize,
+    peers: usize,
+    fails: Mutex<BTreeMap<String, VecDeque<Instant>>>,
+}
+
+impl FailLimit {
+    pub(crate) const fn new(window: Duration, most: usize, peers: usize) -> Self {
+        Self { window, most, peers, fails: Mutex::new(BTreeMap::new()) }
+    }
+
+    fn prune(&self, q: &mut VecDeque<Instant>, now: Instant) {
+        while q.front().is_some_and(|t| now.duration_since(*t) > self.window) {
+            q.pop_front();
+        }
+    }
+
+    pub(crate) fn reached(&self, who: &str) -> bool {
+        let mut map = lock(&self.fails);
+        let Some(q) = map.get_mut(who) else { return false };
+        self.prune(q, Instant::now());
+        q.len() >= self.most
+    }
+
+    /// Counts one more, unless the limit is reached already: then true.
+    pub(crate) fn record(&self, who: &str) -> bool {
+        let mut map = lock(&self.fails);
+        let now = Instant::now();
+        if map.len() >= self.peers && !map.contains_key(who) {
+            map.retain(|_, q| q.back().is_some_and(|t| now.duration_since(*t) <= self.window));
+            if map.len() >= self.peers && let Some(oldest) = map.iter().min_by_key(|(_, q)| q.back().copied()).map(|(k, _)| k.clone()) {
+                map.remove(&oldest);
+            }
+        }
+        let q = map.entry(who.to_string()).or_default();
+        self.prune(q, now);
+        let reached = q.len() >= self.most;
+        if !reached { q.push_back(now); }
+        reached
+    }
+
+    pub(crate) fn clear(&self, who: &str) { lock(&self.fails).remove(who); }
 }
 
 #[cfg(test)]

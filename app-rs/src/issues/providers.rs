@@ -455,13 +455,14 @@ fn validate_segment(segment: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn split_scope(scope: &str, min: usize, max: usize) -> Result<Vec<String>, String> {
+/// The parts of `owner/repo`, or of a group path of up to `max` parts.
+fn split_scope(scope: &str, max: usize) -> Result<Vec<String>, String> {
     let raw = scope.trim();
     if raw.is_empty() || raw.len() > 256 {
         bail!("Invalid repository scope.");
     }
     let parts: Vec<&str> = raw.split('/').collect();
-    if parts.len() < min || parts.len() > max {
+    if !(2..=max).contains(&parts.len()) {
         bail!("Invalid repository scope.");
     }
     for part in &parts {
@@ -482,224 +483,118 @@ fn strip_number_id(id: &str) -> Result<String, String> {
     Ok(n.to_string())
 }
 
-// ----------------------------------------------------------------------------- GitHub
+// ----------------------------------------------------------------------------- GitHub and GitLab.com
 
-fn github_states() -> Vec<Value> {
-    vec![make_state("open", "Open"), make_state("closed", "Closed")]
+/// The two trackers that keep a repository's issues behind a REST address and differ only in names.
+struct Tracker {
+    who: &'static str,
+    /// Where the repository's issues are.
+    issues: String,
+    /// Where the listed ones are asked for.
+    list: String,
+    headers: Vec<(&'static str, String)>,
+    secrets: Vec<String>,
+    /// The states an issue can have, the open one first.
+    states: Vec<Value>,
+    /// What an issue calls its number, address and description, and where its comments are.
+    number: &'static str,
+    address: &'static str,
+    description: &'static str,
+    comments: &'static str,
+    /// How a state is set.
+    method: &'static str,
+    state: &'static str,
 }
 
-fn github_request(
-    scope: &str,
-    token: &str,
-    action: &str,
-    body: &Value,
-    base_override: Option<&str>,
-) -> Result<Value, String> {
-    let who = "GitHub";
+fn github_request(scope: &str, token: &str, action: &str, body: &Value, base_override: Option<&str>) -> Result<Value, String> {
     let base = base_override.unwrap_or(GITHUB_API).trim_end_matches('/');
-    let parts = split_scope(scope, 2, 2)?;
-    let owner = parts[0].as_str();
-    let repo = parts[1].as_str();
-    let repo_path = format!("{}/{}", encode_query_component(owner), encode_query_component(repo));
-    let secrets = secret_list(&[token, &bearer(token)]);
-    let headers = vec![
-        ("Accept", "application/vnd.github+json".to_string()),
-        ("Authorization", bearer(token)),
-        ("X-GitHub-Api-Version", "2022-11-28".to_string()),
-        ("User-Agent", USER_AGENT.to_string()),
-    ];
-
-    match action {
-        "list" => {
-            let query = query_text(body)?;
-            let url = if let Some(q) = query {
-                let search = format!("repo:{owner}/{repo} is:issue {q}");
-                format!("{base}/search/issues?q={}&per_page=50", encode_query_component(&search))
-            } else {
-                format!("{base}/repos/{repo_path}/issues?state=all&per_page=50")
-            };
-            let value = status_of(who, send(who, "GET", &url, &headers, None), &secrets)?;
-            let items: &[Value] = if let Some(arr) = value.as_array() {
-                arr.as_slice()
-            } else if let Some(arr) = value.get("items").and_then(Value::as_array) {
-                arr.as_slice()
-            } else {
-                &[]
-            };
-            let mut issues = Vec::new();
-            for item in items {
-                if item.get("pull_request").is_some()
-                    || item.str("repository_url").is_some_and(|u| {
-                        !u.eq_ignore_ascii_case(&format!("{base}/repos/{repo_path}"))
-                    })
-                {
-                    continue;
-                }
-                let Some(number) = item.get("number").and_then(Value::as_u64) else {
-                    continue;
-                };
-                let id = number.to_string();
-                let key = format!("#{number}");
-                let title = str_or(item, "title", "");
-                let state = str_or(item, "state", "open").to_ascii_lowercase();
-                let url = str_or(item, "html_url", "");
-                let description = str_or(item, "body", "");
-                issues.push(make_issue(&id, &key, &title, &state, &url, &description));
-            }
-            Ok(list_value(issues, github_states()))
-        }
-        "create" => {
-            let title = required_text(body, "title", "Title is required.", MAX_TITLE)?;
-            let description = checked_text(body, "description")?;
-            let mut payload = json!({"title": title});
-            if let Some(description) = description {
-                payload["body"] = Value::String(description);
-            }
-            let url = format!("{base}/repos/{repo_path}/issues");
-            status_of(
-                who,
-                send(who, "POST", &url, &headers, Some(&payload)),
-                &secrets,
-            )?;
-            Ok(ok_value())
-        }
-        "comment" => {
-            let id = strip_number_id(&id_text(body)?)?;
-            let comment = required_text(body, "comment", "Comment is required.", MAX_INPUT_TEXT)?;
-            let url = format!("{base}/repos/{repo_path}/issues/{id}/comments");
-            let payload = json!({"body": comment});
-            status_of(
-                who,
-                send(who, "POST", &url, &headers, Some(&payload)),
-                &secrets,
-            )?;
-            Ok(ok_value())
-        }
-        "status" => {
-            let id = strip_number_id(&id_text(body)?)?;
-            let Some(state) = state_text(body)? else {
-                return Ok(states_value(github_states()));
-            };
-            let mapped = match state.to_ascii_lowercase().as_str() {
-                "open" | "opened" | "reopen" => "open",
-                "closed" | "close" => "closed",
-                _ => bail!("Unknown GitHub issue state."),
-            };
-            let url = format!("{base}/repos/{repo_path}/issues/{id}");
-            let payload = json!({"state": mapped});
-            status_of(
-                who,
-                send(who, "PATCH", &url, &headers, Some(&payload)),
-                &secrets,
-            )?;
-            Ok(ok_value())
-        }
-        _ => Err("Unsupported issue tracker action.".into()),
-    }
+    let parts = split_scope(scope, 2)?;
+    let (owner, repo) = (parts[0].as_str(), parts[1].as_str());
+    let home = format!("{base}/repos/{}/{}", encode_query_component(owner), encode_query_component(repo));
+    let list = match if action == "list" { query_text(body)? } else { None } {
+        Some(q) => format!("{base}/search/issues?q={}&per_page=50", encode_query_component(&format!("repo:{owner}/{repo} is:issue {q}"))),
+        None => format!("{home}/issues?state=all&per_page=50"),
+    };
+    let tracker = Tracker {
+        who: "GitHub", issues: format!("{home}/issues"), list,
+        headers: vec![
+            ("Accept", "application/vnd.github+json".to_string()),
+            ("Authorization", bearer(token)),
+            ("X-GitHub-Api-Version", "2022-11-28".to_string()),
+            ("User-Agent", USER_AGENT.to_string()),
+        ],
+        secrets: secret_list(&[token, &bearer(token)]),
+        states: vec![make_state("open", "Open"), make_state("closed", "Closed")],
+        number: "number", address: "html_url", description: "body", comments: "comments", method: "PATCH", state: "state",
+    };
+    // a pull request is listed as an issue too, and a search finds other repositories' issues
+    tracker.request(action, body, |issue| issue.get("pull_request").is_none() && issue.str("repository_url").is_none_or(|u| u.eq_ignore_ascii_case(&home)), |state| match state {
+        "open" | "opened" | "reopen" => Some("open"),
+        "closed" | "close" => Some("closed"),
+        _ => None,
+    })
 }
 
-// ----------------------------------------------------------------------------- GitLab.com
-
-fn gitlab_states() -> Vec<Value> {
-    vec![
-        make_state("opened", "Opened"),
-        make_state("closed", "Closed"),
-    ]
-}
-
-fn gitlab_request(
-    scope: &str,
-    token: &str,
-    action: &str,
-    body: &Value,
-    base_override: Option<&str>,
-) -> Result<Value, String> {
-    let who = "GitLab";
+fn gitlab_request(scope: &str, token: &str, action: &str, body: &Value, base_override: Option<&str>) -> Result<Value, String> {
     let base = base_override.unwrap_or(GITLAB_API).trim_end_matches('/');
-    let parts = split_scope(scope, 2, 20)?;
-    let project = encode_query_component(&parts.join("/"));
-    let secrets = secret_list(&[token]);
-    let headers = vec![
-        ("Accept", "application/json".to_string()),
-        ("PRIVATE-TOKEN", token.to_string()),
-        ("User-Agent", USER_AGENT.to_string()),
-    ];
+    let issues = format!("{base}/projects/{}/issues", encode_query_component(&split_scope(scope, 20)?.join("/")));
+    let mut list = format!("{issues}?per_page=50&order_by=updated_at&sort=desc");
+    if action == "list" && let Some(q) = query_text(body)? {
+        list.push_str("&search=");
+        list.push_str(&encode_query_component(&q));
+    }
+    let tracker = Tracker {
+        who: "GitLab", issues, list,
+        headers: vec![("Accept", "application/json".to_string()), ("PRIVATE-TOKEN", token.to_string()), ("User-Agent", USER_AGENT.to_string())],
+        secrets: secret_list(&[token]),
+        states: vec![make_state("opened", "Opened"), make_state("closed", "Closed")],
+        number: "iid", address: "web_url", description: "description", comments: "notes", method: "PUT", state: "state_event",
+    };
+    tracker.request(action, body, |_| true, |state| match state {
+        "opened" | "open" | "reopen" | "reopened" => Some("reopen"),
+        "closed" | "close" => Some("close"),
+        _ => None,
+    })
+}
 
-    match action {
-        "list" => {
-            let query = query_text(body)?;
-            let mut url = format!(
-                "{base}/projects/{project}/issues?per_page=50&order_by=updated_at&sort=desc"
-            );
-            if let Some(q) = query {
-                url.push_str("&search=");
-                url.push_str(&encode_query_component(&q));
+impl Tracker {
+    /// `ours` says which listed issues to show; `state_word` what the tracker calls a wanted state.
+    fn request(self, action: &str, body: &Value, ours: impl Fn(&Value) -> bool, state_word: impl Fn(&str) -> Option<&'static str>) -> Result<Value, String> {
+        let call = |method: &str, url: &str, payload: Option<&Value>| status_of(self.who, send(self.who, method, url, &self.headers, payload), &self.secrets);
+        match action {
+            "list" => {
+                let value = call("GET", &self.list, None)?;
+                let items = value.as_array().or_else(|| value["items"].as_array()).map_or(&[][..], Vec::as_slice);
+                let open = self.states[0].text("id");
+                let issues = items.iter().filter(|item| ours(item)).filter_map(|item| {
+                    let number = id_string(&item[self.number]);
+                    let state = str_or(item, "state", open).to_ascii_lowercase();
+                    (!number.is_empty()).then(|| make_issue(&number, &format!("#{number}"), item.text("title"), &state, item.text(self.address), item.text(self.description)))
+                }).collect();
+                Ok(list_value(issues, self.states))
             }
-            let value = status_of(who, send(who, "GET", &url, &headers, None), &secrets)?;
-            let mut issues = Vec::new();
-            if let Some(items) = value.as_array() {
-                for item in items {
-                    let iid = match item.get("iid") {
-                        Some(v) if !id_string(v).is_empty() => id_string(v),
-                        _ => continue,
-                    };
-                    let key = format!("#{iid}");
-                    let title = str_or(item, "title", "");
-                    let state = str_or(item, "state", "opened").to_ascii_lowercase();
-                    let url = str_or(item, "web_url", "");
-                    let description = str_or(item, "description", "");
-                    issues.push(make_issue(&iid, &key, &title, &state, &url, &description));
+            "create" => {
+                let mut payload = json!({"title": required_text(body, "title", "Title is required.", MAX_TITLE)?});
+                if let Some(description) = checked_text(body, "description")? {
+                    payload[self.description] = Value::String(description);
                 }
+                call("POST", &self.issues, Some(&payload)).map(|_| ok_value())
             }
-            Ok(list_value(issues, gitlab_states()))
-        }
-        "create" => {
-            let title = required_text(body, "title", "Title is required.", MAX_TITLE)?;
-            let description = checked_text(body, "description")?;
-            let mut payload = json!({"title": title});
-            if let Some(description) = description {
-                payload["description"] = Value::String(description);
+            "comment" => {
+                let id = strip_number_id(&id_text(body)?)?;
+                let comment = required_text(body, "comment", "Comment is required.", MAX_INPUT_TEXT)?;
+                call("POST", &format!("{}/{id}/{}", self.issues, self.comments), Some(&json!({"body": comment}))).map(|_| ok_value())
             }
-            let url = format!("{base}/projects/{project}/issues");
-            status_of(
-                who,
-                send(who, "POST", &url, &headers, Some(&payload)),
-                &secrets,
-            )?;
-            Ok(ok_value())
+            "status" => {
+                let id = strip_number_id(&id_text(body)?)?;
+                let Some(state) = state_text(body)? else {
+                    return Ok(states_value(self.states));
+                };
+                let Some(word) = state_word(&state.to_ascii_lowercase()) else { bail!("Unknown {} issue state.", self.who) };
+                call(self.method, &format!("{}/{id}", self.issues), Some(&json!({self.state: word}))).map(|_| ok_value())
+            }
+            _ => Err("Unsupported issue tracker action.".into()),
         }
-        "comment" => {
-            let id = strip_number_id(&id_text(body)?)?;
-            let comment = required_text(body, "comment", "Comment is required.", MAX_INPUT_TEXT)?;
-            let url = format!("{base}/projects/{project}/issues/{id}/notes");
-            let payload = json!({"body": comment});
-            status_of(
-                who,
-                send(who, "POST", &url, &headers, Some(&payload)),
-                &secrets,
-            )?;
-            Ok(ok_value())
-        }
-        "status" => {
-            let id = strip_number_id(&id_text(body)?)?;
-            let Some(state) = state_text(body)? else {
-                return Ok(states_value(gitlab_states()));
-            };
-            let event = match state.to_ascii_lowercase().as_str() {
-                "opened" | "open" | "reopen" | "reopened" => "reopen",
-                "closed" | "close" => "close",
-                _ => bail!("Unknown GitLab issue state."),
-            };
-            let url = format!("{base}/projects/{project}/issues/{id}");
-            let payload = json!({"state_event": event});
-            status_of(
-                who,
-                send(who, "PUT", &url, &headers, Some(&payload)),
-                &secrets,
-            )?;
-            Ok(ok_value())
-        }
-        _ => Err("Unsupported issue tracker action.".into()),
     }
 }
 

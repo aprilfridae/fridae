@@ -16,11 +16,11 @@
 //! - `/mcp` is strictly isolated on a dedicated internal `127.0.0.1:0` listener and NEVER served on the web listener.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     net::{IpAddr, Ipv6Addr},
     path::Path,
-    sync::{Mutex, RwLock},
-    time::{Duration, Instant},
+    sync::RwLock,
+    time::Duration,
 };
 
 use serde_json::Value;
@@ -149,14 +149,14 @@ pub struct WebState {
     local_addrs: Vec<String>,
     host_name: String,
     sessions: RwLock<VecDeque<String>>,
-    fails: Mutex<HashMap<String, VecDeque<Instant>>>,
+    fails: rc::FailLimit,
 }
 
 impl WebState {
     pub fn new(bind_host: IpAddr, port: u16, access_token: String, allowed_hosts: Vec<String>) -> Self {
         let local_addrs = if bind_host.is_unspecified() { crate::headless::addresses() } else { Vec::new() };
         let host_name = rc::identity().text("name").trim().to_ascii_lowercase();
-        Self { bind_host, port, access_token, allowed_hosts, local_addrs, host_name, sessions: RwLock::new(VecDeque::new()), fails: Mutex::new(HashMap::new()) }
+        Self { bind_host, port, access_token, allowed_hosts, local_addrs, host_name, sessions: RwLock::new(VecDeque::new()), fails: rc::FailLimit::new(AUTH_WINDOW, MAX_AUTH_FAILS, MAX_TRACKED_IPS) }
     }
 
     pub fn base_url(&self, host_override: Option<&str>) -> String {
@@ -202,45 +202,20 @@ impl WebState {
         host_allowed_for(host_header, self.bind_host, &self.local_addrs, &self.host_name, &self.allowed_hosts)
     }
 
-    fn prune_window(q: &mut VecDeque<Instant>, now: Instant) {
-        while q.front().is_some_and(|t| now.duration_since(*t) > AUTH_WINDOW) {
-            q.pop_front();
-        }
-    }
-
     /// Returns `true` if this peer key is currently rate-limited for failed auth attempts.
     pub fn is_rate_limited(&self, peer_key: &str) -> bool {
-        let mut map = lock(&self.fails);
-        let Some(q) = map.get_mut(peer_key) else { return false };
-        Self::prune_window(q, Instant::now());
-        q.len() >= MAX_AUTH_FAILS
+        self.fails.reached(peer_key)
     }
 
     /// Atomically check whether `peer_key` is already rate-limited, and record this failed attempt under the same lock.
     /// Returns `true` if the peer has reached or exceeded the limit (`429`).
     pub fn check_and_record_failure(&self, peer_key: &str) -> bool {
-        let mut map = lock(&self.fails);
-        let now = Instant::now();
-        if map.len() >= MAX_TRACKED_IPS && !map.contains_key(peer_key) {
-            map.retain(|_, q| q.back().is_some_and(|t| now.duration_since(*t) <= AUTH_WINDOW));
-            if map.len() >= MAX_TRACKED_IPS
-                && let Some(oldest_key) = map.iter().min_by_key(|(_, q)| q.back().copied()).map(|(k, _)| k.clone())
-            {
-                map.remove(&oldest_key);
-            }
-        }
-        let q = map.entry(peer_key.to_string()).or_default();
-        Self::prune_window(q, now);
-        if q.len() >= MAX_AUTH_FAILS {
-            return true;
-        }
-        q.push_back(now);
-        false
+        self.fails.record(peer_key)
     }
 
     /// Clear rate-limit history for `peer_key` after a valid sign-in.
     pub fn clear_failures(&self, peer_key: &str) {
-        lock(&self.fails).remove(peer_key);
+        self.fails.clear(peer_key);
     }
 
     fn cookie_header(val: &str, extra: &str, secure: bool) -> String {
