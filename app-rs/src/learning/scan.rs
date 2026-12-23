@@ -2,7 +2,7 @@
 //! secrets, prompt injection and commands that send data out. The same check as Python's `rbxlearn.scan`, kept in
 //! step by `tests/data/scan_cases.json`.
 
-use crate::store_util::lock;
+use crate::store_util::{flat_ws, lock};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -67,7 +67,7 @@ static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:https?|ftp)
 
 /// What a finding says it found: short, on one line, anything secret masked.
 fn shown(s: &str) -> String {
-    let s = crate::compact::mask(&super::flat_ws(s));
+    let s = crate::compact::mask(&flat_ws(s));
     if s.chars().count() > 60 { format!("{}...", s.chars().take(57).collect::<String>()) } else { s }
 }
 

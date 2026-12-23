@@ -1,6 +1,6 @@
 import { useLayoutEffect, useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
-import { cssZoom } from "../util";
+import { clockTime, cssZoom } from "../util";
 import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { closePops, rowOf, modelOf } from "./compose";
@@ -178,7 +178,7 @@ function metaOf(p: any): string {
   if (!p) text = "";
   else if (H.isHelper(p)) { const m = H.memberOf(p.id), sw = m && H.SW[m.status]; text = [p.runsOn || H.aiName(H.chatAi(p)), sw && !(p.busy && m.status === "working") ? sw.word : H.xpState(p)[0]].join(" · "); }
   else if (p.busy) text = "";
-  else if (live) text = "Overnight until " + new Date(p.overnight * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  else if (live) text = "Overnight until " + clockTime(new Date(p.overnight * 1000));
   else if (p.last === "Needs you" || p.last === "Stopped") text = p.last;
   else if (p.last === "Needs attention") text = "Stopped with an error";
   return text;

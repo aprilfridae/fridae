@@ -1,5 +1,5 @@
 /* Plan limits merged across local and paired computers (pace math after T3 Code, MIT; THIRD_PARTY.md). */
-import { ago } from "../util";
+import { ago, clockTime, daysAway } from "../util";
 import { caps } from "../ai";
 import { AI_ORDER, usageId } from "./usage";
 
@@ -171,8 +171,7 @@ export function formatDuration(secs: any) {
 export const formatResetsIn = (w: Win, now: number) => !w.resets ? "" : w.resets <= now ? "resets now" : w.resets - now < 60 ? "resets in a moment" : "resets in " + formatDuration(w.resets - now);
 export function formatResetsAt(w: Win, now: number) {
   if (!w.resets) return "";
-  const d = new Date(w.resets * 1000), t = new Date(now * 1000), time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  const days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() - new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime()) / 86400000);
+  const d = new Date(w.resets * 1000), time = clockTime(d), days = daysAway(d, new Date(now * 1000));
   return days <= 0 ? time : days === 1 ? "tomorrow at " + time : `${d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })} ${time}`;
 }
 export const PACE: Record<string, [string, string]> = {

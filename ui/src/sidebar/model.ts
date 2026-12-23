@@ -42,13 +42,12 @@ export function expertsOf(s: Slice, p: Chat): Expert[] {
     all.set(id, x);
   };
   const liveIds = new Set<string>();
-  const openIds = new Set(s.chats.map((h) => h.id));
   const savedChats = (s.saved.chats || []) as any[];
-  const savedIds = new Set(savedChats.map((c) => c.id));
   for (const h of s.chats) if (h.parent === p.id) liveIds.add(h.id);
   for (const c of savedChats) if (c.parent === p.id) liveIds.add(c.id);
   const team = s.teams[p.id];
   if (team?.run) {
+    const openIds = new Set(s.chats.map((h) => h.id)), savedIds = new Set(savedChats.map((c) => c.id));
     for (const m of team.members || []) {
       if (!m?.id) continue;
       if (openIds.has(m.id) || savedIds.has(m.id) || !["merged", "stopped"].includes(m.status || "")) {
@@ -159,7 +158,7 @@ export function rowsOf(s: Slice): Row[] {
 
   type CardItem = {
     id: string; name: string; projPath: string; groupKey: string; projName: string; badge: ProjectBadge;
-    hostName: string; ts: number; saved: boolean; pane?: Chat; ai: string; branch: string;
+    ts: number; saved: boolean; pane?: Chat; ai: string; branch: string;
   };
   const byBare = new Map<string, CardItem>();
   const rank = (x: CardItem) => [+(x.id === front), +(!!x.pane?.busy), +(movingTo(x.id) === null), x.ts];
@@ -176,7 +175,7 @@ export function rowsOf(s: Slice): Row[] {
     const savedMeta = savedById.get(p.id) || savedByBare.get(rawId);
     const cand: CardItem = {
       id: p.id, name: p.name || "New chat", projPath: p.project || "",
-      groupKey: meta.key, projName: meta.name, badge: meta.badge, hostName: hostFor(p.id),
+      groupKey: meta.key, projName: meta.name, badge: meta.badge,
       ts: Math.max(savedMeta?.updated || 0, bornAt(rawId) / 1000), saved: false, pane: p, ai: chatAi(p),
       branch: p.branch || savedMeta?.branch || "",
     };
@@ -189,7 +188,7 @@ export function rowsOf(s: Slice): Row[] {
     const meta = metaFor(c.project || ""), rawId = bare(c.id);
     const cand: CardItem = {
       id: c.id, name: c.name || "Untitled", projPath: c.project || "",
-      groupKey: meta.key, projName: meta.name, badge: meta.badge, hostName: hostFor(c.id),
+      groupKey: meta.key, projName: meta.name, badge: meta.badge,
       ts: c.updated || bornAt(rawId) / 1000, saved: true, ai: c.ai || s.defaultAi, branch: typeof c.branch === "string" ? c.branch : "",
     };
     const prev = byBare.get(rawId);
@@ -199,12 +198,12 @@ export function rowsOf(s: Slice): Row[] {
   const q = (s.query || "").trim().toLowerCase();
   const visible = [...byBare.values()].filter((item) => {
     if (activeScope !== ALL_PROJECTS && item.groupKey !== activeScope) return false;
-    return !q || `${item.name}\0${item.projName}\0${item.hostName}`.toLowerCase().includes(q);
+    return !q || `${item.name}\0${item.projName}\0${hostFor(item.id)}`.toLowerCase().includes(q);
   });
   const hidden = new Set(settling.get().ids), now = Date.now() / 1000;
   const cardRows = (item: CardItem, sec: SecId): Row[] => {
     const out: Row[] = [];
-    const p = item.pane, xs = p ? expertsOf(s, p) : [], o = orgOf(s.saved, item.id);
+    const p = item.pane, xs = p ? expertsOf(s, p) : [], o = orgOf(s.saved, item.id), hostName = hostFor(item.id);
     const active = xs.some((x) => xpRecent(x, front)), open = xs.length > 0 && !!p && xpOpen(p.id, active);
     const at = xs.filter((x) => x.pane?.busy).length, on = item.id === front;
     const live = !!p && (p.busy || at > 0), asking = !!p?.asking && !on;
@@ -215,13 +214,13 @@ export function rowsOf(s: Slice): Row[] {
       unread ? "finished while you were elsewhere" : "", wake ? "snoozed until " + wake : "",
       pins.has(item.id) ? "pinned" : "", item.branch ? "on its own branch, " + item.branch : "", aiName(item.ai), state,
       xs.length ? `${xs.length} ${xs.length === 1 ? "expert" : "experts"}${at ? `, ${at} working` : ""}` : "",
-      item.hostName,
+      hostName,
     ].filter(Boolean).join(" · ");
 
     out.push({
       t: "card", key: "c:" + item.id, id: item.id, name: item.name,
       projectPath: item.projPath, projectName: item.projName, badge: item.badge,
-      hostName: item.hostName, age: shortAgo(item.ts), on, live, saved: item.saved,
+      hostName, age: shortAgo(item.ts), on, live, saved: item.saved,
       count: xs.length, open, active, tip, ai: item.ai, pinned: pins.has(item.id), asking, updated: item.ts,
       unread, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent, branch: item.branch,
     });

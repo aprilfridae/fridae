@@ -361,7 +361,6 @@ impl Means {
 
 fn claude_allowed(keys_on: bool) -> bool { !keys_on }
 
-#[cfg_attr(test, allow(dead_code))]
 fn means() -> Means {
     Means {
         plan: crate::opencode::writers(),
@@ -474,9 +473,7 @@ pub fn own_writes(cmd: Command, input: String, limit: Duration, cancel: &AtomicB
     }
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub const ADVICE_LIMITS: Limits = Limits { all: Duration::from_secs(240), one: Duration::from_secs(120), reserve: Duration::from_secs(60) };
-#[cfg_attr(test, allow(dead_code))]
 pub const COMMIT_LIMITS: Limits = Limits { all: Duration::from_secs(60), one: Duration::from_secs(30), reserve: Duration::from_secs(20) };
 
 #[cfg_attr(test, allow(unused_variables))]

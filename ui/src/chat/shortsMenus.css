@@ -47,10 +47,10 @@
 
 /* A Shorts chat has two more chips than any other. As the bar narrows their labels fold away, the least telling
    first, so the bar stays one row down to a phone. Every chip keeps its name for screen readers and on hover. */
-@container composer (max-width: 660px) { .composer .c-picks:has(#sh-voice) .chip.mc > span:not(.mc-pct) { display: none; } }
+@container composer (max-width: 660px) { .composer .c-picks:has(#sh-voice) .chip.mc > .chip-word { display: none; } }
 @container composer (max-width: 470px) {
   .composer .c-picks:has(#sh-voice) { flex-wrap: nowrap; }
-  .composer .c-picks:has(#sh-voice) .chip.sv > span { display: none; }
+  .composer .c-picks:has(#sh-voice) .chip.sv > .chip-word { display: none; }
   .composer .c-picks:has(#sh-voice) > .pick:has(#model) { flex: 0 1 auto; }
 }
 @container composer (max-width: 520px) {

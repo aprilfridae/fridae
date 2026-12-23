@@ -15,7 +15,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::paths::{self, PATHS};
-use crate::store_util::{Fields, err_json, lock};
+use crate::store_util::{Fields, err_json, lock, read_capped};
 
 /// Safe git flags: disable hooks, fsmonitor, gpg signing, pager, and `ext::` transport helpers.
 pub const GIT_SAFE: &[&str] = &[
@@ -50,13 +50,6 @@ pub fn git_installed() -> bool {
         *lock(&LAST_MISS) = Some(Instant::now());
         false
     }
-}
-
-fn read_capped(mut r: impl Read, cap: u64) -> Vec<u8> {
-    let mut out = Vec::new();
-    let _ = (&mut r).take(cap).read_to_end(&mut out);
-    let _ = std::io::copy(&mut r, &mut std::io::sink());
-    out
 }
 
 fn run_git(dir: &Path, args: &[&str]) -> (bool, String) { run_git_bounded(dir, args, GIT_READ_CAP) }
@@ -881,7 +874,7 @@ struct CachedGitState {
 
 static GIT_STATE_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedGitState>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn file_stamp(p: &Path) -> GitStamp {
+pub(crate) fn file_stamp(p: &Path) -> GitStamp {
     let m = fs::metadata(p).ok()?;
     Some((m.modified().ok()?, m.len()))
 }

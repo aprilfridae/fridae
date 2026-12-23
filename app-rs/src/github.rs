@@ -228,8 +228,6 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(lock(&STATE).get_or_insert_with(State::default))
 }
 
-fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
-
 pub(crate) fn http() -> ureq::Agent {
     use ureq::tls::{TlsConfig, TlsProvider};
     static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
@@ -317,7 +315,7 @@ pub fn connect() -> Value {
         with(|s| s.error = NOT_SET_UP.to_string());
         return reply(false);
     }
-    if with(|s| s.pending.as_ref().is_some_and(|p| p.expires_at > now())) { return reply(true); }
+    if with(|s| s.pending.as_ref().is_some_and(|p| p.expires_at > crate::remote_common::unix_now())) { return reply(true); }
     let flow = with(|s| { s.forgot = false; s.reset_flow() });
     let fail = |e: String| {
         with(|s| if s.flow == flow { s.error = e; });
@@ -339,7 +337,7 @@ pub fn connect() -> Value {
     let current = with(|s| {
         let ok = s.flow == flow;
         if ok {
-            s.pending = Some(Pending { user_code: user_code.chars().take(20).collect(), verification_uri: page.clone(), expires_at: now() + expires_in });
+            s.pending = Some(Pending { user_code: user_code.chars().take(20).collect(), verification_uri: page.clone(), expires_at: crate::remote_common::unix_now() + expires_in });
         }
         ok
     });
@@ -642,14 +640,14 @@ fn start_job(path: &str, first: &str, work: impl FnOnce() -> (bool, String) + Se
 fn start_linked_job(path: &str, first: &str, work: impl FnOnce() -> (bool, String, Option<String>) + Send + 'static) -> Value {
     let started = with(|s| {
         if s.jobs.get(path).is_some_and(|j| j.state == "running") { return false; }
-        s.jobs.insert(path.to_string(), Job { state: "running", at: now(), text: first.to_string(), url: None });
+        s.jobs.insert(path.to_string(), Job { state: "running", at: crate::remote_common::unix_now(), text: first.to_string(), url: None });
         true
     });
     if !started { return json!({"ok": false, "busy": true, "text": BUSY, "github": project_info(path)}); }
     let key = path.to_string();
     std::thread::spawn(move || {
         let (ok, text, url) = work();
-        with(|s| s.jobs.insert(key, Job { state: if ok { "ok" } else { "error" }, at: now(), text, url }));
+        with(|s| s.jobs.insert(key, Job { state: if ok { "ok" } else { "error" }, at: crate::remote_common::unix_now(), text, url }));
     });
     json!({"ok": true, "running": true, "text": first, "github": project_info(path)})
 }
@@ -1203,7 +1201,7 @@ pub(crate) mod tests {
         assert_eq!(v["ok"], true, "{v}");
         assert_eq!(v["pending"]["user_code"], "ABCD-1234");
         assert_eq!(v["pending"]["verification_uri"], format!("{}/login/device", s.url));
-        assert!(v["pending"]["expires_at"].as_u64().unwrap() > now() + 800);
+        assert!(v["pending"]["expires_at"].as_u64().unwrap() > crate::remote_common::unix_now() + 800);
         assert!(!v.to_string().contains("dev-secret-1"), "the device code is never shown");
         // what was asked for: the app's Client ID and the two scopes, and the device-code grant
         let first = s.log.lock().unwrap()[0].clone();

@@ -1,7 +1,7 @@
 //! Finished promo cards, media serving, file reveal/save/caption actions, and Setup's Promo engine install.
 
 use crate::{agents::{self, BUS}, attach, paths::{self, Start}};
-use crate::store_util::{Fields, StrErr, err_json, lock};
+use crate::store_util::{Fields, StrErr, err_json, lock, read_all};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -452,7 +452,7 @@ fn run_install() {
         if i.stopping { kill_tree(&mut child); }
         i.child = Some(child);
     }
-    let errs = thread::spawn(move || { let mut t = String::new(); if let Some(mut e) = stderr { let _ = e.read_to_string(&mut t); } t });
+    let errs = read_all(stderr);
     let (mut step, mut shown, mut done) = (String::new(), -1.0, None);
     for line in stdout.map(BufReader::new).into_iter().flat_map(|r| r.lines()).map_while(Result::ok) {
         match engine_line(&line) {

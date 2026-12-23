@@ -13,6 +13,7 @@ use std::{
 
 use serde_json::{Value, json};
 
+use crate::acp::rpc_req;
 use crate::{
     acp::Host,
     antigravity::{Out, pictures_in},
@@ -118,10 +119,6 @@ pub struct End {
 /// True when an unexpected line arrives while the process is idle between turns.
 pub fn stray(line: &[u8]) -> bool {
     serde_json::from_slice::<Value>(line).is_ok_and(|e| e["method"] == "turn/started")
-}
-
-fn rpc_req(id: u32, method: &str, params: Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 }
 
 fn rpc_notif(method: &str, params: Value) -> Value {

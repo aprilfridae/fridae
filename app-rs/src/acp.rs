@@ -771,7 +771,7 @@ fn parse_rpc(line: Line) -> Option<Value> {
     line.and_then(|l| serde_json::from_slice::<Value>(&l).ok())
 }
 
-fn rpc_req(id: u32, method: &str, params: Value) -> Value {
+pub(crate) fn rpc_req(id: u32, method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 }
 
@@ -793,7 +793,6 @@ fn parse_init_caps(r: &Value) -> Option<(bool, bool)> {
 }
 
 /// Sends ACP `initialize` on a freshly spawned standby process (15s timeout) and stores `PreInit`.
-#[cfg_attr(test, allow(dead_code))]
 pub fn initialize_standby(live: &Arc<Live>) -> bool {
     let rx = live.lines();
     let id = live.next_request();

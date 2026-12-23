@@ -22,13 +22,14 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::memory::clip_bytes;
 use crate::{
     compact, headless,
     paths::{self, Start},
     projects, remote_common as rc,
     store_util::{
         Fields, FileSig, StrErr, atomic_write_json, backup_corrupt_file, clamp_chars, err_json,
-        from_json_lenient, lock, opt_str,
+        from_json_lenient, lock, now_unix, opt_str, trimmed,
     },
     str_enum,
 };
@@ -45,7 +46,6 @@ pub const MAX_VERIFY_ATTEMPTS: u32 = 10;
 pub const MAX_VERIFY_OUTPUT_BYTES: usize = 8192;
 pub const MAX_AUTO_RECOVERIES: u32 = 2;
 pub const MAX_TERMINAL_TASKS: usize = 500;
-#[cfg_attr(test, allow(dead_code))]
 pub const DEFAULT_LEASE_SECS: i64 = 180;
 const CRITIC_TIMEOUT_SECS: u64 = 45;
 const MAX_SUMMARY_BYTES: usize = 8192;
@@ -172,12 +172,8 @@ pub struct TaskItem {
     pub updated_at: i64,
 }
 
-fn trim_non_empty(opt: Option<String>) -> Option<String> {
-    opt.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
-}
-
 fn cap_opt_bytes(opt: Option<String>, max_bytes: usize) -> Option<String> {
-    opt.filter(|s| !s.is_empty()).map(|s| cap_utf8_bytes(&s, max_bytes))
+    opt.filter(|s| !s.is_empty()).map(|s| clip_bytes(&s, max_bytes))
 }
 
 #[cfg(unix)]
@@ -261,9 +257,9 @@ impl TaskItem {
             .take(MAX_DEPS)
             .collect();
         for slot in [&mut t.project, &mut t.agent_id, &mut t.worktree_branch, &mut t.worktree_path, &mut t.chat_id] {
-            *slot = trim_non_empty(slot.take());
+            *slot = trimmed(slot.take());
         }
-        t.verify_cmd = trim_non_empty(t.verify_cmd).map(|s| clamp_chars(&s, MAX_VERIFY_CMD_CHARS));
+        t.verify_cmd = trimmed(t.verify_cmd).map(|s| clamp_chars(&s, MAX_VERIFY_CMD_CHARS));
         t.verify_timeout_secs = t.verify_timeout_secs.clamp(MIN_VERIFY_TIMEOUT_SECS, MAX_VERIFY_TIMEOUT_SECS);
         t.max_verify_attempts = t.max_verify_attempts.clamp(1, MAX_VERIFY_ATTEMPTS);
         t.verify_attempts = t.verify_attempts.min(100);
@@ -283,10 +279,6 @@ impl TaskItem {
 
 pub fn default_queue_path() -> PathBuf {
     paths::private_dir().join(QUEUE_FILE)
-}
-
-pub fn now_unix() -> i64 {
-    paths::now_secs().floor() as i64
 }
 
 const QUEUE_CACHE_MAX_PATHS: usize = 16;
@@ -774,7 +766,6 @@ impl QueueStore {
         true
     }
 
-    #[cfg_attr(test, allow(dead_code))]
     pub fn record_verify_result(&mut self, task_id: &str, attempt: u32, output: &str, now: i64) -> bool {
         let Some(&idx) = self.id_index.get(task_id) else { return false };
         let mut next = (*self.tasks[idx]).clone();
@@ -793,10 +784,10 @@ impl QueueStore {
         task.finished_at = Some(now);
         task.error = None;
         if let Some(s) = summary.map(str::trim).filter(|s| !s.is_empty()) {
-            task.result_summary = Some(cap_utf8_bytes(s, MAX_SUMMARY_BYTES));
+            task.result_summary = Some(clip_bytes(s, MAX_SUMMARY_BYTES));
         }
         if let Some(d) = diff_summary.map(str::trim).filter(|s| !s.is_empty()) {
-            task.diff_summary = Some(cap_utf8_bytes(d, MAX_DIFF_SUMMARY_BYTES));
+            task.diff_summary = Some(clip_bytes(d, MAX_DIFF_SUMMARY_BYTES));
         }
         task.updated_at = now;
         self.prune_terminal();
@@ -810,7 +801,7 @@ impl QueueStore {
         if finished {
             task.finished_at = Some(now);
         }
-        task.error = Some(cap_utf8_bytes(msg.trim(), MAX_ERROR_BYTES));
+        task.error = Some(clip_bytes(msg.trim(), MAX_ERROR_BYTES));
         task.updated_at = now;
         if finished {
             self.prune_terminal();
@@ -822,7 +813,6 @@ impl QueueStore {
         self.mark_terminal_err(task_id, TaskState::Failed, error, true, now)
     }
 
-    #[cfg_attr(test, allow(dead_code))]
     pub fn mark_blocked(&mut self, task_id: &str, reason: &str, now: i64) -> bool {
         self.mark_terminal_err(task_id, TaskState::Blocked, reason, false, now)
     }
@@ -1107,7 +1097,6 @@ pub fn with_store<R>(f: impl FnOnce(&mut QueueStore) -> R) -> R {
     f(&mut guard)
 }
 
-#[cfg_attr(test, allow(dead_code))]
 fn save_if<R>(f: impl FnOnce(&mut QueueStore) -> R, should_save: impl FnOnce(&R) -> bool) -> R {
     with_store(|s| {
         let out = f(s);
@@ -1118,17 +1107,14 @@ fn save_if<R>(f: impl FnOnce(&mut QueueStore) -> R, should_save: impl FnOnce(&R)
     })
 }
 
-#[cfg_attr(test, allow(dead_code))]
 fn save_if_true(f: impl FnOnce(&mut QueueStore) -> bool) -> bool {
     save_if(f, |&ok| ok)
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn get_task(task_id: &str) -> Option<TaskItem> {
     with_store(|s| s.get(task_id).cloned())
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn recover_expired_leases(now: i64) -> Vec<String> {
     let affected = save_if(|s| s.recover_expired_leases(now), |v| !v.is_empty());
     for tid in &affected {
@@ -1137,54 +1123,44 @@ pub fn recover_expired_leases(now: i64) -> Vec<String> {
     affected
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn block_failed_dependents(now: i64) -> Vec<String> {
     save_if(|s| s.block_failed_dependents(now), |v| !v.is_empty())
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn claim_next(agent_id: &str, agent_projects: &[String], now: i64, lease_secs: i64) -> Option<TaskItem> {
     save_if(|s| s.claim_next(agent_id, agent_projects, now, lease_secs), Option::is_some)
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn renew_lease(task_id: &str, now: i64, lease_secs: i64) -> bool {
     save_if_true(|s| s.renew_lease(task_id, now, lease_secs))
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn mark_running(
     task_id: &str, chat_id: Option<&str>, worktree_branch: Option<&str>, worktree_path: Option<&str>, now: i64, lease_secs: i64,
 ) -> bool {
     save_if_true(|s| s.mark_running(task_id, chat_id, worktree_branch, worktree_path, now, lease_secs))
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn mark_verifying(task_id: &str, attempt: u32, now: i64, lease_secs: i64) -> bool {
     save_if_true(|s| s.mark_verifying(task_id, attempt, now, lease_secs))
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn record_verify_result(task_id: &str, attempt: u32, output: &str, now: i64) -> bool {
     save_if_true(|s| s.record_verify_result(task_id, attempt, output, now))
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn mark_done(task_id: &str, summary: Option<&str>, diff_summary: Option<&str>, now: i64) -> bool {
     save_if_true(|s| s.mark_done(task_id, summary, diff_summary, now))
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn mark_failed(task_id: &str, error: &str, now: i64) -> bool {
     save_if_true(|s| s.mark_failed(task_id, error, now))
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn mark_blocked(task_id: &str, reason: &str, now: i64) -> bool {
     save_if_true(|s| s.mark_blocked(task_id, reason, now))
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn dependency_summaries(task: &TaskItem) -> Vec<(String, String)> {
     with_store(|s| s.dependency_summaries(task))
 }
@@ -1558,7 +1534,7 @@ pub fn worktree_diff_stat(worktree_path: &Path) -> Option<String> {
     if !untracked.is_empty() {
         sections.push(format!("Untracked files:\n{}", untracked.join("\n")));
     }
-    (!sections.is_empty()).then(|| cap_utf8_bytes(&sections.join("\n\n"), MAX_DIFF_SUMMARY_BYTES))
+    (!sections.is_empty()).then(|| clip_bytes(&sections.join("\n\n"), MAX_DIFF_SUMMARY_BYTES))
 }
 
 fn validate_worktree_op(project: &Path, branch: &str, worktree_path: &Path) -> Result<(), String> {
@@ -1880,17 +1856,6 @@ fn tail_utf8_bytes(s: &str, max_bytes: usize) -> String {
     s[start..].to_string()
 }
 
-fn cap_utf8_bytes(s: &str, max_bytes: usize) -> String {
-    if s.len() <= max_bytes {
-        return s.to_string();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s[..end].to_string()
-}
-
 // ------------------------------------------------------------------ Autonomous Dispatcher & /goal Verifier Loop
 
 static DISPATCHER_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1915,7 +1880,6 @@ pub(crate) fn wake_pollers() {
     cv.notify_all();
 }
 
-#[cfg_attr(test, allow(dead_code))]
 fn wait_poller_tick(seq: u64, timeout: Duration) {
     let (mutex, cv) = &*POLL_WAKE;
     let g = lock(mutex);
@@ -1924,7 +1888,6 @@ fn wait_poller_tick(seq: u64, timeout: Duration) {
     }
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub(crate) fn notify_queue_changed() {
     wake_pollers();
     crate::agents::BUS.put("tasks_changed", json!({}));
@@ -1941,7 +1904,7 @@ fn last_assistant_summary(log: &[Value]) -> Option<String> {
     log.iter().rev().find_map(|e| {
         if matches!(e["kind"].as_str(), Some("text" | "ai" | "assistant")) {
             e.filled("text")
-                .map(|s| cap_utf8_bytes(s, 1200))
+                .map(|s| clip_bytes(s, 1200))
         } else {
             None
         }
@@ -1951,7 +1914,7 @@ fn last_assistant_summary(log: &[Value]) -> Option<String> {
 fn summary_with_fallback(log: &[Value], outcome_text: &str) -> Option<String> {
     last_assistant_summary(log).or_else(|| {
         let trimmed = outcome_text.trim();
-        (!trimmed.is_empty()).then(|| cap_utf8_bytes(trimmed, 1200))
+        (!trimmed.is_empty()).then(|| clip_bytes(trimmed, 1200))
     })
 }
 
@@ -1965,11 +1928,11 @@ fn build_critic_prompt(task: &TaskItem, assistant_summary: Option<&str>, diff_st
     let mask_opt = |opt: Option<&str>, fallback: &str| {
         opt.map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| cap_utf8_bytes(&compact::mask(s), 4_000))
+            .map(|s| clip_bytes(&compact::mask(s), 4_000))
             .unwrap_or_else(|| fallback.to_string())
     };
-    let title = cap_utf8_bytes(task.title.trim(), 200);
-    let prompt = cap_utf8_bytes(&compact::mask(task.prompt.trim()), 4_000);
+    let title = clip_bytes(task.title.trim(), 200);
+    let prompt = clip_bytes(&compact::mask(task.prompt.trim()), 4_000);
     let summary = mask_opt(assistant_summary, "(no assistant summary captured)");
     let diff = mask_opt(diff_stat, "(no git worktree diff stat)");
 
@@ -2009,7 +1972,7 @@ fn parse_critic_verdict(raw: &str) -> Option<CriticVerdict> {
             let feedback = if !passed && fb.is_empty() {
                 "Critic rejected the task result without specific feedback.".to_string()
             } else {
-                cap_utf8_bytes(&compact::mask(fb), MAX_VERIFY_OUTPUT_BYTES)
+                clip_bytes(&compact::mask(fb), MAX_VERIFY_OUTPUT_BYTES)
             };
             return Some(CriticVerdict { passed, feedback });
         }
@@ -2029,7 +1992,6 @@ fn format_critic_retry_feedback(attempt: u32, max_attempts: u32, feedback: &str)
     )
 }
 
-#[cfg_attr(test, allow(dead_code))]
 fn run_critic_verify(
     chat: &crate::agents::Agent,
     task: &TaskItem,
@@ -2049,14 +2011,13 @@ fn run_critic_verify(
                 &chat.id, task.project.as_deref(), &used, None, Some("critic"),
             );
             parse_critic_verdict(&text).unwrap_or_else(|| {
-                fail(format!("Critic did not return valid JSON verdict: {}", cap_utf8_bytes(&compact::mask(text.trim()), 600)))
+                fail(format!("Critic did not return valid JSON verdict: {}", clip_bytes(&compact::mask(text.trim()), 600)))
             })
         }
-        Err(err) => fail(format!("Critic verification failed to run: {}", cap_utf8_bytes(&err, 600))),
+        Err(err) => fail(format!("Critic verification failed to run: {}", clip_bytes(&err, 600))),
     }
 }
 
-#[cfg_attr(test, allow(dead_code))]
 fn record_chat_tokens(agent_id: &str, chat_id: &str) {
     let total = crate::usage::chat_total(chat_id)["total"].as_u64().unwrap_or(0);
     if total > 0 {
@@ -2066,7 +2027,6 @@ fn record_chat_tokens(agent_id: &str, chat_id: &str) {
 
 /// Ensures an active task slot on a server agent is ALWAYS released on panics, early returns,
 /// requeues, and cancellations without falsely incrementing `tasks_done` or `tasks_failed`.
-#[cfg_attr(test, allow(dead_code))]
 struct ActiveTaskGuard {
     agent_id: String,
     task_id: String,
@@ -2075,7 +2035,6 @@ struct ActiveTaskGuard {
     tokens_recorded: bool,
 }
 
-#[cfg_attr(test, allow(dead_code))]
 impl ActiveTaskGuard {
     fn new(agent_id: String, task_id: String) -> Self {
         Self { agent_id, task_id, chat_id: None, finished: false, tokens_recorded: false }
@@ -2122,7 +2081,6 @@ impl Drop for ActiveTaskGuard {
     }
 }
 
-#[cfg_attr(test, allow(dead_code))]
 fn end_task_unsuccessful(
     kind: &str,
     task_id: &str,
@@ -2146,7 +2104,6 @@ fn end_task_unsuccessful(
     }
 }
 
-#[cfg_attr(test, allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 fn retry_or_block_verify(
     task_id: &str,
@@ -2179,7 +2136,6 @@ fn retry_or_block_verify(
     false
 }
 
-#[cfg_attr(test, allow(dead_code))]
 fn spawn_trajectory_for_task(
     chat: &crate::agents::Agent,
     agent_prof: &crate::server_agents::ServerAgent,
@@ -2214,7 +2170,6 @@ fn spawn_trajectory_for_task(
     );
 }
 
-#[cfg_attr(test, allow(dead_code))]
 fn renew_lease_if_due(task_id: &str, last_lease: &mut Instant) {
     if last_lease.elapsed() >= Duration::from_secs(30) {
         renew_lease(task_id, now_unix(), DEFAULT_LEASE_SECS);
@@ -2222,7 +2177,6 @@ fn renew_lease_if_due(task_id: &str, last_lease: &mut Instant) {
     }
 }
 
-#[cfg_attr(test, allow(dead_code))]
 fn release_if_not_state(task_id: &str, expected: TaskState, active_guard: &mut ActiveTaskGuard) -> bool {
     if get_task(task_id).is_none_or(|t| t.state != expected) {
         active_guard.release();
@@ -2232,7 +2186,6 @@ fn release_if_not_state(task_id: &str, expected: TaskState, active_guard: &mut A
     false
 }
 
-#[cfg_attr(test, allow(dead_code))]
 #[cfg(test)]
 fn wait_poll_with_lease<T>(
     task_id: &str,
@@ -2275,7 +2228,6 @@ pub(crate) fn bench_wait_poll_with_lease<T>(
     wait_poll_with_lease("bench-task", &mut last_lease, &mut active_guard, abort_if, poll)
 }
 
-#[cfg_attr(test, allow(dead_code))]
 fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskItem) {
     let task_id = task.id.clone();
     let agent_id = agent_prof.id.clone();
@@ -2377,7 +2329,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
         let (outcome_status, outcome_text) = chat.routine_outcome();
         if outcome_status != "ok" {
             let trimmed = outcome_text.trim();
-            let err = if trimmed.is_empty() { format!("Agent turn ended with status `{outcome_status}`.") } else { cap_utf8_bytes(trimmed, MAX_ERROR_BYTES) };
+            let err = if trimmed.is_empty() { format!("Agent turn ended with status `{outcome_status}`.") } else { clip_bytes(trimmed, MAX_ERROR_BYTES) };
             for sk in chat.loaded_skills() {
                 crate::skill_usage::record_outcome(&sk, false);
             }

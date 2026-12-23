@@ -4,6 +4,7 @@ import {
 } from "./state";
 import { TAB_W, TAB_H, setClipPath, still } from "../chat/PullBar";
 import { sideDrawerPaths } from "../chat/tab";
+import { clockTime } from "../util";
 
 export function teamsToStore() {
   const teams: Record<string, any> = {};
@@ -210,7 +211,7 @@ const bdHas = (l: any, name: string) =>
 const bdKeep = (l: any) => (bdFilter.f === "me" ? bdToMe(l) : bdFilter.f === "one" ? bdHas(l, bdFilter.name) : true);
 const bdTime = (t: number, long?: boolean) => {
   const d = new Date(t > 1e12 ? t : t * 1000);
-  return long ? d.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit", second: "2-digit" }) : d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return long ? d.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit", second: "2-digit" }) : clockTime(d);
 };
 const bdWho = (name: string) => { const n = bdName(name); return bdIsMe(n) ? "You" : n === "lead" ? "Lead" : n === "all" ? "everyone" : !n || n === "system" || n === "app" ? "fridae" : n; };
 function bdTo(l: any) {
@@ -473,7 +474,13 @@ export function panelOpened(first: Element | null) {
   if (!app.panelFrom) app.panelFrom = document.activeElement;
   if (document.body.classList.contains("pd-open")) (document.querySelector(".app") as any).inert = true;
   else document.querySelectorAll(".stage, #side > :not(.side-foot)").forEach((x: any) => { x.inert = true; });
+  const at = document.activeElement as HTMLElement | null;
   if (first) (first as HTMLElement).focus({ preventScroll: true });
+  else if (at && "selectionStart" in at && at.closest("[inert]")) {
+    // It loses focus and caret anyway, but until then the browser keeps laying out the hidden page to find that caret.
+    at.blur();
+    getSelection()?.removeAllRanges();
+  }
 }
 
 export function panelClosed() {

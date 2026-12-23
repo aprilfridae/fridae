@@ -16,11 +16,8 @@ const STALE_AFTER: f64 = 14.0 * 86400.0;
 const ARCHIVE_AFTER: f64 = 30.0 * 86400.0;
 const IDLE_FOR: f64 = 2.0 * 3600.0;
 const EVERY: f64 = 7.0 * 86400.0;
-#[cfg_attr(test, allow(dead_code))]
 const LOOK: Duration = Duration::from_secs(600);
-#[cfg_attr(test, allow(dead_code))]
 const SAMPLE: Duration = Duration::from_secs(30);
-#[cfg_attr(test, allow(dead_code))]
 const DEBOUNCE: Duration = Duration::from_secs(5);
 const FILE: &str = "skills.json";
 const LEARN_DIR: &str = ".fridae-learning";
@@ -223,7 +220,7 @@ pub(crate) fn learned_files(know: &Path) -> [PathBuf; 2] {
     [know.join(LEARN_DIR).join("ledger.jsonl"), file_in(know)]
 }
 
-fn knowledge() -> PathBuf { crate::categories::knowledge(&paths::PATHS.home) }
+pub(crate) fn knowledge() -> PathBuf { crate::categories::knowledge(&paths::PATHS.home) }
 fn file_in(know: &Path) -> PathBuf { know.join(LEARN_DIR).join(FILE) }
 fn load_in(know: &Path) -> Record { crate::store_util::read_json_or_default(&file_in(know)) }
 
@@ -273,7 +270,6 @@ fn resolve_in(know: &Path, name: &str) -> String {
 
 static PENDING: Mutex<Vec<(String, f64)>> = Mutex::new(Vec::new());
 static PENDING_OUTCOMES: Mutex<Vec<(String, bool, f64)>> = Mutex::new(Vec::new());
-#[cfg_attr(test, allow(dead_code))]
 static FLUSHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn schedule_flush() {
@@ -424,7 +420,6 @@ thread_local! {
     static MERGE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn watch() {
     let mut last_busy = paths::now_secs();
     let mut next_look = Instant::now() + LOOK;

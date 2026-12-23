@@ -18,6 +18,7 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
+use crate::claude_live::{binary_fingerprint, refresh_due};
 use crate::{
     antigravity::{Out, pictures_in},
     live::{backoff_secs, is_http_server, is_link, is_picture_tool, push_tool_out, run_captured},
@@ -54,22 +55,6 @@ static MODELS: Mutex<ModelCache> = Mutex::new(ModelCache {
     binary_fp: None,
 });
 static LOADING: AtomicBool = AtomicBool::new(false);
-
-fn binary_fingerprint() -> Option<BinaryFp> {
-    let exe = paths::find_codex()?;
-    let real = fs::canonicalize(&exe).unwrap_or(exe);
-    let mtime = fs::metadata(&real).ok().and_then(|m| m.modified().ok());
-    Some((real, mtime))
-}
-
-fn refresh_due(empty: bool, elapsed_secs: Option<u64>, failures: u32, binary_changed: bool) -> bool {
-    let Some(elapsed) = elapsed_secs else { return true };
-    if empty {
-        elapsed >= backoff_secs(failures)
-    } else {
-        elapsed >= REFRESH_TTL_SECS || (binary_changed && elapsed >= BINARY_CHECK_SECS)
-    }
-}
 
 /// Parses `codex debug models` JSON into priority-ordered `(slug, display_name)` pairs and per-model effort lists.
 pub fn parse_catalog(raw: &str) -> (Vec<(String, String)>, BTreeMap<String, Vec<String>>) {
@@ -122,7 +107,7 @@ pub fn load_models() {
         m.last_fp_check = Some(now);
     }
     std::thread::spawn(|| {
-        let fp = binary_fingerprint();
+        let fp = binary_fingerprint(paths::find_codex());
         let probe_with = |exe: &Path, account: Option<&str>| -> (Vec<(String, String)>, BTreeMap<String, Vec<String>>) {
             let mut cmd = Command::new(exe);
             cmd.args(["debug", "models"]);
@@ -182,7 +167,7 @@ pub fn refresh_models() {
         }
         (empty, elapsed, m.failures, check_fp, if check_fp { m.binary_fp.clone() } else { None })
     };
-    let binary_changed = check_fp && binary_fingerprint() != prev_fp;
+    let binary_changed = check_fp && binary_fingerprint(paths::find_codex()) != prev_fp;
     if refresh_due(empty, elapsed, failures, binary_changed) {
         load_models();
     }

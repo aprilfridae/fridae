@@ -4,6 +4,7 @@
 //! selected by the caller and performs a single bounded HTTPS operation. It never
 //! follows redirects and never includes credentials in returned errors.
 
+use crate::memory::encode_query_component;
 use crate::store_util::Fields;
 use std::{collections::HashSet, io::Read, sync::LazyLock, time::Duration};
 
@@ -105,19 +106,6 @@ fn http_agent() -> ureq::Agent {
             .into()
     });
     AGENT.clone()
-}
-
-/// RFC 3986 percent-encoding for path segments and query values.
-fn enc(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 fn checked_token<'a>(who: &str, token: &'a str) -> Result<&'a str, String> {
@@ -513,7 +501,7 @@ fn github_request(
     let parts = split_scope(scope, 2, 2)?;
     let owner = parts[0].as_str();
     let repo = parts[1].as_str();
-    let repo_path = format!("{}/{}", enc(owner), enc(repo));
+    let repo_path = format!("{}/{}", encode_query_component(owner), encode_query_component(repo));
     let secrets = secret_list(&[token, &bearer(token)]);
     let headers = vec![
         ("Accept", "application/vnd.github+json".to_string()),
@@ -527,7 +515,7 @@ fn github_request(
             let query = query_text(body)?;
             let url = if let Some(q) = query {
                 let search = format!("repo:{owner}/{repo} is:issue {q}");
-                format!("{base}/search/issues?q={}&per_page=50", enc(&search))
+                format!("{base}/search/issues?q={}&per_page=50", encode_query_component(&search))
             } else {
                 format!("{base}/repos/{repo_path}/issues?state=all&per_page=50")
             };
@@ -630,7 +618,7 @@ fn gitlab_request(
     let who = "GitLab";
     let base = base_override.unwrap_or(GITLAB_API).trim_end_matches('/');
     let parts = split_scope(scope, 2, 20)?;
-    let project = enc(&parts.join("/"));
+    let project = encode_query_component(&parts.join("/"));
     let secrets = secret_list(&[token]);
     let headers = vec![
         ("Accept", "application/json".to_string()),
@@ -646,7 +634,7 @@ fn gitlab_request(
             );
             if let Some(q) = query {
                 url.push_str("&search=");
-                url.push_str(&enc(&q));
+                url.push_str(&encode_query_component(&q));
             }
             let value = status_of(who, send(who, "GET", &url, &headers, None), &secrets)?;
             let mut issues = Vec::new();
@@ -1250,7 +1238,7 @@ fn jira_fetch_statuses(
     project_key: &str,
     secrets: &[String],
 ) -> Result<Vec<Value>, String> {
-    let url = format!("{base}/rest/api/3/project/{}/statuses", enc(project_key));
+    let url = format!("{base}/rest/api/3/project/{}/statuses", encode_query_component(project_key));
     let value = jira_send("GET", &url, headers, None, secrets)?;
     Ok(jira_status_listing(&value))
 }
@@ -1261,7 +1249,7 @@ fn jira_fetch_transitions(
     issue_id: &str,
     secrets: &[String],
 ) -> Result<Vec<JiraTransition>, String> {
-    let url = format!("{base}/rest/api/3/issue/{}/transitions", enc(issue_id));
+    let url = format!("{base}/rest/api/3/issue/{}/transitions", encode_query_component(issue_id));
     let value = jira_send("GET", &url, headers, None, secrets)?;
     let mut out = Vec::new();
     if let Some(items) = value["transitions"].as_array() {
@@ -1316,7 +1304,7 @@ fn jira_request(
             jql.push_str(" ORDER BY updated DESC");
             let url = format!(
                 "{base}/rest/api/3/search/jql?jql={}&fields=summary,status,description&maxResults=50",
-                enc(&jql)
+                encode_query_component(&jql)
             );
             let value = jira_send("GET", &url, &headers, None, &secrets)?;
             let mut issues = Vec::new();
@@ -1334,7 +1322,7 @@ fn jira_request(
                     let url = if key.is_empty() {
                         String::new()
                     } else {
-                        format!("https://{host}/browse/{}", enc(&key))
+                        format!("https://{host}/browse/{}", encode_query_component(&key))
                     };
                     issues.push(make_issue(&id, &key, &title, &state, &url, &description));
                 }
@@ -1378,7 +1366,7 @@ fn jira_request(
             let id = jira_key(&id_text(body)?, "issue id")?;
             let comment = required_text(body, "comment", "Comment is required.", MAX_INPUT_TEXT)?;
             let payload = json!({"body": adf_document(&comment)});
-            let url = format!("{base}/rest/api/3/issue/{}/comment", enc(&id));
+            let url = format!("{base}/rest/api/3/issue/{}/comment", encode_query_component(&id));
             jira_send("POST", &url, &headers, Some(&payload), &secrets)?;
             Ok(ok_value())
         }
@@ -1401,7 +1389,7 @@ fn jira_request(
                 return Ok(states_value(states));
             };
             let payload = json!({"transition": {"id": transition.id}});
-            let url = format!("{base}/rest/api/3/issue/{}/transitions", enc(&id));
+            let url = format!("{base}/rest/api/3/issue/{}/transitions", encode_query_component(&id));
             jira_send("POST", &url, &headers, Some(&payload), &secrets)?;
             Ok(ok_value())
         }
@@ -1557,10 +1545,10 @@ mod tests {
 
     #[test]
     fn url_encoding_is_rfc3986() {
-        assert_eq!(enc("group/sub repo"), "group%2Fsub%20repo");
-        assert_eq!(enc("a+b&c=d"), "a%2Bb%26c%3Dd");
-        assert_eq!(enc("safe-._~"), "safe-._~");
-        assert_eq!(enc("é"), "%C3%A9");
+        assert_eq!(encode_query_component("group/sub repo"), "group%2Fsub%20repo");
+        assert_eq!(encode_query_component("a+b&c=d"), "a%2Bb%26c%3Dd");
+        assert_eq!(encode_query_component("safe-._~"), "safe-._~");
+        assert_eq!(encode_query_component("é"), "%C3%A9");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! Admission order: Origin -> 403; Bearer key -> 401; method -> 405; Content-Type -> 415; Accept -> 406; body limit -> 413;
 //! then session, protocol header, JSON parse, batch rejection, and JSON-RPC dispatch.
 
+use crate::remote_common::header_val;
 use crate::store_util::lock;
 use std::{
     collections::HashMap,
@@ -96,13 +97,9 @@ pub fn serve(mut req: tiny_http::Request) {
     let _ = req.respond(resp);
 }
 
-fn head_val<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
-}
-
 fn admit_headers(method: &str, headers: &[(String, String)]) -> Result<(keys::Scope, String), Reply> {
-    if head_val(headers, "origin").is_some() { return Err(empty(403)); }
-    let raw = keys::bearer(head_val(headers, "authorization").unwrap_or("")).map_err(unauthorized)?;
+    if header_val(headers, "origin").is_some() { return Err(empty(403)); }
+    let raw = keys::bearer(header_val(headers, "authorization").unwrap_or("")).map_err(unauthorized)?;
     let scope = keys::global().resolve(raw).map_err(unauthorized)?;
     let key_hash = keys::hash(raw);
     match method {
@@ -110,8 +107,8 @@ fn admit_headers(method: &str, headers: &[(String, String)]) -> Result<(keys::Sc
         "DELETE" => return Ok((scope, key_hash)),
         _ => return Err(reply(405, vec![("allow", "POST, DELETE".into())], vec![])),
     }
-    if !lists(head_val(headers, "content-type").unwrap_or(""), "application/json") { return Err(empty(415)); }
-    let accept = head_val(headers, "accept").unwrap_or("");
+    if !lists(header_val(headers, "content-type").unwrap_or(""), "application/json") { return Err(empty(415)); }
+    let accept = header_val(headers, "accept").unwrap_or("");
     if !(lists(accept, "application/json") && lists(accept, "text/event-stream")) { return Err(empty(406)); }
     Ok((scope, key_hash))
 }
@@ -119,17 +116,17 @@ fn admit_headers(method: &str, headers: &[(String, String)]) -> Result<(keys::Sc
 /// Header-only admission checks before reading the body.
 pub(crate) fn early_refusal(method: &str, headers: &[(String, String)]) -> Option<Reply> {
     if let Err(rep) = admit_headers(method, headers) { return Some(rep); }
-    (method == "POST" && head_val(headers, "content-length").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > MAX_BODY))
+    (method == "POST" && header_val(headers, "content-length").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > MAX_BODY))
         .then(|| empty(413))
 }
 
 /// Full admission and JSON-RPC dispatch for one request.
 pub(crate) fn handle_parts(method: &str, headers: &[(String, String)], body: &[u8]) -> Reply {
     let (scope, key_hash) = match admit_headers(method, headers) { Ok(ok) => ok, Err(rep) => return rep };
-    let sid = head_val(headers, "mcp-session-id").map(str::to_string);
+    let sid = header_val(headers, "mcp-session-id").map(str::to_string);
     if method == "DELETE" { return end_session(sid.as_deref(), &key_hash); }
     if body.len() > MAX_BODY { return empty(413); }
-    let version = head_val(headers, "mcp-protocol-version").map(|v| v.trim().to_string());
+    let version = header_val(headers, "mcp-protocol-version").map(|v| v.trim().to_string());
     let known = sid.as_deref().and_then(|s| sessions(|all| all.get(s).filter(|x| x.key_hash == key_hash).map(|x| (x.protocol.clone(), x.exposure))));
     let session_missing = sid.is_some() && known.is_none();
     let msg: Value = match serde_json::from_slice(body) {
@@ -158,7 +155,7 @@ pub(crate) fn handle_parts(method: &str, headers: &[(String, String)], body: &[u
     if !is_request && !is_response { return invalid_request(200, &id, "Invalid Request"); }
     if is_init && sid.is_some() { return invalid_request(400, &id, "initialize must not include an MCP-Session-Id header"); }
     if !is_init && sid.is_none() { return invalid_request(400, &id, "MCP-Session-Id header is required; send initialize to start a session"); }
-    if is_init { return initialize(&id, &key_hash, head_val(headers, "fridae-tool-exposure").unwrap_or("")); }
+    if is_init { return initialize(&id, &key_hash, header_val(headers, "fridae-tool-exposure").unwrap_or("")); }
     let sid = sid.unwrap_or_default();
     let exposure = known.map(|(_, e)| e).unwrap_or(exposure::Mode::Full);
     sessions(|all| { if let Some(s) = all.get_mut(&sid) { s.last_used = Instant::now(); } });

@@ -736,11 +736,6 @@ type SecurityFails = Vec<(PathBuf, &'static str)>;
 #[cfg(test)]
 pub static SECURITY_FOR_TEST: Mutex<(Vec<(PathBuf, String)>, SecurityFails)> = Mutex::new((Vec::new(), Vec::new()));
 
-fn keychain_sig(path: &Path) -> Option<(SystemTime, u64)> {
-    let m = fs::metadata(path).ok()?;
-    Some((m.modified().ok()?, m.len()))
-}
-
 #[cfg(test)]
 fn security_stand_in(home: &Path, feed: &str, stop: &dyn Fn() -> bool) -> bool {
     let mut g = SECURITY_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner());
@@ -782,7 +777,7 @@ fn keychain_open_in(home: &Path, stop: &dyn Fn() -> bool) -> bool {
         }
     };
     if !real_file(&file) || keychain_changed_in(home) { return false; }
-    let sig = keychain_sig(&file);
+    let sig = crate::projects::file_stamp(&file);
     #[cfg(not(test))]
     {
         let cached = sig.is_some() && lock(&UNLOCKED_KEYCHAINS).get(&file).is_some_and(|p| *p == sig);

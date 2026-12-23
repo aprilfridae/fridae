@@ -134,6 +134,12 @@ def update_boot_preloads(meta_path):
                 seen.add(name)
                 order.append(name)
                 queue.append(target)
+    for name in order:  # nearly all of it runs at once: compiled whole on a thread of its own (V8's hint), not piecemeal on the page's
+        path = os.path.join(CHUNKS_DIR, name)
+        with open(path, encoding="utf-8") as fh:
+            code = fh.read()
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("//# allFunctionsCalledOnLoad\n" + code)
     tags = "\n".join(f'<link rel="modulepreload" href="chunks/{name}">' for name in order)
     block = f"{start_mark}\n{tags}\n{end_mark}" if tags else f"{start_mark}{end_mark}"
     updated = html[:a] + block + html[b + len(end_mark):]

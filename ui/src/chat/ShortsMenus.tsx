@@ -57,13 +57,13 @@ function Chips({ project }: { project: string }) {
       <span class="pick">
         <button class="chip sv" id="sh-voice" aria-haspopup="dialog" aria-expanded={C.pop === "sh-voice" ? "true" : "false"} aria-controls={C.pop === "sh-voice" ? "sh-voice-menu" : undefined}
           aria-label={"Voice: " + word} title={(voice === NO_VOICE ? "Shorts from this project have no narration." : `Shorts from this project are narrated by ${ENGINE_NAME[engineOf(voice) as VoiceEngine]}, ${word}.`) + " Press to change."} onClick={pop("sh-voice")}>
-          {WAVE}<span>{word}</span>
+          {WAVE}<span class="chip-word">{word}</span>
         </button>
       </span>
       <span class="pick">
         <button class="chip sv" id="sh-style" aria-haspopup="menu" aria-expanded={C.pop === "sh-style" ? "true" : "false"} aria-controls={C.pop === "sh-style" ? "sh-style-menu" : undefined}
           aria-label={"Style guide: " + style} title={(guide ? `Shorts from this project follow ${guide.name}.` : "Shorts from this project follow no guide.") + " Press to change."} onClick={pop("sh-style")}>
-          <GuideIcon /><span>{style}</span>
+          <GuideIcon /><span class="chip-word">{style}</span>
         </button>
       </span>
     </>

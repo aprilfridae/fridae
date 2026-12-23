@@ -10,7 +10,7 @@ use crate::{
     paths::{self, Start},
     promo,
 };
-use crate::store_util::{Fields, StrErr, err_json, lock};
+use crate::store_util::{Fields, StrErr, err_json, lock, now_unix};
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashSet,
@@ -104,10 +104,6 @@ fn with_file_lock<T>(target: &Path, f: impl FnOnce() -> T) -> T {
     out
 }
 
-fn now_secs() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
-}
-
 fn secs_to_iso(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
@@ -126,7 +122,7 @@ fn secs_to_iso(secs: i64) -> String {
 }
 
 fn now_iso() -> String {
-    secs_to_iso(now_secs())
+    secs_to_iso(now_unix())
 }
 
 /// Strictly parse an ISO-8601 timestamp with UTC or numeric timezone offset into Unix seconds.
@@ -941,7 +937,7 @@ pub(crate) fn stats_in(stats_path: &Path, sched_path: &Path, since: f64, stamp_c
                 .as_str()
                 .and_then(iso_secs)
                 .or_else(|| item["publish_at"].as_str().and_then(iso_secs))
-                .unwrap_or_else(now_secs);
+                .unwrap_or_else(now_unix);
             let st = &item["stats"];
             records.push(json!({
                 "t": t,
@@ -956,7 +952,7 @@ pub(crate) fn stats_in(stats_path: &Path, sched_path: &Path, since: f64, stamp_c
             changed = true;
         }
         if stamp_checked {
-            checked = now_secs();
+            checked = now_unix();
             changed = true;
         }
         if changed {
@@ -1064,7 +1060,7 @@ pub fn watch() {
             let due = crate::extensions::job("shorts", "publish") && crate::extensions::publishing() && {
                 let _g = lock(&SCHED_LOCK);
                 let items = with_file_lock(&schedules_file(), || read_schedules(&schedules_file()));
-                has_work_due(&items, now_secs())
+                has_work_due(&items, now_unix())
             };
             if due {
                 run_due_once();

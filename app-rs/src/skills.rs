@@ -20,7 +20,6 @@ const KEEP: Duration = Duration::from_secs(600);
 const LIMIT: Duration = Duration::from_secs(8);
 const SUGGEST_MAX: usize = 3;
 const GATE_WORDS: usize = 3;
-#[cfg_attr(test, allow(dead_code))]
 const SUGGEST_WAIT: Duration = Duration::from_millis(120);
 const SUGGEST_MIN: f64 = 0.60;
 const SUGGEST_REL: f64 = 0.02;
@@ -30,7 +29,6 @@ const KEYWORD_REL: f64 = 0.10;
 const KEYWORD_WORDS: usize = 3;
 const SUGGEST_ASK: usize = 10;
 const WHY_MAX: usize = 40;
-#[cfg_attr(test, allow(dead_code))]
 const CLI_LIMIT: Duration = Duration::from_secs(120);
 const CHOICES: [&str; 4] = ["keep", "replace", "merge", "keep_both"];
 const ADVICE: [&str; 3] = ["keep", "replace", "merge"];
@@ -40,7 +38,6 @@ pub const UPKEEP_KEY: &str = "skills_upkeep_at";
 const SIDE_CAP: usize = 30_000;
 const RETRY: Duration = Duration::from_secs(3600);
 const UPKEEP_EVERY: f64 = 7.0 * 86400.0;
-#[cfg_attr(test, allow(dead_code))]
 const UPKEEP_LOOK: Duration = Duration::from_secs(600);
 
 const SHORT_WORDS: &[&str] = &["ui", "ux", "2d", "3d", "ai", "db", "qa", "ci"];
@@ -112,7 +109,6 @@ type IndexKey = (String, String);
 type IndexCache = Cache<IndexKey, Index>;
 
 static CATALOGS: LazyLock<Arc<Cache<CatalogKey, String>>> = LazyLock::new(Cache::new);
-#[cfg_attr(test, allow(dead_code))]
 static INDEX: LazyLock<Arc<IndexCache>> = LazyLock::new(Cache::new);
 static PRINT_CACHE: Mutex<Option<HashMap<String, (Instant, Print)>>> = Mutex::new(None);
 
@@ -897,7 +893,6 @@ fn check_notes() -> Value {
     json!({"ok": true, "notes": v["decisions"], "checked": v["notes"]})
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn upkeep_watch() {
     std::thread::spawn(crate::skill_usage::watch);
     let mut failed: Option<Instant> = None;

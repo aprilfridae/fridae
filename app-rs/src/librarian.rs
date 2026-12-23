@@ -73,7 +73,6 @@ pub fn parse_lookup(asked: &[String], out: &str) -> Result<Vec<Part>, String> {
 }
 
 /// Run `rbx lookup` for all question parts in a single subprocess call.
-#[cfg_attr(test, allow(dead_code))]
 pub fn search_cli(project: &str, asked: &[String]) -> Result<Vec<Part>, String> {
     let mut cmd = paths::cli(&["lookup"]);
     cmd.env("RBXKIT_PROJECT", project).env("FRIDAE_RAG_FILE", crate::rag::endpoint_file())

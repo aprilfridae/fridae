@@ -1,6 +1,27 @@
 /* Shared formatting, forgiving API helpers, and session-token copy scrubber. */
 import { api, TOKEN } from "./api";
 
+/* A date in the reader's own language. The formatter is kept, because making one takes far longer than using it and
+   `Date.toLocaleString` makes one per call. Another time zone gets its own. */
+const dateAs = (shape: Intl.DateTimeFormatOptions) => {
+  const made = new Map<number, Intl.DateTimeFormat>();
+  return (d: Date) => {
+    const zone = d.getTimezoneOffset();
+    if (isNaN(zone)) return String(d);
+    if (!made.has(zone)) made.set(zone, new Intl.DateTimeFormat([], shape));
+    return made.get(zone)!.format(d);
+  };
+};
+/** "4:30 PM" */
+export const clockTime = dateAs({ hour: "numeric", minute: "2-digit" });
+/** "Dec 16" */
+export const dayMonth = dateAs({ day: "numeric", month: "short" });
+/** Calendar days from `now` to `d`: 0 today, 1 tomorrow, -1 yesterday. */
+export function daysAway(d: Date, now = new Date()) {
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  return Math.round((day(d) - day(now)) / 86400000);
+}
+
 export const cssZoom = () => parseFloat(document.documentElement.style.zoom) || 1;
 export function ago(ts: number) {
   const s = Date.now() / 1000 - ts;
@@ -8,7 +29,7 @@ export function ago(ts: number) {
   if (s < 3600) return Math.round(s / 60) + " min ago";
   if (s < 86400) return Math.round(s / 3600) + " h ago";
   if (s < 86400 * 7) return Math.round(s / 86400) + " d ago";
-  return new Date(ts * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  return dayMonth(new Date(ts * 1000));
 }
 export const fmtTokens = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n));
 export async function post(path: string, body?: unknown): Promise<any> {

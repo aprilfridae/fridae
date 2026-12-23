@@ -7,7 +7,7 @@ use crate::{
     agents::{self, BUS},
     paths,
 };
-use crate::store_util::{Fields, StrErr, err_json, lock};
+use crate::store_util::{Fields, StrErr, err_json, lock, now_unix};
 use serde_json::{Map, Value, json};
 use std::{
     fs,
@@ -36,12 +36,8 @@ fn receipts_dir(root: &Path) -> PathBuf {
     root.join(".receipts")
 }
 
-fn now_secs() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
-}
-
 fn now_iso() -> String {
-    let secs = now_secs();
+    let secs = now_unix();
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     let z = days + 719_468;
@@ -282,7 +278,7 @@ pub(crate) fn handle_post_in(root: &Path, body: &Value) -> Value {
             }
             let id = make_id(&name);
             let now = now_iso();
-            let saved_at = normalize_saved_at(body["saved_at"].as_i64().unwrap_or_else(now_secs));
+            let saved_at = normalize_saved_at(body["saved_at"].as_i64().unwrap_or_else(now_unix));
             let saved_from: String = body.text("saved_from").trim().chars().take(120).collect();
             let auto_learn = body["auto_learn"].as_bool().unwrap_or(false);
             let desc = if !prompt.is_empty() {

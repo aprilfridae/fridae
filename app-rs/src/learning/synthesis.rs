@@ -10,9 +10,9 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use super::{char_len, cut_end, finish_prompt, flat_ws, is_safe_dotted_id, parse_json_object, push_section, read_tail_text, scan_clean_parts};
+use super::{char_len, cut_end, finish_prompt, is_safe_dotted_id, parse_json_object, push_section, read_tail_text, scan_clean_parts};
 use crate::{categories, paths};
-use crate::store_util::Fields;
+use crate::store_util::{Fields, flat_ws};
 
 /// Maximum synthesized reflection patterns returned in a single pass.
 pub const MAX_REFLECTIONS: usize = 16;

@@ -6,6 +6,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::{chat_db::ChatDb, paths};
+use crate::store_util::flat_ws;
 
 const MOST: usize = 60;
 const MOST_PER_CHAT: usize = 3;
@@ -13,7 +14,6 @@ const SNIPPET: usize = 160;
 const PASSAGE: usize = 420;
 
 fn lower(s: &str) -> String { s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect() }
-fn collapse(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") }
 
 /// Parsed search query: lowercase exact phrases and single words.
 #[derive(Debug, PartialEq, Default)]
@@ -24,7 +24,7 @@ impl Query {
         let mut out = Query::default();
         for (i, part) in q.split('"').enumerate() {
             if i % 2 == 1 {
-                let p = collapse(&lower(part));
+                let p = flat_ws(&lower(part));
                 if !p.is_empty() { out.phrases.push(p); }
             } else {
                 out.words.extend(part.split_whitespace().map(lower));
@@ -82,7 +82,7 @@ pub fn search_in(dir: &Path, q: &str) -> Value {
             results.push(json!({"id": rec.id, "name": name, "project": project, "ai": ai, "updated": rec.updated, "where": "name", "role": null, "n": null, "snippet": name}));
         }
         let hits = msgs.into_iter().filter_map(|(n, role, raw)| {
-            let t = collapse(&raw);
+            let t = flat_ws(&raw);
             if t.is_empty() { return None; }
             let l = lower(&t);
             let at = query.first_match(&l)?;

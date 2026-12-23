@@ -12,11 +12,11 @@ use std::sync::{LazyLock, Mutex};
 
 use serde_json::{json, Value};
 
-use super::{char_len, cut_end, finish_prompt, flat_ws, is_safe_dotted_id, parse_json_object, push_section, scan_clean_parts};
+use super::{char_len, cut_end, finish_prompt, is_safe_dotted_id, parse_json_object, push_section, scan_clean_parts};
 use crate::agents::Writer;
 use crate::learning::{review, scan, validate};
 use crate::paths;
-use crate::store_util::{Fields, lock};
+use crate::store_util::{Fields, flat_ws, lock};
 
 /// Trigger mid-run trajectory consolidation after this many autonomous tool steps.
 pub const DUE_AUTONOMOUS_STEPS: usize = 40;
@@ -313,7 +313,6 @@ pub fn parse_notepad_updates(raw_json: &str) -> Vec<(String, String)> {
 pub type NotepadCallback = Box<dyn Fn(Vec<(String, String)>) + Send + 'static>;
 
 /// Executes a trajectory review synchronously on the current thread (called by `spawn_trajectory_review`).
-#[cfg_attr(test, allow(dead_code))]
 fn run_trajectory_sync(ctx: TrajectoryContext, log: Vec<Value>, ai: String, model: Option<String>, auto_save: bool, on_notepad: Option<NotepadCallback>) {
     run_trajectory_sync_in(&crate::categories::knowledge(&paths::PATHS.home), ctx, log, ai, model, auto_save, on_notepad);
 }

@@ -250,7 +250,6 @@ impl Live {
     pub fn set_aside(&self, see: impl Fn(&[u8]) + Send + 'static) { *lock(&self.aside) = Some(Box::new(see)); }
     pub fn ask_stop(&self) -> Option<bool> { lock(&self.stopper).as_ref().map(|stop| stop()) }
     pub fn matches_key(&self, k: &str) -> bool { *lock(&self.key) == k }
-    #[cfg_attr(test, allow(dead_code))]
     pub fn set_key(&self, k: String) { *lock(&self.key) = k; }
     pub fn set_state(&self, state: State) { *lock(&self.state) = Some(state); }
     pub fn state(&self) -> Option<State> { lock(&self.state).clone() }

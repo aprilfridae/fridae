@@ -32,7 +32,7 @@ const WEEK: f64 = 7.0 * 24.0 * HOUR;
 const MONTH: f64 = 30.0 * 24.0 * HOUR;
 
 fn file() -> PathBuf { paths::work("limits.json") }
-fn store_ai(ai: &str) -> &str { if ai == "chatgpt" { "codex" } else { ai } }
+pub(crate) fn store_ai(ai: &str) -> &str { if ai == "chatgpt" { "codex" } else { ai } }
 fn accounts_ai(ai: &str) -> &str { if ai == "codex" { "chatgpt" } else { ai } }
 fn key(ai: &str, account: &str) -> String { format!("{}:{account}", store_ai(ai)) }
 fn is_spent(w: &Value) -> bool { w["used"].as_f64().is_some_and(|u| u >= 0.99) }

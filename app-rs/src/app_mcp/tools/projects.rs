@@ -7,10 +7,10 @@ use serde_json::{Map, Value, json};
 
 use super::{cursor_of, max_len, opt_bool, opt_choice, opt_int, opt_text, page, project_chip, reads, text, words, writes_environment};
 use crate::app_mcp::{
-    Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, chat_link, clean_ws, events, fail, obj_schema, project_id, project_link, prop_bool, prop_enum, prop_int, prop_str, prop_str_max, tool_def, trim_opt_str,
+    Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, chat_link, events, fail, obj_schema, project_id, project_link, prop_bool, prop_enum, prop_int, prop_str, prop_str_max, tool_def, trim_opt_str,
 };
 use crate::{agents, projects};
-use crate::store_util::Fields;
+use crate::store_util::{Fields, flat_ws};
 
 pub fn defs() -> Vec<ToolDef> {
     vec![
@@ -187,7 +187,7 @@ fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
 
 fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
     let path = found(args)?;
-    let title = opt_text(args, "title")?.map(|t| clean_ws(&t));
+    let title = opt_text(args, "title")?.map(|t| flat_ws(&t));
     if title.as_deref() == Some("") {
         return Err(fail("invalid_request", "Give the project a name."));
     }

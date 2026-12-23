@@ -14,12 +14,12 @@ use super::{
 };
 use crate::agents::{self, Agent, Ask, Sender};
 use crate::app_mcp::{
-    Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, chat_link, clean_ws,
+    Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, chat_link,
     fail, obj_schema, project_id, prop_bool, prop_enum, prop_int, prop_str, prop_str_max, run_id,
     tool_def, trim_opt_str,
 };
 use crate::{chat_index, paths, projects};
-use crate::store_util::Fields;
+use crate::store_util::{Fields, flat_ws};
 
 const MAX_MESSAGE: usize = 120_000;
 const READ_BUDGET: usize = 30_000;
@@ -321,7 +321,7 @@ fn search(call: &Call, args: &Map<String, Value>) -> Outcome {
                               "project": project.map(project_name), "at": h.at, "archived": h.archived, "some": some_words});
         if let Some(around) = &h.around {
             chip["past"]["around"] = json!(around.iter().map(|x| {
-                let flat = clean_ws(x.text("text"));
+                let flat = flat_ws(x.text("text"));
                 json!({"role": x["role"], "text": flat.chars().take(240).collect::<String>(), "match": x["match"] == true})
             }).collect::<Vec<_>>());
         }

@@ -39,7 +39,7 @@ function useMachine(p: any) {
 
 export function MachineChip({ p }: { p: any }) {
   const { name, started, to, stage, pct, far, dt } = useMachine(p), open = C.pop === "machine";
-  if (started && H.isHelper(p)) return <span class="chip mc fixed" id="machine" title={"This chat runs on " + name}>{MONITOR}<span>{name}</span></span>;
+  if (started && H.isHelper(p)) return <span class="chip mc fixed" id="machine" title={"This chat runs on " + name}>{MONITOR}<span class="chip-word">{name}</span></span>;
   const title = to !== null
     ? (far ? `Copying the project's files to ${nameOf(to)}: ${far}` : STAGE_LINE[stage || "wait"].replace("here", "to " + nameOf(to))).replace(/(\w)$/, "$1.")
     : dt
@@ -49,7 +49,7 @@ export function MachineChip({ p }: { p: any }) {
     <span class="pick">
       <button class={"chip mc" + (to !== null ? " moving" : "")} id="machine" aria-haspopup="menu" aria-expanded={open ? "true" : "false"} aria-controls="machine-menu" title={title}
         onClick={(ev) => { ev.stopPropagation(); togglePop("machine"); }}>
-        {MONITOR}<span>{name}</span>{to !== null && <>{ARROW}<span>{nameOf(to)}</span>{pct !== null && <span class="mc-pct">{pct + "%"}</span>}</>}
+        {MONITOR}<span class="chip-word">{name}</span>{to !== null && <>{ARROW}<span class="chip-word">{nameOf(to)}</span>{pct !== null && <span class="mc-pct">{pct + "%"}</span>}</>}
       </button>
     </span>
   );

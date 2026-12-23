@@ -13,11 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::routines::{Schedule, parse_cron};
-use crate::store_util::{clamp_chars, sanitize_single_line};
-
-fn trim_opt_str(v: Option<String>) -> Option<String> {
-    v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
-}
+use crate::store_util::{clamp_chars, sanitize_single_line, trimmed};
 
 pub const MAX_PIPELINE_STAGES: usize = 16;
 pub const MAX_STAGE_NAME_CHARS: usize = 100;
@@ -55,10 +51,10 @@ impl PipelineStage {
         if self.prompt.len() > MAX_STAGE_PROMPT_BYTES {
             return Err(format!("Pipeline stage \"{}\" prompt exceeds {} bytes.", self.name, MAX_STAGE_PROMPT_BYTES));
         }
-        self.verify_cmd = trim_opt_str(self.verify_cmd.take()).map(|s| clamp_chars(&s, MAX_STAGE_VERIFY_CHARS));
+        self.verify_cmd = trimmed(self.verify_cmd.take()).map(|s| clamp_chars(&s, MAX_STAGE_VERIFY_CHARS));
         self.max_retries = self.max_retries.min(MAX_STAGE_RETRIES);
-        self.model = trim_opt_str(self.model.take());
-        self.effort = trim_opt_str(self.effort.take()).and_then(|e| {
+        self.model = trimmed(self.model.take());
+        self.effort = trimmed(self.effort.take()).and_then(|e| {
             let low = e.to_ascii_lowercase();
             matches!(low.as_str(), "low" | "medium" | "high" | "max").then_some(low)
         });

@@ -7,7 +7,7 @@
 //! Python programs beside this one: `fridae-cli.exe --mcp` and `--rbx`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 // the slim build for servers (no `window` feature) leaves out what only the window uses
-#![cfg_attr(not(feature = "window"), allow(dead_code, unused_imports, unused_variables))]
+#![cfg_attr(any(test, not(feature = "window")), allow(dead_code, unused_imports, unused_variables))]
 
 mod acp;
 mod ai_install;

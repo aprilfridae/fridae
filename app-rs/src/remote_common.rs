@@ -20,8 +20,8 @@ use std::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::store_util::StrErr;
 pub(crate) use crate::store_util::err_json;
+use crate::store_util::StrErr;
 use crate::store_util;
 
 /// The port the host listens on (TLS); when it is taken, the next free one up to `LISTEN_PORT + 9`.

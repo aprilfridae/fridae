@@ -3,7 +3,7 @@
 //! the knowledge index; the recording never leaves the computer.
 use crate::paths::{self, Start};
 use crate::{agents::BUS, attach, procs, promo::EngineLine};
-use crate::store_util::{err_json, lock};
+use crate::store_util::{err_json, lock, read_all};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -79,16 +79,6 @@ fn begin() -> bool {
     s.fraction = 0.0;
     s.error.clear();
     true
-}
-
-fn read_all<R: Read + Send + 'static>(r: Option<R>) -> thread::JoinHandle<String> {
-    thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(mut r) = r {
-            let _ = r.read_to_string(&mut s);
-        }
-        s
-    })
 }
 
 fn run_setup(mut cmd: Command) {

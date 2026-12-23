@@ -6,9 +6,9 @@
 
 use serde_json::{json, Value};
 
-use super::{char_len as chars, flat_ws, parse_json_object};
+use super::{char_len as chars, parse_json_object};
 use crate::agents::{sender_of, Sender};
-use crate::store_util::Fields;
+use crate::store_util::{Fields, flat_ws};
 
 /// At most this many items are kept from one review.
 pub const MAX_ITEMS: usize = 5;

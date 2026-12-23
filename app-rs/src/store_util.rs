@@ -6,7 +6,7 @@ use std::{
     ffi::OsString,
     fs,
     hash::{BuildHasherDefault, Hasher},
-    io::{BufReader, Write},
+    io::{BufReader, Read, Write},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -267,6 +267,32 @@ impl Fields for Value {
 
 impl Fields for serde_json::Map<String, Value> {
     fn field(&self, key: &str) -> Option<&Value> { self.get(key) }
+}
+
+/// Trimmed text, or nothing when that leaves nothing.
+pub fn trimmed(v: Option<String>) -> Option<String> { v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string) }
+
+/// On one line, with single spaces.
+pub(crate) fn flat_ws(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") }
+
+/// Whole seconds since 1970.
+pub fn now_unix() -> i64 { paths::now_secs().floor() as i64 }
+
+/// A pipe read to its end; the first `cap` bytes are kept.
+pub(crate) fn read_capped(mut r: impl Read, cap: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    let _ = (&mut r).take(cap).read_to_end(&mut out);
+    let _ = std::io::copy(&mut r, &mut std::io::sink());
+    out
+}
+
+/// A child's output, read by a thread of its own so a full pipe never holds the child up.
+pub(crate) fn read_all<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(mut r) = pipe { let _ = r.read_to_string(&mut s); }
+        s
+    })
 }
 
 /// Returns a trimmed, non-empty string if `v` is a JSON string.

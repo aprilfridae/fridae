@@ -19,7 +19,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::{agents::BUS, procs, promo::EngineLine};
-use crate::store_util::{Fields, err_json, lock};
+use crate::store_util::{Fields, err_json, lock, read_all};
 
 pub const MODES: [&str; 3] = ["off", "light", "heavy"];
 pub const SETUP_STEPS: [&str; 4] = ["models", "ollama-install", "ollama-pull", "qdrant-install"];
@@ -106,14 +106,6 @@ fn setup_command(step: &str, mode: &str, data: &Path) -> Command {
     paths::own_group(&mut c);
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     c
-}
-
-fn read_all<R: Read + Send + 'static>(r: Option<R>) -> thread::JoinHandle<String> {
-    thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(mut r) = r { let _ = r.read_to_string(&mut s); }
-        s
-    })
 }
 
 fn run_json(mut cmd: Command, limit: Duration) -> Result<Value, String> {
@@ -666,7 +658,6 @@ fn call(url: &str, token: &str, method: &str, path: &str, body: Option<&Value>, 
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn suggest(q: &str, kind: &str, k: usize, limit: Duration) -> Option<(String, Vec<(String, f64)>)> {
     let (ep, asleep) = {
         let mut s = lock(&STATE);

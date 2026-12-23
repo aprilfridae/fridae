@@ -84,7 +84,7 @@ export function TreeChip({ p }: { p: any }) {
     <span class="pick">
       <button class={"chip mc tree" + (t.made ? " made" : "")} id="tree" aria-label={label} aria-haspopup="menu" aria-expanded={open ? "true" : "false"} aria-controls={open ? "tree-menu" : undefined} title={title}
         onClick={(ev) => { ev.stopPropagation(); togglePop("tree"); }}>
-        {BRANCH}<span>{label}</span>
+        {BRANCH}<span class="chip-word">{label}</span>
       </button>
     </span>
   );

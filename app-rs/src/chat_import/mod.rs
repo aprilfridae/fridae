@@ -335,23 +335,19 @@ fn note(keys: Vec<String>, chat: &str) -> Result<(), String> {
     write_ledger(&ledger)
 }
 
-fn store_word(ai: &str) -> &str {
-    if ai == "chatgpt" { "codex" } else { ai }
-}
-
 pub fn note_copy(ai: &str, session: &str, chat: &str) {
     let _ = note(vec![copy_key(ai, session)], chat);
 }
 
 fn copy_key(ai: &str, session: &str) -> String {
-    format!("copy:{}:{session}", store_word(ai))
+    format!("copy:{}:{session}", crate::limits::store_ai(ai))
 }
 
 pub fn keys(source: &str, f: &Found) -> Vec<String> {
     let own = if source == "export" { format!("{}-web:{}", f.origin.to_lowercase(), f.id) } else { format!("{source}:{}", f.id) };
     let mut out = vec![own];
     if let Some(s) = &f.session {
-        let key = format!("{}:{}", store_word(&s.ai), s.id);
+        let key = format!("{}:{}", crate::limits::store_ai(&s.ai), s.id);
         if !out.contains(&key) {
             out.push(key);
         }

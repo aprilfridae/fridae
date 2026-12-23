@@ -19,7 +19,6 @@ pub const DUE_MESSAGES: usize = 10;
 pub const DUE_STEPS: usize = 25;
 pub const LEARN_SOURCE: &str = include_str!("../text/learn_source.txt");
 
-pub(crate) fn flat_ws(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") }
 pub(crate) fn scan_clean_parts(parts: &[&str]) -> bool {
     parts.iter().all(|p| scan::scan(p).is_empty()) && (parts.len() <= 1 || scan::scan(&parts.join("\n")).is_empty())
 }

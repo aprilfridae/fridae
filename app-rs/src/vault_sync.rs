@@ -433,10 +433,6 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     paths::write_atomic_file(path, bytes, false).map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
-fn is_full_commit_sha(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 /// Verify that `rel` stays strictly inside `canon_know` and that no existing ancestor or target is a symlink.
 fn confined_path_no_symlinks(canon_know: &Path, rel: &str) -> Result<PathBuf, String> {
     let mut cur = canon_know.to_path_buf();
@@ -933,7 +929,7 @@ fn install_or_update_in(
         Some(pair) => pair,
         None => fetch_remote_sha(&repo, &branch, None, prev.installed_sha.as_deref())?,
     };
-    let download_ref = if is_full_commit_sha(&remote_sha) { remote_sha.as_str() } else { branch.as_str() };
+    let download_ref = if crate::turns::is_sha(&remote_sha) { remote_sha.as_str() } else { branch.as_str() };
     let tmp_zip = std::env::temp_dir().join(format!("fridae-vault-{}.zip", paths::random_hex(4)));
     let dl = download_archive_to_file(&repo, download_ref, &tmp_zip);
     if let Err(e) = dl {

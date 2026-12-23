@@ -1607,7 +1607,6 @@ struct Active {
 }
 
 /// Exports a saved OpenCode session for transfer between machines.
-#[cfg_attr(test, allow(dead_code))]
 pub fn export_session(session: &str) -> Option<Value> {
     let conn = ensure().ok()?;
     match call(&conn, "GET", &format!("/api/experimental/session/{}/export", quote(session)), None) {
@@ -1617,7 +1616,6 @@ pub fn export_session(session: &str) -> Option<Value> {
 }
 
 /// Imports an exported OpenCode session payload into the local server.
-#[cfg_attr(test, allow(dead_code))]
 pub fn import_session(body: &Value) -> Result<(u16, Value), String> {
     let conn = ensure()?;
     call(&conn, "POST", "/api/experimental/session/import", Some(body))
@@ -2133,12 +2131,10 @@ fn free_advice_writers_of(have: &Have) -> Vec<String> {
 }
 
 /// Runs a tool-free, deny-all OpenCode session that returns only model text and deletes itself afterward.
-#[cfg_attr(test, allow(dead_code))]
 pub fn write_only(model: &str, prompt: &str, cancel: &AtomicBool) -> Result<Written, Failed> {
     write_only_for(None, model, prompt, cancel)
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn write_only_for(profile: Option<&Path>, model: &str, prompt: &str, cancel: &AtomicBool) -> Result<Written, Failed> {
     let dir = profile.map(Path::to_path_buf).unwrap_or_else(store);
     let key = format!("writer-{}", paths::random_hex(1));

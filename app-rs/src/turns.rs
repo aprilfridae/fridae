@@ -2,7 +2,7 @@
 //! leaving the user's `.git` untouched while honoring project `.gitignore` files.
 
 use crate::paths::{self, Start};
-use crate::store_util::{StrErr, err_json, lock};
+use crate::store_util::{StrErr, err_json, lock, read_capped};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -138,7 +138,7 @@ fn git_cmd(repo: &Path, work: Option<&Path>, index: Option<&Path>, args: &[&str]
 /// work of a big folder's first read is kept and the next picture only reads what changed since.
 fn run(mut cmd: Command, limit: Option<Duration>, read_on: Option<&Path>) -> Result<Vec<u8>, String> {
     let mut child = cmd.start().map_err(|e| format!("Could not run git: {e}"))?;
-    let read = |r: Option<Box<dyn Read + Send>>| thread::spawn(move || r.map(|r| read_most(r, MOST_READ)).unwrap_or_default());
+    let read = |r: Option<Box<dyn Read + Send>>| thread::spawn(move || r.map(|r| read_capped(r, MOST_READ)).unwrap_or_default());
     let out = read(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
     let err = read(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
     let (until, mut polls) = (limit.map(|l| Instant::now() + l), 0u8);
@@ -233,13 +233,6 @@ fn big_new_files(repo: &Path, dir: &Path, index: &Path, limit: Duration) -> Opti
     }
     if fs::read_to_string(&file).ok().as_deref() != Some(rules.as_str()) { fs::write(&file, &rules).ok()?; }
     Some(file)
-}
-
-fn read_most(mut r: impl Read, cap: u64) -> Vec<u8> {
-    let mut out = Vec::new();
-    let _ = (&mut r).take(cap).read_to_end(&mut out);
-    let _ = std::io::copy(&mut r, &mut std::io::sink());
-    out
 }
 
 fn ensure(repo: &Path) -> Result<(), String> {
@@ -930,7 +923,7 @@ mod tests {
     #[test]
     fn a_long_output_is_cut_but_read_to_its_end_so_git_never_fails_on_it() {
         let mut child = Command::new("sh").args(["-c", "head -c 2000000 /dev/zero"]).stdout(Stdio::piped()).spawn().unwrap();
-        let out = read_most(child.stdout.take().unwrap(), 1000);
+        let out = read_capped(child.stdout.take().unwrap(), 1000);
         assert_eq!(out.len(), 1000);
         assert!(child.wait().unwrap().success(), "the writer was not ended by a closed pipe");
     }

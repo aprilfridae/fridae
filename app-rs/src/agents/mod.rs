@@ -2939,7 +2939,6 @@ impl GeminiLaunch {
     }
 }
 
-#[cfg_attr(test, allow(dead_code))]
 struct WarmAcp {
     exe: PathBuf,
     home: Option<PathBuf>,
@@ -2948,11 +2947,8 @@ struct WarmAcp {
     made: Instant,
 }
 
-#[cfg_attr(test, allow(dead_code))]
 static WARM_ACP: LazyLock<Mutex<Vec<WarmAcp>>> = LazyLock::new(|| Mutex::new(Vec::new()));
-#[cfg_attr(test, allow(dead_code))]
 const WARM_ACP_CAP: usize = 3;
-#[cfg_attr(test, allow(dead_code))]
 const WARM_ACP_TTL: Duration = Duration::from_secs(10 * 60);
 
 #[cfg(not(test))]

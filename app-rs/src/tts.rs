@@ -5,7 +5,7 @@
 //! `stt/` and `rag/`, so nothing is installed system-wide and speech never leaves this computer.
 use crate::paths::{self, Start};
 use crate::{agents::BUS, procs, promo::EngineLine};
-use crate::store_util::{Fields, StrErr, err_json, lock};
+use crate::store_util::{Fields, StrErr, err_json, lock, read_all};
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -630,16 +630,6 @@ fn begin_setup(onnx: bool) -> bool {
     s.fraction = 0.0;
     s.error.clear();
     true
-}
-
-fn read_all<R: Read + Send + 'static>(r: Option<R>) -> thread::JoinHandle<String> {
-    thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(mut r) = r {
-            let _ = r.read_to_string(&mut s);
-        }
-        s
-    })
 }
 
 fn finish_setup(onnx: bool, end: Result<(), String>) {

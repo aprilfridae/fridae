@@ -1,20 +1,20 @@
 //! Learning reviewer (spec §4): runs the chat's smaller model without tools after turns or `/learn`,
 //! validates JSON items, applies/proposes them via `rbx learn`, and posts a `learned` event.
 
-use super::{char_len, cut_end, finish_prompt, flat_ws, push_section};
+use super::{char_len, cut_end, finish_prompt, push_section};
 use crate::{
     agents::Writer,
     learning::validate::{self, Span},
     paths::{self, PATHS},
+    skill_usage::knowledge,
+    store_util::{Fields, flat_ws},
 };
-use crate::store_util::Fields;
 use serde_json::{Value, json};
 use std::{collections::{BTreeMap, HashSet}, fs, path::{Path, PathBuf}, time::Duration};
 
 /// Reviewer system rules and output schema.
 pub const RULES: &str = include_str!("../text/reviewer.txt");
 pub const PROMPT_CAP: usize = 24_000;
-#[cfg_attr(test, allow(dead_code))]
 pub const LIMIT: Duration = Duration::from_secs(120);
 pub const OPENCODE_FLASH: &str = "opencode-go/deepseek-v4.1-flash";
 const NOTES_MAX: usize = 8;
@@ -402,8 +402,6 @@ fn categories_line(know: &Path) -> String {
     cats.join(", ")
 }
 
-fn knowledge() -> PathBuf { crate::categories::knowledge(&PATHS.home) }
-
 fn chip_item(row: &Value) -> Value {
     let mut it = json!({});
     for k in ["id", "kind", "title", "summary", "because", "status", "entry", "path", "flag"] {
@@ -514,7 +512,6 @@ pub fn overlapping(skills: &[(String, String)], min: f64) -> Vec<Vec<usize>> {
 }
 
 /// Optional merge pass: consolidate overlapping AI/reviewer-made skills into one umbrella skill.
-#[cfg_attr(test, allow(dead_code))]
 pub fn merge() {
     let (know, summary) = (knowledge(), crate::skill_usage::summary());
     let mut routine_skills = crate::routines::referenced_skills();

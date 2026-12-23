@@ -350,7 +350,7 @@ body :is(.sprout, .top-note) .composer-feedback.coffee-inline:not(:empty)::befor
 .top-note { display:flex; justify-content:center; padding:0 12px; }
 
 /* Retained menu contents are paint-only during the exit spring. */
-.hf-drawer[inert], .hf-drawer[inert] *, .sprout .sp-body[inert], .sprout .sp-body[inert] * { pointer-events: none !important; }
+:is(.hf-drawer, .sp-body)[inert] { pointer-events: none !important; }
 
 .composer .sprout.voice-sprout { z-index: 24; }
 .voice-bar {

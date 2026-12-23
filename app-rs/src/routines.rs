@@ -26,7 +26,7 @@ use crate::{
     limits, paths, remote_common as rc,
     store_util::{
         Fields, atomic_write_json, clamp_chars, err_json, from_json_lenient, lock, notepad_bytes, opt_str,
-        sanitize_single_line, set_bool, set_opt_str, set_u32_cap,
+        sanitize_single_line, set_bool, set_opt_str, set_u32_cap, trimmed,
     },
     task_queue::{git_run, git_stdout, run_shell_captured},
 };
@@ -176,10 +176,6 @@ fn default_pre_check_mode() -> String { "on_change".into() }
 fn default_max_failures() -> u32 { DEFAULT_MAX_CONSECUTIVE_FAILURES }
 fn default_max_run_mins() -> u32 { DEFAULT_MAX_RUN_MINUTES }
 
-fn trim_opt_str(v: Option<String>) -> Option<String> {
-    v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RunRecord {
@@ -205,7 +201,7 @@ impl RunRecord {
         self.chat_id = self.chat_id.take().filter(|s| !s.is_empty());
         self.summary = self.summary.take().filter(|s| !s.is_empty());
         self.error = self.error.take().filter(|s| !s.is_empty());
-        self.worktree_branch = trim_opt_str(self.worktree_branch.take());
+        self.worktree_branch = trimmed(self.worktree_branch.take());
     }
 }
 
@@ -291,7 +287,7 @@ impl Routine {
             run.clean();
         }
         r.pre_check_mode = normalize_pre_check_mode(Some(&r.pre_check_mode));
-        r.pre_check = trim_opt_str(r.pre_check).map(|s| clamp_chars(&s, MAX_PRE_CHECK_CHARS));
+        r.pre_check = trimmed(r.pre_check).map(|s| clamp_chars(&s, MAX_PRE_CHECK_CHARS));
         for slot in [
             &mut r.chat_id,
             &mut r.agent_id,
@@ -307,7 +303,7 @@ impl Routine {
             &mut r.monitor_url,
             &mut r.deliver,
         ] {
-            *slot = trim_opt_str(slot.take());
+            *slot = trimmed(slot.take());
         }
         r.grace_minutes = r.grace_minutes.min(1440);
         r.backoff_step = r.backoff_step.min(3);

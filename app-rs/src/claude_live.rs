@@ -46,14 +46,15 @@ fn lock_models() -> std::sync::MutexGuard<'static, ModelCache> {
     lock(&MODELS)
 }
 
-fn binary_fingerprint() -> Option<BinaryFp> {
-    let exe = paths::find_agent()?;
+/// The program a list came from: where it really is, and when that file changed.
+pub(crate) fn binary_fingerprint(exe: Option<PathBuf>) -> Option<BinaryFp> {
+    let exe = exe?;
     let real = fs::canonicalize(&exe).unwrap_or(exe);
     let mtime = fs::metadata(&real).ok().and_then(|m| m.modified().ok());
     Some((real, mtime))
 }
 
-fn refresh_due(empty: bool, elapsed_secs: Option<u64>, failures: u32, binary_changed: bool) -> bool {
+pub(crate) fn refresh_due(empty: bool, elapsed_secs: Option<u64>, failures: u32, binary_changed: bool) -> bool {
     let Some(elapsed) = elapsed_secs else { return true };
     if empty {
         elapsed >= backoff_secs(failures)
@@ -77,7 +78,7 @@ pub fn models() -> Vec<(String, String)> {
 }
 
 fn probe_and_store() {
-    let fp = binary_fingerprint();
+    let fp = binary_fingerprint(paths::find_agent());
     let listed = paths::find_agent()
         .and_then(|exe| {
             let mut cmd = Command::new(exe);
@@ -143,7 +144,7 @@ pub fn refresh_models() {
         }
         (empty, elapsed, m.failures, check_fp, if check_fp { m.binary_fp.clone() } else { None })
     };
-    let binary_changed = check_fp && binary_fingerprint() != prev_fp;
+    let binary_changed = check_fp && binary_fingerprint(paths::find_agent()) != prev_fp;
     if refresh_due(empty, elapsed, failures, binary_changed) && mark_probe_started() {
         std::thread::spawn(probe_and_store);
     }

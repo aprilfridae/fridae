@@ -76,7 +76,6 @@ pub(crate) fn prop_int(min: i64, max: Option<i64>, desc: &str) -> Value {
 pub(crate) fn trim_opt_str(args: &Map<String, Value>, key: &str) -> Result<Option<String>, Failure> {
     Ok(tools::opt_text(args, key)?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
 }
-pub(crate) fn clean_ws(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) const fn tool_def(
