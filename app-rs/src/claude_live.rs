@@ -51,7 +51,14 @@ pub fn refresh_models() {
 }
 
 pub fn knows(model: &str) -> bool {
-    agents::MODELS.contains(&model) || CATALOG.with(|models, _| models.iter().any(|(id, _)| id == model))
+    CATALOG.with(|models, _| offers(models, model))
+}
+
+/// Whether Claude offers `model`, by its `list`. The list is empty until it is loaded, a moment after Fridae opens:
+/// until then a full id (`claude-opus-5-6`) is taken as it is, since plain "opus" can be another version.
+fn offers(list: &[(String, String)], model: &str) -> bool {
+    let full_id = || model.strip_prefix("claude-").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.[]".contains(&b)));
+    agents::MODELS.contains(&model) || list.iter().any(|(id, _)| id == model) || (list.is_empty() && full_id())
 }
 
 #[cfg(test)]
@@ -63,6 +70,15 @@ pub(crate) fn set_models_for_test(models: Vec<(String, String)>) {
 fn catalog_keeps_numbered_choices() {
     let reply = json!({"models":[{"value":"opus","resolvedModel":"claude-opus-5-6","displayName":"Opus 5.6"},{"value":"sonnet","resolvedModel":"claude-sonnet-5-6","displayName":"Sonnet 5.6"},{"value":"claude-sonnet-5","displayName":"Sonnet 5"},{"value":"default","displayName":"Default (recommended)"}]});
     assert_eq!(model_choices(&reply), vec![("claude-opus-5-6".into(),"Opus 5.6".into()),("claude-sonnet-5-6".into(),"Sonnet 5.6".into()),("claude-sonnet-5".into(),"Sonnet 5".into())]);
+}
+
+#[test]
+fn a_full_model_id_is_kept_until_the_list_is_loaded() {
+    let list = vec![("claude-opus-5-6".to_string(), "Opus 5.6".to_string())];
+    assert!(offers(&[], "claude-opus-5-6"), "a message sent right after Fridae opens keeps its model");
+    assert!(offers(&[], "opus") && offers(&list, "opus") && offers(&list, "claude-opus-5-6"));
+    assert!(!offers(&list, "claude-opus-4"), "the loaded list decides");
+    assert!(!offers(&[], "gpt-5") && !offers(&[], "claude-") && !offers(&[], "claude-x --flag"));
 }
 
 #[test]

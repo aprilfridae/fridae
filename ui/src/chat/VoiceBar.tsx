@@ -2,7 +2,8 @@
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { cancelVoice, finishVoice, voiceLevel, type VoiceState } from "./voiceNote";
 import { Sprout } from "./Sprout";
-import { halt, listen } from "../util";
+import { onStill } from "../motion";
+import { halt, listen, still } from "../util";
 
 export function VoiceDraft({ v }: { v: VoiceState }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -40,14 +41,14 @@ function Meter() {
   useLayoutEffect(() => {
     const canvas = ref.current!, ctx = canvas.getContext("2d");
     if (!ctx) return;
-    const samples = new Float32Array(1024), still = matchMedia("(prefers-reduced-motion: reduce)");
+    const samples = new Float32Array(1024);
     let frame = 0, last = performance.now(), volume = 0;
     const draw = (now: number) => {
       const dt = Math.min(80, now - last);
       last = now;
       const target = voiceLevel(samples);
       volume += (target - volume) * (1 - Math.exp(-dt / (target > volume ? 42 : 155)));
-      const t = still.matches ? 1.4 : now / 1000;
+      const t = still() ? 1.4 : now / 1000;
       ctx.clearRect(0, 0, 720, 114);
       ctx.strokeStyle = getComputedStyle(canvas).color;
       // The overlaid lines travel at different phases but meet at both ends.
@@ -61,15 +62,15 @@ function Meter() {
           const u = phase * 3.3 - t * 4.8 + j * .26, drift = phase * 1.4 + t * 3.2 + j * .18;
           const wave = .66 * sin(u + .7 * sin(drift)) + .28 * sin(phase * 5.6 + t * 4 + j * .38) + .18 * sin(phase * 8 - t * 6 - j * .52);
           const envelope = sin(x * Math.PI) ** 1.6 * (.86 + .14 * sin(drift));
-          ctx.lineTo(i * 3, 57 + wave * envelope * (still.matches ? 30 : 9 + 44 * volume));
+          ctx.lineTo(i * 3, 57 + wave * envelope * (still() ? 30 : 9 + 44 * volume));
         }
         ctx.stroke();
       }
-      if (!still.matches) frame = requestAnimationFrame(draw);
+      if (!still()) frame = requestAnimationFrame(draw);
     };
     const restart = () => { cancelAnimationFrame(frame); draw(performance.now()); };
     restart();
-    const offs = [listen(still, "change", restart), listen(window, "themechange", restart)];
+    const offs = [onStill(restart), listen(window, "themechange", restart)];
     return () => {
       cancelAnimationFrame(frame);
       offs.forEach((off) => off());

@@ -254,6 +254,18 @@ empty elements for it (`#top` and `#chat-main`), mounts `chat-top` and `chat` in
   together into the arrow and the words open out beside it (and back again if it starts writing once more). The dots'
   bounce is on their `::before`, so the dot itself can still glide into the arrow (a transition does not start from
   an animated value).
+- **A long turn folds its settled text** (`Settled.tsx`). A turn is one row, so all of it is in the page while the agent
+  works, for hours if need be. Its settled paragraphs are gathered into blocks of twelve (`blocksOf`), and a block more
+  than 3200px out of view keeps only its first and last paragraph on the page; the last is padded so the block stays
+  exactly as tall. A block opens again near the view, while Find is open (`holdOpen`), when a selection runs through it,
+  and to be measured at another width. Cards, tools, pictures and the last 24 parts are never in a block.
+- **Whether anything moves** (`motion.ts`). Settings, Appearance, Animations is System, On or Off. Scripts ask `still()`
+  (and `onStill` to hear of a change), never `matchMedia`; CSS keeps its ordinary `prefers-reduced-motion` blocks, which
+  the setting switches. A drawing that runs for as long as an agent works goes through `Pace` (`BUSY_MS`, thirty frames
+  a second): an endless CSS animation of anything but `opacity` or `transform` has the browser style and paint the page
+  at every refresh of the screen, 144 times a second on a 144 Hz one. The light over the status words is therefore
+  stepped by the stars' loop (`shine` in `Twinkle.tsx`). No rule may match on `[style]`: inside `:has()` it makes every
+  inline style that is written, anywhere, restyle all that is around it.
 - **Redrawing the bars and the box.** `TopBar` (with a studio run's play/pause and its menu, always at its right), `ChatHead` (with the chats' menu) and `Dock` (the
   message box, its three menus, the expert's line) read through `H` and are drawn again on `poke()`. The old page's
   `paintComposer`, `paintHead`, `paintSwitch`, `paintRunBar` and `paintView` still exist as names and only call
@@ -727,6 +739,27 @@ stdin, with an id of the app's own. The old way, a process per turn with `--resu
   one that resumes. Otherwise only tool processes in groups the turn added are ended; never the process's own
   group, which holds its tool servers. Stop, or closing the chat, while a message is still being sent (the old
   process is closed on a thread of its own, beside the new one) cancels the turn before the message is written.
+- **A message steered into it** (`Live::steer`, `priority: "next"`) is read at Claude's next step, after the tool call
+  that is running. Until its `command_lifecycle` says `started` it is only in the process's own queue, so the chat
+  keeps it in `State::unread_steers`. What was not read when the turn ends (Stop, an interrupt, or a message that
+  came during the last answer) goes first in the chat's queue, and that process is closed: it would answer the
+  message by itself in a turn nobody follows. A CLI that sends no such marks is taken to have read it.
+- **Notes to the user between steps** come as `thinking` blocks from newer Claude models, not as text. With summaries on
+  (`showThinkingSummaries`) nothing marks them, but reasoning comes first in a response and a note is a second such block
+  right after it (`Notes` in `agents/mod.rs`): that one is put in the chat as `text`. It is not streamed, being a
+  sentence or two. A note alone, with no reasoning before it, looks like reasoning and is kept as that.
+- **A resumed conversation can answer something else first.** When background commands ended with the last process (the
+  app was closed), the CLI begins with a turn of its own about them: an empty `result` whose `origin.kind` is
+  `task-notification`, after our message is `queued` and before it is `started`. It is not the answer to our message
+  (`begun` in `consume_lines`); taking it for one closed the process before it had read the message.
+- **A turn cut off because the app closed** ends with an `error` event that carries `cut` (`put_stopped`), not
+  "Stopped.". After a crash it is added when the chat is opened again (`end_cut_turn`): the chat was saved with
+  `turn_open`, and its last message has no `done`. The page then offers **Continue** (`ui/src/chat/cutOff.ts`), which
+  sends an ordinary message. Nothing goes on by itself.
+- **Interrupt and send** (`Ask::interrupt`, `interrupt_now` for a queued message; `interrupt: true` on `/api/send` and
+  `/api/send-now`) never steers: the message goes first in the queue and the turn is stopped, as steering does for an
+  AI that cannot be steered. The page sends `steer: true` with it, for another computer's older app. In the box it is
+  the Interrupt button or Alt+Enter (`ui/src/chat/busySend.ts`).
 - **When it fails**: could not start, or died before the turn showed anything: the same message goes to a per-turn
   process at once. Showed no sign of having read the message within 90 s (`START_WAIT`, `watch_start`): ended, the
   message sent per turn, and the chat stays on a process per turn. Died mid-turn: said as before ("exited

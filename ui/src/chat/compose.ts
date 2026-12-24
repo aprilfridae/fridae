@@ -2,6 +2,7 @@ import { workspaceFor } from "./treePref";
 import { api, apiRaw, reqId, TOKEN } from "../api";
 import { store, type FollowUp } from "../store";
 import { H } from "./host";
+import { sendFlags, type BusySend } from "./busySend";
 import { optimisticUser, poke, rollbackOptimistic, tlOf, toLatest } from "./chatStore";
 import { HERE, at, bare, nameOf, troubleOf, troubleSaid } from "../remote/route";
 import { openPair } from "../remote/Asks";
@@ -458,7 +459,7 @@ function offline() {
   return false;
 }
 
-export function send(overrideSteer?: boolean) {
+export function send(asked?: BusySend) {
   if (switches.has(cur()?.id)) { note("Still switching providers. Try sending again in a moment."); return; }
   if (!C.box || isDraftCopying()) return;
   if (C.pending.some(a => (a.target || "") !== boxMachine())) {
@@ -488,12 +489,12 @@ export function send(overrideSteer?: boolean) {
   const ready = C.pending.filter((a) => a.name);
   if (!said && !ready.length && !hasQuotes) return;
   if (said === "/compact" && !ready.length) { compactNow(p).then((ok) => { if (ok && cur() === p && text().trim() === "/compact") { C.box!.value = ""; fit(); } }); return; }
-  const steer = !p.busy ? undefined : overrideSteer !== undefined ? overrideSteer : C.followUp === "steer" ? true : undefined;
+  const way = !p.busy ? undefined : asked ?? (C.followUp === "steer" ? "steer" : undefined);
   const first = idleDue(p);
   C.box!.value = ""; C.pending = []; fit(); poke();
   onComposerSentOrCleared();
   const quotes = clearQuotes();
-  plainSend(p, formatQuotesForMessage(quotes, said), ready, first, steer, said, quotes);
+  plainSend(p, formatQuotesForMessage(quotes, said), ready, first, way, said, quotes);
 }
 
 async function sendFromDraft() {
@@ -558,13 +559,13 @@ function learnNow(p: any, source: string) {
   );
 }
 
-function plainSend(p: any, said: string, ready: Att[], compactFirst?: boolean, steer?: boolean, restoreText = said, quotes: ReplyQuote[] = []) {
-  const hadOpt = !compactFirst && typeof steer !== "boolean" ? optimisticUser(p.id, said) : false;
+function plainSend(p: any, said: string, ready: Att[], compactFirst?: boolean, way?: BusySend, restoreText = said, quotes: ReplyQuote[] = []) {
+  const hadOpt = !compactFirst && !way ? optimisticUser(p.id, said) : false;
   if (!hadOpt) toLatest(tlOf(p));
   const revert = () => { if (hadOpt) rollbackOptimistic(p.id); unsent(p, restoreText, ready, quotes); };
   api("/api/send", {
     agent: p.id, text: said, ...sendOpts(p), attachments: ready.map((a) => a.name), client_request_id: reqId(),
-    ...(compactFirst ? { compact_first: true } : {}), ...(typeof steer === "boolean" ? { steer } : {}),
+    ...(compactFirst ? { compact_first: true } : {}), ...sendFlags(way),
   }).then((r) => {
     if (!r?.ok) revert();
     else ready.forEach((a) => { if (a.blobUrl && a.preview) { try { URL.revokeObjectURL(a.preview); } catch {} a.blobUrl = false; } });

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { clamp, listen, still } from "../util";
+import { BUSY_MS, Pace, onStill } from "../motion";
+import { clamp, elapsed, listen, still } from "../util";
 
 type Atom = { c: HTMLCanvasElement; w: number; h: number; variant: "full" | "mini" | "dots"; run: boolean; vis: boolean; drawn: boolean; born: number };
 const atoms = new Set<Atom>(), atomByEl = new WeakMap<Element, Atom>();
-let visObs: IntersectionObserver | null = null, frame = 0, healFrame = 0, hiddenTimer = 0, lastDraw = 0;
+let visObs: IntersectionObserver | null = null, healFrame = 0, hiddenTimer = 0;
+const pace = new Pace(BUSY_MS);
 
 const visible = () => typeof document === "undefined" || document.visibilityState === "visible";
 const drawAtom = (a: Atom, t: number) => (a.variant === "mini" ? drawMini(a, t) : a.variant === "dots" ? drawDots(a, t) : draw(a, t));
@@ -80,13 +82,14 @@ function readInk() {
   ink = { r, g, b, hr, hg, hb, light, baseRgb: `rgb(${r},${g},${b})`, hotRgb: `rgb(${hr},${hg},${hb})` };
   inkRead = true; glowSprites = null;
   atoms.forEach((a) => { a.drawn = false; });
-  if (!frame) atoms.forEach((a) => { if (a.vis && a.c.isConnected) drawAtom(a, performance.now() / 1000); });
+  if (!pace.on) atoms.forEach((a) => { if (a.vis && a.c.isConnected) drawAtom(a, performance.now() / 1000); });
 }
 
 if (typeof window !== "undefined") {
   window.addEventListener("themechange", readInk);
   document.addEventListener("visibilitychange", () => { if (visible()) { healAtoms(); wake(); } });
   window.addEventListener("resize", scheduleHeal, { passive: true });
+  onStill(() => { atoms.forEach((a) => { a.drawn = false; }); healAtoms(); if (lit.size) wake(); });
 }
 
 function prepCanvas(a: Atom, cw: number, ch: number) {
@@ -342,9 +345,9 @@ function scanAtoms() {
   });
   return { woke, hiddenRun };
 }
-function healAtoms() { const { woke, hiddenRun } = scanAtoms(); if (woke) wake(); else if (hiddenRun && !frame) ensureHiddenWatch(); }
+function healAtoms() { const { woke, hiddenRun } = scanAtoms(); if (woke) wake(); else if (hiddenRun && !pace.on) ensureHiddenWatch(); }
 function ensureHiddenWatch() {
-  if (hiddenTimer || frame || still() || !visible()) return;
+  if (hiddenTimer || pace.on || still() || !visible()) return;
   hiddenTimer = window.setInterval(() => {
     if (!visible()) return;
     const { woke, hiddenRun } = scanAtoms();
@@ -353,12 +356,23 @@ function ensureHiddenWatch() {
 }
 function scheduleHeal() { if (atoms.size && !healFrame) healFrame = requestAnimationFrame(() => { healFrame = 0; healAtoms(); }); }
 
+/* The light that runs over the words of what an AI is doing. It is paused and moved along with the stars: left to run,
+   it has the browser style and paint the page at every refresh of the screen, for as long as the work takes. */
+const lit = new Set<Animation>(), SHINE_MS = 2200;
+export function shine(el: HTMLElement) {
+  const run = el.animate({ backgroundPosition: ["100% 0", "0% 0"] }, { duration: SHINE_MS, iterations: Infinity });
+  run.pause(); lit.add(run); wake();
+  return () => { lit.delete(run); run.cancel(); };
+}
+export function Shine({ on = true, cls, text }: { on?: boolean; cls: string; text: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => (on ? shine(ref.current!) : undefined), [on]);
+  return <span class={cls} ref={ref}>{text}</span>;
+}
+
 function tick(now: number) {
-  frame = 0;
   if (hiddenTimer) { clearInterval(hiddenTimer); hiddenTimer = 0; }
-  if (!visible()) { lastDraw = 0; return; }
-  if (lastDraw && now - lastDraw < 15.5) { frame = requestAnimationFrame(tick); return; }
-  lastDraw = now;
+  if (!visible()) return;
   const t = now / 1000;
   let any = false, hiddenRun = false;
   atoms.forEach((a) => {
@@ -367,10 +381,14 @@ function tick(now: number) {
     if (a.run) { drawAtom(a, t); any = true; }
     else if (!a.drawn) drawAtom(a, t);
   });
-  if (any && !still()) frame = requestAnimationFrame(tick);
-  else { lastDraw = 0; if (hiddenRun && !still() && !ensureVisObs()) ensureHiddenWatch(); }
+  if (lit.size && !still()) {
+    lit.forEach((run) => { run.currentTime = now % SHINE_MS; });
+    any = true;
+  }
+  if (any && !still()) pace.ask(tick);
+  else if (hiddenRun && !still() && !ensureVisObs()) ensureHiddenWatch();
 }
-const wake = () => { if (!frame && visible()) frame = requestAnimationFrame(tick); };
+const wake = () => { if (visible()) pace.ask(tick); };
 const kickAtom = (a: Atom) => {
   if (!a.run && a.drawn) return;
   if (!ensureVisObs()) a.vis = inViewport(a.c);
@@ -396,7 +414,7 @@ export function Stars({ run = true, size = 24, width, height, variant = "full" }
   return <canvas class="stars" ref={ref} style={{ width: w + "px", height: h + "px" }} aria-hidden="true" />;
 }
 
-const took = (since: number) => { const s = Math.max(0, Math.floor((Date.now() - since) / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
+const took = (since: number) => elapsed((Date.now() - since) / 1000);
 const FADE = 300;
 export function NowLine({ on, text, tip, since }: { on: boolean; text: string; tip?: string; since: number }) {
   const [gone, setGone] = useState(!on), [, again] = useState(0);
@@ -418,7 +436,7 @@ export function NowLine({ on, text, tip, since }: { on: boolean; text: string; t
   return (
     <div class={"now-line" + (on ? "" : " leaving")} role="status" aria-live="polite" title={tip || text}>
       <Stars run={on} />
-      <span class="now-words">{now.map((w, i) => <span key={w.k} class={"now-t" + (i < now.length - 1 ? " out" : now.length > 1 ? " in" : "")}>{w.t}</span>)}</span>
+      <span class="now-words">{now.map((w, i) => <Shine key={w.k} cls={"now-t" + (i < now.length - 1 ? " out" : now.length > 1 ? " in" : "")} text={w.t} />)}</span>
       {since > 0 && <span class="now-time">{took(since)}</span>}
     </div>
   );

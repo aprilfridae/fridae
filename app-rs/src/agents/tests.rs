@@ -3838,6 +3838,310 @@ fn stop_keeps_what_send_now_put_first() {
     }
 }
 
+/// A Claude chat in the middle of a turn that can be steered (no process: tests start no AI).
+#[cfg(test)]
+fn steerable_chat(name: &str) -> Arc<Agent> {
+    let a = new_background_chat(name, None);
+    {
+        let mut st = a.st.lock().unwrap();
+        st.ai = Some("claude".into());
+        st.phase = TurnPhase::Running;
+        st.queue.push(("q-older".into(), "older".into(), Ask::default()));
+    }
+    assert!(crate::steer::steerable_now(&a), "or the test would prove nothing");
+    a
+}
+
+#[test]
+fn interrupt_and_send_stops_a_turn_that_could_have_been_steered() {
+    let a = steerable_chat("Interrupt from the box");
+    a.ask("Use blue instead", &Ask { steer: Some(true), interrupt: true, ..Default::default() });
+    {
+        let st = a.st.lock().unwrap();
+        assert!(st.stopped, "the running turn is stopped for it");
+        assert_eq!(st.queue.iter().map(|(_, t, _)| t.as_str()).collect::<Vec<_>>(), ["Use blue instead", "older"], "first in line");
+        assert!(!st.log.iter().any(|e| e["steered"] == true), "never shown as given over at the next step");
+    }
+    assert!(crate::steer::take_steer(&a.id).is_empty(), "nothing left for the hook");
+    remove_agent(&a.id.clone());
+}
+
+#[test]
+fn interrupt_and_send_works_on_a_queued_message() {
+    let a = steerable_chat("Interrupt from the queue");
+    a.st.lock().unwrap().queue.push(("q-1".into(), "Use blue instead".into(), Ask::default()));
+    assert!(!a.interrupt_now("q-missing"), "nothing to send");
+    assert!(!a.st.lock().unwrap().stopped, "and nothing stopped for it");
+    assert!(a.interrupt_now("q-1"));
+    {
+        let st = a.st.lock().unwrap();
+        assert!(st.stopped, "the running turn is stopped for it");
+        assert_eq!(st.queue.iter().map(|(id, _, _)| id.as_str()).collect::<Vec<_>>(), ["q-1", "q-older"]);
+    }
+    assert!(crate::steer::take_steer(&a.id).is_empty(), "nothing left for the hook");
+    remove_agent(&a.id.clone());
+}
+
+#[test]
+fn interrupt_and_send_to_a_free_chat_just_sends() {
+    let a = new_background_chat("Interrupt when free", None);
+    a.st.lock().unwrap().ai = Some("claude".into());
+    a.ask("Use blue instead", &Ask { steer: Some(true), interrupt: true, ..Default::default() });
+    let st = a.st.lock().unwrap();
+    assert!(st.queue.is_empty() && !st.stopped);
+    assert!(st.went_for_test.iter().any(|w| w.contains("Use blue instead")), "{:?}", st.went_for_test);
+    drop(st);
+    remove_agent(&a.id.clone());
+}
+
+/// Feeds `lines` to a running Claude turn as its kept process would print them.
+#[cfg(test)]
+fn claude_prints(a: &Arc<Agent>, lines: &[Value]) -> TurnEnd { claude_prints_to(a, "m-1", lines) }
+
+/// The same for a turn that sent `message`; none for a chat woken by a turn the CLI began by itself.
+#[cfg(test)]
+fn claude_prints_to(a: &Arc<Agent>, message: &str, lines: &[Value]) -> TurnEnd {
+    let tp = TurnProc::new(0);
+    let last = Mutex::new((Instant::now(), false, false));
+    let marks = AtomicBool::new(true);
+    let mut lines = lines.iter().map(|l| Some(l.to_string().into_bytes()));
+    a.consume_lines(&mut lines, "claude", &last, || {}, Some(LiveTurn { tp: &tp, message, first: true, marks: &marks }))
+}
+
+#[test]
+fn a_steer_claude_never_read_goes_first_when_its_turn_ends() {
+    let a = steerable_chat("Steered, then stopped");
+    a.st.lock().unwrap().unread_steers = vec![
+        ("s-1".into(), "Use blue".into(), Ask { full: true, ..Default::default() }),
+        ("s-2".into(), "And bigger".into(), Ask::default()),
+        ("s-3".into(), "With a door".into(), Ask::default()),
+    ];
+    let state = |id: &str, state: &str| json!({"type": "command_lifecycle", "command_uuid": id, "state": state});
+    // the first was read at a step; the others only reached the process's own queue
+    claude_prints(&a, &[state("s-1", "queued"), state("s-2", "queued"), state("s-3", "queued"), state("s-1", "started"), state("s-3", "cancelled")]);
+    a.turn_over();
+    let st = a.st.lock().unwrap();
+    let queue: Vec<(&str, bool)> = st.queue.iter().map(|(_, t, ask)| (t.as_str(), ask.shown)).collect();
+    assert_eq!(queue, [("And bigger", true), ("With a door", true), ("older", false)], "in the order written, and not shown in the chat again");
+    assert!(st.unread_steers.is_empty(), "given back once");
+    drop(st);
+    remove_agent(&a.id.clone());
+}
+
+#[test]
+fn a_steer_given_back_keeps_the_options_it_was_sent_with() {
+    let a = steerable_chat("Steered with options");
+    a.st.lock().unwrap().unread_steers = vec![("s-1".into(), "Use blue".into(), Ask { full: true, model: Some("opus".into()), ..Default::default() })];
+    a.turn_over();
+    let st = a.st.lock().unwrap();
+    let (_, text, ask) = &st.queue[0];
+    assert_eq!((text.as_str(), ask.full, ask.model.as_deref()), ("Use blue", true, Some("opus")));
+    drop(st);
+    remove_agent(&a.id.clone());
+}
+
+/// A process that only waits for its input to close, standing in for a kept Claude.
+#[cfg(test)]
+fn waiting_process() -> Arc<Live> {
+    let mut cmd = if cfg!(windows) { Command::new("cmd.exe") } else { Command::new("/bin/sh") };
+    if cfg!(windows) { cmd.args(["/d", "/c", "more >nul"]); } else { cmd.args(["-c", "cat >/dev/null"]); }
+    paths::own_group(&mut cmd);
+    Live::start(cmd, "k".into()).unwrap()
+}
+
+#[test]
+fn a_message_steered_into_a_kept_claude_is_remembered_until_it_is_read() {
+    for (marks, remembered) in [(true, 1), (false, 0)] {
+        let live = waiting_process();
+        // an older CLI never says what it read, so nothing may be taken for unread
+        live.marks_turns.store(marks, Ordering::SeqCst);
+        let a = steerable_chat(&format!("Steered live {marks}"));
+        a.st.lock().unwrap().live = Some(live.clone());
+        a.ask("Use blue instead", &Ask { steer: Some(true), full: true, ..Default::default() });
+        {
+            let st = a.st.lock().unwrap();
+            assert!(!st.stopped && st.queue.len() == 1, "steered, not queued");
+            assert_eq!(st.unread_steers.len(), remembered, "marks {marks}");
+            assert!(st.unread_steers.iter().all(|(id, t, ask)| id.len() == 36 && t == "Use blue instead" && ask.full));
+        }
+        a.st.lock().unwrap().live = None;
+        live.close();
+        remove_agent(&a.id.clone());
+    }
+}
+
+/// A kept AI whose turn ends well at once, for what happens after it.
+#[derive(Clone)]
+struct EndsAtOnce;
+
+impl Kept for EndsAtOnce {
+    fn ai(&self) -> &'static str { "claude" }
+    fn key(&self) -> String { "k".into() }
+    fn start(&self, _session: Option<&str>, _key: String) -> std::io::Result<Arc<Live>> { Err(std::io::ErrorKind::Unsupported.into()) }
+    fn per_turn(&self, _session: Option<&str>, text: &str) -> (Command, String) { (Command::new("/nonexistent/fridae-no-such-ai"), text.into()) }
+    fn turn(&self, run: Run<'_>) -> TurnEnd {
+        run.tp.taken();
+        TurnEnd { got_result: true, ..Default::default() }
+    }
+}
+
+#[test]
+fn a_steer_that_came_during_the_last_answer_is_sent_as_the_next_message() {
+    for unread in [true, false] {
+        let a = new_background_chat(&format!("Steered at the end {unread}"), None);
+        let live = waiting_process();
+        {
+            let mut st = a.st.lock().unwrap();
+            st.ai = Some("claude".into());
+            st.phase = TurnPhase::Running;
+            st.live = Some(live.clone());
+            if unread {
+                st.unread_steers = vec![("s-1".into(), "Use blue instead".into(), Ask::default())];
+            }
+        }
+        a.read_live(live.clone(), TurnProc::on(&live), EndsAtOnce, "hi");
+        // the CLI would answer it by itself in a turn nobody follows, so that process is not kept
+        assert_eq!(a.st.lock().unwrap().live.is_none(), unread, "kept for the next message only when nothing is left in it");
+        let until = Instant::now() + Duration::from_secs(10);
+        let went = || a.st.lock().unwrap().went_for_test.iter().any(|w| w.contains("Use blue instead"));
+        while unread && !went() {
+            assert!(Instant::now() < until, "never sent");
+            thread::sleep(Duration::from_millis(20));
+        }
+        a.st.lock().unwrap().live = None;
+        live.close();
+        remove_agent(&a.id.clone());
+    }
+}
+
+/// The texts in the chat's log, and which kinds came with them.
+#[cfg(test)]
+fn log_of(a: &Agent) -> Vec<(String, String)> {
+    a.st.lock().unwrap().log.iter().map(|e| (e["kind"].as_str().unwrap_or("").to_string(), e["text"].as_str().unwrap_or("").to_string())).collect()
+}
+
+#[test]
+fn a_result_about_old_background_work_does_not_end_the_turn() {
+    let a = steerable_chat("Resumed after a cut");
+    let state = |state: &str| json!({"type": "command_lifecycle", "command_uuid": "m-1", "state": state});
+    // what the CLI prints when a conversation is resumed whose background commands died with the app
+    let t = claude_prints(&a, &[
+        json!({"type": "system", "subtype": "task_notification", "task_id": "b1", "status": "stopped"}),
+        state("queued"),
+        json!({"type": "system", "subtype": "init", "model": "claude-opus-5"}),
+        json!({"type": "result", "subtype": "success", "is_error": false, "result": "", "num_turns": 0, "origin": {"kind": "task-notification"}}),
+        state("started"),
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Going on from the tests."}]}}),
+        json!({"type": "result", "subtype": "success", "is_error": false, "result": "Going on from the tests.", "user_message_uuids": ["m-1"]}),
+    ]);
+    assert!(t.got_result && !t.ended);
+    a.flush_deltas();
+    assert!(log_of(&a).iter().any(|(k, t)| k == "text" && t == "Going on from the tests."), "{:?}", log_of(&a));
+    remove_agent(&a.id.clone());
+}
+
+/// One response of Claude's as the CLI prints it: each block as it streams, then whole.
+#[cfg(test)]
+fn claude_response(id: &str, blocks: &[Value]) -> Vec<Value> {
+    let mut out = vec![json!({"type": "stream_event", "event": {"type": "message_start", "message": {"id": id}}})];
+    for b in blocks {
+        let kind = b["type"].as_str().unwrap();
+        out.push(json!({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": kind}}}));
+        if let Some(text) = b[kind].as_str().filter(|t| !t.is_empty()) {
+            out.push(json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": format!("{kind}_delta"), kind: text}}}));
+        }
+        out.push(json!({"type": "assistant", "message": {"id": id, "content": [b]}}));
+    }
+    out
+}
+
+#[test]
+fn a_note_claude_writes_for_the_user_between_steps_is_shown_as_its_words() {
+    let a = steerable_chat("Asked in the middle");
+    let (thought, step) = (|t: &str| json!({"type": "thinking", "thinking": t}), json!({"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}));
+    let mut lines = vec![json!({"type": "command_lifecycle", "command_uuid": "m-1", "state": "started"})];
+    // reasoning, then the note; the reasoning may come empty
+    lines.extend(claude_response("r1", &[thought("They ask about the plan."), thought("155 of 159 are done."), step.clone()]));
+    lines.extend(claude_response("r2", &[thought(""), thought("The last four need a second player."), step.clone()]));
+    // reasoning alone stays reasoning, also right after another response's
+    lines.extend(claude_response("r3", &[thought("Checking the list.")]));
+    lines.extend(claude_response("r4", &[thought("Still checking."), step.clone()]));
+    // what stands in for a note that was cut short is none
+    lines.extend(claude_response("r5", &[thought("One more."), thought("This part of the response was interrupted before it finished.")]));
+    claude_prints(&a, &lines);
+    a.flush_deltas();
+    let said = |kind: &str| log_of(&a).into_iter().filter(|(k, _)| k == kind).map(|(_, t)| t).collect::<Vec<_>>();
+    assert_eq!(said("text"), ["155 of 159 are done.", "The last four need a second player."]);
+    assert_eq!(said("thinking")[..4], ["They ask about the plan.", "Checking the list.", "Still checking.", "One more."]);
+    assert!(!said("text").iter().any(|t| t.contains("interrupted")));
+    remove_agent(&a.id.clone());
+}
+
+#[test]
+fn a_chat_woken_by_background_work_still_takes_its_result() {
+    let a = steerable_chat("Woken");
+    let t = claude_prints_to(&a, "", &[
+        json!({"type": "system", "subtype": "init", "model": "claude-opus-5"}),
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "The build passed."}]}}),
+        json!({"type": "result", "subtype": "success", "is_error": false, "result": "The build passed.", "origin": {"kind": "task-notification"}}),
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Not part of it."}]}}),
+    ]);
+    assert!(t.got_result);
+    a.flush_deltas();
+    let said: Vec<String> = log_of(&a).into_iter().filter(|(k, _)| k == "text").map(|(_, t)| t).collect();
+    assert_eq!(said, ["The build passed."], "and the turn ends there");
+    remove_agent(&a.id.clone());
+}
+
+const CUT: &str = "Fridae was closed before this turn was finished.";
+
+#[test]
+fn a_turn_that_ends_because_the_app_closes_says_so() {
+    let ends = |closing: bool| {
+        let a = steerable_chat(&format!("Closing {closing}"));
+        set_shutting(closing);
+        a.after_turn("claude", TurnEnd::default(), "", None, true);
+        set_shutting(false);
+        let e = a.st.lock().unwrap().log.iter().rfind(|e| e["kind"] == "error").cloned().unwrap();
+        remove_agent(&a.id.clone());
+        e
+    };
+    let (cut, stopped) = (ends(true), ends(false));
+    assert_eq!((cut["text"].as_str(), cut["cut"].as_bool()), (Some(CUT), Some(true)));
+    assert_eq!((stopped["text"].as_str(), stopped["cut"].as_bool()), (Some("Stopped."), None), "Stop is still only that");
+}
+
+#[test]
+fn a_turn_cut_off_by_a_crash_says_so_when_the_chat_opens_again() {
+    let reopened = |name: &str, phase: TurnPhase, log: &[Value]| {
+        let a = new_background_chat(name, None);
+        {
+            let mut st = a.st.lock().unwrap();
+            st.log.extend(log.iter().cloned());
+            st.phase = phase;
+        }
+        a.save();
+        let id = a.id.clone();
+        AGENTS.lock().unwrap().retain(|x| x.id != id);
+        let b = open_chat(&id).unwrap();
+        let log = b.st.lock().unwrap().log.clone();
+        // it is kept with the chat, and not said a second time
+        b.save();
+        AGENTS.lock().unwrap().retain(|x| x.id != id);
+        let again = open_chat(&id).unwrap();
+        assert_eq!(again.st.lock().unwrap().log.len(), log.len());
+        AGENTS.lock().unwrap().retain(|x| x.id != id);
+        crate::chat_db::ChatDb::shared().purge_chat(&id);
+        log
+    };
+    let (user, tool, done) = (json!({"kind": "user", "text": "Build it"}), json!({"kind": "tool", "label": "Running a command"}), json!({"kind": "done"}));
+    let log = reopened("Crashed", TurnPhase::Running, &[user.clone(), done.clone(), user.clone(), tool.clone()]);
+    let end: Vec<_> = log.iter().skip(4).map(|e| (e["kind"].as_str().unwrap(), e["text"].as_str(), e["cut"].as_bool())).collect();
+    assert_eq!(end, [("error", Some(CUT), Some(true)), ("done", None, None)]);
+    assert_eq!(reopened("Finished", TurnPhase::Ending, &[user.clone(), tool.clone(), done]).len(), 3, "a finished turn is left as it is");
+    assert_eq!(reopened("Forked", TurnPhase::Idle, &[user, tool]).len(), 2, "a fork keeps no `done`, and was not cut off");
+}
+
 #[test]
 fn nothing_is_sent_to_a_chat_that_shows_a_gemini_helper() {
     let lead = new_background_chat("Lead of a helper", None);
