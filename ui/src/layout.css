@@ -38,13 +38,24 @@
   .us-main .us-page { gap: 28px; }
 
   /* ---------- sidebar: navigation first ---------- */
-  /* The bar of buttons has the shape of Settings' tabs, not a pill, and the search box under it the same corners and
-     height (38px). Its outline takes the header line's row of pixels, as the search box did. */
-  .side-foot { margin-top: -1px; padding: 0 10px 8px; }
-  .side-foot > .foot-row { order: -1; }
-  .foot-seg, .upd, :is(.side, .st-nav) .sb-morph { border-radius: var(--r-s); }
-  .foot-seg :is(button, .slide-mark) { border-radius: calc(var(--r-s) * 0.75); }
-  .foot-seg button { height: 32px; }
+  /* The panel buttons stand free, as high as the search box under them (38px). The header's line runs on over them, on
+     its own row of pixels, and dips round the one in front (NavDip.tsx), with the search box's corners. */
+  .side-foot { margin-top: -1px; padding: 0 0 8px; }
+  .side-foot > .foot-row { order: -1; position: relative; padding: 0 10px; }
+  .nav-dip { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+  .nav-dip svg { position: absolute; left: 0; top: 0; width: 1px; height: 100%; overflow: visible; will-change: transform; }
+  .nav-dip svg.go { transition: transform 320ms cubic-bezier(0.24, 1.15, 0.36, 1); }
+  .nav-dip .s { fill: none; stroke: var(--fold-line); stroke-width: 1; }
+  .nav-dip .f { fill: color-mix(in srgb, var(--text) 9%, transparent); }
+  .foot-seg { position: relative; gap: 0; padding: 0; border: 0; border-radius: 0; background: none; }
+  .foot-seg .slide-mark { display: none; }
+  .foot-seg button { height: 38px; border-radius: var(--r-s); }
+  .foot-seg button.gone { margin-left: 0; }
+  .foot-seg button:is(.on, :active):not(:disabled) { background: none; }
+  .foot-seg button:active svg { scale: 0.92; }
+  .foot-seg button:focus-visible { outline-offset: -4px; }
+  .upd, :is(.side, .st-nav) .sb-morph { border-radius: var(--r-s); }
+  .upd { margin-inline: 10px; }
   .foot-seg button svg { width: min(20px, 100% - 6px); height: auto; aspect-ratio: 1; } /* as big as the logo above, smaller only where five buttons share a narrow sidebar */
   .side > .side-body-wrap { margin-top: 0; }
   .pr-side { top: calc(47px + var(--foot-h, 46px)); bottom: 0; }
@@ -83,7 +94,7 @@
     .icon { min-width: 44px; min-height: 44px; }
     .pname, #b-proj, #b-chat-settings, .s-more { min-height: 44px; }
     .chip { min-width: 44px; justify-content: center; }
-    .foot-seg button { min-height: 46px; }
+    .foot-seg button { min-height: 52px; }
     .foot-seg button svg { width: min(24px, 100% - 6px); }
     .st-menu button { min-height: 44px; }
     .sb-bar { min-height: 50px; }
