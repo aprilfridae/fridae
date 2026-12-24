@@ -10,9 +10,10 @@ import { isChat } from "../sidebar/model";
 import { H } from "./host";
 import { busyKey, canSteer } from "./busySend";
 import { poke, useTick } from "./chatStore";
+import { doingOf } from "./doing";
 import { keep } from "./keep";
 import {
-  C, EFFORT_NAMES, SLASH, resolveRowPick, clampEffort, effortLevelsFor, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy,
+  C, drafts, draftKey, keepDrafts, EFFORT_NAMES, SLASH, resolveRowPick, clampEffort, effortLevelsFor, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy,
   mentionAt, mentionsFor, modelOf, modelParts, modelRows, pickRow, pickerChat, projectOf, putChatLink, putMention, removeAtt, rowOf,
   note, send, setGeminiMode, setSelfTest, setText, skillsFor, steerOldestQueued, switchAi, tellPick, text, togglePop,
   typed, wayName, type ModelRow,
@@ -36,7 +37,7 @@ import { BtwCard, closeBtw, openBtw } from "./Btw";
 import { jumpToQuoteSource } from "./SelectionBar";
 import { formatQuotesForMessage, quotesOf, removeQuote, setQuoteComment, type ReplyQuote } from "./quotes";
 import { codePointCount, isInlinePasteShortcut, isSideChatDraft, pastedTextFile, pastedTextNotice, planTextPaste } from "./largePaste";
-import { acceptSuggestion, dismissSuggestion, recallKey, stashDraft, stashed, suggestionOf, takeStashed } from "./assist";
+import { acceptSuggestion, dismissSuggestion, dropRecall, recallKey, stashDraft, stashed, suggestionOf, takeStashed } from "./assist";
 import { shortAgo } from "../sidebar/badge";
 import { VoiceBar, VoiceDraft } from "./VoiceBar";
 import { ComposerActions, DraftMic } from "./ComposerActions";
@@ -458,19 +459,9 @@ export function Dock() {
   }, [p?.id, busy, v.speak]);
 
   useLayoutEffect(() => {
-    const field = C.box = box.current!, liveKey = "fridae_live_draft";
-    try {
-      const raw = sessionStorage.getItem(liveKey) || localStorage.getItem(liveKey);
-      if (raw && !field.value) {
-        sessionStorage.removeItem(liveKey);
-        localStorage.removeItem(liveKey);
-        const d = JSON.parse(raw);
-        if (d && typeof d.v === "string" && (!d.at || Date.now() - d.at < 120_000)) {
-          field.value = d.v;
-          if (typeof d.s === "number" && typeof d.e === "number") field.setSelectionRange(d.s, d.e);
-        }
-      }
-    } catch {}
+    const field = box.current!, release = drafts.mount(draftKey(), field);
+    slash.on = slash.stash = false;
+    closePops();
     // Rewrap the draft when the mic, other actions or viewport change the available width.
     let lastWidth = 0, lastDockH = -1, fitFrame = 0;
     const d = dock.current!, ro = new ResizeObserver((entries) => {
@@ -497,8 +488,15 @@ export function Dock() {
     const off = listen(document, "click", out);
     return () => {
       cancelAnimationFrame(fitFrame); ro.disconnect(); off();
-      C.box = null;
+      closePops(); release();
     };
+  }, []);
+  // Another chat came to the front: the box holds that chat's draft now, at that draft's height and with no list open.
+  const shownDraft = C.box ? drafts.key : "";
+  useLayoutEffect(() => { slash.on = slash.stash = false; dropRecall(); fit(); }, [shownDraft]);
+  useEffect(() => {
+    const off = listen(window, "pagehide", keepDrafts);
+    return () => { off(); keepDrafts(); };
   }, []);
   useEffect(() => { const m = C.pop === "model" && byId("model-menu"); if (m) showRow(m.querySelector(".mlist"), m.querySelector('.mlist [aria-selected="true"]')); }, [C.pop]);
 
@@ -535,7 +533,7 @@ export function Dock() {
   const copying = !p && isDraftCopying();
   const uploading = C.pending.some(a => !a.name && !a.failed);
   let now = null;
-  if (busy) now = p.now && p.now === p.startLabel ? <span class="now starting"><AiLogo ai={ai} size={14} /><span class="starting-label">{p.now}</span></span> : <span class="now">{p.now || "Starting"}</span>;
+  if (busy) now = p.now && p.now === p.startLabel ? <span class="now starting"><AiLogo ai={ai} size={14} /><span class="starting-label">{p.now}</span></span> : <span class="now">{doingOf(p).now}</span>;
   else if (copying) now = <span class="now">{draftCopyLine()}</span>;
   else if (st.plugin?.connected && st.plugin.selection?.count && H.isGameProj(p ? p.project : H.curProj)) {
     const it = st.plugin.selection.items || [], first = it[0] ? `${it[0].path.split(".").pop()} (${it[0].class})` : "";
@@ -565,7 +563,7 @@ export function Dock() {
     if (e.key === "Enter" && e.repeat && !e.shiftKey && !e.isComposing) { e.preventDefault(); return; }
     if (slash.on && hits.length && !e.isComposing) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); slash.sel = (slash.sel + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length; poke(); return; }
-      if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickSlash(hits[slash.sel]); return; }
+      if (e.key === "Enter" || (e.key === "Tab" && !e.ctrlKey)) { e.preventDefault(); pickSlash(hits[slash.sel]); return; }
       if (e.key === "Escape") { halt(e); slash.on = false; slash.stash = false; poke(); return; }
     }
     if (e.key === "Escape" && closeBtw(p)) { halt(e); return; }
@@ -621,7 +619,7 @@ export function Dock() {
     if (which === "add") return (
       <div class="menu" id="add-menu" role="menu" aria-label="Add files">
         <button class="opt" id="attach" role="menuitem" onClick={() => { chose(); file.current!.click(); }}><span class="tick" /><span><b>Attach files</b></span></button>
-        <button class="opt" id="add-clips" role="menuitem" disabled={!!boxMachine()} onClick={async () => { chose(); const r = await api("/api/pick-files", { kind: "clips" }); if (C.box) addClips(r.paths || []); }}><span class="tick" /><span><b>Video clips</b><small>{boxMachine() ? `Only for chats on this ${HERE}.` : "Used where they are, not copied."}</small></span></button>
+        <button class="opt" id="add-clips" role="menuitem" disabled={!!boxMachine()} onClick={async () => { chose(); const to = draftKey(), r = await api("/api/pick-files", { kind: "clips" }); if (!C.box || !r.paths?.length) return; if (to === draftKey()) addClips(r.paths); else note("Chat changed. Pick the clips again."); }}><span class="tick" /><span><b>Video clips</b><small>{boxMachine() ? `Only for chats on this ${HERE}.` : "Used where they are, not copied."}</small></span></button>
       </div>
     );
     if (which === "machine") return <MachineMenu p={p} />;
@@ -673,7 +671,7 @@ export function Dock() {
               </button>
             </span>
           </span>
-          <span id="now" title={busy ? p.now || "" : ""}>{now}</span>
+          <span id="now" title={busy ? doingOf(p).tip : ""}>{now}</span>
           <CompactWake p={p} />
         </div>
         <div class={"atts" + (C.pending.length ? " has" : "")} id="atts">

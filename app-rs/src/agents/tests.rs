@@ -15,11 +15,39 @@ fn two_turns() -> Vec<Value> {
 }
 
 #[test]
+fn a_step_that_printed_nothing_is_still_said_to_be_over() {
+    let a = Agent::detached_for_test("c-step-over", None);
+    let line = json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": ""}]}}).to_string() + "\n";
+    a.consume(line.as_bytes(), "claude", &Mutex::new((std::time::Instant::now(), false, false)), || {});
+    let log = a.st.lock().unwrap().log.clone();
+    let out = log.iter().find(|e| e["kind"] == "tool_out").expect("its end");
+    assert_eq!((out["call"].as_str(), out["tail"].as_str(), out["error"].as_bool()), (Some("t1"), Some(""), Some(false)));
+}
+
+#[test]
+fn a_page_that_loads_inside_a_turn_is_told_how_long_it_has_run() {
+    let a = Agent::new("c-clock".into(), "Clock");
+    a.lock().phase = TurnPhase::Running;
+    a.put("busy", json!({"value": true}));
+    a.lock().busy_since -= 90.0;
+    a.put("busy", json!({"value": true}));
+    let events = a.page_snapshot(true)["events"].as_array().unwrap().clone();
+    let busy = events.iter().find(|e| e["kind"] == "busy").unwrap();
+    assert!((90.0..95.0).contains(&busy["elapsed"].as_f64().unwrap()), "a second `busy` goes on counting");
+    a.put_done();
+    assert!(a.busy_for().is_none());
+}
+
+#[test]
 fn a_step_says_what_it_was_asked_and_the_end_of_what_it_printed() {
     assert_eq!(step_detail(&json!({"command": "  git status  ", "description": "x"})).as_deref(), Some("git status"));
     assert_eq!(step_detail(&json!({"file_path": "/a/b.rs"})).as_deref(), Some("/a/b.rs"));
     assert_eq!(step_detail(&json!({"command": ["git", "log"]})).as_deref(), Some("git log"));
     assert_eq!(step_detail(&json!({"todos": []})), None);
+    let said = |input: Value| step_event("Bash", &input, false, None).unwrap()["say"].as_str().map(str::to_string);
+    assert_eq!(said(json!({"command": "cargo test", "description": "Run the tests.\nAll of them"})).as_deref(), Some("Run the tests"));
+    assert_eq!(said(json!({"command": "cargo test"})), None, "only the AI's own words");
+    assert_eq!(said(json!({"command": "ls", "description": "  "})), None);
     assert_eq!(step_detail(&Value::Null), None);
     let long = "x".repeat(STEP_DETAIL_MOST + 50);
     assert_eq!(step_detail(&json!({"command": long})).unwrap().chars().count(), STEP_DETAIL_MOST + 1, "cut, with …");

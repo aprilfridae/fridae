@@ -414,14 +414,9 @@ export function Stars({ run = true, size = 24, width, height, variant = "full" }
   return <canvas class="stars" ref={ref} style={{ width: w + "px", height: h + "px" }} aria-hidden="true" />;
 }
 
-const took = (since: number) => elapsed((Date.now() - since) / 1000);
-const FADE = 300;
-export function NowLine({ on, text, tip, since }: { on: boolean; text: string; tip?: string; since: number }) {
-  const [gone, setGone] = useState(!on), [, again] = useState(0);
-  const words = useRef<{ t: string; k: number }[]>([]), n = useRef(0), list = words.current;
-  if (on && (!list.length || list[list.length - 1].t !== text)) { list.push({ t: text, k: ++n.current }); if (list.length > 2) list.splice(0, list.length - 2); }
-  useEffect(() => { if (list.length < 2) return; const t = setTimeout(() => { words.current = list.slice(-1); again((x) => x + 1); }, FADE); return () => clearTimeout(t); }, [list.length > 1 && list[list.length - 1].k]);
-  useEffect(() => { if (on) { setGone(false); return; } const t = setTimeout(() => { setGone(true); words.current = []; }, FADE); return () => clearTimeout(t); }, [on]);
+/** How long it has been since `since`, counted on screen every second while `on`. */
+export function useTook(on: boolean, since: number, say = elapsed): string {
+  const [, again] = useState(0);
   useEffect(() => {
     if (!on || since <= 0) return;
     let t = 0;
@@ -431,13 +426,32 @@ export function NowLine({ on, text, tip, since }: { on: boolean; text: string; t
     start(); const off = listen(document, "visibilitychange", vis);
     return () => { stop(); off(); };
   }, [on, since > 0]);
+  return since > 0 ? say((Date.now() - since) / 1000) : "";
+}
+const FADE = 300;
+/* What the AI does now, and for how long (`at`: when that began). Under it, in one quiet line, how long the whole turn
+   has run (`since`) and what it has done so far (`sum`). */
+type Now = { on: boolean; now: string; last: string; tip: string; at: number; since: number; sum: string };
+export function NowLine({ on, now: doing, last, tip, at, since, sum }: Now) {
+  const [gone, setGone] = useState(!on), [, again] = useState(0), total = useTook(on, since);
+  const words = useRef<{ t: string; last: string; k: number }[]>([]), n = useRef(0), list = words.current;
+  if (on && (!list.length || list[list.length - 1].t !== doing || list[list.length - 1].last !== last)) { list.push({ t: doing, last, k: ++n.current }); if (list.length > 2) list.splice(0, list.length - 2); }
+  useEffect(() => { if (list.length < 2) return; const t = setTimeout(() => { words.current = list.slice(-1); again((x) => x + 1); }, FADE); return () => clearTimeout(t); }, [list.length > 1 && list[list.length - 1].k]);
+  useEffect(() => { if (on) { setGone(false); return; } const t = setTimeout(() => { setGone(true); words.current = []; }, FADE); return () => clearTimeout(t); }, [on]);
+  const under = !!sum || (at > 0 && at - since > 5000), kept = useRef("");
   if (gone && !on) return null;
-  const now = words.current;
+  const now = words.current, own = at > 0 ? elapsed((Date.now() - at) / 1000) : under ? "" : total;
+  if (under) kept.current = [total && `${total} in all`, sum].filter(Boolean).join(" · ");
   return (
-    <div class={"now-line" + (on ? "" : " leaving")} role="status" aria-live="polite" title={tip || text}>
+    <div class={"now-line" + (on ? "" : " leaving")} title={tip}>
       <Stars run={on} />
-      <span class="now-words">{now.map((w, i) => <Shine key={w.k} cls={"now-t" + (i < now.length - 1 ? " out" : now.length > 1 ? " in" : "")} text={w.t} />)}</span>
-      {since > 0 && <span class="now-time">{took(since)}</span>}
+      <div class="now-col">
+        <div class="now-row">
+          <span class="now-words" role="status" aria-live="polite">{now.map((w, i) => <Shine key={w.k} cls={"now-t" + (i < now.length - 1 ? " out" : now.length > 1 ? " in" : "")} text={w.last ? `${w.t} — ${w.last}` : w.t} />)}</span>
+          {own && <span class="now-time">{own}</span>}
+        </div>
+        <div class={"now-sum" + (under ? " open" : "")}><div>{kept.current}</div></div>
+      </div>
     </div>
   );
 }

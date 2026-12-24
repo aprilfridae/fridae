@@ -9,18 +9,34 @@ import { findOpen } from "../chat/finder";
 import { changesToggle } from "../changes/state";
 import { noteFindOpen, ovMode, setMode } from "../overview/mode";
 import { exportChat } from "../chat/convo";
+import { lastProject } from "../app/lastProject";
+import { back, forward } from "../sidebar/history";
+import { isHome } from "../remote/route";
 import { halt } from "../util";
 
 export const exportCurrent = () => { closePalette(); exportChat(H.view === "chat" && H.current ? H.agents.get(H.current) : null); };
 export const projectChats = () => (H.projectChats ? H.projectChats(H.curProj || "") : []).map((p: any) => ({ id: p.id, name: p.name }));
 export const leaveWindows = () => { closeSetup(); closeUsage(); };
 
+const projectExists = (key: string) => key === "" || isHome(key) || store.get().projects.some((x) => x.path === key);
+export const previousProject = () => lastProject(projectExists);
+
 export function run(cmd: Cmd, n?: number) {
-  if (cmd !== "palette" && cmd !== "searchAll" && cmd !== "keys") closePalette();
+  if (cmd !== "palette" && cmd !== "searchAll" && cmd !== "keys" && cmd !== "projects") closePalette();
   if (["newChat", "newProject", "overview", "prevChat", "nextChat", "jump"].includes(cmd)) leaveWindows();
   if (cmd === "palette") return pal.get().open && pal.get().mode === "all" ? closePalette() : openPalette("all");
   if (cmd === "searchAll") return openPalette("messages");
   if (cmd === "keys") return openPalette("keys");
+  if (cmd === "projects") return pal.get().open && pal.get().mode === "projects" ? closePalette(true) : openPalette("projects");
+  if (cmd === "lastProject") {
+    const to = previousProject();
+    // With no other project yet, the key shows what there is to go to.
+    if (to === null) return openPalette("projects");
+    leaveWindows(); host.showProject(to, "chat");
+    return;
+  }
+  if (cmd === "back") return back();
+  if (cmd === "forward") return forward();
   if (cmd === "find") {
     if (H.view === "chat" && H.current) { leaveWindows(); findOpen(); }
     else if (store.get().nav.view === "all") { if (ovMode.get() !== "knowledge") setMode("knowledge"); noteFindOpen(); }
@@ -39,7 +55,7 @@ export function run(cmd: Cmd, n?: number) {
   if (to) host.openChatById(to.id);
 }
 
-const OVER_OK = new Set<Cmd>(["palette", "searchAll", "keys", "settings", "usage", "routines", "overview", "newProject"]);
+const OVER_OK = new Set<Cmd>(["palette", "searchAll", "keys", "settings", "usage", "routines", "overview", "newProject", "projects", "lastProject", "back", "forward"]);
 export function installKeys() {
   document.addEventListener("keydown", (e) => {
     if (e.defaultPrevented) return;

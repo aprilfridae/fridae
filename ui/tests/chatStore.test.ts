@@ -271,3 +271,27 @@ test("an interrupted earlier reply stops streaming before insertion", async () =
     globalThis.fetch = original;
   }
 });
+
+const turnOfPane = (p: any) => tlOf(p).rows.filter((r) => r.k === "turn").at(-1)!;
+
+test("the clock goes on from where the turn is when the page loads inside it, and a resend does not restart it", () => {
+  const p = setupPane("c-clock");
+  p.busy = false;
+  event(p, { id: 1, agent: p.id, kind: "busy", value: true, elapsed: 90 });
+  const from = p.since;
+  assert.ok(Math.abs(Date.now() - from - 90_000) < 2000);
+  event(p, { id: 2, agent: p.id, kind: "busy", value: true });
+  assert.equal(p.since, from);
+});
+
+test("a chat needs the user while a question or an app card is open", () => {
+  const p = setupPane("c-ask");
+  const say = (e: any) => event(p, { id: 1, agent: p.id, ...e });
+  say({ kind: "question", card: "q", question: "Which?", state: "open" });
+  say({ kind: "appcard", card: "k", title: "Allow?" });
+  assert.equal(p.asking, true);
+  say({ kind: "question", card: "q", question: "Which?", state: "answered" });
+  assert.equal(p.asking, true);
+  say({ kind: "appcard_done", card: "k", outcome: "allowed" });
+  assert.equal(p.asking, false);
+});

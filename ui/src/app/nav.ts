@@ -11,6 +11,7 @@ import { setProjectScope } from "../sidebar/scope";
 import { boxStatus as remoteBoxStatus, clearDraftTarget, draftTargetFor, prepareDraftProject, readStatus } from "../remote/remote";
 import { bare } from "../remote/route";
 import {acceptPlugins,installs} from "../settings/catalog";
+import { doingOf } from "../chat/doing";
 import { startTreeDraft, wantsTree, workspaceFor } from "../chat/treePref";
 import { quiet } from "../util";
 import { remember } from "../saved";
@@ -38,7 +39,7 @@ function chatEq(a: any, b: any): boolean {
       || a.parent !== b.parent || a.helper !== b.helper || a.started !== b.started || a.busy !== b.busy
       || a.now !== b.now || a.last !== b.last || a.ai !== b.ai || a.runsOn !== b.runsOn || a.expert !== b.expert
       || a.replay !== b.replay || a.persistent !== b.persistent || a.agentOwner !== b.agentOwner
-      || a.asking !== b.asking || a.when !== b.when || a.branch !== b.branch) return false;
+      || a.asking !== b.asking || a.when !== b.when || a.branch !== b.branch || a.since !== b.since || a.doing !== b.doing) return false;
   const ax = a.xps, bx = b.xps;
   if (ax.length !== bx.length) return false;
   for (let i = 0; i < ax.length; i++) {
@@ -57,7 +58,7 @@ export function sideToStore() {
       parent: p.parent || "", helper: isHelper(p), started: !!p.started, busy: !!p.busy, now: p.now || "",
       last: p.last || "", ai: p.ai || "", runsOn: p.runsOn || "", expert: p.expert || "", replay: !!p.replay,
       persistent: !!p.persistent, agentOwner: p.agentOwner || "", asking: !!p.asking, when: app.xpWhen.get(p.id) || 0, branch: p.tree?.tree?.branch || "",
-      xps,
+      since: p.busy ? p.since || 0 : 0, doing: p.busy ? doingOf(p).now : "", xps,
     };
     const had = sideKept.get(p.id), use = had && chatEq(had, c) ? had : c;
     keep.set(p.id, use); chats.push(use);
@@ -160,6 +161,8 @@ function applyProject(q: any, project: any) {
 export async function ensureChat(key: string, fresh?: boolean, account?: string) {
   if (app.ensuring) return null;
   app.ensuring = true;
+  // what is typed for this new chat goes to it, also when the user has opened another by the time it is there
+  const typedFor = app.draftOn && app.curProj === key ? fridaeApp().chat.draftKey() : "";
   try {
     const dt = draftTargetFor(key);
     // Snapshot the choice before a project transfer can change the draft's path.
@@ -176,7 +179,7 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
     }
     const m = machineOf(targetKey), there = isHome(targetKey) ? "" : targetKey;
     app.draftAi = null;
-    const reuse = fresh ? null : [...app.agents.values()].find((x) => isChat(x) && !x.started && !x.busy && !x.project && !x.seed && machineOf(x.id) === m);
+    const reuse = fresh ? null : [...app.agents.values()].find((x) => isChat(x) && !x.started && !x.busy && !x.project && !x.seed && machineOf(x.id) === m && !fridaeApp().chat.hasDraft(x.id));
     // The receiving host validates Git and the first commit before accepting a worktree.
     let tree = !!there && wantTree, selected=workspace;
     if(tree) {
@@ -233,6 +236,7 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
       q.accountPick = picked.account;
     }
     if (app.curProj === targetKey) select(id);
+    if (typedFor) fridaeApp().chat.moveDraft(typedFor, id);
     return id;
   } finally { app.ensuring = false; }
 }

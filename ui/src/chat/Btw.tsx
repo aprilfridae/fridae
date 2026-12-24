@@ -2,7 +2,7 @@ import { Coffee } from "../ui/Coffee";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { api } from "../api";
 import { H } from "./host";
-import { C, fit } from "./compose";
+import { C, drafts, fit } from "./compose";
 import { poke } from "./chatStore";
 import { md } from "./md";
 import { wireChips } from "./appTools";
@@ -169,6 +169,7 @@ function stashMainDraft(p: any, b: BtwState) {
   }
   if (!b.open && b.savedMainDraft === undefined) {
     b.savedMainDraft = val;
+    drafts.setAside(p.id, val);
     C.box.value = "";
     fit();
   }
@@ -262,11 +263,11 @@ export function closeBtw(p: any) {
   clearBtwHighlight();
   const saved = b.savedMainDraft;
   b.savedMainDraft = undefined;
-  if (H.agents.get(H.current) === p && C.box) {
-    if (saved && (!C.box.value.trim() || /^\/btw\s*$/i.test(C.box.value))) {
-      C.box.value = saved;
-      fit();
-    } else if (/^\/btw\s*$/i.test(C.box.value)) {
+  drafts.setAside(p.id, "");
+  // the message that was set aside comes back, over a question that was not sent
+  if (saved) { drafts.putBack(p.id, saved, [], true); fit(); }
+  else if (H.agents.get(H.current) === p && C.box) {
+    if (/^\/btw\s*$/i.test(C.box.value)) {
       C.box.value = "";
       fit();
     } else poke();
