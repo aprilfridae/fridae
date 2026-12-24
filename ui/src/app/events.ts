@@ -8,6 +8,7 @@ import {
   projectChats, runActive, setScale, slideMark, splitExpert, stageName, startStep, thingOf, xpState,
 } from "./state";
 import { streamSse } from "../api";
+import { dressPage } from "../motion";
 import { withOrgEvent } from "../sidebar/org";
 import { eventFrom } from "../remote/route";
 import { readStatus } from "../remote/remote";
@@ -66,7 +67,7 @@ function hotSwapAppCss(hash: string) {
   const next = document.createElement("link");
   next.rel = "stylesheet";
   next.href = "app.css?v=" + encodeURIComponent((hash || String(Date.now())).slice(0, 16));
-  next.onload = () => prev.remove();
+  next.onload = () => { prev.remove(); dressPage(); };
   next.onerror = () => next.remove();
   prev.after(next);
   return true;

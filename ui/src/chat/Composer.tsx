@@ -8,6 +8,7 @@ import { MAC } from "../palette/keys";
 import { store, useStore } from "../store";
 import { isChat } from "../sidebar/model";
 import { H } from "./host";
+import { busyKey, canSteer } from "./busySend";
 import { poke, useTick } from "./chatStore";
 import { keep } from "./keep";
 import {
@@ -577,7 +578,8 @@ export function Dock() {
     if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") { e.preventDefault(); stashKey(); return; }
     if (e.key === "Enter" && mod && e.shiftKey && !e.altKey && p?.q?.items?.length && !p.q.paused) { e.preventDefault(); void steerOldestQueued(p); return; }
     if (e.key === "ArrowUp" && e.altKey && !mod && !e.shiftKey && box.current?.selectionStart === 0 && box.current.selectionEnd === 0 && p?.q?.items?.length) { e.preventDefault(); void editNewestQueued(p); return; }
-    if (e.key === "Enter" && mod && !e.shiftKey && !e.altKey && busy && something) { e.preventDefault(); send(followUp !== "steer"); return; }
+    const way = busy && something ? busyKey(e, followUp, MAC) : null;
+    if (way) { e.preventDefault(); send(way); return; }
     if (e.key === "Enter" && !e.shiftKey && !mod) { e.preventDefault(); if (!copying) send(); }
   };
 
@@ -725,8 +727,11 @@ export function Dock() {
               <button type="button" class="sb-kbd c-ghost-k" tabIndex={-1} title="Use this as your message (Tab). Esc hides it." onMouseDown={(ev) => ev.preventDefault()} onClick={() => { acceptSuggestion(p); poke(); }}>Tab</button>
             </span>
           )}
+          {!btwActive && busy && something && canSteer(p) && !/^\/(compact$|btw\b)/i.test(text().trim()) && (
+            <button disabled={uploading} class="c-alt-send" type="button" title={`Stop what it's doing and send this now (${MAC ? "⌥↵" : "Alt+Enter"})`} onClick={() => send("interrupt")}>Interrupt</button>
+          )}
           {!btwActive && busy && something && !/^\/(compact$|btw\b)/i.test(text().trim()) && (
-            <button disabled={uploading} class="c-alt-send" type="button" title={`${followUp === "steer" ? "Queue for next turn" : "Steer right now"} (${modKey})`} onClick={() => send(followUp !== "steer")}>{followUp === "steer" ? "Queue" : "Steer"}</button>
+            <button disabled={uploading} class="c-alt-send" type="button" title={`${followUp === "steer" ? "Queue for next turn" : "Steer right now"} (${modKey})`} onClick={() => send(followUp === "steer" ? "queue" : "steer")}>{followUp === "steer" ? "Queue" : "Steer"}</button>
           )}
           {draftMic && <DraftMic />}
           <ComposerActions v={vn} mic={mic} stop={btwActive ? false : stop} steer={!btwActive && busy && followUp === "steer"}

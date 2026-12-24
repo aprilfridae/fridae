@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "preact/hooks";
 import type { ComponentChildren } from "preact";
+import { BUSY_MS, Pace, onStill, still } from "../motion";
 import "./skyline.css";
 
 import { createRidge } from "./ridge";
@@ -9,28 +10,25 @@ export function SkylineArt() {
   const ref = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const canvas = ref.current!;
-    const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+    const pace = new Pace(BUSY_MS);
     let visible = false,
-      frame = 0,
       elapsed = 0,
       previous = 0;
     let draw: ((seconds: number) => void) | undefined;
     function tick(now: number) {
-      if (now - previous >= 32) {
-        if (previous) elapsed += Math.min(80, now - previous) / 1000;
-        previous = now;
-        draw?.(elapsed);
-      }
-      frame = requestAnimationFrame(tick);
+      if (previous) elapsed += Math.min(80, now - previous) / 1000;
+      previous = now;
+      draw?.(elapsed);
+      pace.ask(tick);
     }
     function refresh() {
-      cancelAnimationFrame(frame);
+      pace.stop();
       previous = 0;
       if (!visible || document.hidden || !canvas.clientWidth || !canvas.clientHeight) return;
       draw = createRidge(canvas);
-      if (reduce.matches) elapsed = 0;
+      if (still()) elapsed = 0;
       draw?.(elapsed);
-      if (draw && !reduce.matches) frame = requestAnimationFrame(tick);
+      if (draw && !still()) pace.ask(tick);
     }
     const view = new IntersectionObserver(([entry]) => {
       visible = entry.isIntersecting;
@@ -39,12 +37,12 @@ export function SkylineArt() {
     const resize = new ResizeObserver(refresh);
     view.observe(canvas);
     resize.observe(canvas);
-    const offs = [listen(window, "themechange", refresh), listen(document, "visibilitychange", refresh), listen(reduce, "change", refresh)];
+    const offs = [listen(window, "themechange", refresh), listen(document, "visibilitychange", refresh), onStill(refresh)];
     return () => {
       view.disconnect();
       resize.disconnect();
       offs.forEach((off) => off());
-      cancelAnimationFrame(frame);
+      pace.stop();
     };
   }, []);
   return (

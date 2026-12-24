@@ -208,6 +208,8 @@ pub struct Ask {
     pub silent: bool,
     pub compact: Option<String>,
     pub steer: Option<bool>,
+    /// "Interrupt and send": a busy chat's turn is stopped for this message, even one that could be steered.
+    pub interrupt: bool,
     pub shorts_voice: Option<String>,
     pub shorts_guide: Option<String>,
     pub from: Sender,
@@ -343,7 +345,7 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
         st.overnight_fails = 0;
         st.overnight_done = 0;
     }
-    st.last_ask = Ask { attachments: Vec::new(), kickoff: None, resend: None, silent: false, ..ask.clone() };
+    st.last_ask = Ask { attachments: Vec::new(), kickoff: None, resend: None, silent: false, interrupt: false, ..ask.clone() };
     st.turn_auto = auto;
     st.last_used = now;
     Some(false)
@@ -877,6 +879,8 @@ struct State {
     last_ask: Ask,
     overnight_until: f64,
     halted: bool,
+    /// Messages steered into the kept Claude process that it has not read yet: (message id, text, options).
+    unread_steers: Vec<(String, String, Ask)>,
     claim: u64,
     overnight_fails: u32,
     overnight_done: u32,
@@ -1534,6 +1538,39 @@ struct TurnEnd {
     ended: bool,
     background_left: bool,
     unfit: bool,
+}
+
+/// Tells the notes Claude writes for the user between its steps from its reasoning: both come as `thinking` blocks.
+/// Reasoning comes first in a response, and a note is a second such block right after it.
+#[derive(Default)]
+struct Notes {
+    /// the response whose last whole block was a `thinking` one
+    after: String,
+    /// the same for the blocks as they stream: the last was a `thinking` one, and the open one is a note
+    streamed: bool,
+    open: bool,
+}
+
+/// What Claude's service puts in place of a note when the response was cut short.
+const NOTE_CUT: &str = "This part of the response was interrupted before it finished.";
+
+impl Notes {
+    fn starts(&mut self, block: &Value) {
+        let thinking = block["type"] == "thinking";
+        self.open = thinking && self.streamed;
+        self.streamed = thinking;
+    }
+
+    fn is_note(&mut self, response: &Value, block: &Value) -> bool {
+        let id = response.as_str().unwrap_or("");
+        if block["type"] != "thinking" {
+            self.after.clear();
+            return false;
+        }
+        let second = !id.is_empty() && self.after == id;
+        self.after = id.to_string();
+        second && block["thinking"].as_str().is_some_and(|t| !t.trim().is_empty() && t.trim() != NOTE_CUT)
+    }
 }
 
 struct LiveTurn<'a> {
@@ -2302,6 +2339,30 @@ fn context_from_log<'a>(log: impl IntoIterator<Item = &'a Value, IntoIter: Doubl
     Context { used: e["used"].as_u64(), max: e["max"].as_u64(), cache_until: e["cache_until"].as_f64(), at: e.float("at") }
 }
 
+/// What a chat says of a turn that ended because the app was closed. Its `cut` lets the page offer to go on.
+const CUT_OFF: &str = "Fridae was closed before this turn was finished.";
+
+/// What is saved with a chat beside its own columns.
+fn saved_extra(st: &State) -> String {
+    let mut extra = serde_json::Map::new();
+    if let Some(m) = &st.workspace_method {
+        extra.insert("workspace_method".into(), json!(m));
+    }
+    if not_free(st) {
+        extra.insert("turn_open".into(), json!(true));
+    }
+    Value::Object(extra).to_string()
+}
+
+/// Ends a turn the app had no time to end (a crash, a power cut): the chat was saved while it worked (`turn_open`), and
+/// its last message has no `done` after it. The log alone does not tell, as a forked chat's has no `done` either.
+fn end_cut_turn(log: &mut log::Log) {
+    if log.user_count() > 0 && !log.last_turn().iter().any(|e| e["kind"] == "done") {
+        log.push(json!({"kind": "error", "text": CUT_OFF, "cut": true}));
+        log.push(json!({"kind": "done"}));
+    }
+}
+
 fn stop_open_rows(log: &mut [Value]) {
     for e in log.iter_mut().filter(|e| e["kind"] == "compact" && e["state"] == "running") {
         e["state"] = json!("stopped");
@@ -2437,12 +2498,21 @@ fn claude_transcript_valid(config_dir: Option<&Path>, session_id: &str) -> bool 
 
 fn ai_of(st: &State) -> String { st.ai.as_deref().owned().unwrap_or_else(paths::default_ai) }
 
-fn try_steer_claude_live(st: &State, text: &str) -> bool {
+/// Hands `steered` to the kept Claude process. `text` and `ask` are remembered until it says it has read them.
+fn try_steer_claude_live(st: &mut State, steered: &str, text: &str, ask: &Ask) -> bool {
     let ai = ai_of(st);
     if ai != "claude" || st.phase != TurnPhase::Running || st.compact_turn.is_some() {
         return false;
     }
-    st.live.as_ref().is_some_and(|live| !live.exited() && live.steer(&claude_live::message_id(), text).is_ok())
+    let Some(live) = st.live.as_ref().filter(|live| !live.exited()) else { return false };
+    let id = claude_live::message_id();
+    if live.steer(&id, steered).is_err() {
+        return false;
+    }
+    if live.marks_turns.get() {
+        st.unread_steers.push((id, text.to_string(), ask.clone()));
+    }
+    true
 }
 
 fn try_steer_codex_live(st: &State, text: &str) -> bool {
@@ -3357,6 +3427,15 @@ impl Agent {
     fn lock_unpoisoned(&self) -> MutexGuard<'_, State> { lock_or_recover(&self.st) }
     fn put_error(&self, text: impl Into<String>) { self.put("error", json!({"text": text.into()})); }
     fn put_done(&self) { self.put("done", json!({})); }
+
+    /// Ends the chat's turn as stopped: by the user, or because the app is closing, which the chat can go on from.
+    fn put_stopped(&self) {
+        if shutting() {
+            self.put("error", json!({"text": CUT_OFF, "cut": true}));
+        } else {
+            self.put_error("Stopped.");
+        }
+    }
 
     fn touch_bus(st: &mut State, bus_id: usize) {
         if bus_id > 0 {
@@ -4775,7 +4854,7 @@ impl Agent {
                 updated: paths::now_secs(),
                 user_count,
                 queued_json,
-                extra_json: st.workspace_method.as_ref().map(|m|json!({"workspace_method":m}).to_string()).unwrap_or_else(||"{}".into()),
+                extra_json: saved_extra(&st),
             };
             (rec, st.closed)
         };
@@ -4888,8 +4967,8 @@ impl Agent {
         }
         let auto = ask.kickoff.as_deref() == Some("auto");
         let typed = !auto && !ask.wake && !ask.app && !ask.silent && ask.resend.is_none() && ask.attachments.is_empty();
-        let want_steer = ask.steer == Some(true) && !auto && ask.resend.is_none() && ask.compact.is_none();
-        let hook_ready = want_steer && crate::steer::steerable_now(self);
+        let want_steer = (ask.steer == Some(true) || ask.interrupt) && !auto && ask.resend.is_none() && ask.compact.is_none();
+        let hook_ready = want_steer && !ask.interrupt && crate::steer::steerable_now(self);
         enum Outcome {
             SteeredHook,
             Queued { stop_running: bool },
@@ -4898,7 +4977,7 @@ impl Agent {
         let outcome = {
             let mut st = self.lock();
             if working(&st) || st.phase == TurnPhase::Ending || (st.moving && paths::now_secs() < st.move_until) {
-                if want_steer && self.try_steer_running(&st, text, ask, hook_ready) {
+                if want_steer && !ask.interrupt && self.try_steer_running(&mut st, text, ask, hook_ready) {
                     Outcome::SteeredHook
                 } else {
                     let qid = paths::random_hex(1)[..8].to_string();
@@ -5115,7 +5194,7 @@ impl Agent {
         }
     }
 
-    fn try_steer_running(&self, st: &State, text: &str, ask: &Ask, hook_ready: bool) -> bool {
+    fn try_steer_running(&self, st: &mut State, text: &str, ask: &Ask, hook_ready: bool) -> bool {
         if !ask.attachments.is_empty() {
             return false;
         }
@@ -5130,7 +5209,7 @@ impl Agent {
         } else {
             text.to_string()
         };
-        try_steer_claude_live(st, &steered)
+        try_steer_claude_live(st, &steered, text, ask)
             || try_steer_codex_live(st, &steered)
             || (hook_ready && st.phase == TurnPhase::Running && st.compact_turn.is_none() && match st.ai.as_deref() {
                 Some("opencode") => opencode::steer(&self.id, &steered),
@@ -5138,8 +5217,12 @@ impl Agent {
             })
     }
 
-    pub fn send_now(self: &Arc<Self>, qid: &str) -> bool {
-        let hook = crate::steer::steerable_now(self);
+    /// "Interrupt and send" on a queued message: the running turn is stopped and the message goes first.
+    pub fn interrupt_now(self: &Arc<Self>, qid: &str) -> bool { self.send_queued(qid, true) }
+    pub fn send_now(self: &Arc<Self>, qid: &str) -> bool { self.send_queued(qid, false) }
+
+    fn send_queued(self: &Arc<Self>, qid: &str, interrupt: bool) -> bool {
+        let hook = !interrupt && crate::steer::steerable_now(self);
         enum Now {
             Idle(String, Ask),
             Steered(String, #[allow(dead_code)] bool, Sender),
@@ -5151,7 +5234,7 @@ impl Agent {
             let (id, text, ask) = st.queue.remove(at);
             if !not_free(&st) {
                 Now::Idle(text, ask)
-            } else if self.try_steer_running(&st, &text, &ask, hook) {
+            } else if !interrupt && self.try_steer_running(&mut st, &text, &ask, hook) {
                 Now::Steered(text, st.queue.is_empty(), sender_for(&ask))
             } else {
                 if st.compact_then.as_deref() == Some(id.as_str()) {
@@ -6345,7 +6428,7 @@ impl Agent {
         let mut t = launch.turn(Run { a: self, live: &live, tp: &tp, text, last: &last, first });
         let wakes = launch.wakes().filter(|_| {
             let st = self.lock();
-            t.background_left && !t.ended && !t.result_error && !is_helper(&st) && !st.closed && !shutting() && !tp.killed.get() && !tp.discard.get()
+            t.background_left && !t.ended && !t.result_error && st.unread_steers.is_empty() && !is_helper(&st) && !st.closed && !shutting() && !tp.killed.get() && !tp.discard.get()
         });
         if wakes.is_some() {
             live.expect_adoption();
@@ -6364,7 +6447,7 @@ impl Agent {
             let killed = tp.killed.get();
             let drop_it = {
                 let mut st = self.lock();
-                let drop_it = is_helper(&st) || shutting() || st.closed || killed || (t.background_left && wakes.is_none()) || tp.discard.get();
+                let drop_it = is_helper(&st) || shutting() || st.closed || killed || (t.background_left && wakes.is_none()) || tp.discard.get() || !st.unread_steers.is_empty();
                 if drop_it && mine(&st) {
                     st.live = None;
                 }
@@ -6564,6 +6647,10 @@ impl Agent {
         self.accounts_here();
         let mut t = TurnEnd::default();
         let mut mine = live.as_ref().is_none_or(|l| l.first || !l.marks.get());
+        // A resumed conversation can begin with a turn of its own, about background work that ended with the last process.
+        // Its result comes before our message is started, and is not the answer to it. (A chat woken by such a turn, with
+        // no message of its own, does take it.)
+        let mut begun = false;
         t.ended = live.is_some();
         let gemini_data = (kind == "gemini")
             .then(|| self.lock().account_name.clone().and_then(|n| accounts::folder_of("gemini", &n)).map(|h| h.join(".gemini").join("antigravity-cli")))
@@ -6574,6 +6661,7 @@ impl Agent {
         let mut cut_said = false;
         let mut claude_open = HashSet::new();
         let mut claude_model: Option<String> = None;
+        let mut notes = Notes::default();
         for raw in lines {
             if mem::take(&mut first) {
                 on_first();
@@ -6601,6 +6689,9 @@ impl Agent {
                 let ek = e.text("type");
                 if ek == "command_lifecycle" {
                     l.marks.set(true);
+                    if matches!(e["state"].as_str(), Some("started" | "completed")) {
+                        self.lock().unread_steers.retain(|(id, _, _)| e["command_uuid"] != id.as_str());
+                    }
                 }
                 let named = e["command_uuid"] == l.message
                     || (e["isReplay"] == true && e["uuid"] == l.message)
@@ -6610,8 +6701,10 @@ impl Agent {
                     l.tp.notify();
                 }
                 if named && !(ek == "command_lifecycle" && e["state"] != "started") {
-                    mine = true;
+                    (mine, begun) = (true, true);
                     l.tp.taken();
+                } else if named && e["state"] == "queued" && !begun {
+                    mine = false;
                 } else if mine && ek == "system" && e["subtype"] == "init" {
                     l.tp.taken();
                 }
@@ -6623,7 +6716,8 @@ impl Agent {
                     *lock(&last) = (Instant::now(), false, !claude_open.is_empty());
                     continue;
                 }
-                if !mine && (matches!(ek, "assistant" | "user" | "stream_event") || (ek == "result" && result_ok(&e))) {
+                let own = !begun && !l.message.is_empty() && e["origin"]["kind"] == "task-notification";
+                if (!mine && matches!(ek, "assistant" | "user" | "stream_event")) || ((!mine || own) && ek == "result" && result_ok(&e)) {
                     continue;
                 }
                 if ek == "system" && e["subtype"] == "background_tasks_changed" {
@@ -6708,6 +6802,7 @@ impl Agent {
                     let ev = &e["event"];
                     match ev.text("type") {
                         "message_start" => {
+                            (notes.streamed, notes.open) = (false, false);
                             if let Some(m) = ev["message"].str("model").nonempty()
                                 && claude_model.as_deref() != Some(m)
                             {
@@ -6715,7 +6810,14 @@ impl Agent {
                                 claude_model = Some(m.to_string());
                             }
                         }
-                        "content_block_start" if ev["content_block"]["type"] == "thinking" => self.put_thinking_tokens(0),
+                        "content_block_start" => {
+                            notes.starts(&ev["content_block"]);
+                            if ev["content_block"]["type"] == "thinking" && !notes.open {
+                                self.put_thinking_tokens(0);
+                            }
+                        }
+                        // shown when it is whole (`is_note`): it is a sentence or two
+                        "content_block_delta" if notes.open => {}
                         "content_block_delta" if ev["delta"]["type"] == "thinking_delta" => {
                             if let Some(piece) = ev["delta"].str("thinking").or_else(|| ev["delta"].str("text")).nonempty() {
                                 self.put_thinking_delta(piece);
@@ -6750,7 +6852,12 @@ impl Agent {
                         });
                     }
                     for b in e["message"].items("content") {
+                        let note = notes.is_note(&e["message"]["id"], b);
                         match b.text("type") {
+                            "thinking" if note => {
+                                self.flush_thinking();
+                                self.put("text", json!({"text": b["thinking"]}));
+                            }
                             "thinking" => {
                                 if let Some(th) = b.str("thinking").or_else(|| b.str("text")).nonblank() {
                                     self.put_thinking(th);
@@ -6868,8 +6975,13 @@ impl Agent {
     }
 
     fn finish_turn_state(&self, phase: TurnPhase, roll: Option<(&str, &TurnEnd)>) -> bool {
-        let (stopped, project) = {
+        let (stopped, project, given_back) = {
             let mut st = self.lock();
+            let unread = std::mem::take(&mut st.unread_steers);
+            let given_back = !unread.is_empty();
+            for (_, text, ask) in unread.into_iter().rev() {
+                st.queue.insert(0, (paths::random_hex(1)[..8].to_string(), text, Ask { shown: true, ..ask }));
+            }
             st.phase = phase;
             st.pid = None;
             st.proc_ = None;
@@ -6887,8 +6999,12 @@ impl Agent {
                 st.phase = TurnPhase::Preparing;
                 st.roll_hold = true;
             }
-            (stopped, st.project.clone())
+            (stopped, st.project.clone(), given_back)
         };
+        if given_back {
+            self.show_queue();
+            self.save();
+        }
         crate::codemap::after_turn(project.as_deref());
         if phase == TurnPhase::Idle {
             notify_turn_idle();
@@ -7316,7 +7432,7 @@ impl Agent {
             return self.end_compact_turn(true, None);
         }
         crate::turns::forget(&self.id);
-        self.put_error("Stopped.");
+        self.put_stopped();
         let Some(held) = self.put_then("done", json!({}), |st| (!st.moving).then(|| take_held(st))) else { return };
         if let Some(p) = self.project() {
             let (column, note) = if held.is_empty() { ("todo", Some("Stopped before it finished.")) } else { ("doing", None) };
@@ -7532,7 +7648,7 @@ impl Agent {
             self.lock().session = None;
             self.put_error("The memory of this earlier chat is no longer on this computer, so the agent has lost its context. Send your message again and it will carry on from what you tell it.");
         } else if stopped {
-            self.put_error("Stopped.");
+            self.put_stopped();
         } else if let Some(why) = match kind {
             "gemini" => antigravity::explain(err, got_result),
             "chatgpt" => codex::explain(err).filter(|_| !got_result).owned(),
@@ -8548,6 +8664,9 @@ pub fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<A
         (st.swap_told, st.told) = told_from_log(&st.log);
         st.ctx = context_from_log(st.log.signs());
         st.queue = load_queue(&d["queued"]);
+        if b_or(&d, "turn_open") {
+            end_cut_turn(&mut st.log);
+        }
     }
     {
         let mut all = AGENTS.lock().unwrap();

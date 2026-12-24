@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { H } from "./host";
 import { frontTl, loadOlder, useTick, type Row } from "./chatStore";
 import { revealRow } from "./Timeline";
+import { holdOpen } from "./Settled";
 import { finder, findClose, unmark } from "./finder";
 import { canMark, mark } from "./marks";
 import { MAC, label, labelOf } from "../palette/keys";
@@ -103,6 +104,7 @@ export function FindBar() {
     setAt(i);
   }, [f.open, f.want, id, q, tl, v, hits.length]);
 
+  useLayoutEffect(() => (f.open ? holdOpen() : undefined), [f.open]);
   useLayoutEffect(() => { if (cur) { const k = cur.k, fq = fold(q); revealRow("scroll", cur.row, (el) => depth(el, fq, k)); } }, [cur?.row, cur?.k]);
   useEffect(() => {
     if (!f.open) { unmark(); return; }

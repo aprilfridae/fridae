@@ -10,10 +10,12 @@ import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { useAgain } from "../store";
 import { frontTl, useTick, type Row, type Timeline as Tl } from "./chatStore";
 import { RowBody } from "./Rows";
+import { byBrowser } from "./atEnd";
 import { keep } from "./keep";
 import { H } from "./host";
 import { SelectionBar } from "./SelectionBar";
-import { clamp, listen } from "../util";
+import { Pace } from "../motion";
+import { clamp, listen, still } from "../util";
 
 /* OVER: how far past the view, each way, rows are drawn ready. A fast flick scrolls on ahead of the page's own drawing
    (the window moves what is already drawn by itself), so this must be more than a flick covers before the next rows
@@ -115,7 +117,7 @@ const EASE = "cubic-bezier(0.33, 1, 0.68, 1)";
 let unglide = () => {}, gliding = false;
 function glide(sc: HTMLElement, col: HTMLElement, land: () => void) {
   unglide();
-  if (!sc.clientHeight || typeof col.animate !== "function" || matchMedia("(prefers-reduced-motion: reduce)").matches) { land(); return; }
+  if (!sc.clientHeight || typeof col.animate !== "function" || still()) { land(); return; }
   const from = sc.scrollTop;
   let live = true, runs: Animation[] = [];
   unglide = () => { live = false; runs.forEach((a) => a.cancel()); runs = []; unglide = () => {}; if (gliding) { gliding = false; relayout(); } };
@@ -138,7 +140,8 @@ function glide(sc: HTMLElement, col: HTMLElement, land: () => void) {
   });
 }
 
-const still = matchMedia("(prefers-reduced-motion: reduce)");
+/* the run after the end of a growing chat: every frame of a 60 Hz screen, and no more than about 80 a second on a faster one */
+const FOLLOW_MS = 13;
 
 function List({ tl }: { tl: Tl }) {
   const again = useAgain(), col = useRef<HTMLDivElement>(null);
@@ -209,7 +212,7 @@ function List({ tl }: { tl: Tl }) {
   const drawn = useRef<{ a: number; b: number } | null>(null);
   const first = useRef(true), firstSnap = useRef(true), tries = useRef(0), want = useRef<{ row: Row; left: number; inner?: (el: HTMLElement) => number } | null>(null);
   /* where this list last put the scroll itself (its own moves are not the reader's), and where the reader last was */
-  const ours = useRef(-1), last = useRef(0), followRaf = useRef(0), scrollRaf = useRef(0), followTop = useRef(-1), userLeftAt = useRef(0);
+  const ours = useRef(-1), last = useRef(0), pace = useRef(new Pace(FOLLOW_MS)).current, scrollRaf = useRef(0), followTop = useRef(-1), userLeftAt = useRef(0);
   // offsetTop rounds to whole pixels. Markdown line boxes and the virtual
   // spacer can both be fractional, so anchor against actual rendered geometry.
   const rowTop = (el: HTMLElement, sc: HTMLElement) =>
@@ -218,10 +221,7 @@ function List({ tl }: { tl: Tl }) {
   const seenColH = useRef(-1), seenScH = useRef(-1), seenMaxTop = useRef(-1), shrinkAt = useRef(0), seenSnapSeq = useRef(tl.snapSeq || 0);
   const leaveRef = useRef<() => void>(() => {});
   const stopFollow = () => {
-    if (followRaf.current) {
-      cancelAnimationFrame(followRaf.current);
-      followRaf.current = 0;
-    }
+    pace.stop();
     followTop.current = -1;
   };
   /* the row at the top of what is seen, and how far down it sits: what is kept still while the chat changes around it */
@@ -363,16 +363,15 @@ function List({ tl }: { tl: Tl }) {
       }
       const rem = target - sc.scrollTop;
       if (!gliding && (rem > 0.5 || explicitSnap)) {
-        if (still.matches || snapFirst || rem > sc.clientHeight * 2.5) {
+        if (still() || snapFirst || rem > sc.clientHeight * 2.5) {
           stopFollow();
           sc.scrollTop = target;
           ours.current = sc.scrollTop;
           last.current = sc.scrollTop;
-        } else if (!followRaf.current) {
+        } else if (!pace.on) {
           followTop.current = sc.scrollTop;
           let prevFollow = 0, carry = 0;
           const tickFollow = (now: number) => {
-            followRaf.current = 0;
             const dt = prevFollow && now > prevFollow ? clamp(now - prevFollow, 1, 50) : 8.333;
             prevFollow = now;
             const elem = col.current?.parentElement as HTMLElement | null;
@@ -385,14 +384,14 @@ function List({ tl }: { tl: Tl }) {
             if (shrank) shrinkAt.current = performance.now();
             const recentShrink = shrinkAt.current > 0 && performance.now() - shrinkAt.current < 180;
             seenMaxTop.current = end;
-            if ((grewView || shrank || recentShrink) && curTop < followTop.current && curGap <= 4) {
+            if (curTop < followTop.current && byBrowser({ following: true, readerUp: false, sliding: false, resized: grewView || shrank || recentShrink, gap: curGap })) {
               followTop.current = curTop;
             } else if (!grewView && followTop.current >= 0 && curTop < followTop.current - 2 && curGap >= 2) {
               leaveRef.current();
               return;
             }
             const diff = end - curTop;
-            if (diff <= 1.2 || still.matches) {
+            if (diff <= 1.2 || still()) {
               elem.scrollTop = end;
               carry = 0;
               followTop.current = -1;
@@ -419,9 +418,9 @@ function List({ tl }: { tl: Tl }) {
             followTop.current = elem.scrollTop;
             ours.current = elem.scrollTop;
             last.current = elem.scrollTop;
-            followRaf.current = requestAnimationFrame(tickFollow);
+            pace.ask(tickFollow);
           };
-          followRaf.current = requestAnimationFrame(tickFollow);
+          pace.ask(tickFollow);
         }
       }
     } else {
@@ -499,8 +498,8 @@ function List({ tl }: { tl: Tl }) {
       if (shrankMax) shrinkAt.current = performance.now();
       const recentShrink = shrinkAt.current > 0 && performance.now() - shrinkAt.current < 180;
       const recentUp = userLeftAt.current > 0 && performance.now() - userLeftAt.current < 300;
-      const bottomClamp = tl.follow && !recentUp && (gap <= 2 || ((grewView || shrankMax || recentShrink) && gap <= 4));
-      if (followRaf.current) {
+      const bottomClamp = byBrowser({ following: tl.follow, readerUp: recentUp, sliding: gliding, resized: grewView || shrankMax || recentShrink, gap });
+      if (pace.on) {
         ours.current = -1;
         if (bottomClamp) {
           if (followTop.current > top) followTop.current = top;

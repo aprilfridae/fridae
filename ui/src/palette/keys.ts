@@ -23,6 +23,7 @@ export const SHORTCUTS: Shortcut[] = [
 
 export const OLDER: { keys: string; what: string }[] = [
   { keys: "mod+enter", what: "Steer or queue (opposite of default while busy)" },
+  { keys: "alt+enter", what: "Interrupt a busy chat and send" },
   { keys: "mod+shift+enter", what: "Steer the oldest queued message" },
   { keys: "alt+↑", what: "Edit the newest queued message" },
   { keys: "mod+=", what: "Bigger text" }, { keys: "mod+-", what: "Smaller text" }, { keys: "mod+0", what: "Text back to normal size" },

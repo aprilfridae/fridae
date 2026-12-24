@@ -6,8 +6,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, withToken } from "../api";
 import { zoom } from "../review/zoom";
 import { Waiting } from "../review/Waiting";
-import { caps, pressOpenCode, pressSignIn } from "../ai";
+import { pressOpenCode, pressSignIn } from "../ai";
 import { H } from "./host";
+import { canSteer } from "./busySend";
 import { revealRow } from "./Timeline";
 import { askNight, loadOlder, drop, fresh, frontCard, nightOpen, paintNightTag, partChanged, tlOf, toLatest, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
 import { Coffee, errorCopy } from "../ui/Coffee";
@@ -16,7 +17,8 @@ import { fileCard, md, voiceCard } from "./md";
 import { patchStreamingProse, resetStreamingProse } from "./streamMd";
 import { wireHtmlPreviews } from "./htmlPreview";
 import { wireDiagrams } from "./diagram";
-import { canRewind, forkFrom, resendFrom } from "./convo";
+import { canRewind, forkFrom, goOn, resendFrom } from "./convo";
+import { canGoOn } from "./cutOff";
 import { keep } from "./keep";
 import { StartCard } from "./StartCard";
 import { AppCard } from "./AppCard";
@@ -24,7 +26,9 @@ import { Question } from "./Question";
 import { counted, known, openLink, wireChips, type Link } from "./appTools";
 import { compactWords } from "./compact";
 import { SHRINK } from "./Context";
-import { NowLine } from "./Twinkle";
+import { BUSY_MS, Pace } from "../motion";
+import { NowLine, Shine } from "./Twinkle";
+import { Settled, blocksOf } from "./Settled";
 import { PastChats, isPastChats } from "./PastChats";
 import { LearnedChip } from "./Learned";
 import { draftTargetFor } from "../remote/remote";
@@ -32,13 +36,13 @@ import { machineOf, nameOf } from "../remote/route";
 import { stroke } from "../ui/icons";
 import { clamp, halt, quiet, still } from "../util";
 
-function queueCall(ev: Event, path: string, agent: string, qid: string, what: string) {
+function queueCall(ev: Event, path: string, agent: string, qid: string, what: string, more: { interrupt?: true } = {}) {
   const b = ev.currentTarget as HTMLButtonElement;
   if (b.disabled) return;
   b.disabled = true;
   if (path === "/api/send-now") { const p = H.agents.get(agent); if (p) toLatest(tlOf(p)); }
   const failed = (why?: string) => H.say(`${what} didn't work${why ? ": " + why : "."} Try again.`);
-  api(path, { agent, qid }).then((r: any) => { if (r?.ok === false) failed(typeof r.error === "string" ? r.error : ""); }, () => failed()).then(() => { b.disabled = false; });
+  api(path, { agent, qid, ...more }).then((r: any) => { if (r?.ok === false) failed(typeof r.error === "string" ? r.error : ""); }, () => failed()).then(() => { b.disabled = false; });
 }
 
 const en = (x: { born: number; wasStreaming?: boolean }) => (fresh(x.born) && !x.wasStreaming ? " enter" : "");
@@ -75,12 +79,11 @@ function preparePreview(img: HTMLImageElement | null) {
 }
 
 function Prose({ pt, from, v, streaming }: { pt: Part; from: string; v: number; streaming: boolean }) {
-  const ref = useRef<HTMLDivElement>(null), rafRef = useRef(0), ptRef = useRef<Part | null>(null);
+  const ref = useRef<HTMLDivElement>(null), pace = useRef(new Pace(BUSY_MS)).current, ptRef = useRef<Part | null>(null);
   const targetRef = useRef(""), shownLenRef = useRef(0), lastStepRef = useRef(0), streamingRef = useRef(streaming);
-  const stopRaf = () => { if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = 0; } };
 
   useEffect(() => () => {
-    stopRaf(); lastStepRef.current = 0;
+    pace.stop(); lastStepRef.current = 0;
     if (ptRef.current?.streaming) ptRef.current.shownLen = (ptRef.current.text || "").length;
     if (ref.current) resetStreamingProse(ref.current);
   }, []);
@@ -91,11 +94,11 @@ function Prose({ pt, from, v, streaming }: { pt: Part; from: string; v: number; 
     streamingRef.current = streaming;
     const full = pt.text || "", switched = ptRef.current !== pt;
     if (switched) {
-      stopRaf(); lastStepRef.current = 0; resetStreamingProse(b); ptRef.current = pt;
+      pace.stop(); lastStepRef.current = 0; resetStreamingProse(b); ptRef.current = pt;
       shownLenRef.current = streaming ? Math.min(full.length, typeof pt.shownLen === "number" ? pt.shownLen : 0) : full.length;
     }
     if (!streaming) {
-      stopRaf(); resetStreamingProse(b); targetRef.current = full; shownLenRef.current = pt.shownLen = full.length;
+      pace.stop(); resetStreamingProse(b); targetRef.current = full; shownLenRef.current = pt.shownLen = full.length;
       b.innerHTML = pt.html || (pt.html = md(full, 0, pt.pics || null));
       wireChips(b, from);
       wireDiagrams(b);
@@ -104,11 +107,10 @@ function Prose({ pt, from, v, streaming }: { pt: Part; from: string; v: number; 
     }
     targetRef.current = full;
     if (shownLenRef.current > full.length) shownLenRef.current = full.length;
-    if (still() || !isProseVisible(b)) { stopRaf(); shownLenRef.current = pt.shownLen = full.length; patchStreamingProse(b, full, null, false); return; }
+    if (still() || !isProseVisible(b)) { pace.stop(); shownLenRef.current = pt.shownLen = full.length; patchStreamingProse(b, full, null, false); return; }
     if (switched && shownLenRef.current > 0) patchStreamingProse(b, full.slice(0, shownLenRef.current), null, false);
 
     const step = (now?: number) => {
-      rafRef.current = 0;
       const el = ref.current;
       if (!el || !streamingRef.current) return;
       const target = targetRef.current;
@@ -122,11 +124,11 @@ function Prose({ pt, from, v, streaming }: { pt: Part; from: string; v: number; 
       if (nextLen < target.length && target.charCodeAt(nextLen - 1) >= 0xd800 && target.charCodeAt(nextLen - 1) <= 0xdbff) nextLen++;
       shownLenRef.current = pt.shownLen = nextLen;
       patchStreamingProse(el, target.slice(0, nextLen), null, true);
-      if (shownLenRef.current < targetRef.current.length && streamingRef.current) rafRef.current = requestAnimationFrame(step);
+      if (shownLenRef.current < targetRef.current.length && streamingRef.current) pace.ask(step);
       else lastStepRef.current = 0;
     };
     if (shownLenRef.current === 0 && full.length > 0) step();
-    else if (shownLenRef.current < full.length && !rafRef.current) rafRef.current = requestAnimationFrame(step);
+    else if (shownLenRef.current < full.length) pace.ask(step);
     else if (!full.length) patchStreamingProse(b, "", null, false);
   }, [pt, v, streaming]);
 
@@ -163,6 +165,15 @@ function XpLink({ x }: { x: any }) {
       <span class={"dot" + (h ? H.xpState(h)[1] : "")} /><b>{who}</b><span class="xp-job">{job}</span><span class="xp-go">Open its chat</span>
     </button>
   );
+}
+/* The turn ended because Fridae was closed. The last one of a chat has a button that goes on with it. */
+function CutOff({ pt, row }: { pt: Part; row: Row }) {
+  const p = row.p;
+  useChatStatusTick(p);
+  return <div class={"sys-line" + en(pt)} role="note">
+    <span>{String(pt.text || "").replace(/\.$/, "")}</span>
+    {canGoOn(p, row, pt, H.isHelper(p)) && <button type="button" class="pill sm" title="Tell the AI to go on where it was" onClick={() => void goOn(p)}>Continue</button>}
+  </div>;
 }
 function ChatError({ pt, row }: { pt: Part; row: Row }) {
   const p = row.p;
@@ -212,7 +223,7 @@ function Texture({ pt, row }: { pt: Part; row: Row }) {
 function CompactLine({ c }: { c: any }) {
   const w = compactWords(c);
   if (w.failed) return <Coffee icon="compact" title="We couldn’t shorten this chat" body="Try compacting again or start a new chat." raw={c.error} extra={en(c)} />;
-  return <div class={"compact-line" + (w.running ? " running" : "") + en(c)} role="separator" aria-label={w.text}><span class="cl-in">{SHRINK}<span class="cl-t">{w.text}</span></span></div>;
+  return <div class={"compact-line" + (w.running ? " running" : "") + en(c)} role="separator" aria-label={w.text}><span class="cl-in">{SHRINK}<Shine cls="cl-t" on={!!w.running} text={w.text} /></span></div>;
 }
 
 const THINK_MS = 320;
@@ -280,6 +291,7 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
     case "tex": return <Texture pt={pt} row={row} />;
     case "shots": return <div class={"shots" + en(pt)}>{pt.urls.filter((u: string) => withToken(u)).map((u: string) => <button class="shot" onClick={(ev) => zoom((ev.currentTarget.firstChild as HTMLImageElement).src)}><img ref={preparePreview} loading="eager" decoding="async" src={withToken(u)} alt="Result image" /></button>)}</div>;
     case "err": {
+      if (pt.cut) return <CutOff pt={pt} row={row} />;
       const t = String(pt.text || "").trim();
       if (/^(stopped|interrupted|cancell?ed|aborted)\.?$/i.test(t) && !pt.signIn) return <div class={"sys-line" + en(pt)} role="note"><span>{t.replace(/\.$/, "").replace(/^./, (c) => c.toUpperCase())}</span></div>;
       return <ChatError pt={pt} row={row} />;
@@ -309,10 +321,11 @@ function Turn({ row }: { row: Row }) {
     const r = await quiet("/api/plugin", { action: "revert", agent: p.id });
     u.text = r?.text || "Could not undo."; u.said = true; u.working = false; touch(row);
   };
+  const draw = (pt: Part) => <PartView key={pt.id} pt={pt} row={row} v={pt.v} />;
   return (
     <div class={"turn" + en(row)} data-row-key={row.key}>
       <TurnLabel row={row} />
-      {row.parts.map((pt: Part) => <PartView key={pt.id} pt={pt} row={row} v={pt.v} />)}
+      {blocksOf(row.parts).map((b) => Array.isArray(b) ? <Settled key={"b" + b[0].id} parts={b} v={b.reduce((v, pt) => v + pt.v, 0)} draw={draw} /> : draw(b))}
       {p && (p.turn === row || p.lastTurn === row) && <Working row={row} />}
       {u && <button class={"undo-turn" + (u.said ? " said" : "")} title="Undoes the changes agents made in Studio since this turn began, and puts scripts back as they were. It stops if your own edit is the newest step." onClick={undo}>{u.text}</button>}
       {row.learned && <LearnedChip row={row} />}
@@ -514,8 +527,8 @@ function QueueBox({ row }: { row: Row }) {
   useEffect(() => () => { timers.current.forEach((t) => clearTimeout(t)); timers.current.clear(); }, []);
 
   if (!rendered.length) return null;
-  const aiCaps = caps(H.chatAi(p)), canSteer = !!(aiCaps.steerable_hooks || aiCaps.live_steer), act = p.busy && canSteer ? "Steer now" : "Send now";
-  const tip = p.busy ? (canSteer ? "Give it this now without stopping what it's doing." : "Stop what it's doing and send this now.") : "Send this now.";
+  const steers = p.busy && canSteer(p), act = steers ? "Steer now" : "Send now";
+  const tip = p.busy ? (steers ? "Give it this now without stopping what it's doing." : "Stop what it's doing and send this now.") : "Send this now.";
   return (
     <div class="qbox">
       {rendered.map(({ item: q, leaving }) => (
@@ -525,6 +538,7 @@ function QueueBox({ row }: { row: Row }) {
             <span class="qmeta">
               {row.kept ? "Kept. Sent with your next message." : "Queued · sends next"}
               {!row.paused && !leaving && <button title={tip} onClick={(ev) => queueCall(ev, "/api/send-now", p.id, q.qid, act)}>{act}</button>}
+              {steers && !row.paused && !leaving && <button title="Stop what it's doing and send this now." onClick={(ev) => queueCall(ev, "/api/send-now", p.id, q.qid, "Interrupt", { interrupt: true })}>Interrupt</button>}
               {!leaving && <button onClick={(ev) => queueCall(ev, "/api/unqueue", p.id, q.qid, "Remove")}>Remove</button>}
             </span>
           </div>

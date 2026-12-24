@@ -60,7 +60,7 @@ html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 300ms cubic-bez
 }
 .sr > pre { font-family: var(--mono); font-size: 12px; line-height: 1.6; color: var(--dim); white-space: pre-wrap; word-break: break-word; margin-bottom: 0; }
 .sr .sub { margin: 0; max-width: 672px; font-size: 12px; }
-.sg:has(> .sg-list:only-child:empty), .sr:has(> .sr-in > .sr-ctl > [style*="display: none"]:only-child),
+.sg:has(> .sg-list:only-child:empty), .switch[hidden], .sr:has(> .sr-in > .sr-ctl > .switch[hidden]:only-child),
 :is(.sr-text > p, .sr-status, .sr-ctl, .sr > pre, .sg-list, .rag-err, .rag-hits, #rag-q-note, .sk-err, .sk-by, .sk-row small):empty { display: none; }
 .sg .sg-list > * { margin: 0; padding: 12px 16px; border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent); border-bottom: 0; }
 .sg-list :is(.c-row, .g-row, .sk-row) b, .wg-nm b { font-size: 14px; line-height: 20px; font-weight: 500; }

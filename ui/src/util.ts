@@ -27,8 +27,8 @@ export const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)),
 export const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 /** A folder's path without the slashes it may end in. */
 export const noSlash = (path: string) => path.replace(/[\\/]+$/, "");
-/** The reader asked their system for less motion. */
-export const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+/** The reader wants less motion: by the Animations setting, or as they asked their system. */
+export { still } from "./motion";
 export const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
 /** Has `fn` called for each of `events` (names with a space between) until the function this returns is called. */
 export function listen(target: EventTarget | null | undefined, events: string, fn: (e: any) => void, how?: AddEventListenerOptions | boolean) {
@@ -48,6 +48,11 @@ export function ago(ts: number) {
   if (s < 86400 * 7) return Math.round(s / 86400) + " d ago";
   return dayMonth(new Date(ts * 1000));
 }
+/** How long something has been going: "26s", "4m 26s", "20h 4m 26s". */
+export const elapsed = (secs: number) => {
+  const s = Math.max(0, Math.floor(secs)), m = Math.floor(s / 60), h = Math.floor(m / 60);
+  return (h ? `${h}h ` : "") + (m ? `${m % 60}m ` : "") + `${s % 60}s`;
+};
 export const fmtTokens = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n));
 export async function post(path: string, body?: unknown): Promise<any> {
   try { return await api(path, body); } catch { return { ok: false, error: "Could not reach the app." }; }
