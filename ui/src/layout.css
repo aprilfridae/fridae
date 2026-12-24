@@ -40,7 +40,7 @@
 
   /* ---------- sidebar: the name, then navigation ---------- */
   .side-top .brand { font-size: 16px; }
-  .side-top .brand img { width: 24px; height: 24px; }
+  .side-top .brand img { width: 24px; height: 24px; margin-left: -1px; } /* the picture has 1px of air at its edge, which put the two off the middle */
   /* The panel buttons are only their icons: no box and no line. The open panel's is bright, the others are grey. */
   .side-foot { position: relative; margin-top: -1px; padding: 0 10px 8px; }
   .side-foot > .foot-row { order: -1; }
