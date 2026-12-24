@@ -42,19 +42,23 @@
 
   /* ---------- sidebar: a pane of its own, navigation first ---------- */
   .side { z-index: 6; margin: var(--pane) 0 var(--pane) var(--pane); border: 1px solid var(--side-line); border-radius: 18px; }
-  .side > .mark { position: relative; height: var(--mark-h); }
-  .side > .mark .sky { border-radius: 17px 17px 0 0; }
+  .side > .mark, .modal > .st-nav > .side-head { position: relative; height: var(--mark-h); }
+  :is(.side > .mark, .modal > .st-nav > .side-head) .sky { border-radius: 17px 17px 0 0; }
   /* the window can still be moved by its very top edge */
-  .side > .mark::before { content: ""; position: absolute; inset: calc(-1px - var(--pane)) -1px 100% calc(-1px - var(--pane)); }
+  :is(.side > .mark, .modal > .st-nav > .side-head)::before { content: ""; position: absolute; inset: calc(-1px - var(--pane)) -1px 100% calc(-1px - var(--pane)); }
   .side-foot { padding: 8px 10px 10px; }
   .side-foot > .foot-row { order: -1; }
   .side-body-wrap { border-radius: 0 0 17px 17px; }
   .pr-side { top: var(--pane-top); bottom: 0; }
-  /* Settings and Stats put their own list in the same pane, under the same name and navigation */
-  body:is(.setup, .usage) .side > .mark { visibility: visible; }
-  .modal > .st-nav { margin: calc(var(--pane) + 1px + var(--pane-top)) 1px calc(var(--pane) + 1px) calc(var(--pane) + 1px); }
-  .modal > .st-nav > .side-head { display: none; }
-  .modal > .st-nav > .side-grip { right: -6px; top: calc(-1 * var(--pane-top)); bottom: 0; }
+  /* Settings and Stats lay their own name and list over the same pane, on the same pixels: the sidebar's are switched
+     off behind them. Between the two the sidebar's navigation shows, and takes the press. */
+  .modal > .st-nav { margin: calc(var(--pane) + 1px) 1px calc(var(--pane) + 1px) calc(var(--pane) + 1px); pointer-events: none; }
+  .modal > .st-nav > * { pointer-events: auto; }
+  .modal > .st-nav > .side-head { margin-bottom: var(--foot-h, 52px); }
+  .modal > .st-nav > .side-head > .side-top { padding-right: 10px; }
+  body:not(.win-full) .modal > .st-nav > .side-head > .side-top.mac { padding-right: 0; }
+  .modal > .st-nav > .side-head > .side-top > .sky { right: 0; }
+  .modal > .st-nav > .side-grip { right: -6px; bottom: 0; }
   .side-grip::after { top: 18px; bottom: 18px; } /* the line you drag ends where the corners begin */
   /* headings, rows and chats start on one line */
   .st-nav-in { padding: 4px 10px 24px; }

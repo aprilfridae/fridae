@@ -1,9 +1,9 @@
 {
-  "built_at": 1798117727,
+  "built_at": 1798118165,
   "files": {
     "app.css": {
-      "sha256": "18d3c504636cf4deaa72a9def24d0080fbce093965c4ac930fe65f1044f93729",
-      "size": 325564
+      "sha256": "c1192842193895c169d25fd9a36daab15013996f0138a078143188529149e91e",
+      "size": 325807
     },
     "app.js": {
       "sha256": "f147b3352e4b52e5b0d8cb5ff567d94eb698b6cc923268d108e266e7196f7efc",
@@ -262,6 +262,6 @@
       "size": 21643
     }
   },
-  "hash": "26a50561244d1732d25e97858048585f9bcef62d6f7ecb20b2d718364f78a53d",
+  "hash": "6ba0b73a8d4e8c6e7a88eff0916ebaf5398b053723f70e89214864bb7c93a6ac",
   "version": "3.0.36"
 }
