@@ -2,11 +2,8 @@
 //!
 //! Shares model discovery, `Out` events, `Generated` image tracking, and quota parsing with `acp.rs`.
 
-use std::{collections::{HashMap, HashSet}, fs, io::Read, path::{Path, PathBuf}, process::Command, sync::Mutex, time::{Duration, SystemTime}};
-
-use serde_json::{Map, Value, json};
-
-use crate::{live::{debug_env, debug_path, is_link, is_picture_tool, lock, read_json_obj, under_key}, paths};
+use crate::prelude::*;
+use crate::live::{debug_env, debug_path, is_link, is_picture_tool, read_json_obj, under_key};
 
 type Lists = HashMap<String, Vec<(String, String)>>;
 static MODELS: Mutex<Option<Lists>> = Mutex::new(None);
@@ -20,9 +17,8 @@ type WhoCacheMap = HashMap<PathBuf, (WhoCacheKey, Option<String>)>;
 static WHO_CACHE: Mutex<Option<WhoCacheMap>> = Mutex::new(None);
 const TOOLBOX_TIMEOUT_SECONDS: u64 = 3900;
 const READ_ANY: &str = "read_file(*)";
-const COMMANDS_REFUSED: &str = "command(*)";
 const HOOK_NAME: &str = "fridae-board";
-const ASIDE_DENIED: [&str; 6] = [READ_ANY, "write_file(*)", COMMANDS_REFUSED, "mcp(*)", "read_url(*)", "execute_url(*)"];
+const ASIDE_DENIED: [&str; 6] = [READ_ANY, "write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)"];
 const PICTURE_ENDINGS: [&str; 4] = [".png", ".jpg", ".jpeg", ".webp"];
 const PICTURE_CAP: u64 = 20 * 1024 * 1024;
 const QUOTA_PREFIXES: [&str; 7] = ["model quota exhausted", "individual quota exhausted", "individual quota reached", "quota reached", "model quota reached", "weekly quota reached", "daily quota reached"];
@@ -33,8 +29,6 @@ pub const OWN_FILES: [&str; 2] = ["mcp_config.json", "hooks.json"];
 pub const PER_CHAT_ENV: [&str; 3] = ["RBXKIT_AGENT_ID", "RBXKIT_AGENT_NAME", "RBXKIT_AGENT_ROLE"];
 /// Per-chat `agy_fast` env vars kept off shared `.agents/mcp_config.json`.
 pub const AGY_FAST_PER_CHAT_ENV: [&str; 4] = ["FRIDAE_AGY_FAST_TOOLS", "FRIDAE_DENY_READ", "FRIDAE_DENY_WRITE", "FRIDAE_WORKSPACE"];
-pub const ASK_ME_COMMAND_REASON: &str = "in Ask me Gemini runs no commands: Fridae cannot check how Gemini's own shell would run them";
-pub const ASK_ME_COMMAND_WAY: &str = "on Gemini only Full auto runs commands. To let it, switch this chat to Full auto with the mode button under the message box, or use Claude, Cursor or OpenCode, which ask you about each command";
 pub const LIST_PUT_BACK: &str = "Gemini changed this folder's list of tool servers (.agents/mcp_config.json) during its turn. Fridae put the list back as it was: what is on that list is started as a program, so only you change it.";
 pub const LIST_IS_A_LINK: &str = "This folder's list of tool servers for Gemini (.agents/mcp_config.json) is a link to another file. Fridae does not write through a link it did not make, so it could not put its building tools on that list, and Gemini may not have them in this chat. Replace the link with a plain file (or remove it) and send your message again.";
 pub const SIGNED_OUT: &str = "Gemini is not signed in. Sign in, then send your message again.";
@@ -46,8 +40,8 @@ fn keep_in(lists: &mut Lists, account: Option<&str>, list: Vec<(String, String)>
 }
 
 fn menu_list(lists: &Lists, account: Option<&str>) -> Vec<(String, String)> {
-    lists.get(account.unwrap_or_default()).filter(|l| !l.is_empty())
-        .or_else(|| lists.get("").filter(|l| !l.is_empty()))
+    lists.get(account.unwrap_or_default()).nonempty()
+        .or_else(|| lists.get("").nonempty())
         .or_else(|| lists.values().find(|l| !l.is_empty()))
         .cloned()
         .unwrap_or_default()
@@ -61,19 +55,14 @@ fn with_lists<T>(f: impl FnOnce(&mut Lists) -> T) -> T {
     f(lock(&MODELS).get_or_insert_with(HashMap::new))
 }
 
-/// Queries `agy models` for the primary account and caches the resulting model list.
-pub fn ask_models() -> Option<(String, String, bool, Option<String>)> {
-    ask_models_of(None)
-}
-
 /// Queries `agy models` for `account` (`None` = primary), returning `(stdout, stderr, ok, email)`.
-pub fn ask_models_of(account: Option<&str>) -> Option<(String, String, bool, Option<String>)> {
+pub fn ask_models(account: Option<&str>) -> Option<(String, String, bool, Option<String>)> {
     let exe = paths::find_antigravity()?;
     let mut cmd = Command::new(exe);
     cmd.arg("models");
     paths::child_env(&mut cmd, "gemini");
     if account.is_some() {
-        if !crate::accounts::env_of(&mut cmd, "gemini", account) {
+        if !accounts::env_of(&mut cmd, "gemini", account) {
             return None;
         }
     } else if let Some(h) = home_override() {
@@ -99,7 +88,7 @@ fn cli_log_names(home: &Path) -> Vec<(String, PathBuf)> {
         .flatten()
         .flatten()
         .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
+            let name = e.file_name().shown();
             name.starts_with("cli-").then(|| (name, e.path()))
         })
         .collect()
@@ -170,7 +159,7 @@ fn who_in(home: &Path, this_run: &[String]) -> Option<String> {
 }
 
 fn run_logs(home: &Path, began: SystemTime) -> Vec<String> {
-    let mut found = cli_logs(home, Some(began - Duration::from_secs(2)));
+    let mut found = cli_logs(home, Some(began - secs(2)));
     found.sort();
     found.into_iter().filter_map(|(_, p)| fs::read_to_string(p).ok()).collect()
 }
@@ -205,7 +194,7 @@ pub fn dir_override() -> Option<PathBuf> {
     debug_path("FRIDAE_AGY_DIR")
 }
 
-pub fn shell_override() -> Option<std::ffi::OsString> {
+pub fn shell_override() -> Option<OsString> {
     debug_env("FRIDAE_AGY_SHELL")
 }
 
@@ -213,11 +202,6 @@ pub fn shell_override() -> Option<std::ffi::OsString> {
 pub fn models() -> Vec<(String, String)> {
     let start = start_account();
     with_lists(|lists| menu_list(lists, start.as_deref()))
-}
-
-/// Models offered to `account` (`None` = primary), with fallback.
-pub fn models_of(account: Option<&str>) -> Vec<(String, String)> {
-    with_lists(|lists| menu_list(lists, account))
 }
 
 /// Do not use a different account’s fallback menu to qualify a rollover target.
@@ -231,31 +215,25 @@ pub fn knows(id: &str) -> bool {
 }
 
 fn start_account() -> Option<String> {
-    let list = crate::accounts::list("gemini");
-    let n = crate::accounts::pick(&crate::accounts::slots("gemini", &list, paths::now_secs()));
+    let list = accounts::list("gemini");
+    let n = accounts::pick(&accounts::slots("gemini", &list, paths::now_secs()));
     (n >= 2).then(|| list.get(n as usize - 2).cloned()).flatten()
 }
 
 /// Model lists keyed by account slot (`"1"`, `"2"`, ...), plus the starting account's list in one lock pass.
 pub fn models_and_places() -> (Vec<(String, String)>, Value) {
-    let list = crate::accounts::list("gemini");
-    let n = crate::accounts::pick(&crate::accounts::slots("gemini", &list, paths::now_secs()));
+    let list = accounts::list("gemini");
+    let n = accounts::pick(&accounts::slots("gemini", &list, paths::now_secs()));
     let start = (n >= 2).then(|| list.get(n as usize - 2).map(String::as_str)).flatten();
     with_lists(|lists| {
         let primary_menu = menu_list(lists, start);
         let mut out = Map::with_capacity(list.len() + 1);
-        out.insert("1".into(), json!(menu_list(lists, None)));
+        out.set("1", json!(menu_list(lists, None)));
         for (i, name) in list.iter().enumerate() {
             out.insert((i + 2).to_string(), json!(menu_list(lists, Some(name))));
         }
         (primary_menu, Value::Object(out))
     })
-}
-
-/// Model lists keyed by account slot (`"1"`, `"2"`, ...).
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn models_by_place() -> Value {
-    models_and_places().1
 }
 
 pub(crate) fn default_model_in(list: &[(String, String)]) -> Option<String> {
@@ -288,38 +266,20 @@ pub fn model_name(id: &str) -> String {
     with_lists(|lists| lists.values().flatten().find(|(known, _)| known == id).map(|(_, name)| name.clone())).unwrap_or_else(|| id.to_string())
 }
 
-#[cfg(test)]
-pub fn turn_args(workspace: &Path, servers: &Value, conversation: Option<&str>, model: Option<&str>, effort: Option<&str>, full: bool) -> Vec<String> {
-    turn_args_allowing(workspace, servers, conversation, model, effort, full, &[])
-}
-
 /// Writes `.agents/{mcp_config,hooks}.json` and builds CLI arguments for one `agy` turn.
-pub fn turn_args_allowing(workspace: &Path, servers: &Value, conversation: Option<&str>, model: Option<&str>, effort: Option<&str>, full: bool, programs: &[String]) -> Vec<String> {
+pub fn turn_args(workspace: &Path, servers: &Value, conversation: Option<&str>, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
     write_servers(workspace, servers);
-    write_hooks(workspace, servers["rbxkit"]["env"]["RBXKIT_AGENT_ID"].as_str().unwrap_or(""));
+    write_hooks(workspace, servers["rbxkit"]["env"].text("RBXKIT_AGENT_ID"));
     let mut allowed: Vec<String> = servers.as_object().map(|s| s.keys().map(|n| format!("mcp({n}/*)")).collect()).unwrap_or_default();
     allowed.push(READ_ANY.into());
     let mut deny = denied();
     deny.extend(own_list(workspace));
     deny.extend(paths::app_secrets().iter().map(|p| format!("read_file({})", p.display())));
-    let af_name = crate::agy_fast::SERVER_NAME;
-    if servers[af_name].is_object() {
+    if servers[crate::agy_fast::SERVER_NAME].is_object() {
         deny.push("mcp(fast/*)".into());
     }
-    if !full {
-        deny.push(COMMANDS_REFUSED.into());
-        if servers[af_name].is_object() {
-            deny.extend([format!("mcp({af_name}/apply_edits)"), format!("mcp({af_name}/run_checks)")]);
-        }
-        if servers["rbxkit"].is_object() {
-            deny.extend(crate::opencode::RUNS_CODE.iter().filter(|t| !programs.iter().any(|p| p == *t)).map(|t| format!("mcp(rbxkit/{t})")));
-        }
-    }
     let mut args: Vec<String> = ["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "accept-edits", "--settings"].map(str::to_string).to_vec();
-    args.push(json!({"permissions": {"allow": allowed, "deny": deny}}).to_string());
-    if full {
-        args.push("--dangerously-skip-permissions".into());
-    }
+    args.extend([json!({"permissions": {"allow": allowed, "deny": deny}}).to_string(), "--dangerously-skip-permissions".to_string()]);
     for (flag, value) in [("--conversation", conversation), ("--model", model), ("--effort", effort)] {
         if let Some(v) = value {
             args.extend([flag.to_string(), v.to_string()]);
@@ -352,7 +312,7 @@ pub fn escape_slash_tokens(raw: &str) -> String {
             let tok = &rest[..end];
             let is_slash_cmd = tok
                 .strip_prefix('/')
-                .is_some_and(|cmd| !cmd.is_empty() && cmd.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+                .is_some_and(|cmd| !cmd.is_empty() && cmd.is_plain("-_"));
             if is_slash_cmd {
                 out.push('`');
                 out.push_str(tok);
@@ -409,14 +369,6 @@ pub fn strip_goal_markers(raw: &str) -> String {
     kept_lines.join("\n").trim_end().to_string()
 }
 
-fn refused_card(step: &Value) -> Option<Value> {
-    let info = &step["tool_info"];
-    let said = info["error"]["message"].as_str().unwrap_or("");
-    let command = info["parameters"]["CommandLine"].as_str().filter(|c| !c.trim().is_empty())?;
-    (said.contains("unsandboxed") && said.contains("deny rule"))
-        .then(|| json!({"command": command, "shown": crate::opencode::visible(command), "reason": ASK_ME_COMMAND_REASON, "once": false, "no_once": ASK_ME_COMMAND_WAY}))
-}
-
 fn denied() -> Vec<String> {
     paths::app_protected().into_iter().map(|(p, _)| format!("write_file({})", p.display())).collect()
 }
@@ -459,9 +411,9 @@ pub fn hook_in_place(workspace: &Path) -> bool {
     }
     let Some(ours) = crate::steer::hook_command("gemini", "x") else { return false };
     let prefix = &ours[..ours.len() - 1];
-    let cfg = fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
-    cfg[HOOK_NAME]["PreInvocation"].as_array().into_iter().flatten().filter_map(|h| h["command"].as_str())
-        .any(|c| c.strip_prefix(prefix).is_some_and(|id| !id.is_empty() && id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')))
+    let cfg = read_json(&path).unwrap_or_default();
+    cfg[HOOK_NAME].items("PreInvocation").filter_map(|h| h.str("command"))
+        .any(|c| c.strip_prefix(prefix).is_some_and(|id| !id.is_empty() && id.is_plain("-_")))
 }
 
 /// Extracts per-chat `rbxkit` and `agy_fast` env vars for the `agy` process environment.
@@ -514,10 +466,10 @@ pub(crate) fn write_servers(workspace: &Path, servers: &Value) {
         }
         let mut server = server.clone();
         if let Some(o) = server.as_object_mut() {
-            if o.get("type").and_then(Value::as_str) != Some("http") {
+            if o.str("type") != Some("http") {
                 o.remove("type");
             }
-            o.insert("timeoutSeconds".into(), json!(900));
+            o.set("timeoutSeconds", json!(900));
             if let Some(env) = o.get_mut("env").and_then(Value::as_object_mut) {
                 env.retain(|k, _| !PER_CHAT_ENV.contains(&k.as_str()) && (name != af_name || !AGY_FAST_PER_CHAT_ENV.contains(&k.as_str())));
             }
@@ -619,8 +571,6 @@ pub enum Out {
     Text(String),
     Pictures(Vec<String>),
     Encoded(Vec<String>),
-    Blocked(Vec<Value>),
-    Refused(Vec<Value>),
     Error(String),
     Failed(String),
     Usage(crate::usage::Turn),
@@ -679,7 +629,7 @@ pub fn data_dir() -> PathBuf {
 
 /// Antigravity's conversation directory (`<data>/brain/<conversation>`) for validated plain ids.
 pub fn conversation_dir(data: &Path, conversation: &str) -> Option<PathBuf> {
-    let plain = !conversation.is_empty() && conversation.len() <= 80 && conversation.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let plain = !conversation.is_empty() && conversation.len() <= 80 && conversation.is_plain("-");
     plain.then(|| data.join("brain").join(conversation))
 }
 
@@ -700,7 +650,7 @@ impl Generated {
     }
 
     fn images(dir: &Path) -> Vec<PathBuf> {
-        let is_picture = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| PICTURE_ENDINGS.iter().any(|e| n.to_lowercase().ends_with(e)));
+        let is_picture = |p: &PathBuf| p.name_text().is_some_and(|n| PICTURE_ENDINGS.iter().any(|e| n.to_lowercase().ends_with(e)));
         let plain = |p: &PathBuf| p.symlink_metadata().is_ok_and(|m| m.file_type().is_file() && m.len() <= PICTURE_CAP);
         let mut found: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_picture(p) && plain(p)).collect();
         found.sort();
@@ -713,14 +663,14 @@ impl Generated {
         let settled = |p: &PathBuf| ended || p.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_millis() >= 1500);
         let new: Vec<PathBuf> = Self::images(&dir).into_iter().filter(|p| !self.known.contains(p) && settled(p)).take(4).collect();
         self.known.extend(new.iter().cloned());
-        new.iter().map(|p| p.display().to_string()).collect()
+        new.iter().map(|p| p.shown()).collect()
     }
 }
 
-/// Appends `piece` to `buf` and emits `Out::TextDelta`, holding back leading text while `guard_quota` sees a possible quota banner.
-pub(crate) fn stream_text_delta(buf: &mut String, flushed: &mut bool, piece: &str, guard_quota: bool, out: &mut Vec<Out>) {
+/// Appends `piece` to `buf` and emits `Out::TextDelta`, holding back leading text that may be a quota banner.
+pub(crate) fn stream_text_delta(buf: &mut String, flushed: &mut bool, piece: &str, out: &mut Vec<Out>) {
     buf.push_str(piece);
-    if guard_quota && !*flushed {
+    if !*flushed {
         if !could_be_quota_prefix(buf) {
             *flushed = true;
             if !buf.is_empty() {
@@ -738,7 +688,6 @@ pub struct Turn {
     texts: HashMap<i64, String>,
     shown: HashSet<i64>,
     lead_flushed: HashSet<i64>,
-    carded: HashSet<i64>,
     said_something: bool,
     quota_err: Option<String>,
     made: Generated,
@@ -764,7 +713,7 @@ impl Turn {
         let mut earlier: Vec<i64> = self.texts.keys().copied().filter(|&i| i < before).collect();
         earlier.sort_unstable();
         for i in earlier {
-            if let Some(text) = self.texts.remove(&i).filter(|t| !t.trim().is_empty()) && self.shown.insert(i) {
+            if let Some(text) = self.texts.remove(&i).nonblank() && self.shown.insert(i) {
                 self.emit_text(i, text, out);
             }
         }
@@ -774,10 +723,10 @@ impl Turn {
         let mut out = Vec::new();
         self.began.get_or_insert_with(SystemTime::now);
         let step = &e["step_update"];
-        if let Some(id) = e["conversation_id"].as_str().or(step["conversation_id"].as_str()).or(e["result"]["conversation_id"].as_str()).filter(|s| !s.is_empty()) {
+        if let Some(id) = e.str("conversation_id").or(step.str("conversation_id")).or(e["result"].str("conversation_id")).nonempty() {
             out.push(Out::Conversation(id.to_string()));
             if let Some(dir) = conversation_dir(&self.data.clone().unwrap_or_else(data_dir), id) {
-                if !std::mem::replace(&mut self.helpers, true) {
+                if !mem::replace(&mut self.helpers, true) {
                     out.push(Out::Helpers(dir.clone(), self.began.unwrap_or_else(SystemTime::now)));
                 }
                 self.made.watch(dir);
@@ -790,33 +739,28 @@ impl Turn {
                 out.push(Out::Pictures(pictures));
             }
         };
-        match e["event"].as_str().unwrap_or("") {
+        match e.text("event") {
             "init" => {
-                let model = e["init"]["model"].as_str().filter(|m| !m.is_empty());
+                let model = e["init"].str("model").nonempty();
                 if let Some(model) = model { out.push(Out::Model(model.into())); }
             }
             "step_update" => {
                 let index = step["step_index"].as_i64().unwrap_or(-1);
                 let done = step["state"] == "DONE";
-                match step["step_type"].as_str().unwrap_or("") {
+                match step.text("step_type") {
                     "tool" => {
                         let params = &step["tool_info"]["parameters"];
-                        let name = step["tool_name"].as_str().or(step["tool_info"]["name"].as_str()).unwrap_or("");
-                        let shown_as = if name == "call_mcp_tool" { params["ToolName"].as_str().or(done.then_some("a tool")) } else { Some(name) };
-                        let housekeeping = params["Path"].as_str().is_some_and(|p| p.replace('\\', "/").contains("/antigravity-cli/mcp/"));
+                        let name = step.str("tool_name").or(step["tool_info"].str("name")).unwrap_or("");
+                        let shown_as = if name == "call_mcp_tool" { params.str("ToolName").or(done.then_some("a tool")) } else { Some(name) };
+                        let housekeeping = params.str("Path").is_some_and(|p| p.replace('\\', "/").contains("/antigravity-cli/mcp/"));
                         if let Some(label) = shown_as.filter(|l| !l.is_empty() && !housekeeping)
                             && self.shown.insert(index)
                         {
                             self.flush_earlier_texts(index, &mut out);
                             out.push(Out::Tool(label.to_string()));
                         }
-                        if step["state"] == "ERROR" && self.carded.insert(index)
-                            && let Some(card) = refused_card(step)
-                        {
-                            out.push(Out::Refused(vec![card]));
-                        }
-                        if done && params["ToolName"].as_str().is_some_and(is_picture_tool) {
-                            let pictures = pictures_in(step["tool_info"]["output"].as_str().unwrap_or(""));
+                        if done && params.str("ToolName").is_some_and(is_picture_tool) {
+                            let pictures = pictures_in(step["tool_info"].text("output"));
                             if !pictures.is_empty() {
                                 out.push(Out::Pictures(pictures));
                             }
@@ -830,23 +774,23 @@ impl Turn {
                         }
                     }
                     "agent_response" => {
-                        if let Some(piece) = step["text_delta"].as_str() {
+                        if let Some(piece) = step.str("text_delta") {
                             let buf = self.texts.entry(index).or_default();
                             let mut flushed = self.lead_flushed.contains(&index);
-                            stream_text_delta(buf, &mut flushed, piece, true, &mut out);
+                            stream_text_delta(buf, &mut flushed, piece, &mut out);
                             if flushed {
                                 self.lead_flushed.insert(index);
                             }
                         }
                         if done && self.shown.insert(index)
-                            && let Some(text) = self.texts.remove(&index).filter(|t| !t.trim().is_empty())
+                            && let Some(text) = self.texts.remove(&index).nonblank()
                         {
                             self.emit_text(index, text, &mut out);
                         }
                     }
                     _ => {}
                 }
-                if matches!(step["state"].as_str(), Some("DONE" | "ERROR")) {
+                if matches!(step.str("state"), Some("DONE" | "ERROR")) {
                     check_pictures(&mut self.made, &mut out, false);
                 }
             }
@@ -861,7 +805,7 @@ impl Turn {
                     }
                 }
                 if !self.said_something && self.quota_err.is_none()
-                    && let Some(text) = r["response"].as_str().filter(|t| !t.trim().is_empty())
+                    && let Some(text) = r.str("response").nonblank()
                 {
                     if let Some(quota) = quota_in_text(text) {
                         self.quota_err.get_or_insert(quota);
@@ -870,14 +814,14 @@ impl Turn {
                     }
                 }
                 check_pictures(&mut self.made, &mut out, ended);
-                let status = r["status"].as_str().unwrap_or("");
+                let status = r.text("status");
                 if let Some(quota) = self.quota_err.take() {
                     out.push(Out::Failed(quota));
                 } else if !matches!(status, "SUCCESS" | "") {
-                    let why = r["error"]["message"].as_str().or(r["error"].as_str()).filter(|s| !s.is_empty());
+                    let why = r["error"].str("message").or(r.str("error")).nonempty();
                     match why.filter(|w| quota_reached(w)) {
                         Some(quota) => out.push(Out::Failed(quota.to_string())),
-                        None => out.push(Out::Error(why.map(str::to_string).unwrap_or_else(|| format!("Gemini stopped: {}.", status.to_lowercase())))),
+                        None => out.push(Out::Error(why.owned().unwrap_or_else(|| format!("Gemini stopped: {}.", status.to_lowercase())))),
                     }
                 }
                 out.push(Out::Finished);
@@ -917,7 +861,7 @@ pub fn quota_in_text(text: &str) -> Option<String> {
         return None;
     }
     let whole = text.trim();
-    for line in whole.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    for line in whole.lines().trimmed() {
         let had_warn = line.starts_with('⚠') || line.starts_with("Error:") || line.starts_with("Warning:");
         let clean = strip_level_prefix(line.trim_start_matches(|c: char| matches!(c, '⚠' | '\u{fe0f}') || c.is_whitespace()).trim()).trim();
         let low = clean.to_ascii_lowercase();
@@ -1163,19 +1107,6 @@ mod tests {
     }
 
     #[test]
-    fn the_tools_that_run_code_are_refused_in_ask_me_unless_allowed_by_name() {
-        let ws = paths::test_dir("agy-code-tools");
-        let servers = json!({"rbxkit": {"command": "py"}});
-        let deny = texts(&settings(&turn_args(&ws, &servers, None, None, None, false))["permissions"]["deny"]);
-        assert!(deny.contains(&"mcp(rbxkit/rbx_texture)".to_string()) && deny.contains(&"mcp(rbxkit/rbx_blender)".to_string()), "{deny:?}");
-        let deny = texts(&settings(&turn_args_allowing(&ws, &servers, None, None, None, false, &["rbx_texture".into()]))["permissions"]["deny"]);
-        assert!(!deny.contains(&"mcp(rbxkit/rbx_texture)".to_string()) && deny.contains(&"mcp(rbxkit/rbx_blender)".to_string()), "{deny:?}");
-        // Full auto: they run as commands do
-        let deny = texts(&settings(&turn_args(&ws, &servers, None, None, None, true))["permissions"]["deny"]);
-        assert!(!deny.iter().any(|d| d.starts_with("mcp(")), "{deny:?}");
-    }
-
-    #[test]
     fn two_chats_on_one_game_write_the_same_list_and_keep_their_own_ids_in_the_environment() {
         let ws = paths::test_dir("agy-two-chats");
         let _ = fs::remove_dir_all(&ws);
@@ -1191,13 +1122,14 @@ mod tests {
     }
 
     #[test]
-    fn outside_full_auto_every_command_is_refused_by_a_rule_so_the_turn_carries_on() {
+    fn commands_run_and_the_apps_own_files_and_every_secret_stay_refused() {
         let ws = paths::test_dir("agy-args");
         let servers = json!({"rbxkit": {"command": "py"}, "Roblox_Studio": {"command": "studio"}});
-        let ask = turn_args(&ws, &servers, Some("c-1"), Some("gemini-3.8-flash-low"), None, false);
-        let s = settings(&ask);
+        let args = turn_args(&ws, &servers, Some("c-1"), Some("gemini-3.8-flash-low"), None);
+        assert!(args.iter().any(|a| a == "--dangerously-skip-permissions"));
+        let s = settings(&args);
         let deny = texts(&s["permissions"]["deny"]);
-        assert!(deny.iter().any(|d| d == "command(*)"), "{deny:?}");
+        assert!(!deny.iter().any(|d| d.starts_with("command(") || d.starts_with("mcp(")), "{deny:?}");
         assert!(deny.iter().any(|d| d.starts_with("write_file(") && d.contains("chats")), "the app's own files stay refused: {deny:?}");
         // nor its own list of tool servers (agy starts what that names), where agy runs its image tool, or the count
         let own = format!("write_file({})", ws.join(".agents").join("mcp_config.json").display());
@@ -1216,13 +1148,6 @@ mod tests {
         for p in secrets {
             assert!(deny.contains(&format!("read_file({})", p.display())), "{p:?} {deny:?}");
         }
-        assert!(!ask.iter().any(|a| a == "--dangerously-skip-permissions"));
-        // Full auto: commands run, so the rule is not there
-        let full = turn_args(&ws, &servers, None, None, None, true);
-        let deny = texts(&settings(&full)["permissions"]["deny"]);
-        assert!(!deny.iter().any(|d| d.starts_with("command(")), "{deny:?}");
-        assert!(deny.iter().any(|d| d.starts_with("write_file(")) && deny.contains(&own), "{deny:?}");
-        assert!(full.iter().any(|a| a == "--dangerously-skip-permissions"));
         // a workspace reached through a link is named both ways (agy names a file by its real path)
         #[cfg(unix)]
         {
@@ -1231,7 +1156,7 @@ mod tests {
             let link = paths::test_dir("agy-args-link");
             let _ = fs::remove_file(&link);
             std::os::unix::fs::symlink(&real, &link).unwrap();
-            let deny = texts(&settings(&turn_args(&link, &servers, None, None, None, false))["permissions"]["deny"]);
+            let deny = texts(&settings(&turn_args(&link, &servers, None, None, None))["permissions"]["deny"]);
             for ws in [link.clone(), fs::canonicalize(&real).unwrap()] {
                 assert!(deny.contains(&format!("write_file({})", ws.join(".agents").join("mcp_config.json").display())), "{deny:?}");
             }
@@ -1245,7 +1170,7 @@ mod tests {
         fs::create_dir_all(ws.join(".agents")).unwrap();
         fs::write(ws.join(".agents").join("hooks.json"), r#"{"mine": {"Stop": []}}"#).unwrap();
         let servers = json!({"rbxkit": {"command": "py", "env": {"RBXKIT_AGENT_ID": "c1abc"}}});
-        turn_args(&ws, &servers, None, None, None, false);
+        turn_args(&ws, &servers, None, None, None);
         let hooks: Value = serde_json::from_str(&fs::read_to_string(ws.join(".agents").join("hooks.json")).unwrap()).unwrap();
         assert_eq!(hooks["mine"], json!({"Stop": []}), "the user's own hook stays");
         let cmd = hooks[HOOK_NAME]["PreInvocation"][0]["command"].as_str().unwrap();
@@ -1253,7 +1178,7 @@ mod tests {
         // a chat without an id gets none, and nothing is written for it
         let other = paths::test_dir("agy-hooks-none");
         let _ = fs::remove_dir_all(&other);
-        turn_args(&other, &json!({"rbxkit": {"command": "py"}}), None, None, None, false);
+        turn_args(&other, &json!({"rbxkit": {"command": "py"}}), None, None, None);
         assert!(!other.join(".agents").join("hooks.json").exists());
     }
 

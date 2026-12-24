@@ -1,3 +1,5 @@
+import { dayMonth } from "../util";
+
 export const BADGE_PALETTE = [
   "#D9463E", "#3B82F6", "#10B981", "#D97706",
   "#8B5CF6", "#E11D48", "#0D9488", "#6366F1",
@@ -7,7 +9,15 @@ export type ProjectBadge = { initials: string; bg: string; icon?: string };
 
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 
+const made = new Map<string, ProjectBadge>();
+/** The same object for the same project each time, so a row given one is drawn again only when the badge changed. */
 export function projectBadge(name?: string | null, icon?: string | null, color?: string | null): ProjectBadge {
+  const key = [name, icon, color].join("\n"), badge = made.get(key) || makeBadge(name, icon, color);
+  made.set(key, badge);
+  return badge;
+}
+
+function makeBadge(name?: string | null, icon?: string | null, color?: string | null): ProjectBadge {
   const customColor = (color || "").trim();
   const customIcon = (icon || "").trim() || undefined;
   const clean = (name || "").trim();
@@ -34,5 +44,5 @@ export function shortAgo(tsSec: number): string {
   if (diff < 3600) return `${Math.floor(diff / 60)}m`;
   if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
   if (diff < 86400 * 7) return `${Math.floor(diff / 86400)}d`;
-  return new Date(tsSec * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return dayMonth(new Date(tsSec * 1000));
 }

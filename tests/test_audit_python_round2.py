@@ -31,7 +31,7 @@ class Locks(Tmp):
             f.write(rbxpaths._lock_text(2 ** 22 + 12345, "tok") + "\n")     # no such process
         mine = rbxpaths.wait_lock(path, 2.0, 0.0, KitError("busy"))
         self.assertTrue(mine)
-        self.assertEqual(rbxpaths.lock_owner(path), os.getpid())
+        self.assertEqual(rbxpaths.lock_info(path)["pid"], os.getpid())
         self.assertFalse(os.path.exists(path + ".breaking"))
         rbxpaths.free_lock(path, mine)
 
@@ -43,7 +43,7 @@ class Locks(Tmp):
         def hammer():
             for _ in range(50):
                 rbxpaths.break_stale(path, 0.0)
-                if rbxpaths.lock_owner(path) != os.getpid():
+                if rbxpaths.lock_info(path)["pid"] != os.getpid():
                     errors.append("gone")
         ts = [threading.Thread(target=hammer) for _ in range(4)]
         for t in ts:

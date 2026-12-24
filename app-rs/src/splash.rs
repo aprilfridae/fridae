@@ -6,15 +6,6 @@
 //! while a progress bar fills, opens the installed app and quits. Nothing here runs a console program, so no
 //! console window can appear. It uses nothing from `paths`, which would point at the download folder here.
 
-use crate::paths::Start;
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-    process::Command,
-    thread,
-    time::Duration,
-};
-
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -22,6 +13,8 @@ use tao::{
     window::WindowBuilder,
 };
 use wry::{WebContext, WebViewBuilder};
+
+use crate::prelude::*;
 
 /// The program's name (`Fridae.exe`, or `Fridae` in the Linux folder), and its name before the rename
 /// (`paths::OLD_EXE_NAME`): an install folder may still hold only that one. Constants only: nothing in `paths` that
@@ -40,38 +33,9 @@ enum Msg {
 
 /// Wait (up to `secs`) for a process to exit. No process (0, or a number too big to be one) is not waited for: to
 /// the system 0 means every process of this one's group, which is always there.
-#[cfg(not(windows))]
 fn wait_for_exit(pid: u32, secs: u32) {
-    let Ok(pid) = libc::pid_t::try_from(pid) else { return };
-    if pid <= 0 {
-        return;
-    }
-    for _ in 0..secs * 4 {
-        // SAFETY: signal 0 only asks whether the process is there; nothing is sent
-        let alive = unsafe { libc::kill(pid, 0) == 0 } || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-        if !alive {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
-}
-
-
-#[cfg(windows)]
-fn wait_for_exit(pid: u32, secs: u32) {
-    #[link(name = "kernel32", kind = "raw-dylib")]
-    unsafe extern "system" {
-        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
-        fn WaitForSingleObject(handle: isize, ms: u32) -> u32;
-        fn CloseHandle(handle: isize) -> i32;
-    }
-    const SYNCHRONIZE: u32 = 0x0010_0000;
-    unsafe {
-        let h = OpenProcess(SYNCHRONIZE, 0, pid);
-        if h != 0 {
-            WaitForSingleObject(h, secs * 1000);
-            CloseHandle(h);
-        }
+    if pid != 0 && i32::try_from(pid).is_ok() {
+        paths::leader_exited(pid, std::time::Duration::from_secs(secs.into()));
     }
 }
 
@@ -110,7 +74,7 @@ fn copy_with_retry(from: &Path, to: &Path) -> bool {
         if fs::copy(from, to).is_ok() {
             return true;
         }
-        thread::sleep(Duration::from_millis(250));
+        sleep(millis(250));
     }
     false
 }
@@ -146,7 +110,7 @@ fn remove_stale(source: &Path, target: &Path) {
 }
 
 fn is_mac_app_bundle(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("app"))
+    path.ending().is_some_and(|e| e.eq_ignore_ascii_case("app"))
 }
 
 /// Resolve the staged `.app` root from the running installer binary (`.../Fridae.app/Contents/MacOS/Fridae` -> `.../Fridae.app`).
@@ -155,7 +119,7 @@ fn mac_app_root(exe_parent: &Path) -> Option<PathBuf> {
         return Some(exe_parent.to_path_buf());
     }
     let contents = exe_parent.parent()?;
-    if contents.file_name().and_then(|n| n.to_str()) != Some("Contents") {
+    if contents.name_text() != Some("Contents") {
         return None;
     }
     let app = contents.parent()?;
@@ -170,7 +134,7 @@ fn install_mac_app(source_app: &Path, target_app: &Path, pid: u32, report: impl 
         return false;
     }
     let Some(parent) = target_app.parent() else { return false };
-    let Some(name) = target_app.file_name().and_then(|n| n.to_str()) else { return false };
+    let Some(name) = target_app.name_text() else { return false };
     let staged_new = parent.join(format!(".{name}.new"));
     let backup_prev = parent.join(format!(".{name}.prev"));
     let _ = fs::remove_dir_all(&staged_new);
@@ -302,8 +266,8 @@ pub fn run(args: &[String]) {
         .iter()
         .position(|a| a == "--installed-marker")
         .and_then(|i| Some((PathBuf::from(args.get(i + 1)?), args.get(i + 2)?.clone())))
-        .filter(|(_, sha)| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()));
-    let Some(source) = crate::paths::current_exe().and_then(|e| e.parent().map(Path::to_path_buf)) else { return };
+        .filter(|(_, sha)| sha.len() == 64 && sha.is_hex());
+    let Some(source) = paths::current_exe().and_then(|e| e.parent().map(Path::to_path_buf)) else { return };
     if same_folder(&source, &target) || (is_mac_app_bundle(&target) && mac_app_root(&source).is_some_and(|s| same_folder(&s, &target))) {
         return;
     }
@@ -339,7 +303,7 @@ pub fn run(args: &[String]) {
                     let _ = Command::new(&exe).current_dir(&target).start();
                 }
             }
-            thread::sleep(Duration::from_millis(if ok { 900 } else { 2500 }));
+            sleep(millis(if ok { 900 } else { 2500 }));
             let _ = proxy.send_event(Msg::Close);
         }
     };
@@ -366,7 +330,7 @@ pub fn run(args: &[String]) {
         round_corners(window.hwnd() as isize);
     }
     // the page's own data, in a new folder of this run's (the shared temporary folder is anyone's on Linux)
-    let data = env::temp_dir().join(format!("fridae-update-webview-{}", crate::paths::random_hex(1)));
+    let data = env::temp_dir().join(format!("fridae-update-webview-{}", paths::random_hex(1)));
     let _ = make_private_dir(&data);
     let mut context = WebContext::new(Some(data));
     #[allow(unused_mut)]
@@ -407,7 +371,7 @@ pub fn run(args: &[String]) {
         match event {
             Event::UserEvent(Msg::Progress(f, text)) => {
                 if let Some(v) = &view {
-                    let _ = v.evaluate_script(&format!("set({f},{})", serde_json::Value::String(text)));
+                    let _ = v.evaluate_script(&format!("set({f},{})", Value::String(text)));
                 }
             }
             // Alt+F4 is ignored: closing halfway through the copy would leave a broken install
@@ -419,7 +383,7 @@ pub fn run(args: &[String]) {
 }
 
 /// A new folder only this user may open (on a Mac and Linux); never one that was there already.
-fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+fn make_private_dir(dir: &Path) -> io::Result<()> {
     let mut b = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);

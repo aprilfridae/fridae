@@ -1,161 +1,62 @@
 //! Claude Code stream-json protocol layer over `live::Live`.
 
-use std::{
-    fs,
-    path::PathBuf,
-    process::Command,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Instant, SystemTime},
-};
 #[cfg(test)]
 use std::time::Duration;
 
-use serde_json::{Value, json};
-
 pub use crate::live::{CLOSE_WAIT, IDLE, KEEP, Line, Live};
-use crate::{live::backoff_secs, paths};
+use crate::prelude::*;
+use crate::catalog::{Catalog, Efforts, Models};
+#[cfg(test)]
+use crate::catalog::{BINARY_CHECK_SECS, REFRESH_TTL_SECS, refresh_due};
 
-const REFRESH_TTL_SECS: u64 = 5 * 60;
-const BINARY_CHECK_SECS: u64 = 30;
-
-type BinaryFp = (PathBuf, Option<SystemTime>);
-
-#[derive(Default)]
-struct ModelCache {
-    models: Vec<(String, String)>,
-    last_probe: Option<Instant>,
-    last_fp_check: Option<Instant>,
-    failures: u32,
-    binary_fp: Option<BinaryFp>,
-}
-
-static MODELS: Mutex<ModelCache> = Mutex::new(ModelCache {
-    models: Vec::new(),
-    last_probe: None,
-    last_fp_check: None,
-    failures: 0,
-    binary_fp: None,
-});
-static LOADING: AtomicBool = AtomicBool::new(false);
-
-fn lock_models() -> std::sync::MutexGuard<'static, ModelCache> {
-    MODELS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn binary_fingerprint() -> Option<BinaryFp> {
-    let exe = paths::find_agent()?;
-    let real = fs::canonicalize(&exe).unwrap_or(exe);
-    let mtime = fs::metadata(&real).ok().and_then(|m| m.modified().ok());
-    Some((real, mtime))
-}
-
-fn refresh_due(empty: bool, elapsed_secs: Option<u64>, failures: u32, binary_changed: bool) -> bool {
-    let Some(elapsed) = elapsed_secs else { return true };
-    if empty {
-        elapsed >= backoff_secs(failures)
-    } else {
-        elapsed >= REFRESH_TTL_SECS || (binary_changed && elapsed >= BINARY_CHECK_SECS)
-    }
-}
+static CATALOG: Catalog = Catalog::new(paths::find_agent);
 
 fn model_choices(reply: &Value) -> Vec<(String, String)> {
-    reply["models"].as_array().into_iter().flatten().filter_map(|m| {
-        let value = m["value"].as_str()?;
-        let id = m["resolvedModel"].as_str().filter(|id| crate::expert_ai::model_id_ok(id)).unwrap_or(value);
-        let label = m["displayName"].as_str()?.trim();
+    reply.items("models").filter_map(|m| {
+        let value = m.str("value")?;
+        let id = m.str("resolvedModel").filter(|id| crate::expert_ai::model_id_ok(id)).unwrap_or(value);
+        let label = m.str("displayName")?.trim();
         (value != "default" && crate::expert_ai::model_id_ok(id) && !label.is_empty())
             .then(|| (id.to_string(), label.to_string()))
     }).collect()
 }
 
-pub fn models() -> Vec<(String, String)> {
-    lock_models().models.clone()
-}
+pub fn models() -> Models { CATALOG.models() }
 
-fn probe_and_store() {
-    let fp = binary_fingerprint();
-    let listed = paths::find_agent()
-        .and_then(|exe| {
-            let mut cmd = Command::new(exe);
-            cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json",
-                "--verbose", "--no-session-persistence", "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#,
-                "--settings", r#"{"disableAllHooks":true}"#]);
-            paths::child_env(&mut cmd, "claude");
-            if let Some(home) = crate::agents::claude_home() { cmd.env("HOME", home); }
-            let request = json!({"type":"control_request","request_id":"fridae_models","request":{"subtype":"initialize"}}).to_string();
-            crate::limits::ask(cmd, &[request], &|v| v["response"]["request_id"] == "fridae_models",
-                std::time::Duration::from_secs(10), "Claude Code").ok()
-        })
-        .map(|reply| model_choices(&reply["response"]["response"]))
-        .unwrap_or_default();
-    let mut m = lock_models();
-    let now = Instant::now();
-    m.last_probe = Some(now);
-    m.last_fp_check = Some(now);
-    if !listed.is_empty() {
-        m.models = listed;
-        m.failures = 0;
-        m.binary_fp = fp;
-    } else {
-        m.failures = m.failures.saturating_add(1);
-    }
-    LOADING.store(false, Ordering::SeqCst);
-}
-
-fn mark_probe_started() -> bool {
-    if LOADING.swap(true, Ordering::SeqCst) {
-        return false;
-    }
-    let mut m = lock_models();
-    let now = Instant::now();
-    m.last_probe = Some(now);
-    m.last_fp_check = Some(now);
-    true
+fn probe() {
+    CATALOG.ask(|exe| {
+        let mut cmd = Command::new(exe);
+        cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--verbose", "--no-session-persistence", "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#,
+            "--settings", r#"{"disableAllHooks":true}"#]);
+        paths::child_env(&mut cmd, "claude");
+        if let Some(home) = agents::claude_home() { cmd.env("HOME", home); }
+        let request = json!({"type":"control_request","request_id":"fridae_models","request":{"subtype":"initialize"}}).to_string();
+        let reply = crate::limits::ask(cmd, &[request], &|v| v["response"]["request_id"] == "fridae_models",
+            secs(10), "Claude Code");
+        (reply.map(|r| model_choices(&r["response"]["response"])).unwrap_or_default(), Efforts::new())
+    });
 }
 
 /// Immediately probes Claude Code's model catalog on the caller's thread (used after sign-in checks).
 pub fn refresh_models_now() {
-    if !mark_probe_started() {
-        return;
-    }
-    probe_and_store();
+    if CATALOG.begin() { probe(); }
 }
 
-/// Refreshes Claude Code's model catalog in the background: retries with backoff when empty,
-/// every 5 minutes once loaded, or within ~30s after the `claude` binary is upgraded on disk.
+/// Refreshes Claude Code's model catalog in the background, when that is due.
 pub fn refresh_models() {
-    if crate::signin::known_out("claude") {
-        return;
-    }
-    let (empty, elapsed, failures, check_fp, prev_fp) = {
-        let mut m = lock_models();
-        let empty = m.models.is_empty();
-        let elapsed = m.last_probe.map(|t| t.elapsed().as_secs());
-        let check_fp = !empty
-            && elapsed.is_some_and(|e| e >= BINARY_CHECK_SECS && e < REFRESH_TTL_SECS)
-            && m.last_fp_check.is_none_or(|t| t.elapsed().as_secs() >= BINARY_CHECK_SECS);
-        if check_fp {
-            m.last_fp_check = Some(Instant::now());
-        }
-        (empty, elapsed, m.failures, check_fp, if check_fp { m.binary_fp.clone() } else { None })
-    };
-    let binary_changed = check_fp && binary_fingerprint() != prev_fp;
-    if refresh_due(empty, elapsed, failures, binary_changed) && mark_probe_started() {
-        std::thread::spawn(probe_and_store);
+    if !crate::signin::known_out("claude") && CATALOG.due() && CATALOG.begin() {
+        thread::spawn(probe);
     }
 }
 
 pub fn knows(model: &str) -> bool {
-    crate::agents::MODELS.contains(&model)
-        || lock_models().models.iter().any(|(id, _)| id == model)
+    agents::MODELS.contains(&model) || CATALOG.with(|models, _| models.iter().any(|(id, _)| id == model))
 }
 
 #[cfg(test)]
 pub(crate) fn set_models_for_test(models: Vec<(String, String)>) {
-    lock_models().models = models;
+    CATALOG.set_models(models);
 }
 
 #[test]
@@ -181,11 +82,11 @@ fn turn_line(line: &[u8]) -> bool {
 
 impl Live {
     /// Starts a kept-open Claude Code process with `cmd` and launch `key`.
-    pub fn start(cmd: Command, key: String) -> std::io::Result<Arc<Live>> {
+    pub fn start(cmd: Command, key: String) -> io::Result<Arc<Live>> {
         Live::start_as(cmd, key, "claude", turn_line)
     }
 
-    fn send_user(&self, uuid: &str, text: &str, priority: Option<&str>) -> std::io::Result<()> {
+    fn send_user(&self, uuid: &str, text: &str, priority: Option<&str>) -> io::Result<()> {
         let mut msg = json!({"type": "user", "uuid": uuid, "session_id": "", "parent_tool_use_id": null,
                              "message": {"role": "user", "content": [{"type": "text", "text": text}]}});
         if let Some(p) = priority {
@@ -200,12 +101,12 @@ impl Live {
     }
 
     /// Sends one user message with correlation `uuid`.
-    pub fn say(&self, uuid: &str, text: &str) -> std::io::Result<()> {
+    pub fn say(&self, uuid: &str, text: &str) -> io::Result<()> {
         self.send_user(uuid, text, None)
     }
 
     /// Steers a running Claude turn over stdin (`priority: "next"` preserves in-flight tools).
-    pub fn steer(&self, uuid: &str, text: &str) -> std::io::Result<()> {
+    pub fn steer(&self, uuid: &str, text: &str) -> io::Result<()> {
         self.send_user(uuid, text, Some("next"))
     }
 

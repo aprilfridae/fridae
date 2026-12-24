@@ -9,16 +9,6 @@ export type Guide = {
   /* A guide exists because a chat was asked to save one: the short it was saved from, and when (seconds). */
   saved_from?: string; saved_at?: number;
 };
-export function guideLinks(value: string) {
-  const links = new Set<string>();
-  const text = value.replace(/https?:\/\/[^\s<>"']+/gi, match => {
-    const url = match.replace(/[.,;!?)\]]+$/, "");
-    try { new URL(url); } catch { return match; }
-    links.add(url);
-    return "";
-  });
-  return { links: [...links], text: text.trim() };
-}
 
 export type Voice = { voice: string; tone: string; best_of: number };
 export type VoiceItem = { id: string; label: string; engine?: string; category?: string; sample_rate?: number };
@@ -77,17 +67,6 @@ export function voiceList(
     }
   }
   return out;
-}
-export function voiceShortLabel(
-  id?: string,
-  engine?: { voices?: VoiceItem[]; elevenlabs?: { voices?: VoiceItem[] } } | null
-): string {
-  if (!id || id === NO_VOICE) return "No voice";
-  if (id === "supertonic-0") return "Supertonic 3";
-  if (isSupertonicVoice(id)) return `Supertonic 3 · ${Number(id.slice(11)) + 1}`;
-  if (voices[id]) return voices[id];
-  const found = [...(engine?.elevenlabs?.voices || []), ...(engine?.voices || [])].find(v => v?.id === id);
-  return found?.label || id;
 }
 // The speech endpoint supports Supertonic 3 (ONNX CPU), Caramel-2 and connected ElevenLabs voices. Kokoro renders in Shorts.
 export function voiceOptions(v?: Partial<Voice>): Voice {

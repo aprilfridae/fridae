@@ -1,12 +1,6 @@
-use std::{
-    collections::HashMap,
-    fs,
-    path::{Path, PathBuf},
-};
-
 use rusqlite::Connection;
-use serde_json::{Value, json};
 
+use crate::prelude::*;
 use super::{Found, Log, Session, by_id, from_fridae, has_table, name_or, read_only};
 
 pub fn databases(root: &Path) -> Vec<PathBuf> {
@@ -15,7 +9,7 @@ pub fn databases(root: &Path) -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("opencode") && n.ends_with(".db")))
+        .filter(|p| p.name_text().is_some_and(|n| n.starts_with("opencode") && n.ends_with(".db")))
         .collect();
     out.sort();
     out
@@ -23,17 +17,17 @@ pub fn databases(root: &Path) -> Vec<PathBuf> {
 
 fn first_said(conn: &Connection, sql: &str, id: &str) -> String {
     let data: Option<String> = conn.query_row(sql, [id], |r| r.get(0)).ok();
-    data.and_then(|d| serde_json::from_str::<Value>(&d).ok()).and_then(|v| v["text"].as_str().map(str::to_string)).unwrap_or_default()
+    data.and_then(|d| parse_json(&d)).and_then(|v| v.owned("text")).unwrap_or_default()
 }
 
 const FIRST_V2: &str = "SELECT data FROM session_message WHERE session_id = ?1 AND type = 'user' ORDER BY seq LIMIT 1";
 const FIRST_V1: &str = "SELECT p.data FROM part p JOIN message m ON m.id = p.message_id WHERE p.session_id = ?1 \
      AND json_extract(m.data, '$.role') = 'user' AND json_extract(p.data, '$.type') = 'text' ORDER BY m.time_created, p.id LIMIT 1";
 
-fn listed(conn: &Connection, table: &str, first: &str) -> Result<Vec<Found>, String> {
+fn listed(conn: &Connection, table: &str, first: &str) -> Result<Vec<Found>> {
     let sql = format!("SELECT id, coalesce(title, ''), directory, time_updated FROM {table} WHERE parent_id IS NULL");
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, f64>(3)?))).map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(&sql).str_err()?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, f64>(3)?))).str_err()?;
     let mut out = Vec::new();
     for (id, title, dir, updated) in rows.filter_map(Result::ok) {
         let said = first_said(conn, first, &id);
@@ -54,7 +48,7 @@ fn listed(conn: &Connection, table: &str, first: &str) -> Result<Vec<Found>, Str
     Ok(out)
 }
 
-pub fn list(root: &Path) -> Result<Vec<Found>, String> {
+pub fn list(root: &Path) -> Result<Vec<Found>> {
     let mut out = Vec::new();
     for path in databases(root) {
         let conn = read_only(&path)?;
@@ -68,10 +62,10 @@ pub fn list(root: &Path) -> Result<Vec<Found>, String> {
     Ok(by_id(out))
 }
 
-fn rows(conn: &Connection, sql: &str, id: &str) -> Result<Vec<(String, Value)>, String> {
-    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-    let rows = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
-    Ok(rows.filter_map(Result::ok).filter_map(|(k, d)| Some((k, serde_json::from_str(&d).ok()?))).collect())
+fn rows(conn: &Connection, sql: &str, id: &str) -> Result<Vec<(String, Value)>> {
+    let mut stmt = conn.prepare(sql).str_err()?;
+    let rows = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).str_err()?;
+    Ok(rows.filter_map(Result::ok).filter_map(|(k, d)| Some((k, parse_json(&d)?))).collect())
 }
 
 fn tool(log: &mut Log, name: &str, call: &str, state: &Value) {
@@ -82,16 +76,16 @@ fn tool(log: &mut Log, name: &str, call: &str, state: &Value) {
 }
 
 fn pictures(files: &Value) -> Vec<String> {
-    let images = files.as_array().into_iter().flatten().filter(|f| f["mime"].as_str().is_some_and(|m| m.starts_with("image/")));
-    images.filter_map(|f| f["data"].as_str().or(f["url"].as_str().filter(|u| u.starts_with("data:")))).take(8).filter_map(crate::attach::save_chat_image_b64).collect()
+    let images = files.as_array().into_iter().flatten().filter(|f| f.str("mime").is_some_and(|m| m.starts_with("image/")));
+    images.filter_map(|f| f.str("data").or(f.str("url").filter(|u| u.starts_with("data:")))).take(8).filter_map(crate::attach::save_chat_image_b64).collect()
 }
 
 fn undone_from(conn: &Connection, table: &str, id: &str) -> Option<String> {
     let data: Option<String> = conn.query_row(&format!("SELECT revert FROM {table} WHERE id = ?1"), [id], |r| r.get(0)).ok()?;
-    serde_json::from_str::<Value>(&data?).ok()?["messageID"].as_str().map(str::to_string)
+    parse_json(&data?)?.owned("messageID")
 }
 
-fn newer(conn: &Connection, id: &str) -> Result<Vec<Value>, String> {
+fn newer(conn: &Connection, id: &str) -> Result<Vec<Value>> {
     let mut log = Log::default();
     let end: Option<i64> = undone_from(conn, "session_v2", id).and_then(|m| conn.query_row("SELECT seq FROM session_message WHERE id = ?1", [m], |r| r.get(0)).ok());
     // OpenCode 2.6 keeps what an answer is made of in a table of its own. As it does, those come before any kept inline.
@@ -102,21 +96,21 @@ fn newer(conn: &Connection, id: &str) -> Result<Vec<Value>, String> {
         }
     }
     let sql = format!("SELECT id, type, data FROM session_message WHERE session_id = ?1 AND seq < {} ORDER BY seq", end.unwrap_or(i64::MAX));
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let messages = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(&sql).str_err()?;
+    let messages = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).str_err()?;
     for (message, kind, d) in messages.filter_map(Result::ok) {
         let Ok(d) = serde_json::from_str::<Value>(&d) else { continue };
         match kind.as_str() {
-            "user" => log.user(d["text"].as_str().unwrap_or(""), pictures(&d["files"])),
+            "user" => log.user(d.text("text"), pictures(&d["files"])),
             "assistant" => {
                 for c in parts.get(&message).into_iter().chain(d["content"].as_array()).flatten() {
-                    match c["type"].as_str() {
-                        Some("text") => log.text(c["text"].as_str().unwrap_or("")),
-                        Some("tool") => tool(&mut log, c["name"].as_str().unwrap_or("tool"), c["id"].as_str().unwrap_or(""), &c["state"]),
+                    match c.str("type") {
+                        Some("text") => log.text(c.text("text")),
+                        Some("tool") => tool(&mut log, c.str("name").unwrap_or("tool"), c.text("id"), &c["state"]),
                         _ => {}
                     }
                 }
-                log.error(d["error"]["message"].as_str().unwrap_or(""));
+                log.error(d["error"].text("message"));
             }
             _ => {}
         }
@@ -124,7 +118,7 @@ fn newer(conn: &Connection, id: &str) -> Result<Vec<Value>, String> {
     Ok(log.finish())
 }
 
-fn older(conn: &Connection, id: &str) -> Result<Vec<Value>, String> {
+fn older(conn: &Connection, id: &str) -> Result<Vec<Value>> {
     let messages = rows(conn, "SELECT id, data FROM message WHERE session_id = ?1 ORDER BY time_created, id", id)?;
     let parts = rows(conn, "SELECT message_id, data FROM part WHERE session_id = ?1 ORDER BY id", id)?;
     let mut log = Log::default();
@@ -135,24 +129,24 @@ fn older(conn: &Connection, id: &str) -> Result<Vec<Value>, String> {
         }
         let own: Vec<&Value> = parts.iter().filter(|(k, _)| *k == mid).map(|(_, p)| p).collect();
         if m["role"] == "user" {
-            let text = own.iter().filter(|p| p["type"] == "text" && p["synthetic"] != true && p["ignored"] != true).filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+            let text = own.iter().filter(|p| p["type"] == "text" && p["synthetic"] != true && p["ignored"] != true).filter_map(|p| p.str("text")).joined("\n\n");
             let files: Vec<Value> = own.iter().filter(|p| p["type"] == "file").map(|p| (*p).clone()).collect();
             log.user(&text, pictures(&json!(files)));
             continue;
         }
         for p in own {
-            match p["type"].as_str() {
-                Some("text") => log.text(p["text"].as_str().unwrap_or("")),
-                Some("tool") => tool(&mut log, p["tool"].as_str().unwrap_or("tool"), p["callID"].as_str().unwrap_or(""), &p["state"]),
+            match p.str("type") {
+                Some("text") => log.text(p.text("text")),
+                Some("tool") => tool(&mut log, p.str("tool").unwrap_or("tool"), p.text("callID"), &p["state"]),
                 _ => {}
             }
         }
-        log.error(m["error"]["data"]["message"].as_str().unwrap_or(""));
+        log.error(m["error"]["data"].text("message"));
     }
     Ok(log.finish())
 }
 
-pub fn load(root: &Path, id: &str) -> Result<Vec<Value>, String> {
+pub fn load(root: &Path, id: &str) -> Result<Vec<Value>> {
     for path in databases(root) {
         let conn = read_only(&path)?;
         let in_table = |t: &str| has_table(&conn, t) && conn.query_row(&format!("SELECT 1 FROM {t} WHERE id = ?1"), [id], |_| Ok(())).is_ok();

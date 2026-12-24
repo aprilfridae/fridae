@@ -3,11 +3,8 @@
 //! and cuts long lists, so it lists only a few tools (`fridae-tool-exposure: deferred-proxy`), finds the others with
 //! `tool_search` and runs them with `tool_call`. Every other AI lists everything but those two.
 
-use std::sync::atomic::AtomicBool;
-
-use serde_json::{Map, Value, json};
-
-use super::{Access, Call, Hints, Labels, Outcome, Summary, ToolDef, fail, keys};
+use crate::prelude::*;
+use super::{Access, Call, Hints, Outcome, ToolDef, fail, invalid, keys, tool_def, tools::words};
 
 pub const TOOL_SEARCH: &str = "tool_search";
 pub const TOOL_CALL: &str = "tool_call";
@@ -62,7 +59,7 @@ fn bytes(v: &Value) -> usize {
 /// stays within `MAX_PROXY_SCHEMA_BYTES` (then name and description only; a first tool too big even so is cut to 200
 /// characters), since its client calls them through `tool_call`; others get names and descriptions.
 pub fn rank(tools: &[Searchable], query: &str, mode: Mode) -> Vec<Value> {
-    let terms: Vec<String> = query.to_lowercase().split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')).filter(|t| !t.is_empty()).map(str::to_string).collect();
+    let terms: Vec<String> = query.to_lowercase().split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')).nonempty().owned().collect();
     let mut found: Vec<(&Searchable, u32)> = tools.iter().filter(|t| t.name != TOOL_SEARCH && t.name != TOOL_CALL).map(|t| (t, score(t, &terms))).filter(|(_, s)| *s > 0).collect();
     found.sort_by(|a, b| b.1.cmp(&a.1)); // stable, as JS's sort is
     found.truncate(MAX_RESULTS);
@@ -87,7 +84,7 @@ pub fn rank(tools: &[Searchable], query: &str, mode: Mode) -> Vec<Value> {
             continue;
         }
         if results.is_empty() {
-            let cut: String = t.description.chars().take(200).collect();
+            let cut = clamp_chars(&t.description, 200);
             results.push(json!({"name": t.name, "description": format!("{cut} (Truncated: exceeds response budget.)")}));
         }
         break;
@@ -106,7 +103,7 @@ pub fn search(query: &str, mode: Mode, standing_chat: bool) -> Vec<Value> {
     rank(&tools, query, mode)
 }
 
-fn reads_as_caller(_: &Map<String, Value>) -> Access {
+fn reads_as_caller(_: &Object) -> Access {
     Access::ReadsAsCaller
 }
 
@@ -114,14 +111,10 @@ fn search_schema() -> Value {
     json!({"type": "object", "properties": {"query": {"type": "string", "maxLength": 500}}, "required": ["query"]})
 }
 
-fn search_labels(_: &Map<String, Value>) -> (Labels, Summary) {
-    (Labels { action: "Find", running: "Finding", done: "Found", detail: "Fridae tools" }, Summary { verb: "Found", one: "tool search", many: "tool searches" })
-}
-
-fn search_handler(call: &Call, args: &Map<String, Value>) -> Outcome {
-    let query = args.get("query").and_then(Value::as_str).ok_or_else(|| fail("invalid_request", "query is required."))?;
+fn search_handler(call: &Call, args: &Object) -> Outcome {
+    let query = args.str("query").ok_or_else(|| invalid("query is required."))?;
     if query.chars().count() > 500 {
-        return Err(fail("invalid_request", "query must be at most 500 characters."));
+        return Err(invalid("query must be at most 500 characters."));
     }
     Ok(json!({"tools": search(query, call.exposure, crate::server_agents::is_standing_chat(&call.scope.chat))}))
 }
@@ -133,38 +126,34 @@ fn call_schema() -> Value {
         "required": ["name"]})
 }
 
-fn call_labels(_: &Map<String, Value>) -> (Labels, Summary) {
-    (Labels { action: "Run", running: "Running", done: "Ran", detail: "a Fridae tool" }, Summary { verb: "Ran", one: "tool", many: "tools" })
-}
-
 /// Never reached: `call_tool` hands a `tool_call` to `call` before any handler (its answer is the named tool's own).
-fn call_handler(_: &Call, _: &Map<String, Value>) -> Outcome {
+fn call_handler(_: &Call, _: &Object) -> Outcome {
     Err(fail("orchestration_error", "tool_call runs through the dispatcher."))
 }
 
 /// The deferred tools (tool_search, tool_call).
 pub fn defs() -> Vec<ToolDef> {
     vec![
-        ToolDef {
-            name: TOOL_SEARCH,
-            title: "Find Fridae tools",
-            description: "Find Fridae tools you do not have yet. If tool_call is available, pass it the returned tool's name and your arguments. Otherwise search loads the tools so you can call them by name. Search by name or purpose: chats (chat_*), projects (project_*), settings (settings_*), themes (theme_*). Exact names work too.",
-            schema: search_schema,
-            hints: Hints { read_only: true, destructive: false, idempotent: false, open_world: true },
-            access: reads_as_caller,
-            labels: search_labels,
-            handler: search_handler,
-        },
-        ToolDef {
-            name: TOOL_CALL,
-            title: "Run a Fridae tool",
-            description: "Invoke any Fridae tool by exact name (find schemas with tool_search first).",
-            schema: call_schema,
-            hints: Hints { read_only: false, destructive: true, idempotent: false, open_world: false },
-            access: reads_as_caller,
-            labels: call_labels,
-            handler: call_handler,
-        },
+        tool_def(
+            TOOL_SEARCH,
+            "Find Fridae tools",
+            "Find Fridae tools you do not have yet. If tool_call is available, pass it the returned tool's name and your arguments. Otherwise search loads the tools so you can call them by name. Search by name or purpose: chats (chat_*), projects (project_*), settings (settings_*), themes (theme_*). Exact names work too.",
+            search_schema,
+            Hints::READ,
+            reads_as_caller,
+            |_| words("Find", "Finding", "Found", "Fridae tools", "Found", "tool search", "tool searches"),
+            search_handler,
+        ),
+        tool_def(
+            TOOL_CALL,
+            "Run a Fridae tool",
+            "Invoke any Fridae tool by exact name (find schemas with tool_search first).",
+            call_schema,
+            Hints { open_world: false, ..Hints::WRITE },
+            reads_as_caller,
+            |_| words("Run", "Running", "Ran", "a Fridae tool", "Ran", "tool", "tools"),
+            call_handler,
+        ),
     ]
 }
 

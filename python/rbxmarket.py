@@ -100,13 +100,13 @@ def search(query, limit=10):
     rows.sort(key=lambda r: -(r["playing"] or 0))
     return {"query": query, "games": rows[:limit], "matched": len(found), "note": note}
 
-def _count(n):
+def _count(n, unknown="-"):
     if n is None:
-        return "-"
+        return unknown
     for cut, unit in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
         if n >= cut:
             return "%.1f%s" % (n / cut, unit)
-    return str(n)
+    return str(int(n))
 
 def report(res, title):
     rows, lines = res["games"], [title]

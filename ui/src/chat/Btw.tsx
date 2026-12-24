@@ -2,11 +2,15 @@ import { Coffee } from "../ui/Coffee";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { api } from "../api";
 import { H } from "./host";
-import { C, composerId, fit } from "./compose";
+import { C, fit } from "./compose";
 import { poke } from "./chatStore";
 import { md } from "./md";
 import { wireChips } from "./appTools";
 import { Sprout } from "./Sprout";
+import { stroke } from "../ui/icons";
+import { canMark, mark } from "./marks";
+import { halt, listen } from "../util";
+import { make } from "../ui/dom";
 
 type Item = { bid: string; question: string; state: "asking" | "done" | "failed"; answer?: string; error?: string; quote?: string };
 export type BtwQuoteSource = { range?: Range | null; rowKey?: string };
@@ -18,17 +22,14 @@ const BTW_HL_NAME = "btw-quote";
 let fallbackMarks: HTMLElement[] = [];
 
 function clearBtwHighlight() {
-  try {
-    const hl = typeof CSS !== "undefined" ? (CSS as any).highlights : null;
-    if (hl && typeof hl.delete === "function") hl.delete(BTW_HL_NAME);
-  } catch {}
+  mark(BTW_HL_NAME, []);
   if (fallbackMarks.length) {
     const parents = new Set<Node>();
-    for (const mark of fallbackMarks) {
-      const parent = mark.parentNode;
+    for (const el of fallbackMarks) {
+      const parent = el.parentNode;
       if (!parent) continue;
-      while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
-      parent.removeChild(mark);
+      while (el.firstChild) parent.insertBefore(el.firstChild, el);
+      parent.removeChild(el);
       parents.add(parent);
     }
     fallbackMarks = [];
@@ -123,8 +124,7 @@ function wrapRangeFallback(range: Range) {
       const part = document.createRange();
       part.setStart(node, from);
       part.setEnd(node, to);
-      const mark = document.createElement("mark");
-      mark.className = "btw-hl";
+      const mark = make("mark", "btw-hl");
       mark.dataset.btwHl = "1";
       part.surroundContents(mark);
       fallbackMarks.push(mark);
@@ -144,15 +144,8 @@ function syncBtwHighlight(b: BtwState | undefined, active: boolean) {
     if (range) b.draftRange = range.cloneRange();
   }
   if (!range || range.collapsed) return;
-  const hl = typeof CSS !== "undefined" ? (CSS as any).highlights : null;
-  const HighlightCtor = typeof globalThis !== "undefined" ? (globalThis as any).Highlight : null;
-  if (hl && typeof hl.set === "function" && typeof HighlightCtor === "function") {
-    try {
-      hl.set(BTW_HL_NAME, new HighlightCtor(range));
-      return;
-    } catch {}
-  }
-  wrapRangeFallback(range);
+  if (canMark) mark(BTW_HL_NAME, [range]);
+  else wrapRangeFallback(range);
 }
 
 function focusComposerBox(tries = 4) {
@@ -166,7 +159,7 @@ function focusComposerBox(tries = 4) {
 }
 
 function stashMainDraft(p: any, b: BtwState) {
-  if (H.agents.get(composerId()) !== p || !C.box) return;
+  if (H.agents.get(H.current) !== p || !C.box) return;
   const val = C.box.value;
   if (!val) return;
   if (/^\/btw\s*$/i.test(val)) {
@@ -191,7 +184,7 @@ export function btwEvent(p: any, e: any, live = false) {
       state: "asking",
       ...(typeof e.quote === "string" && e.quote.trim() ? { quote: e.quote } : {}),
     });
-    if (live && p.id === composerId()) b.open = true;
+    if (live && p.id === H.current) b.open = true;
   } else {
     b.items[at] = { ...b.items[at], state: e.state, answer: e.answer, error: e.error };
   }
@@ -269,7 +262,7 @@ export function closeBtw(p: any) {
   clearBtwHighlight();
   const saved = b.savedMainDraft;
   b.savedMainDraft = undefined;
-  if (H.agents.get(composerId()) === p && C.box) {
+  if (H.agents.get(H.current) === p && C.box) {
     if (saved && (!C.box.value.trim() || /^\/btw\s*$/i.test(C.box.value))) {
       C.box.value = saved;
       fit();
@@ -340,8 +333,7 @@ export function BtwCard({ p, hide }: { p: any; hide: boolean }) {
       const c = document.querySelector(".composer");
       if (c && !path.includes(c)) closeBtw(p);
     };
-    document.addEventListener("mousedown", away, true);
-    return () => document.removeEventListener("mousedown", away, true);
+    return listen(document, "mousedown", away, true);
   }, [armed, p?.id]);
 
   useEffect(() => {
@@ -352,10 +344,9 @@ export function BtwCard({ p, hide }: { p: any; hide: boolean }) {
       if (cl.contains("setup") || cl.contains("usage") || cl.contains("pd-open")) return;
       if (C.pop || document.querySelector("#slash-wrap.on .slash, .menu.on")) return;
       if (t?.closest?.("input, select, [contenteditable]") && !c?.contains(t)) return;
-      if (closeBtw(p)) { ev.preventDefault(); ev.stopPropagation(); }
+      if (closeBtw(p)) { halt(ev); }
     };
-    document.addEventListener("keydown", esc, true);
-    return () => document.removeEventListener("keydown", esc, true);
+    return listen(document, "keydown", esc, true);
   }, [open, p?.id]);
 
   return (
@@ -365,7 +356,7 @@ export function BtwCard({ p, hide }: { p: any; hide: boolean }) {
           <span class="btw-title">By the way</span>
           <span class="btw-sub">Answered aside. The work goes on, and none of this joins the chat.</span>
           {b.items.length > 0 && <button class="linkish" id="btw-clear" onClick={() => { b.items = []; closeBtw(p); }}>Clear</button>}
-          <button class="btw-x" id="btw-close" aria-label="Close side questions" title="Close" onClick={() => closeBtw(p)}><svg width="10" height="10" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6" /></svg></button>
+          <button class="btw-x" id="btw-close" aria-label="Close side questions" title="Close" onClick={() => closeBtw(p)}>{stroke(10, 9, 1.6, "M1.5 1.5l6 6M7.5 1.5l-6 6")}</button>
         </div>
         <div class="btw-list" ref={list}>
           {b.items.length === 0 ? (

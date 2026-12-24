@@ -6,12 +6,11 @@ from rbxpaths import KitError
 LEARN_NAME = ".fridae-learning"
 LEARN_DIR = _LEARN_AT_START = os.path.join(rbxpaths.KNOWLEDGE_DIR, LEARN_NAME)
 LEDGER, BLOBS, TRASH, ARCHIVE = "ledger.jsonl", "blobs", ".trash", ".archive"
-LOCK_WAIT, LOCK_STALE, BLOB_DAYS = 5.0, 10.0, 90
+LOCK_WAIT, LOCK_STALE = 5.0, 10.0
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}\Z")
 PENDING, DECIDED, PENDING_DAYS, NEAR_COPY = "pending", "decided", 30, 0.85
 KINDS = ("note", "rule", "profile", "skill_patch", "skill_new")
 CAPS = {"title": 80, "note": 1500, "rule": 240, "profile": 200, "skill": 60000}
-KIND_WORD = {"note": "Note", "rule": "Rule", "profile": "About you", "skill_patch": "Skill updated", "skill_new": "New skill"}
 FLAGGED = " Fridae flagged this (%s): it is saved, and the user sees the flag in Settings › Knowledge › Change history and decides."
 
 def learn_dir():
@@ -178,21 +177,6 @@ def restore_skill(d, by="cleanup", why=None):
     if os.path.basename(parent) != ARCHIVE:
         raise KitError("That skill is not put away.")
     return _move_skill(d, _free_path(os.path.join(os.path.dirname(parent), os.path.basename(d))), "restore", by, why or "Restored: 1 skill")
-
-def prune_blobs(now):
-    cutoff, d = now - BLOB_DAYS * 86400, os.path.join(learn_dir(), BLOBS)
-    if not os.path.isdir(d):
-        return 0
-    with _locked():
-        named = {h for l in _lines() if float(l.get("at") or 0) >= cutoff for h in (l.get("before"), l.get("after")) if h}
-        gone = 0
-        for name in os.listdir(d):
-            p = os.path.join(d, name)
-            with contextlib.suppress(OSError):
-                if name not in named and os.path.getmtime(p) < cutoff:
-                    os.remove(p)
-                    gone += 1
-    return gone
 
 # ------------------------------------------------------------ safety scan
 _MASK_SHAPES = re.compile(

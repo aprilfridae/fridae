@@ -6,6 +6,7 @@ import { H } from "./host";
 import { C, fit, text } from "./compose";
 import { poke, tlOf } from "./chatStore";
 import { clearQuotes, quotesOf, restoreQuotes, type ReplyQuote } from "./quotes";
+import { remember, rememberedObject } from "../saved";
 
 // ------------------------------------------------------------------------------------ predicted next prompt
 const dismissed = new Map<string, string>();
@@ -71,18 +72,16 @@ function cleanStashedQuotes(value: any): ReplyQuote[] {
     .map((q) => ({ id: q.id, text: q.text, comment: typeof q.comment === "string" ? q.comment : "", ...(typeof q.rowKey === "string" ? { rowKey: q.rowKey } : {}) }));
 }
 export function stashed(): Stashed[] {
-  try {
-    const v = JSON.parse(localStorage.getItem(STASH) || "[]");
-    if (!Array.isArray(v)) return [];
-    return v
-      .filter((x) => x && typeof x.text === "string")
-      .map((x) => {
-        const quotes = cleanStashedQuotes(x.quotes);
-        return { text: x.text, at: typeof x.at === "number" ? x.at : 0, ...(quotes.length ? { quotes } : {}) };
-      });
-  } catch { return []; }
+  const list = rememberedObject(STASH);
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((x) => x && typeof x.text === "string")
+    .map((x) => {
+      const quotes = cleanStashedQuotes(x.quotes);
+      return { text: x.text, at: typeof x.at === "number" ? x.at : 0, ...(quotes.length ? { quotes } : {}) };
+    });
 }
-const keepStash = (list: Stashed[]) => { try { localStorage.setItem(STASH, JSON.stringify(list.slice(0, MOST))); } catch {} };
+const keepStash = (list: Stashed[]) => remember(STASH, list.slice(0, MOST));
 export function takeStashed(at: number): string {
   const list = stashed(), hit = list.find((x) => x.at === at);
   if (hit) {

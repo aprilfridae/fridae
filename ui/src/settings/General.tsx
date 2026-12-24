@@ -24,7 +24,7 @@ async function loadNotes() {
 whenOpened(loadNotes);
 
 export function General() {
-  const ais = useStore((s) => s.ais), n = notes.use(), st = useStore((s) => s.status) || {}, webMode = !!st.web_mode, followUp = useStore((s) => s.followUp);
+  const ais = useStore("ais"), n = notes.use(), st = useStore("status") || {}, webMode = !!st.web_mode, followUp = useStore("followUp");
   const [pendingAi, setPendingAi] = useState<string | null>(null);
   const pickAi = async (id: string) => { setPendingAi(id); try { await api("/api/ai", { choice: id }); await host.refresh(); } finally { setPendingAi(null); } };
   const toggle = (path: string) => async (on: boolean) => { await api(path, { on }); await host.refresh(); };
@@ -69,7 +69,7 @@ export function General() {
 }
 
 export function ShortsPanel() {
-  const st = useStore(s => s.status) || {};
+  const st = useStore("status") || {};
   const [saving, setSaving] = useState(false), [error, setError] = useState("");
   return (
       <Group id="set-panels" title="Library">

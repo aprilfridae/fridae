@@ -5,10 +5,9 @@ import { calm, closed, draft, event, frontTl, goWaiting, leadLine, opened, place
 import { closeAllBtw } from "./Btw";
 import { C, addClips, addFile, attachedHere, closePops, focusBox, moveOpenCodePick, setGeminiMode, setText } from "./compose";
 import { ChatHead, TopBar, closeTopNote, head, showTopNote } from "./Head";
-import { changesClose } from "../changes/Changes";
+import { changesClose } from "../changes/state";
 import { Timeline } from "./Timeline";
 import { Dock } from "./Composer";
-import { useStore } from "../store";
 import { setMultiHost, setMultiNotifier } from "./multiModel";
 import "./chat.css";
 import "./multiModel.css";
@@ -18,10 +17,7 @@ setMultiHost(() => H);
 
 export { TopBar };
 /* Find in this chat and what the chat changed both grow out of the chat bar's tab (Head.tsx, PullBar.tsx) */
-export function ChatMain() {
-  const inAgents = useStore((s) => s.routinesOpen);
-  return <><ChatHead /><Timeline />{!inAgents && <Dock />}</>;
-}
+export const ChatMain = () => <><ChatHead /><Timeline /><Dock /></>;
 
 export const chat = {
   init: setChatHost,

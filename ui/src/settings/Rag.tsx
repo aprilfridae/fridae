@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell } from "../store";
-import { quiet } from "../util";
+import { clamp, quiet } from "../util";
 import { Group } from "../ui/Group";
 import { Segmented } from "../ui/Segmented";
 import { SettingsRow } from "../ui/SettingsRow";
@@ -20,7 +20,7 @@ const STEPS: { id: string; name: string; go: string; doing: string; what: string
   { id: "models", name: "Start the reranker", go: "Start", doing: "Starting...", what: "Downloads the model that puts the best matches first (about 1.1 GB). A one-time download.", done: "Ready." },
   { id: "build", name: "Build the index", go: "Build", doing: "Building...", what: "Reads your notes, guides and project docs and builds the index. The first build can take 10 minutes or more on a big vault; after that only changed notes are read again.", after: [0, 1, 2, 3], wait: "Needs steps 1 to 4 first." },
 ];
-const pct = (f: any) => Math.max(0, Math.min(100, Math.round((Number(f) || 0) * 100)));
+const pct = (f: any) => clamp(Math.round((Number(f) || 0) * 100), 0, 100);
 const pieces = (n: any) => `${(Number(n) || 0).toLocaleString()} ${Number(n) === 1 ? "piece" : "pieces"}`;
 const sentence = (s: any) => { s = String(s || "").trim(); return s && !/[.!?]$/.test(s) ? s + "." : s; };
 const service = () => { const s = rag?.service; return s && typeof s === "object" && (!s.mode || s.mode === rag.mode) ? s : null; };

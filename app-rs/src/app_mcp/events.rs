@@ -1,10 +1,7 @@
 //! What the toolbox tells the open window, so it changes at once as if the user had clicked (BUS events), and the
 //! theme the window last reported.
 
-use std::sync::Mutex;
-
-use serde_json::{Map, Value, json};
-
+use crate::prelude::*;
 use crate::agents::BUS;
 
 /// Fridae's built-in themes (ids as the page's `THEME_ORDER` in ui/index.html, and their names).
@@ -39,10 +36,10 @@ pub fn settings_changed(keys: &[&str]) {
 pub fn theme_set(theme_id: Option<&str>, appearance: Option<&str>) {
     let mut ev = Map::new();
     if let Some(id) = theme_id {
-        ev.insert("themeId".into(), json!(id));
+        ev.set("themeId", json!(id));
     }
     if let Some(mode) = appearance {
-        ev.insert("appearance".into(), json!(mode));
+        ev.set("appearance", json!(mode));
     }
     BUS.put("theme_set", Value::Object(ev));
 }
@@ -51,17 +48,17 @@ static THEME_NOW: Mutex<Option<(String, String)>> = Mutex::new(None);
 
 /// `POST /api/theme-now {id, mode}`: the window says which theme it shows (at load and on every change).
 pub fn report_theme(body: &Value) -> Value {
-    let (id, mode) = (body["id"].as_str().unwrap_or(""), body["mode"].as_str().unwrap_or(""));
+    let (id, mode) = (body.text("id"), body.text("mode"));
     let ok = THEMES.iter().any(|(t, _)| *t == id) && MODES.contains(&mode);
     if ok {
-        *THEME_NOW.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.to_string(), mode.to_string()));
+        *lock(&THEME_NOW) = Some((id.to_string(), mode.to_string()));
     }
     json!({"ok": ok})
 }
 
 /// (themeId, mode) as the window last said; None before it has.
 pub fn theme_now() -> Option<(String, String)> {
-    THEME_NOW.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    lock(&THEME_NOW).clone()
 }
 
 #[cfg(test)]

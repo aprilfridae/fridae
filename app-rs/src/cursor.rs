@@ -1,20 +1,22 @@
-//! Cursor Agent headless CLI (`cursor-agent -p --output-format stream-json`) and kept ACP (`cursor-agent acp`).
+//! Cursor Agent headless CLI (`cursor-agent -p --output-format stream-json`).
 //!
 //! Runs in an isolated per-chat workspace (`work/cursor/chats/<chat>`) with app-owned `CURSOR_CONFIG_DIR` /
 //! `CURSOR_DATA_DIR`, rebuilt allowlist/deny rules (`cli-config.json`), and disabled user MCP servers.
 
-use std::{collections::HashSet, env, fs, path::{Path, PathBuf}, process::Command, sync::{Mutex, atomic::{AtomicBool, Ordering}}, time::Instant};
+use crate::prelude::*;
+use crate::{
+    antigravity::Out,
+    catalog::{Catalog, Efforts, Models},
+    live::{
+        app_data_dir, debug_path, flush_thought, is_picture_tool, push_tool_out, push_unique,
+        read_json_obj, run_captured,
+    },
+    store_util::{atomic_write_json_pretty, dashed},
+};
 
-use serde_json::{Map, Value, json};
+static CATALOG: Catalog = Catalog::new(paths::find_cursor);
 
-use crate::{antigravity::Out, live::{app_data_dir, backoff_secs, debug_path, flush_thought, is_picture_tool, lock, push_blocked, push_tool_out, push_unique, read_json_obj, run_captured}, paths, store_util::atomic_write_json_pretty};
-
-/// Cached Cursor models, last probe time, and consecutive empty/failed probe count.
-static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>, u32)> = Mutex::new((Vec::new(), None, 0));
-static LOADING: AtomicBool = AtomicBool::new(false);
-
-const MODELS_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
-const KEPT_AUTO: &str = "default[]";
+const MODELS_WAIT: Duration = secs(60);
 
 /// Default Cursor model (`auto`).
 pub const DEFAULT_MODEL: &str = "auto";
@@ -33,40 +35,18 @@ const PASSED: [&str; 9] = ["RBXKIT_WORK", "RBXKIT_BLENDER", "RBXKIT_STUDIO_MCP",
 
 /// Queries `cursor-agent models` in the background (with exponential backoff via `refresh_models`).
 pub fn load_models() {
-    if LOADING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    lock(&MODELS).1 = Some(Instant::now());
-    std::thread::spawn(|| {
-        let list = paths::find_cursor()
-            .and_then(|exe| {
-                let mut cmd = Command::new(exe);
-                cmd.arg("models");
-                environment(&mut cmd);
-                run_captured(&mut cmd, MODELS_WAIT, false)
-            })
-            .map(|(out, _)| parse_models(&out))
-            .unwrap_or_default();
-        let mut m = lock(&MODELS);
-        if !list.is_empty() {
-            m.0 = list;
-            m.2 = 0;
-        } else {
-            m.2 = m.2.saturating_add(1);
-        }
-        LOADING.store(false, Ordering::SeqCst);
-    });
+    if !CATALOG.begin() { return; }
+    thread::spawn(|| CATALOG.ask(|exe| {
+        let mut cmd = Command::new(exe);
+        cmd.arg("models");
+        environment(&mut cmd);
+        (run_captured(&mut cmd, MODELS_WAIT, false).map(|(out, _)| parse_models(&out)).unwrap_or_default(), Efforts::new())
+    }));
 }
 
 /// Retries `load_models` with exponential backoff while the model list is empty.
 pub fn refresh_models() {
-    let due = {
-        let m = lock(&MODELS);
-        m.0.is_empty() && m.1.is_none_or(|t| t.elapsed().as_secs() >= backoff_secs(m.2))
-    };
-    if due {
-        load_models();
-    }
+    if CATALOG.missing() { load_models(); }
 }
 
 /// Parses `"id - Name"` lines from `cursor-agent models`, stripping `(current, default)` suffixes.
@@ -82,9 +62,7 @@ pub fn parse_models(text: &str) -> Vec<(String, String)> {
 }
 
 /// Models Cursor offers as `(id, name)` (empty until loaded).
-pub fn models() -> Vec<(String, String)> {
-    lock(&MODELS).0.clone()
-}
+pub fn models() -> Models { CATALOG.models() }
 
 /// Default Cursor model: Auto unless the loaded list excludes it.
 pub fn default_model() -> Option<String> {
@@ -132,15 +110,8 @@ fn plain_session(session: &str) -> bool {
 }
 
 /// True if Cursor has a saved chat (either per-message `chats/*/<id>` or ACP `acp-sessions/<id>/store.db`).
-pub fn chat_saved(session: &str) -> bool {
-    chat_saved_in(&config_dir(), session)
-}
-
 pub fn chat_saved_for(session: &str, profile: Option<&Path>) -> bool {
-    match profile {
-        Some(dir) => chat_saved_in(&dir.join("config"), session),
-        None => chat_saved(session),
-    }
+    chat_saved_in(&profile.map_or_else(config_dir, |dir| dir.join("config")), session)
 }
 
 fn chat_saved_in(config: &Path, session: &str) -> bool {
@@ -149,22 +120,9 @@ fn chat_saved_in(config: &Path, session: &str) -> bool {
             || config.join("acp-sessions").join(session).join("store.db").is_file())
 }
 
-/// True if `session` belongs to a kept ACP process (`acp-sessions/<id>`).
+/// True if `session` was made by a kept ACP process (`acp-sessions/<id>`), as chats once had here.
 pub fn kept_chat_in(config: &Path, session: &str) -> bool {
     plain_session(session) && config.join("acp-sessions").join(session).is_dir()
-}
-
-/// Maps per-message model id to ACP session model id (only Auto maps cleanly).
-pub fn kept_model(per_message: Option<&str>) -> Option<&'static str> {
-    match per_message.filter(|m| !m.is_empty()) {
-        None | Some(DEFAULT_MODEL) => Some(KEPT_AUTO),
-        Some(_) => None,
-    }
-}
-
-/// Display name for a kept Cursor ACP model id.
-pub fn kept_model_name(id: &str) -> String {
-    if id == KEPT_AUTO { "Cursor (Auto)".to_string() } else { id.to_string() }
 }
 
 fn home_override() -> Option<PathBuf> {
@@ -203,7 +161,7 @@ fn user_servers(home: &Path) -> Vec<String> {
 }
 
 fn server_names(text: &str) -> Vec<String> {
-    serde_json::from_str::<Value>(&loose_json(text)).ok().and_then(|v| v["mcpServers"].as_object().map(|o| o.keys().cloned().collect())).unwrap_or_default()
+    parse_json(&loose_json(text)).and_then(|v| v["mcpServers"].as_object().map(|o| o.keys().cloned().collect())).unwrap_or_default()
 }
 
 fn skip_comment(chars: &[char], mut i: usize) -> Option<usize> {
@@ -262,7 +220,7 @@ fn next_significant(chars: &[char], mut i: usize) -> Option<char> {
 }
 
 fn as_pattern(path: &Path) -> String {
-    path.display().to_string().chars().map(|c| if matches!(c, '[' | ']' | '{' | '}' | '*' | '?') { '?' } else { c }).collect()
+    path.shown().chars().map(|c| if matches!(c, '[' | ']' | '{' | '}' | '*' | '?') { '?' } else { c }).collect()
 }
 
 /// Builds Cursor allow/deny permission rules for our servers, allowed programs, denied user servers, and protected paths.
@@ -320,9 +278,9 @@ fn write_config(dir: &Path, permissions: &Value) {
 }
 
 fn passed_env() -> Vec<(String, String)> {
-    let mut list: Vec<(String, String)> = PASSED.iter().filter_map(|k| env::var(k).ok().filter(|v| !v.is_empty()).map(|v| (k.to_string(), v))).collect();
+    let mut list: Vec<(String, String)> = PASSED.iter().filter_map(|k| env::var(k).ok().nonempty().map(|v| (k.to_string(), v))).collect();
     if home_override().is_some() {
-        list.push(("HOME".to_string(), paths::home_dir().display().to_string()));
+        list.push(("HOME".to_string(), paths::home_dir().shown()));
     }
     list
 }
@@ -336,7 +294,7 @@ pub fn servers_file(servers: &Value, extra: &[(String, String)]) -> Value {
             o.remove("type");
             if !extra.is_empty() {
                 if !o.get("env").is_some_and(Value::is_object) {
-                    o.insert("env".into(), json!({}));
+                    o.set("env", json!({}));
                 }
                 for (k, v) in extra {
                     if o["env"].get(k).is_none() || k == "HOME" {
@@ -358,16 +316,7 @@ fn write_workspace(workspace: &Path, servers: &Value) {
 }
 
 fn project_slug(path: &Path) -> String {
-    let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let mut out = String::new();
-    for c in real.display().to_string().chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
-        } else if !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    out.trim_matches('-').to_string()
+    dashed(&path.canonicalize().unwrap_or_else(|_| path.to_path_buf()).shown())
 }
 
 fn write_disabled(data: &Path, workspace: &Path, users: &[String], ours: &Value) {
@@ -378,15 +327,15 @@ fn write_disabled(data: &Path, workspace: &Path, users: &[String], ours: &Value)
 }
 
 /// CLI arguments for one headless Cursor turn (prompt read from stdin).
-pub fn args(workspace: &Path, kit: &Path, project: Option<&str>, session: Option<&str>, model: Option<&str>, full: bool) -> Vec<String> {
+pub fn args(workspace: &Path, kit: &Path, project: Option<&str>, session: Option<&str>, model: Option<&str>) -> Vec<String> {
     let mut a: Vec<String> = ["-p", "--output-format", "stream-json", "--trust", "--approve-mcps", "--workspace"].map(str::to_string).to_vec();
-    a.extend([workspace.display().to_string(), "--add-dir".to_string(), kit.display().to_string()]);
+    a.extend([workspace.shown(), "--add-dir".to_string(), kit.shown()]);
     for (flag, val) in [("--add-dir", project), ("--model", model), ("--resume", session)] {
-        if let Some(v) = val.filter(|s| !s.is_empty()) {
+        if let Some(v) = val.nonempty() {
             a.extend([flag.to_string(), v.to_string()]);
         }
     }
-    a.extend(["--sandbox".to_string(), if full { "enabled" } else { "disabled" }.to_string()]);
+    a.extend(["--sandbox", "enabled"].map(str::to_string));
     a
 }
 
@@ -413,30 +362,26 @@ pub fn prepare(workspace: &Path, servers: &Value, dirs: &Folders) {
     write_disabled(&dirs.1, workspace, &user_servers(&dirs.2), servers);
 }
 
-fn build_cmd(exe: &Path, first: &[std::ffi::OsString], cli_args: Vec<String>, workspace: &Path, servers: &Value, dirs: &Folders) -> Command {
+/// Prepares config/workspace and builds the `cursor-agent` command for one message.
+#[allow(clippy::too_many_arguments)]
+pub fn command(exe: &Path, workspace: &Path, servers: &Value, session: Option<&str>, model: Option<&str>, project: Option<&str>, kit: &Path, dirs: &Folders) -> Command {
     prepare(workspace, servers, dirs);
     let mut cmd = Command::new(exe);
-    cmd.args(first).args(cli_args);
+    cmd.args(args(workspace, kit, project, session, model));
     set_folders(&mut cmd, dirs);
     cmd.current_dir(workspace);
     cmd
 }
 
-/// Prepares config/workspace and builds the per-message `cursor-agent` command.
-#[allow(clippy::too_many_arguments)]
-pub fn command_with(exe: &Path, first: &[std::ffi::OsString], workspace: &Path, servers: &Value, session: Option<&str>, model: Option<&str>, full: bool, project: Option<&str>, kit: &Path, dirs: &Folders) -> Command {
-    build_cmd(exe, first, args(workspace, kit, project, session, model, full), workspace, servers, dirs)
-}
-
 /// Builds a tool-free sandboxed `cursor-agent` run with a temporary `CURSOR_CONFIG_DIR` cleaned up on drop.
 #[cfg(test)]
-pub fn aside_command(exe: &Path, workspace: &Path, model: Option<&str>) -> (Command, Aside) {
+pub fn aside_command(exe: &Path, workspace: &Path, model: Option<&str>) -> (Command, paths::Passing) {
     aside_command_for(exe, workspace, model, None)
 }
 
-pub fn aside_command_for(exe: &Path, workspace: &Path, model: Option<&str>, profile: Option<&Path>) -> (Command, Aside) {
+pub fn aside_command_for(exe: &Path, workspace: &Path, model: Option<&str>, profile: Option<&Path>) -> (Command, paths::Passing) {
     let dirs = folders_for(profile);
-    let aside = Aside(store().join("asides").join(paths::random_hex(6)));
+    let aside = paths::Passing(store().join("asides").join(paths::random_hex(6)));
     write_workspace(workspace, &json!({}));
     write_disabled(&dirs.1, workspace, &user_servers(&dirs.2), &json!({}));
     let cfg = build_config(&dirs.0.join("cli-config.json"), &aside_permissions(), false, "enabled");
@@ -445,15 +390,11 @@ pub fn aside_command_for(exe: &Path, workspace: &Path, model: Option<&str>, prof
     if src_auth.is_file() {
         let dst_auth = aside.0.join("auth.json");
         let _ = fs::copy(&src_auth, &dst_auth);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&dst_auth, fs::Permissions::from_mode(0o600));
-        }
+        paths::set_mode(&dst_auth, 0o600);
     }
     let mut cmd = Command::new(exe);
     cmd.args(["-p", "--output-format", "stream-json", "--trust", "--workspace"]).arg(workspace);
-    if let Some(m) = model.filter(|m| !m.is_empty()) {
+    if let Some(m) = model.nonempty() {
         cmd.args(["--model", m]);
     }
     cmd.args(["--sandbox", "enabled"]);
@@ -464,36 +405,6 @@ pub fn aside_command_for(exe: &Path, workspace: &Path, model: Option<&str>, prof
 
 fn aside_permissions() -> Value {
     json!({"allow": [], "deny": ["Read(**)", "Read(/**)", "Write(**)", "Write(/**)", "Shell(*)", "WebFetch(*)", "Mcp(*:*)"]})
-}
-
-/// Temporary settings directory for a tool-free run (`aside_command`), removed on drop.
-pub struct Aside(PathBuf);
-
-impl Drop for Aside {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// CLI arguments for a kept-open `cursor-agent acp` process.
-pub fn kept_args(kit: &Path, project: Option<&str>) -> Vec<String> {
-    let mut a: Vec<String> = ["--trust", "--approve-mcps", "--add-dir"].map(str::to_string).to_vec();
-    a.push(kit.display().to_string());
-    if let Some(p) = project.filter(|p| !p.is_empty()) {
-        a.extend(["--add-dir".to_string(), p.to_string()]);
-    }
-    a.extend(["--sandbox", "disabled", "acp"].map(str::to_string));
-    a
-}
-
-/// Prepares config/workspace and builds the kept-open `cursor-agent acp` command.
-pub fn kept_command(exe: &Path, first: &[std::ffi::OsString], workspace: &Path, servers: &Value, project: Option<&str>, kit: &Path, dirs: &Folders) -> Command {
-    build_cmd(exe, first, kept_args(kit, project), workspace, servers, dirs)
-}
-
-/// MCP servers map formatted for ACP `session/new` with forwarded app env vars.
-pub fn kept_servers(servers: &Value) -> Value {
-    servers_file(servers, &passed_env())["mcpServers"].clone()
 }
 
 /// Cursor's `(config_dir, data_dir, home)` folders for launch-key invalidation.
@@ -507,7 +418,7 @@ pub fn folders_for(profile: Option<&Path>) -> Folders {
 
 /// Standing instructions tailored for Cursor's workspace and allowlist rules.
 pub fn instructions(project: Option<&str>, allowed: &[String]) -> String {
-    let game = match project.filter(|p| !p.is_empty()) {
+    let game = match project.nonempty() {
         Some(p) => format!(" The project's folder is added to your workspace: read and write the project's files (PROJECT.md included) by their full paths under {p}."),
         None => String::new(),
     };
@@ -516,16 +427,12 @@ pub fn instructions(project: Option<&str>, allowed: &[String]) -> String {
 }
 
 fn err_text(e: &Value, primary: &str, fallback: &str) -> String {
-    [e[primary].as_str(), e["error"]["message"].as_str(), e["error"].as_str()]
+    [e[primary].as_str(), e["error"].str("message"), e.str("error")]
         .into_iter().flatten().find(|s| !s.trim().is_empty()).unwrap_or(fallback).to_string()
 }
 
 fn step(e: &Value) -> Option<(&str, &Value)> {
     e["tool_call"].as_object()?.iter().find(|(k, _)| k.ends_with("ToolCall")).map(|(k, v)| (k.as_str(), v))
-}
-
-fn refused_call(result: &Value) -> bool {
-    result.as_object().is_some_and(|o| o.keys().any(|k| k == "rejected" || k.ends_with("PermissionDenied") || k == "permissionDenied"))
 }
 
 /// Reads one Cursor per-message turn's stream-json events.
@@ -534,45 +441,44 @@ pub struct Turn {
     said_something: bool,
     thought_buf: String,
     shown: HashSet<String>,
-    blocked: Vec<Value>,
 }
 
 impl Turn {
     pub fn feed(&mut self, e: &Value) -> Vec<Out> {
         let mut out = Vec::new();
-        match e["type"].as_str().unwrap_or("") {
+        match e.text("type") {
             "system" if e["subtype"] == "init" => {
-                if let Some(id) = e["session_id"].as_str().filter(|s| !s.is_empty()) {
+                if let Some(id) = e.str("session_id").nonempty() {
                     out.push(Out::Conversation(id.to_string()));
                 }
-                let model = e["model"].as_str().map(str::trim).filter(|m| !m.is_empty()).unwrap_or("Auto");
+                let model = e.filled("model").unwrap_or("Auto");
                 out.push(Out::Model(if model.eq_ignore_ascii_case("auto") { "Cursor (Auto)".to_string() } else { model.to_string() }));
             }
             "thinking" => {
                 if e["subtype"] == "completed" {
-                    let done = if !self.thought_buf.trim().is_empty() { std::mem::take(&mut self.thought_buf) } else { e["text"].as_str().unwrap_or("").to_string() };
+                    let done = if !self.thought_buf.trim().is_empty() { mem::take(&mut self.thought_buf) } else { e.text("text").to_string() };
                     if !done.trim().is_empty() {
                         out.push(Out::Thinking(done.trim_end().to_string()));
                     }
-                } else if let Some(piece) = e["text"].as_str().filter(|s| !s.is_empty()) {
+                } else if let Some(piece) = e.str("text").nonempty() {
                     self.thought_buf.push_str(piece);
                     out.push(Out::ThinkingDelta(piece.to_string()));
                 }
             }
             "assistant" => {
-                if let Some(model) = e["message"]["model"].as_str().or_else(|| e["model"].as_str()).filter(|m| !m.is_empty()) {
+                if let Some(model) = e["message"].str("model").or_else(|| e.str("model")).nonempty() {
                     out.push(Out::Model(model.into()));
                 }
-                for b in e["message"]["content"].as_array().into_iter().flatten() {
-                    match b["type"].as_str().unwrap_or("") {
+                for b in e["message"].items("content") {
+                    match b.text("type") {
                         "thinking" => {
-                            if let Some(t) = b["thinking"].as_str().or_else(|| b["text"].as_str()).filter(|t| !t.trim().is_empty()) {
+                            if let Some(t) = b.str("thinking").or_else(|| b.str("text")).nonblank() {
                                 self.thought_buf.clear();
                                 out.push(Out::Thinking(t.trim_end().to_string()));
                             }
                         }
                         "text" => {
-                            if let Some(t) = b["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                            if let Some(t) = b.str("text").nonblank() {
                                 flush_thought(&mut self.thought_buf, &mut out);
                                 self.said_something = true;
                                 out.push(Out::Text(t.trim_end().to_string()));
@@ -585,13 +491,13 @@ impl Turn {
             "tool_call" => {
                 flush_thought(&mut self.thought_buf, &mut out);
                 let Some((kind, body)) = step(e) else { return out };
-                let id = e["call_id"].as_str().filter(|s| !s.is_empty()).or(body["toolCallId"].as_str()).or(e["tool_call"]["toolCallId"].as_str()).unwrap_or("").to_string();
+                let id = e.str("call_id").nonempty().or(body.str("toolCallId")).or(e["tool_call"].str("toolCallId")).unwrap_or("").to_string();
                 let args = &body["args"];
                 let name = match kind {
                     "getMcpToolsToolCall" | "updateTodosToolCall" | "readTodosToolCall" | "readLintsToolCall" | "createPlanToolCall" | "createGoalToolCall" | "updateGoalToolCall" | "awaitToolCall" | "partialToolCall" => None,
                     "mcpToolCall" => {
-                        let server = args["serverIdentifier"].as_str().or(args["providerIdentifier"].as_str()).unwrap_or("");
-                        let tool = args["toolName"].as_str().unwrap_or("a tool");
+                        let server = args.str("serverIdentifier").or(args.str("providerIdentifier")).unwrap_or("");
+                        let tool = args.str("toolName").unwrap_or("a tool");
                         Some(if server.is_empty() { tool.to_string() } else { format!("mcp__{server}__{tool}") })
                     }
                     "shellToolCall" | "writeShellStdinToolCall" => Some("run_command".into()),
@@ -621,22 +527,10 @@ impl Turn {
                 }
                 let result = &body["result"];
                 match kind {
-                    "mcpToolCall" if crate::opencode::RUNS_CODE.contains(&args["toolName"].as_str().unwrap_or("")) && refused_call(result) => {
-                        let tool = args["toolName"].as_str().unwrap_or("");
-                        if !self.blocked.iter().any(|b| b["name"] == tool) {
-                            self.blocked.push(crate::opencode::code_tool_card(tool));
-                        }
-                    }
-                    "mcpToolCall" if is_picture_tool(args["toolName"].as_str().unwrap_or("")) => {
-                        let pictures: Vec<String> = result["success"]["content"].as_array().into_iter().flatten().filter_map(|c| c["image"]["data"].as_str()).filter(|d| !d.is_empty()).take(4).map(str::to_string).collect();
+                    "mcpToolCall" if is_picture_tool(args.text("toolName")) => {
+                        let pictures: Vec<String> = result["success"].items("content").filter_map(|c| c["image"].str("data")).nonempty().take(4).owned().collect();
                         if !pictures.is_empty() {
                             out.push(Out::Encoded(pictures));
-                        }
-                    }
-                    "shellToolCall" if result["rejected"].is_object() => {
-                        let command = result["rejected"]["command"].as_str().or(args["command"].as_str()).unwrap_or("");
-                        if let Some(name) = paths::program_name(command) {
-                            push_blocked(&mut self.blocked, &name, command);
                         }
                     }
                     _ => {}
@@ -645,14 +539,11 @@ impl Turn {
             "result" => {
                 flush_thought(&mut self.thought_buf, &mut out);
                 out.push(Out::Usage(crate::usage::Turn::from_cursor(&e["usage"])));
-                let failed = e["is_error"] == true || e["subtype"].as_str().is_some_and(|s| s != "success");
+                let failed = e["is_error"] == true || e.str("subtype").is_some_and(|s| s != "success");
                 if !failed && !self.said_something
-                    && let Some(text) = e["result"].as_str().filter(|t| !t.trim().is_empty())
+                    && let Some(text) = e.str("result").nonblank()
                 {
                     out.push(Out::Text(text.trim_end().to_string()));
-                }
-                if !self.blocked.is_empty() {
-                    out.push(Out::Blocked(std::mem::take(&mut self.blocked)));
                 }
                 if failed {
                     out.push(Out::Failed(err_text(e, "result", "Cursor stopped with an error.")));
@@ -683,7 +574,7 @@ pub fn quota_reached(message: &str) -> bool {
 }
 
 pub fn quota_line(stderr: &str) -> Option<String> {
-    stderr.lines().map(str::trim).find(|line| quota_reached(line)).map(str::to_string)
+    stderr.lines().map(str::trim).find(|line| quota_reached(line)).owned()
 }
 
 /// Plain-language explanation for recognized Cursor startup stderr.
@@ -710,7 +601,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_added_cursor_account_is_used_for_signin_acp_and_streaming() {
+    fn an_added_cursor_account_is_used_for_signin_and_streaming() {
         let profile = paths::test_dir("cursor-extra");
         let ws = paths::test_dir("cursor-extra-chat");
         let exe = Path::new("cursor-agent");
@@ -718,9 +609,8 @@ mod tests {
         assert_ne!(dirs, folders_for(None));
         let mut signin = Command::new(exe);
         profile_env(&mut signin, &profile);
-        let acp = kept_command(exe, &[], &ws, &json!({}), None, &ws, &dirs);
-        let stream = command_with(exe, &[], &ws, &json!({}), None, Some("auto"), false, None, &ws, &dirs);
-        for cmd in [signin, acp, stream] {
+        let stream = command(exe, &ws, &json!({}), None, Some("auto"), None, &ws, &dirs);
+        for cmd in [signin, stream] {
             let path = |name: &str| cmd.get_envs().find(|(k, _)| *k == name).and_then(|(_, v)| v).map(PathBuf::from);
             assert_eq!(path("CURSOR_CONFIG_DIR"), Some(profile.join("config")));
             assert_eq!(path("CURSOR_DATA_DIR"), Some(profile.join("data")));
@@ -828,16 +718,13 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_command_is_offered_to_allow() {
+    fn a_refused_step_is_named_and_asks_the_user_nothing() {
         let mut t = Turn::default();
         let out = feed(&mut t, SHELL_REFUSED);
         assert!(matches!(&out[..], [Out::Tool(n) | Out::ToolArgs(n, _)] if n == "run_command"));
-        assert!(feed(&mut t, &SHELL_REFUSED.replace("call-4ff8-3", "call-again")).len() == 1, "the same program is offered once");
-        assert!(feed(&mut t, EDIT_DENIED).iter().all(|o| matches!(o, Out::Tool(n) | Out::ToolArgs(n, _) if n == "Edit")), "a refused write is no program");
-        let end = feed(&mut t, RESULT);
-        let Some(Out::Blocked(list)) = end.iter().find(|o| matches!(o, Out::Blocked(_))) else { panic!("blocked expected") };
-        assert_eq!(list.len(), 1);
-        assert_eq!((list[0]["name"].as_str(), list[0]["command"].as_str()), (Some("echo"), Some("echo hello-from-shell")));
+        assert!(feed(&mut t, &SHELL_REFUSED.replace("call-4ff8-3", "call-again")).len() == 1);
+        assert!(feed(&mut t, EDIT_DENIED).iter().all(|o| matches!(o, Out::Tool(n) | Out::ToolArgs(n, _) if n == "Edit")));
+        assert!(matches!(&feed(&mut t, RESULT)[..], [.., Out::Finished]));
     }
 
     #[test]
@@ -864,17 +751,16 @@ mod tests {
 
     #[test]
     fn the_command_line_carries_the_folders_model_and_session() {
-        let a = args(Path::new("/w/cursor/chats/c1"), Path::new("/kit"), Some("/games/Odd One In é"), Some("abc"), Some("auto"), false);
+        let a = args(Path::new("/w/cursor/chats/c1"), Path::new("/kit"), Some("/games/Odd One In é"), Some("abc"), Some("auto"));
         let s = a.join(" ");
         assert!(s.starts_with("-p --output-format stream-json --trust --approve-mcps --workspace /w/cursor/chats/c1"));
         assert!(s.contains("--add-dir /kit --add-dir /games/Odd One In é --model auto --resume abc"));
         assert!(!a.contains(&"--force".to_string()));
-        let full = args(Path::new("/w"), Path::new("/kit"), None, None, None, true);
-        assert_eq!(full.iter().filter(|x| *x == "--add-dir").count(), 1, "no game, only the kit");
-        assert!(!full.contains(&"--resume".to_string()) && !full.contains(&"--model".to_string()));
-        assert!(!full.contains(&"--force".to_string()), "full auto keeps the allow list");
-        assert_eq!(full[full.len() - 2..], ["--sandbox", "enabled"], "full auto runs other commands in Cursor's sandbox");
-        assert_eq!(a[a.len() - 2..], ["--sandbox", "disabled"], "otherwise allowed programs run as they do for Claude Code");
+        let bare = args(Path::new("/w"), Path::new("/kit"), None, None, None);
+        assert_eq!(bare.iter().filter(|x| *x == "--add-dir").count(), 1, "no game, only the kit");
+        assert!(!bare.contains(&"--resume".to_string()) && !bare.contains(&"--model".to_string()));
+        assert!(!bare.contains(&"--force".to_string()), "the allow list is kept");
+        assert_eq!(bare[bare.len() - 2..], ["--sandbox", "enabled"], "other commands run in Cursor's sandbox");
     }
 
     #[test]
@@ -990,12 +876,6 @@ mod tests {
         assert!(allow.contains(&"WebFetch(*)"), "web pages, as Claude Code may fetch them");
         // every chat runs Full auto: the app's tools that run code are not denied
         assert!(!deny.iter().any(|d| d.starts_with("Mcp(rbxkit:rbx_")), "{deny:?}");
-        // refused, it becomes the card that offers to allow it
-        let refused = PICTURES.replace(r#""result":{"success""#, r#""result":{"rejected":{"reason":""},"was""#);
-        let mut t = Turn::default();
-        let out = t.feed(&serde_json::from_str(&refused).unwrap());
-        let end = t.feed(&json!({"type": "result", "subtype": "success", "usage": {}}));
-        assert!(out.iter().chain(&end).any(|o| matches!(o, Out::Blocked(b) if b[0]["name"] == "rbx_texture")), "a card for it");
     }
 
     #[test]

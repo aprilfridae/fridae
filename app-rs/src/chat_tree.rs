@@ -14,15 +14,11 @@
 //! - deleting the chat removes the folder and keeps the branch. T3 Code drops uncommitted changes there; Fridae
 //!   commits them on the branch first, so nothing a chat did is lost.
 
-use std::{
-    fs,
-    path::{Component, Path, PathBuf},
-};
+use std::path::Component;
 
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{paths, projects};
+use crate::prelude::*;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatTree {
@@ -39,12 +35,12 @@ pub struct ChatTree {
 impl ChatTree {
     pub fn is_jj(&self)->bool {self.branch.starts_with("jj/") && Path::new(&self.path).starts_with(root().join("jj"))}
     pub fn json(&self) -> Value {
-        json!({"method": if self.is_jj(){"jj"}else{"git"}, "path": self.path, "branch": self.branch, "base": self.base, "sub": self.sub, "folder": self.folder().display().to_string()})
+        json!({"method": if self.is_jj(){"jj"}else{"git"}, "path": self.path, "branch": self.branch, "base": self.base, "sub": self.sub, "folder": self.folder().shown()})
     }
 
     /// A saved worktree, only where Fridae makes them: a chat file can never point a chat's AI at another folder.
     pub fn read(v: &Value) -> Option<ChatTree> {
-        let s = |k: &str| v[k].as_str().map(str::trim).unwrap_or("").to_string();
+        let s = |k: &str| v.str(k).map(str::trim).unwrap_or("").to_string();
         let t = ChatTree { path: s("path"), branch: s("branch"), base: s("base"), sub: s("sub") };
         let sub_ok = Path::new(&t.sub).components().all(|c| matches!(c, Component::Normal(_)));
         (!t.path.is_empty() && branch_ok(&t.branch) && branch_ok(&t.base) && sub_ok && under_root(Path::new(&t.path))).then_some(t)
@@ -92,7 +88,7 @@ pub(crate) fn branch_ok(branch: &str) -> bool {
 /// words and 40 characters; "chat" when there are none.
 pub fn slug(words: &str) -> String {
     let mut out = String::new();
-    for w in words.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).take(6) {
+    for w in words.split(|c: char| !c.is_ascii_alphanumeric()).nonempty().take(6) {
         let w = w.to_ascii_lowercase();
         if !out.is_empty() && out.len() + 1 + w.len() > 40 { break; }
         if !out.is_empty() { out.push('-'); }
@@ -110,11 +106,10 @@ fn top_of(dir: &Path) -> Option<PathBuf> {
 
 /// `<repository folder's name>-<6 hex of its path>`: one folder of worktrees for each repository.
 pub(crate) fn repo_key(top: &Path) -> String {
-    let name: String = top.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+    let name: String = top.file_name().map(|n| n.shown()).unwrap_or_default()
         .chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '-' }).collect();
-    let name = name.trim_matches(['-', '.']).chars().take(40).collect::<String>();
-    let hash = Sha256::digest(canon(top).display().to_string().as_bytes());
-    format!("{}-{:02x}{:02x}{:02x}", if name.is_empty() { "project" } else { &name }, hash[0], hash[1], hash[2])
+    let name = clamp_chars(&name.trim_matches(['-', '.']), 40);
+    format!("{}-{}", if name.is_empty() { "project" } else { &name }, &paths::sha256(canon(top).shown())[..6])
 }
 
 pub(crate) fn branch_exists(top: &Path, branch: &str) -> bool {
@@ -158,14 +153,15 @@ pub fn git_refusal(project:&Path)->Option<String>{
 
 /// The project's folder within its repository, `/`-separated ("" at the top).
 fn sub_of(project: &Path, top: &Path) -> String {
-    canon(project).strip_prefix(canon(top)).map(|r| r.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect::<Vec<_>>().join("/")).unwrap_or_default()
+    canon(project).strip_prefix(canon(top)).map(|r| r.components().map(|c| c.as_os_str().shown()).joined("/")).unwrap_or_default()
 }
 
 /// Make a chat's worktree: a new branch from the project's current branch, checked out in its own folder.
+#[cfg(test)]
 pub fn create(project: &Path, words: &str) -> Result<ChatTree, String> {
     create_using(project,words,&crate::extensions::method())
 }
-pub fn create_using(project:&Path,words:&str,method:&str)->Result<ChatTree,String>{
+pub fn create_using(project:&Path,words:&str,method:&str)->Result<ChatTree>{
     if crate::jj::choose(project,method)?=="jj"{return crate::jj::make(project,words)}
     let base = base_of(project)?;
     let tip = tip_of(project, &base);
@@ -210,20 +206,20 @@ pub(crate) fn tip_of(dir: &Path, base: &str) -> String {
 
 /// Only for an existing chat. Leave the source checkout and its index alone. Apply the two
 /// layers separately so even a file edited again after staging keeps both versions.
-pub fn copy_for_chat(project: &Path, name: &str) -> Result<(ChatTree, String), String> {
+pub fn copy_for_chat(project: &Path, name: &str) -> Result<(ChatTree, String)> {
     copy_for_worker(project, name).map(|(tree, head, _)| (tree, head))
 }
 
 /// Fingerprint the copied edits so the lead cannot change between workers unnoticed.
-pub(crate) fn copy_for_worker(project: &Path, name: &str) -> Result<(ChatTree, String, [u8; 32]), String> {
+pub(crate) fn copy_for_worker(project: &Path, name: &str) -> Result<(ChatTree, String, [u8; 32])> {
     copy_using(project,name,&crate::extensions::method())
 }
-pub(crate) fn copy_using(project:&Path,name:&str,method:&str)->Result<(ChatTree,String,[u8;32]),String>{
+pub(crate) fn copy_using(project:&Path,name:&str,method:&str)->Result<(ChatTree,String,[u8;32])>{
     if crate::jj::choose(project,method)?=="jj"{let t=crate::jj::make(project,name)?;let base=t.base.clone();return Ok((t,base,[0;32]))}
     let top = top_of(project).ok_or("The project is not a Git repository.")?;
     let head = checked(&top, &["rev-parse", "--verify", "HEAD"])?;
     if !checked(project, &["ls-files", "--unmerged", "-z", "--", "."])?.is_empty() {
-        return Err("Resolve the project's Git conflicts before moving this chat.".into());
+        bail!("Resolve the project's Git conflicts before moving this chat.");
     }
     // from the very commit the edits are on, however far GitHub's copy of the branch has gone since
     let tree = make(project, name, &head, &base_of(project)?)?;
@@ -236,7 +232,7 @@ pub(crate) fn copy_using(project:&Path,name:&str,method:&str)->Result<(ChatTree,
     }
 }
 
-fn checked(dir: &Path, args: &[&str]) -> Result<String, String> {
+fn checked(dir: &Path, args: &[&str]) -> Result<String> {
     let (ok, out) = projects::git_in(dir, args);
     if ok { Ok(out) } else { Err(format!("Git could not copy the project changes. {out}")) }
 }
@@ -251,23 +247,23 @@ pub fn discard_copy(project: &Path, tree: &ChatTree, head: &str) {
 }
 
 // The Git runner returns capped text. Never treat an incomplete list as all files.
-fn names(project: &Path, args: &[&str]) -> Result<String, String> {
+fn names(project: &Path, args: &[&str]) -> Result<String> {
     let files = if args.first() == Some(&"diff") {
         let (ok, out) = projects::git_diff_names(project, args);
-        if !ok { return Err(format!("Git could not list the project changes. {out}")); }
+        if !ok { bail!("Git could not list the project changes. {out}"); }
         out
     } else {
         checked(project, args)?
     };
     if (!files.is_empty() && !files.ends_with('\0')) || files.contains('\u{fffd}') || files.len() >= 4 * 1024 * 1024 {
-        return Err("Git could not list every changed file safely. Check the project before retrying.".into());
+        bail!("Git could not list every changed file safely. Check the project before retrying.");
     }
     Ok(files)
 }
 
 // Stream the binary patch to the worktree's private Git directory, outside the checkout.
 // Hash it so we can detect edits made in the original checkout while the transfer ran.
-fn layer(project: &Path, dest: &Path, patch: &Path, head: &str, staged: bool, apply: bool) -> Result<Vec<u8>, String> {
+fn layer(project: &Path, dest: &Path, patch: &Path, head: &str, staged: bool, apply: bool) -> Result<Vec<u8>> {
     let file = patch.to_str().ok_or("Cannot read the worktree path.")?;
     let output = format!("--output={file}");
     let mut diff = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative"];
@@ -286,14 +282,14 @@ fn layer(project: &Path, dest: &Path, patch: &Path, head: &str, staged: bool, ap
     checked(project, &diff)?;
     let mut digest = Sha256::new();
     let size = {
-        let mut input = fs::File::open(patch).map_err(|e| e.to_string())?;
+        let mut input = fs::File::open(patch).str_err()?;
         let mut buffer = [0u8; 16384];
         loop {
-            let n = std::io::Read::read(&mut input, &mut buffer).map_err(|e| e.to_string())?;
+            let n = io::Read::read(&mut input, &mut buffer).str_err()?;
             if n == 0 { break; }
             digest.update(&buffer[..n]);
         }
-        input.metadata().map_err(|e| e.to_string())?.len()
+        input.metadata().str_err()?.len()
     };
     if apply && size > 0 {
         let mut args = vec!["apply", "--whitespace=nowarn"];
@@ -301,11 +297,11 @@ fn layer(project: &Path, dest: &Path, patch: &Path, head: &str, staged: bool, ap
         args.push(file);
         checked(dest, &args)?;
     }
-    fs::remove_file(patch).map_err(|e| e.to_string())?;
+    fs::remove_file(patch).str_err()?;
     Ok(digest.finalize().to_vec())
 }
 
-fn copy_changes(project: &Path, top: &Path, tree: &ChatTree, head: &str) -> Result<[u8; 32], String> {
+fn copy_changes(project: &Path, top: &Path, tree: &ChatTree, head: &str) -> Result<[u8; 32]> {
     let dest = Path::new(&tree.path);
     let changed = "The project changed during the copy. Try again when edits have stopped.";
     if checked(dest, &["rev-parse", "HEAD"])? != head { return Err(changed.into()); }
@@ -329,13 +325,13 @@ fn copy_changes(project: &Path, top: &Path, tree: &ChatTree, head: &str) -> Resu
         if looks_secret(&name.to_ascii_lowercase()) { continue; }
         let path = Path::new(name);
         if !path.components().all(|c| matches!(c, Component::Normal(_))) || name.split('/').any(|s| s.eq_ignore_ascii_case(".git")) {
-            return Err("Git returned an unsafe project path.".into());
+            bail!("Git returned an unsafe project path.");
         }
         let src = project.join(path);
         let dst = folder.join(path);
-        let meta = fs::symlink_metadata(&src).map_err(|e| e.to_string())?;
+        let meta = fs::symlink_metadata(&src).str_err()?;
         if !meta.is_file() || !canon(&src).starts_with(&source) {
-            return Err(format!("Cannot safely copy {name}. Check for untracked links or nested repositories."));
+            bail!("Cannot safely copy {name}. Check for untracked links or nested repositories.");
         }
         let parent = dst.parent().unwrap();
         let mut existing = parent;
@@ -344,11 +340,11 @@ fn copy_changes(project: &Path, top: &Path, tree: &ChatTree, head: &str) -> Resu
             existing = existing.parent().ok_or(changed)?;
         }
         if !canon(existing).starts_with(&target) || fs::symlink_metadata(&dst).is_ok() {
-            return Err(format!("Cannot safely copy {name} into the new worktree."));
+            bail!("Cannot safely copy {name} into the new worktree.");
         }
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        let mut input = fs::File::open(&src).map_err(|e| e.to_string())?;
-        let mut out = fs::File::create_new(&dst).map_err(|e| e.to_string())?;
+        fs::create_dir_all(parent).str_err()?;
+        let mut input = fs::File::open(&src).str_err()?;
+        let mut out = fs::File::create_new(&dst).str_err()?;
         digest.update(name.as_bytes());
         digest.update([0]);
         digest.update(meta.len().to_le_bytes());
@@ -357,14 +353,14 @@ fn copy_changes(project: &Path, top: &Path, tree: &ChatTree, head: &str) -> Resu
         let mut buffer = [0u8; 16384];
         let mut copied = 0u64;
         loop {
-            let n = std::io::Read::read(&mut input, &mut buffer).map_err(|e| e.to_string())?;
+            let n = io::Read::read(&mut input, &mut buffer).str_err()?;
             if n == 0 { break; }
-            std::io::Write::write_all(&mut out, &buffer[..n]).map_err(|e| format!("Could not copy {name}: {e}"))?;
+            io::Write::write_all(&mut out, &buffer[..n]).map_err(|e| format!("Could not copy {name}: {e}"))?;
             digest.update(&buffer[..n]);
             copied += n as u64;
         }
         if copied != meta.len() { return Err(changed.into()); }
-        out.set_permissions(meta.permissions()).map_err(|e| e.to_string())?;
+        out.set_permissions(meta.permissions()).str_err()?;
         copied_files.push((src, copied, meta.modified().ok()));
     }
     if checked(top, &["rev-parse", "HEAD"])? != head
@@ -382,23 +378,23 @@ fn copy_changes(project: &Path, top: &Path, tree: &ChatTree, head: &str) -> Resu
 
 /// The worktree of a chat forked from a chat that has one: a branch of its own, started where `from`'s branch is now
 /// (its last commit), whose pull request goes where `from`'s would.
-pub fn fork(project: &Path, from: &ChatTree, words: &str) -> Result<ChatTree, String> {
-    if from.is_jj(){if !from.present(){return Err("The jj workspace is unavailable.".into())} return crate::jj::make(&from.folder(),words)}
+pub fn fork(project: &Path, from: &ChatTree, words: &str) -> Result<ChatTree> {
+    if from.is_jj(){if !from.present(){bail!("The jj workspace is unavailable.")} return crate::jj::make(&from.folder(),words)}
     if !branch_exists(&top_of(project).ok_or("The project is not a git repository.")?, &from.branch) {
-        return Err(format!("The chat's branch {} is gone.", from.branch));
+        bail!("The chat's branch {} is gone.", from.branch);
     }
     make(project, words, &from.branch, &from.base)
 }
 
 /// A new branch `fridae/<words>` made at `start`, checked out in its own folder; `base` is what its pull request
 /// goes into.
-fn make(project: &Path, words: &str, start: &str, base: &str) -> Result<ChatTree, String> {
+fn make(project: &Path, words: &str, start: &str, base: &str) -> Result<ChatTree> {
     let top = top_of(project).ok_or("The project is not a git repository.")?;
     let sub = sub_of(project, &top);
     let home = root().join(repo_key(&top));
-    fs::create_dir_all(&home).map_err(|e| format!("Could not make the folder for chats' worktrees: {e}"))?;
+    fs::create_dir_all(&home).context("Could not make the folder for chats' worktrees")?;
     if !under_root(&home.join("x")) {
-        return Err("The folder for chats' worktrees leads outside Fridae's work folder.".into());
+        bail!("The folder for chats' worktrees leads outside Fridae's work folder.");
     }
     let words = slug(words);
     let _ = projects::git_in(&top, &["worktree", "prune"]);
@@ -406,40 +402,40 @@ fn make(project: &Path, words: &str, start: &str, base: &str) -> Result<ChatTree
         let leaf = if n == 1 { words.clone() } else { format!("{words}-{n}") };
         let (branch, path) = (format!("fridae/{leaf}"), home.join(&leaf));
         if fs::symlink_metadata(&path).is_ok() || branch_exists(&top, &branch) || branch_there(&top, &branch) { continue; }
-        let (ok, why) = projects::git_in(&top, &["worktree", "add", "-q", "-b", &branch, &path.display().to_string(), start]);
+        let (ok, why) = projects::git_in(&top, &["worktree", "add", "-q", "-b", &branch, &path.shown(), start]);
         if !ok {
             // another chat took the name a moment ago: the next one
             if why.contains("already exists") { continue; }
-            return Err(format!("Git could not make the chat's worktree: {}", why.trim()));
+            bail!("Git could not make the chat's worktree: {}", why.trim());
         }
         if !path.join(&sub).is_dir() {
             // the branch it starts from doesn't have the project's folder: no copy, so the AI never works elsewhere
-            let _ = projects::git_in(&top, &["worktree", "remove", "--force", &path.display().to_string()]);
+            let _ = projects::git_in(&top, &["worktree", "remove", "--force", &path.shown()]);
             let _ = projects::git_in(&top, &["branch", "-D", &branch]);
             let from = if branch_exists(&top, start) { start } else { base };
-            return Err(format!("The project's folder is not in {from}, so a worktree would not have it. Commit the project's files first."));
+            bail!("The project's folder is not in {from}, so a worktree would not have it. Commit the project's files first.");
         }
         // a branch of this name that was sent from here before is not this one
         for remote in ["origin", "github"] { let _ = projects::git_in(&top, &["update-ref", "-d", &crate::github::sent_ref(remote, &branch)]); }
-        return Ok(ChatTree { path: path.display().to_string(), branch, base: base.to_string(), sub });
+        return Ok(ChatTree { path: path.shown(), branch, base: base.to_string(), sub });
     }
     Err("Every name for the chat's branch is taken. Rename the chat, then try again.".into())
 }
 
 /// The worktree again, from its branch, when its folder is gone (the chat was deleted and put back, or the folder
 /// was removed by hand).
-pub fn restore(project: &Path, tree: &ChatTree) -> Result<(), String> {
-    if tree.is_jj() && !tree.present(){return Err("Restore this jj workspace before continuing.".into())}
+pub fn restore(project: &Path, tree: &ChatTree) -> Result {
+    if tree.is_jj() && !tree.present(){bail!("Restore this jj workspace before continuing.")}
     if tree.present() { return Ok(()); }
     let path = Path::new(&tree.path);
-    if !under_root(path) { return Err("The chat's worktree is outside Fridae's work folder.".into()); }
+    if !under_root(path) { bail!("The chat's worktree is outside Fridae's work folder."); }
     let top = top_of(project).ok_or("The project is not a git repository any more.")?;
     let _ = projects::git_in(&top, &["worktree", "prune"]);
     if !branch_exists(&top, &tree.branch) {
-        return Err(format!("The chat's branch {} is gone.", tree.branch));
+        bail!("The chat's branch {} is gone.", tree.branch);
     }
     if path.exists() && fs::read_dir(path).map_or(true, |mut d| d.next().is_some()) {
-        return Err(format!("Something else is in the chat's worktree folder ({}).", path.display()));
+        bail!("Something else is in the chat's worktree folder ({}).", path.display());
     }
     if let Some(up) = path.parent() { let _ = fs::create_dir_all(up); }
     let (ok, why) = projects::git_in(&top, &["worktree", "add", "-q", &tree.path, &tree.branch]);
@@ -449,7 +445,7 @@ pub fn restore(project: &Path, tree: &ChatTree) -> Result<(), String> {
 /// Commit whatever is not committed in the worktree on whatever it has checked out (its branch, unless the chat's AI
 /// left it elsewhere). Never the files Fridae writes there for the AI (`projects::stage_all`). True when there was
 /// something.
-pub fn commit_all(tree: &ChatTree, message: &str) -> Result<bool, String> { commit_in(Path::new(&tree.path), message) }
+pub fn commit_all(tree: &ChatTree, message: &str) -> Result<bool> { commit_in(Path::new(&tree.path), message) }
 
 /// Git, with Fridae's stand-in name when the user has given git none.
 pub(crate) fn git_as(dir: &Path, args: &[&str]) -> (bool, String) {
@@ -462,23 +458,23 @@ pub(crate) fn git_as(dir: &Path, args: &[&str]) -> (bool, String) {
 }
 
 /// `commit_all` for any checkout.
-pub(crate) fn commit_in(dir: &Path, message: &str) -> Result<bool, String> {
+pub(crate) fn commit_in(dir: &Path, message: &str) -> Result<bool> {
     let (ok, status) = projects::git_in(dir, &["status", "--porcelain"]);
-    if !ok { return Err(format!("Git could not read the chat's worktree: {}", status.trim())); }
+    if !ok { bail!("Git could not read the chat's worktree: {}", status.trim()); }
     if status.trim().is_empty() { return Ok(false); }
     let (added, why) = projects::stage_all(dir);
-    if !added { return Err(format!("Git could not stage the chat's changes: {}", why.trim())); }
+    if !added { bail!("Git could not stage the chat's changes: {}", why.trim()); }
     if projects::git_in(dir, &["diff", "--cached", "--quiet"]).0 { return Ok(false); }
     let (done, why) = git_as(dir, &["commit", "--no-verify", "-q", "-m", message]);
     if done { Ok(true) } else { Err(format!("Git could not commit the chat's changes: {}", why.trim())) }
 }
 
 /// The folder goes, the branch stays: leftovers are committed on it first.
-pub fn release(project: &Path, tree: &ChatTree, chat_name: &str) -> Result<(), String> {
+pub fn release(project: &Path, tree: &ChatTree, chat_name: &str) -> Result {
     // Preserve jj workspaces and unsnapshotted files for review after a chat closes.
     if tree.is_jj(){return Ok(())}
     let path = Path::new(&tree.path);
-    if !under_root(path) { return Err("The chat's worktree is outside Fridae's work folder.".into()); }
+    if !under_root(path) { bail!("The chat's worktree is outside Fridae's work folder."); }
     if !tree.present() { return Ok(()); }
     let name: String = chat_name.chars().filter(|c| !c.is_control()).take(80).collect();
     commit_all(tree, &format!("Work left in the chat \u{201c}{}\u{201d} (Fridae)", name.trim()))?;
@@ -543,7 +539,7 @@ pub(crate) fn covered(at: &Path, from: &str, to: &str) -> Vec<String> {
 
 /// Commits made on a detached HEAD (a rebase or checkout the chat's AI left half done) are on no branch and would go
 /// with the folder: a branch next to the chat's (`<branch>-left`) keeps them.
-fn keep_loose_head(tree: &ChatTree) -> Result<(), String> {
+fn keep_loose_head(tree: &ChatTree) -> Result {
     let dir = Path::new(&tree.path);
     if projects::git_in(dir, &["symbolic-ref", "-q", "HEAD"]).0 {
         return Ok(()); // on a branch, which keeps its commits
@@ -561,7 +557,7 @@ fn keep_loose_head(tree: &ChatTree) -> Result<(), String> {
             return Ok(());
         }
         if !why.contains("already exists") {
-            return Err(format!("Git could not keep the chat's last commits on a branch: {}", why.trim()));
+            bail!("Git could not keep the chat's last commits on a branch: {}", why.trim());
         }
     }
     Err("Git could not keep the chat's last commits on a branch.".into())
@@ -576,9 +572,9 @@ pub(crate) const SECRET_ENDS: [&str; 7] = [".pem", ".key", ".p12", ".pfx", ".key
 /// Fridae writes for an AI) in any commit the branch would send to GitHub: every commit on it no remote has yet,
 /// the unsent ones of the branch it was made from too. Pushed, they would stay in the repository's history even once
 /// deleted. An error when git cannot tell, and then nothing is sent.
-pub fn secret_files(tree: &ChatTree) -> Result<Vec<String>, String> { secret_files_on(Path::new(&tree.path), &tree.branch) }
+pub fn secret_files(tree: &ChatTree) -> Result<Vec<String>> { secret_files_on(Path::new(&tree.path), &tree.branch) }
 
-pub(crate) fn secret_files_on(dir: &Path, branch: &str) -> Result<Vec<String>, String> {
+pub(crate) fn secret_files_on(dir: &Path, branch: &str) -> Result<Vec<String>> {
     let head = format!("refs/heads/{branch}");
     let mut specs: Vec<String> = [":(top,glob,icase)**/.env", ":(top,glob,icase)**/.env.*"].map(String::from).to_vec();
     specs.extend(SECRET_NAMES.iter().map(|n| format!(":(top,glob,icase)**/{n}")));
@@ -590,9 +586,9 @@ pub(crate) fn secret_files_on(dir: &Path, branch: &str) -> Result<Vec<String>, S
     let (ok, out) = projects::git_in(dir, &args);
     if !ok {
         let said = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
-        return Err(format!("Nothing was sent: Fridae could not look through the branch's commits for files that hold secrets. Git said: {said}"));
+        bail!("Nothing was sent: Fridae could not look through the branch's commits for files that hold secrets. Git said: {said}");
     }
-    let mut found: Vec<String> = out.split('\0').map(str::trim).filter(|f| !f.is_empty() && looks_secret(f)).map(str::to_string).collect();
+    let mut found: Vec<String> = out.split('\0').map(str::trim).filter(|f| !f.is_empty() && looks_secret(f)).owned().collect();
     found.sort();
     found.dedup();
     Ok(found)

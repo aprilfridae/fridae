@@ -2,18 +2,18 @@
 import { store } from "../store";
 import { host } from "../host";
 import { H } from "../chat/host";
-import { closeRoutines, closeSetup, closeUsage, openRoutines, openSetup, openUsage } from "../windows";
+import { closeSetup, closeUsage, openRoutines, openSetup, openUsage } from "../windows";
 import { match, type Cmd } from "./keys";
 import { openPalette, pal, closePalette } from "./state";
-import { findOpen } from "../chat/Find";
-import { changesToggle } from "../changes/Changes";
-import { ovMode, setMode } from "../overview/mode";
-import { noteFindOpen } from "../overview/Knowledge";
+import { findOpen } from "../chat/finder";
+import { changesToggle } from "../changes/state";
+import { noteFindOpen, ovMode, setMode } from "../overview/mode";
 import { exportChat } from "../chat/convo";
+import { halt } from "../util";
 
 export const exportCurrent = () => { closePalette(); exportChat(H.view === "chat" && H.current ? H.agents.get(H.current) : null); };
 export const projectChats = () => (H.projectChats ? H.projectChats(H.curProj || "") : []).map((p: any) => ({ id: p.id, name: p.name }));
-export const leaveWindows = () => { closeSetup(); closeUsage(); closeRoutines(); };
+export const leaveWindows = () => { closeSetup(); closeUsage(); };
 
 export function run(cmd: Cmd, n?: number) {
   if (cmd !== "palette" && cmd !== "searchAll" && cmd !== "keys") closePalette();
@@ -45,8 +45,8 @@ export function installKeys() {
     if (e.defaultPrevented) return;
     const m = match(e); if (!m) return;
     const b = document.body.classList;
-    if ((b.contains("setup") || b.contains("usage") || b.contains("routines") || store.get().settings.open) && !OVER_OK.has(m.cmd)) return;
-    e.preventDefault(); e.stopPropagation();
+    if ((b.contains("setup") || b.contains("usage") || store.get().settings.open) && !OVER_OK.has(m.cmd)) return;
+    halt(e);
     run(m.cmd, m.n);
   });
 }

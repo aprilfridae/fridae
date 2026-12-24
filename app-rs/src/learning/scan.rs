@@ -2,12 +2,10 @@
 //! secrets, prompt injection and commands that send data out. The same check as Python's `rbxlearn.scan`, kept in
 //! step by `tests/data/scan_cases.json`.
 
-use std::sync::LazyLock;
-
 use regex::Regex;
 
-use std::collections::HashMap;
-use std::sync::Mutex;
+use crate::prelude::*;
+use crate::store_util::{compiled, flat_ws};
 
 /// One thing the scan found: its `kind` ("secret", "injection" or "exfil") and `what`, in a few words (a secret is
 /// never repeated in it).
@@ -20,8 +18,8 @@ pub struct Finding {
 /// What the scan finds in `text`. Secrets are what `compact::mask` would hide, but not the user's name or home
 /// folder, which are fine in notes.
 pub fn scan(text: &str) -> Vec<Finding> {
-    let home = crate::paths::home_dir().to_string_lossy().to_string();
-    let user = std::env::var("USER").ok().filter(|u| !u.trim().is_empty()).or_else(|| std::env::var("USERNAME").ok().filter(|u| !u.trim().is_empty()));
+    let home = paths::home_dir().shown();
+    let user = env::var("USER").ok().nonblank().or_else(|| env::var("USERNAME").ok().nonblank());
     scan_with(text, &home, user.as_deref())
 }
 
@@ -62,35 +60,24 @@ static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:https?|ftp)://").unwrap());
+static URL: Pattern = Pattern::new(r"(?i)\b(?:https?|ftp)://");
 
 /// What a finding says it found: short, on one line, anything secret masked.
 fn shown(s: &str) -> String {
-    let s = crate::compact::mask(&super::flat_ws(s));
-    if s.chars().count() > 60 { format!("{}...", s.chars().take(57).collect::<String>()) } else { s }
+    let s = crate::compact::mask(&flat_ws(s));
+    if s.chars().count() > 60 { format!("{}...", clamp_chars(&s, 57)) } else { s }
 }
 
-/// The login name's whole-word matcher, compiled once per name instead of on every scan.
+/// The login name's whole-word matcher.
 fn user_regex(user: &str) -> Regex {
-    const MAX: usize = 16;
-    static CACHE: LazyLock<Mutex<HashMap<String, Regex>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(re) = cache.get(user) {
-        return re.clone();
-    }
-    if cache.len() >= MAX {
-        cache.clear();
-    }
-    let re = Regex::new(&format!(r"\b{}\b", regex::escape(user))).expect("username regex");
-    cache.insert(user.to_string(), re.clone());
-    re
+    compiled(&format!(r"\b{}\b", regex::escape(user))).expect("username regex")
 }
 
 /// The user's home folder and login name taken out (they are fine in notes) before secrets are looked for.
 fn without_home(text: &str, home: &str, user: Option<&str>) -> String {
     let home = home.trim_end_matches(['/', '\\']);
     let mut out = if home.len() > 1 { text.replace(home, "~") } else { text.to_string() };
-    let user = user.map(str::to_string).unwrap_or_else(|| home.rsplit(['/', '\\']).next().unwrap_or("").to_string());
+    let user = user.owned().unwrap_or_else(|| home.rsplit(['/', '\\']).next().unwrap_or("").to_string());
     let user = user.trim();
     if user.chars().count() >= 3 {
         out = user_regex(user).replace_all(&out, "user").to_string();

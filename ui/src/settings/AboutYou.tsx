@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { at } from "../remote/route";
-import { post } from "../util";
+import { clamp, post, valOf } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { resolvePage, whenOpened } from "./state";
@@ -19,7 +19,7 @@ export function AboutYou({ machine = "" }: { machine?: string } = {}) {
   useEffect(() => {
     const ta = taRef.current; if (!ta) return;
     ta.style.height = "auto";
-    ta.style.height = Math.max(132, Math.min(ta.scrollHeight + 2, 320)) + "px";
+    ta.style.height = clamp(ta.scrollHeight + 2, 132, 320) + "px";
   }, [text]);
 
   const load = async (force?: boolean) => {
@@ -53,7 +53,7 @@ export function AboutYou({ machine = "" }: { machine?: string } = {}) {
         after={<div class="ay">
           <textarea id="ay-text" ref={taRef} spellcheck={false} value={text} disabled={loading || saving}
             placeholder="For example, I prefer short replies." aria-describedby="ay-n"
-            onInput={(e) => { const v = (e.target as HTMLTextAreaElement).value; dirtyRef.current = v !== savedRef.current; setText(v); if (said) setSaid(""); if (err) setErr(""); }}
+            onInput={(e) => { const v = valOf(e); dirtyRef.current = v !== savedRef.current; setText(v); if (said) setSaid(""); if (err) setErr(""); }}
             onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && dirty && !saving) { e.preventDefault(); save(); } }} />
           <div class={"gauge" + (n > cap ? " over" : n > cap * 0.85 ? " near" : "")} id="ay-gauge">
             <span class="bar" aria-hidden="true"><i style={{ width: pct + "%" }} /></span>

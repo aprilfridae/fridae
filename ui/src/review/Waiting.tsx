@@ -8,7 +8,7 @@ import { H } from "../chat/host";
 const FEW = 3;
 
 export function Waiting({ path }: { path: string }) {
-  const r = useStore((s) => s.review[path]), done = useStore((s) => s.reviewDone), jump = useStore((s) => s.reviewJump);
+  const r = useStore((s) => s.review[path]), done = useStore("reviewDone"), jump = useStore("reviewJump");
   const box = useRef<HTMLElement>(null);
   const [flash, setFlash] = useState(""), [all, setAll] = useState(false);
   // placeWaiting keeps the row mounted until its exit finishes.

@@ -5,6 +5,7 @@ import { host } from "../host";
 import { aiName } from "../ai";
 import { at, bare } from "../remote/route";
 import { fmtTokens } from "../util";
+import { remember, remembered } from "../saved";
 
 /* What the Stats panel shows: "all" or an AI's id for AI usage; "social" or "social:<platform>" for Socials (socialStats.ts). */
 export const usagePick = cell("all");
@@ -12,21 +13,21 @@ export type WindowDays = 7 | 14 | 30;
 export type UsageMetric = "new" | "total" | "turns" | "cost";
 
 export const readPref = <T extends string>(k: string, ok: readonly T[], def: T): T => {
-  try { const v = localStorage.getItem(k) as T | null; return v && ok.includes(v) ? v : def; } catch { return def; }
+  const v = remembered(k) as T | null;
+  return v && ok.includes(v) ? v : def;
 };
-export const keepPref = (k: string, v: string | number) => { try { localStorage.setItem(k, String(v)); } catch {} };
 
 export const usageWindow = cell<WindowDays>(Number(readPref("usage_days", ["7", "14", "30"], "14")) as WindowDays);
 export const usageMetric = cell<UsageMetric>(readPref("usage_metric", ["new", "turns"], "new"));
-export const setUsageWindow = (d: WindowDays) => { usageWindow.set(d); keepPref("usage_days", d); };
-export const setUsageMetric = (m: UsageMetric) => { const n: UsageMetric = m === "turns" ? "turns" : "new"; usageMetric.set(n); keepPref("usage_metric", n); };
+export const setUsageWindow = (d: WindowDays) => { usageWindow.set(d); remember("usage_days", d); };
+export const setUsageMetric = (m: UsageMetric) => { const n: UsageMetric = m === "turns" ? "turns" : "new"; usageMetric.set(n); remember("usage_metric", n); };
 
-export const AI_ORDER = ["claude", "gemini", "chatgpt", "cursor", "opencode"];
+const AI_ORDER = ["claude", "gemini", "chatgpt", "cursor", "opencode"];
+export const aiRank = (id: string) => { const i = AI_ORDER.indexOf(id); return i < 0 ? 99 : i; };
 const MAX_DAYS = 30;
 export const usageId = (ai: string) => (ai === "codex" ? "chatgpt" : ai);
 export function usageAis(ais: string[], limited: string[], ran: string[]) {
-  const rank = (id: string) => { const i = AI_ORDER.indexOf(id); return i < 0 ? 99 : i; };
-  return [...new Set([...ais, ...limited, ...ran].map(usageId))].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  return [...new Set([...ais, ...limited, ...ran].map(usageId))].sort((a, b) => aiRank(a) - aiRank(b) || a.localeCompare(b));
 }
 
 export const emptySum = (): Sum => ({ total: 0, input: 0, output: 0, cached: 0, cacheWrite: 0, cost: 0, turns: 0, quiet: 0 });

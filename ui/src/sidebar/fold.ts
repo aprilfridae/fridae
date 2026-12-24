@@ -1,13 +1,10 @@
 import { cell } from "../store";
 import type { Chat } from "../store";
+import { remember, rememberedObject } from "../saved";
 
 export const redraw = cell(0);
 
-let xpFold: Record<string, boolean> = {};
-try {
-  const f = JSON.parse(localStorage.getItem("experts-shown") || "{}");
-  if (f && typeof f === "object") xpFold = f;
-} catch {}
+const xpFold: Record<string, boolean> = rememberedObject("experts-shown");
 
 export const xpAuto = new Set<string>();
 export const xpOpen = (id: string, active = false) => (id in xpFold ? xpFold[id] : active || xpAuto.has(id));
@@ -18,7 +15,7 @@ export function setXpOpen(id: string, on: boolean, active = false) {
   if (!!on === !!active) delete xpFold[id];
   else xpFold[id] = !!on;
   if (on) grow.add("k:" + id);
-  try { localStorage.setItem("experts-shown", JSON.stringify(xpFold)); } catch {}
+  remember("experts-shown", xpFold);
 }
 
 export function autoXpOpen(id: string) {

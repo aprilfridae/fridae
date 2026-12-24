@@ -2,15 +2,15 @@
 //! system, each AI's program (found or not, its version as its own files say, and whether it is signed in), Roblox
 //! Studio and the plugin, Blender and git, and the errors chats showed since the app started. Every line is cleaned
 //! first: no keys or tokens, no email addresses, no home folder and no user name. No AI program is run to make it.
-use std::{collections::HashMap, fs, path::Path, sync::{LazyLock, Mutex}};
 
 use regex::Regex;
-use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::{
     agents::BUS,
-    paths::{self, VERSION},
-    plugin, store_util,
+    paths::VERSION,
+    plugin,
+    store_util::{self, compiled},
 };
 
 /// The most recent errors the report lists, and how much of each.
@@ -36,7 +36,7 @@ fn text() -> String {
             None => "not found".into(),
         };
         let s = &sign_in[ai];
-        let signed = match (s["offered"] == true, s["state"].as_str()) {
+        let signed = match (s["offered"] == true, s.str("state")) {
             (true, Some("in")) => ", signed in",
             (true, Some("out")) => ", signed out",
             (true, _) => ", sign-in not known",
@@ -45,8 +45,8 @@ fn text() -> String {
         out.push(format!("- {}: {found}{signed}{}", name(ai), if ai == default { " (new chats start on it)" } else { "" }));
     }
     let p = plugin::status();
-    let plugin_line = match p["installed_version"].as_str() {
-        Some(v) => format!("version {v} installed, this app's is {}{}", p["wanted_version"].as_str().unwrap_or("?"), if p["connected"] == true { ", connected" } else { ", not connected" }),
+    let plugin_line = match p.str("installed_version") {
+        Some(v) => format!("version {v} installed, this app's is {}{}", p.str("wanted_version").unwrap_or("?"), if p["connected"] == true { ", connected" } else { ", not connected" }),
         None => "not installed".into(),
     };
     let update = crate::update::state();
@@ -57,8 +57,8 @@ fn text() -> String {
         format!("- Roblox Studio's MCP server: {}", presence(paths::studio_mcp().is_some(), "on")),
         format!("- Studio plugin: {plugin_line}"),
         format!("- Blender: {}", presence(paths::find_blender().is_some(), "found")),
-        format!("- Git: {}", presence(crate::projects::git_installed(), "found")),
-        format!("- Updates: {}{}", update["status"].as_str().filter(|s| !s.is_empty()).unwrap_or("not checked"), update["error"].as_str().map(|e| format!(" ({e})")).unwrap_or_default()),
+        format!("- Git: {}", presence(projects::git_installed(), "found")),
+        format!("- Updates: {}{}", update.str("status").nonempty().unwrap_or("not checked"), update.str("error").map(|e| format!(" ({e})")).unwrap_or_default()),
         String::new(),
     ]);
     let errors: Vec<String> = BUS.recent_errors().into_iter().map(|s| one_line(&s)).collect();
@@ -68,7 +68,7 @@ fn text() -> String {
         out.push(format!("Recent errors (the last {} since the app started, newest last)", errors.len().min(ERRORS)));
         out.extend(errors[errors.len().saturating_sub(ERRORS)..].iter().map(|e| format!("- {e}")));
     }
-    let studio_errors = p["recent_errors"].as_u64().unwrap_or(0);
+    let studio_errors = p.uint("recent_errors");
     if studio_errors > 0 {
         out.push(format!("Studio's output showed {studio_errors} errors in the last five minutes."));
     }
@@ -77,7 +77,7 @@ fn text() -> String {
 
 /// One error on one line, cut short.
 fn one_line(text: &str) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = text.split_whitespace().joined(" ");
     match flat.char_indices().nth(ERROR_CHARS) {
         Some((at, _)) => format!("{}...", &flat[..at]),
         None => flat,
@@ -99,16 +99,16 @@ fn name(ai: &str) -> &'static str {
 fn system() -> String {
     let named = if cfg!(target_os = "macos") {
         let plist = fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").unwrap_or_default();
-        static V: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<key>ProductVersion</key>\s*<string>([^<]+)</string>").unwrap());
+        static V: Pattern = Pattern::new(r"<key>ProductVersion</key>\s*<string>([^<]+)</string>");
         format!("macOS {}", V.captures(&plist).map(|c| c[1].to_string()).unwrap_or_default())
     } else if cfg!(target_os = "linux") {
         fs::read_to_string("/etc/os-release").unwrap_or_default().lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| v.trim_matches('"').to_string()).unwrap_or_else(|| "Linux".into())
     } else if cfg!(windows) {
         "Windows".into()
     } else {
-        std::env::consts::OS.into()
+        env::consts::OS.into()
     };
-    format!("{} ({})", named.trim(), std::env::consts::ARCH)
+    format!("{} ({})", named.trim(), env::consts::ARCH)
 }
 
 /// An AI program's version from its own files, without running it: the npm package it belongs to (its package.json
@@ -136,13 +136,13 @@ fn version_of(ai: &str, program: &Path) -> Option<String> {
 
 fn package_version(file: &Path) -> Option<String> {
     let v: Value = store_util::read_json_or_default(file);
-    v["name"].as_str()?;
-    v["version"].as_str().map(str::to_string)
+    v.str("name")?;
+    v.owned("version")
 }
 
 /// The last folder or file name on the path that is a version ("2.1.40", "v0.20.0", "2025.11.25-d5b3271").
 fn version_in_path(path: &Path) -> Option<String> {
-    static V: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^v?(\d+\.\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.\-]+)?)$").unwrap());
+    static V: Pattern = Pattern::new(r"^v?(\d+\.\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.\-]+)?)$");
     path.components().rev().find_map(|c| V.captures(&c.as_os_str().to_string_lossy()).map(|m| m[1].to_string()))
 }
 
@@ -151,11 +151,11 @@ fn version_in_path(path: &Path) -> Option<String> {
 /// The report's text with nothing private left in it.
 pub fn clean(text: &str) -> String {
     let home = paths::home_dir();
-    let user = std::env::var("USER")
-        .or_else(|_| std::env::var("USERNAME"))
+    let user = env::var("USER")
+        .or_else(|_| env::var("USERNAME"))
         .ok()
-        .filter(|u| !u.trim().is_empty())
-        .or_else(|| home.file_name().and_then(|n| n.to_str()).map(str::to_string))
+        .nonblank()
+        .or_else(|| home.name_text().owned())
         .unwrap_or_default();
     crate::compact::known_secrets().into_iter().fold(clean_with(text, &home.to_string_lossy(), &user), |acc, secret| {
         if acc.contains(&secret) { acc.replace(&secret, "[secret]") } else { acc }
@@ -193,23 +193,6 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Compiled this-machine scrub patterns, keyed by source: a report runs the same home folder and login name
-/// every time, so each pattern is compiled once and reused.
-fn scrub_regex(pattern: &str) -> Option<Regex> {
-    const MAX: usize = 32;
-    static CACHE: LazyLock<Mutex<HashMap<String, Option<Regex>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(re) = cache.get(pattern) {
-        return re.clone();
-    }
-    if cache.len() >= MAX {
-        cache.clear();
-    }
-    let re = Regex::new(pattern).ok();
-    cache.insert(pattern.to_string(), re.clone());
-    re
-}
-
 fn clean_with(text: &str, home: &str, user: &str) -> String {
     let mut s = text.to_string();
     // this computer's own home folder first, whatever its name, written with either slash
@@ -217,7 +200,7 @@ fn clean_with(text: &str, home: &str, user: &str) -> String {
     if home.len() > 1 {
         for h in [home.to_string(), home.replace('\\', "/"), home.replace('/', "\\")] {
             let pattern = format!("(?i){}", regex::escape(&h));
-            s = scrub_regex(&pattern).map(|re| re.replace_all(&s, "~").into_owned()).unwrap_or(s);
+            s = compiled(&pattern).map(|re| re.replace_all(&s, "~").into_owned()).unwrap_or(s);
         }
     }
     for (re, to) in RULES.iter() {
@@ -225,13 +208,13 @@ fn clean_with(text: &str, home: &str, user: &str) -> String {
     }
     // anything long and opaque that is left (a key with no name beside it): 32+ base64/hex/token chars including '/'
     // for AWS/OAuth secrets, while preserving normal slash-separated filesystem paths.
-    static OPAQUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9_+\-/]{32,}={0,2}").unwrap());
+    static OPAQUE: Pattern = Pattern::new(r"[A-Za-z0-9_+\-/]{32,}={0,2}");
     s = OPAQUE.replace_all(&s, |c: &regex::Captures| {
         let tok = &c[0];
         let is_path = tok.starts_with('/') || (tok.contains('/') && tok.contains('.') && tok.matches('/').count() >= 3);
         if tok.chars().any(|ch| ch.is_ascii_digit()) && tok.chars().any(|ch| ch.is_ascii_alphabetic()) && !is_path { "[secret]" } else { tok }.to_string()
     }).into_owned();
-    if user.chars().count() >= 3 && let Some(re) = scrub_regex(&format!(r"(?i)\b{}\b", regex::escape(user))) {
+    if user.chars().count() >= 3 && let Some(re) = compiled(&format!(r"(?i)\b{}\b", regex::escape(user))) {
         s = re.replace_all(&s, "[user]").into_owned();
     }
     s

@@ -60,11 +60,9 @@ mod tests {
 }
 
 mod providers;
-use crate::{github, paths, projects};
+use crate::prelude::*;
+use crate::github;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::{fs, path::Path};
 
 #[derive(Serialize, Deserialize, Default)]
 struct Connection {
@@ -93,8 +91,7 @@ fn scope_ok(provider: &str, scope: &str) -> bool {
                 })
         }
         "linear" | "jira" => scope
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+            .is_plain("_"),
         _ => false,
     }
 }
@@ -104,7 +101,7 @@ fn jira_host(site: &str) -> bool {
             && s.len() <= 63
             && !s.starts_with('-')
             && !s.ends_with('-')
-            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && s.is_plain("-")
     })
 }
 fn remote_scope(provider: &str, url: &str) -> Option<String> {
@@ -121,8 +118,8 @@ fn remote_scope(provider: &str, url: &str) -> Option<String> {
 }
 
 const TRACKERS: [&str; 4] = ["github", "gitlab", "linear", "jira"];
-fn tracker_file(project: &str, provider: &str) -> std::path::PathBuf {
-    let hash = paths::hex(&Sha256::digest(project.as_bytes()));
+fn tracker_file(project: &str, provider: &str) -> PathBuf {
+    let hash = paths::sha256(project);
     paths::private_dir()
         .join("issue-trackers")
         .join(format!("{hash}-{provider}.json"))
@@ -133,10 +130,10 @@ pub(crate) fn forget(project: &str) {
     }
 }
 pub fn handle(body: &Value) -> Value {
-    handle_checked(body).unwrap_or_else(|e| json!({"ok":false,"error":e}))
+    handle_checked(body).unwrap_or_else(|e| err_json(e))
 }
-fn handle_checked(body: &Value) -> Result<Value, String> {
-    let field = |key: &str| body[key].as_str().unwrap_or("").trim();
+fn handle_checked(body: &Value) -> Result<Value> {
+    let field = |key: &str| body.text(key).trim();
     let project = field("project");
     let provider = field("provider");
     let action = field("action");
@@ -146,15 +143,15 @@ fn handle_checked(body: &Value) -> Result<Value, String> {
         .ok_or("Open a saved project first.")?;
     let project = path.as_str();
     if !TRACKERS.contains(&provider) {
-        return Err("Unknown issue tracker.".into());
+        bail!("Unknown issue tracker.");
     }
     let file = tracker_file(project, provider);
     let saved: Option<Connection> = match fs::read(&file) {
         Ok(b) => {
             Some(serde_json::from_slice(&b).map_err(|_| "Could not read tracker configuration.")?)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return Err("Could not open tracker settings.".into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => bail!("Could not open tracker settings."),
     };
     if action == "settings" {
         let hint = if saved.is_none() && matches!(provider, "github" | "gitlab") {
@@ -191,10 +188,10 @@ fn handle_checked(body: &Value) -> Result<Value, String> {
         saved.ok_or("Connect this issue tracker first.")?
     };
     if !scope_ok(provider, &config.scope) {
-        return Err("Enter a valid repository or project key.".into());
+        bail!("Enter a valid repository or project key.");
     }
     if provider == "jira" && (!jira_host(&config.site) || !config.email.contains('@')) {
-        return Err("Enter your Jira Cloud host and account email.".into());
+        bail!("Enter your Jira Cloud host and account email.");
     }
     let token = if provider == "github" && config.token.is_empty() {
         github::read_token().ok_or("Sign in to GitHub or enter a token.")?
@@ -202,16 +199,16 @@ fn handle_checked(body: &Value) -> Result<Value, String> {
         config.token.clone()
     };
     if token.is_empty() || token.len() > 8192 || token.chars().any(char::is_control) {
-        return Err("Enter a valid access token.".into());
+        bail!("Enter a valid access token.");
     }
     if !matches!(action, "list" | "comment" | "status" | "connect" | "create") {
-        return Err("Unknown issue action.".into());
+        bail!("Unknown issue action.");
     }
     if (action == "create" && field("title").is_empty())
         || (action == "comment" && field("comment").is_empty())
         || (matches!(action, "comment" | "status") && field("id").is_empty())
     {
-        return Err("Missing issue details.".into());
+        bail!("Missing issue details.");
     }
     let check = json!({"action":"list"});
     let mut result = providers::request(
@@ -223,11 +220,11 @@ fn handle_checked(body: &Value) -> Result<Value, String> {
         if connecting { &check } else { body },
     )?;
     if action == "status" && !field("state").is_empty() && result["states"].is_array() {
-        return Err("That status is unavailable. Refresh the issue and try again.".into());
+        bail!("That status is unavailable. Refresh the issue and try again.");
     }
     if connecting {
         if !projects::known(project) {
-            return Err("Project removed.".into());
+            bail!("Project removed.");
         }
         crate::task_queue::write_private_json_700(&file, &config)
             .map_err(|_| "Could not save issue tracker settings.")?;

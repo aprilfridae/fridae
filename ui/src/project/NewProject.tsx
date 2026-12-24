@@ -25,11 +25,12 @@ export async function openCreatedProject(project: any) {
 }
 
 import { installs } from "../settings/catalog";
+import { valOf } from "../util";
 export function NewProject() {
   const local=installs.use();
-  const here = useStore((s) => s.projReply), machines = useStore((s) => s.machines), st = useStore((s) => s.status) || {};
+  const here = useStore("projReply"), machines = useStore("machines"), st = useStore("status") || {};
   const webMode = !!st.web_mode;
-  useStore((s) => s.here);
+  useStore("here");
   /* shorts: a Roblox game can have the Shorts panel too. gitSet: the git switch was touched, so the kind stops deciding it. */
   const [shorts, setShorts] = useState(false), [gitSet, setGitSet] = useState(false);
   const [kind, setKind] = useState("plain"), [parent, setParent] = useState(""), [git, setGit] = useState(true), [note, setNote] = useState(""), [busy, setBusy] = useState(false);
@@ -128,7 +129,7 @@ export function NewProject() {
         <p class="sub where" id="np-where">{"It goes in " + where + " \u00a0"}{!m && <button class="linkish" id="np-where-b" onClick={changeParent}>Change</button>}</p>
         {webMode && !m && webPick && (
           <div class="keyrow" id="np-web-path-row">
-            <input type="text" id="np-web-path" placeholder={webPick === "parent" ? "Server parent folder (e.g. /home/user/projects)" : "Existing folder path on server (e.g. /home/user/my-app)"} autocomplete="off" aria-label="Server folder path" value={webPath} onInput={(e) => setWebPath((e.target as HTMLInputElement).value)}
+            <input type="text" id="np-web-path" placeholder={webPick === "parent" ? "Server parent folder (e.g. /home/user/projects)" : "Existing folder path on server (e.g. /home/user/my-app)"} autocomplete="off" aria-label="Server folder path" value={webPath} onInput={(e) => setWebPath(valOf(e))}
               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submitWebPath(); } else if (e.key === "Escape") setWebPick(""); }} />
             <button type="button" class="pill" disabled={busy} onClick={submitWebPath}>{webPick === "parent" ? "Set folder" : "Add folder"}</button>
           </div>
@@ -143,7 +144,3 @@ export function NewProject() {
     </div>
   );
 }
-
-export const newProject = {
-  open() { host.loadProjects(); setTimeout(() => (document.getElementById("np-name") as HTMLInputElement | null)?.focus(), 0); },
-};

@@ -12,6 +12,7 @@ import { closeMenu, openRowMenu } from "./ProjectMenu";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { ExpertRowView, FewRowView, MoreRowView, SecRowView, ThreadCardRowView } from "./rows";
 import { markRead, settling } from "./org";
+import { halt, listen, noSlash } from "../util";
 
 const navNow = () => store.get().nav;
 
@@ -27,12 +28,12 @@ function draw(r: Row): any {
 }
 
 export function List() {
-  const nav = useStore((s) => s.nav), chats = useStore((s) => s.chats), projects = useStore((s) => s.projects);
-  const review = useStore((s) => s.review), reviewDone = useStore((s) => s.reviewDone), saved = useStore((s) => s.saved);
-  const teams = useStore((s) => s.teams), ais = useStore((s) => s.ais), machines = useStore((s) => s.machines);
-  const directorChatIds = useStore((s) => s.directorChatIds), agentChatIds = useStore((s) => s.agentChatIds), here = useStore((s) => s.here);
+  const nav = useStore("nav"), chats = useStore("chats"), projects = useStore("projects");
+  const review = useStore("review"), reviewDone = useStore("reviewDone"), saved = useStore("saved");
+  const teams = useStore("teams"), ais = useStore("ais"), machines = useStore("machines");
+  const here = useStore("here");
   const defaultAi = useStore((s) => { const d = s.status?.ai?.default; return s.ais.some((a) => a[0] === d) ? d : "claude"; });
-  const inModal = useStore((s) => s.settings.open || s.usageOpen || s.routinesOpen);
+  const inModal = useStore((s) => s.settings.open || s.usageOpen);
   const scope = projectScope.use(), query = sidebarSearch.use();
   const list = useRef<HTMLElement>(null), pill = useRef<HTMLDivElement>(null), front = useRef<string | null>(null);
   redraw.use(); settling.use();
@@ -40,10 +41,9 @@ export function List() {
   /* the chat in front is read; and a snoozed chat comes back when its time passes, with nothing else to redraw it */
   useEffect(() => { if (nav.view === "chat") markRead(nav.chat); }, [nav.chat, nav.view, saved]);
   useEffect(() => {
-    const seen = () => { const n = navNow(); if (n.view === "chat") markRead(n.chat); };
-    document.addEventListener("visibilitychange", seen);
+    const off = listen(document, "visibilitychange", () => { const n = navNow(); if (n.view === "chat") markRead(n.chat); });
     const tick = window.setInterval(() => redraw.poke(), 30000);
-    return () => { document.removeEventListener("visibilitychange", seen); clearInterval(tick); };
+    return () => { off(); clearInterval(tick); };
   }, []);
 
   useEffect(() => {
@@ -53,15 +53,14 @@ export function List() {
 
   useEffect(() => {
     if (scope === ALL_PROJECTS || !nav.proj || isHome(nav.proj) || nav.view !== "chat") return;
-    const norm = (p: string) => p.replace(/[\\/]+$/, "");
-    const hit = projects.find((p: any) => p.path === nav.proj || norm(p.path) === norm(nav.proj!));
+    const hit = projects.find((p: any) => p.path === nav.proj || noSlash(p.path) === noSlash(nav.proj!));
     if (hit) { const k = nameKey(hit); if (k !== scope) setProjectScope(k); }
   }, [nav.proj, nav.view, projects]);
 
   if (grow.size && list.current) endEase();
   const at = document.activeElement as HTMLElement | null;
   const had = list.current && at && list.current.contains(at) ? at.dataset.k || "" : "";
-  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, directorChatIds, agentChatIds, here, defaultAi, scope, query });
+  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, here, defaultAi, scope, query });
 
   useLayoutEffect(() => {
     const el = list.current;
@@ -89,7 +88,7 @@ export function List() {
   const keys = (ev: KeyboardEvent) => {
     if (ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey)) {
       const row = (ev.target as Element).closest<HTMLElement>("[data-k]");
-      if (row && openRowMenu(row.dataset.k || "", row)) { ev.preventDefault(); ev.stopPropagation(); }
+      if (row && openRowMenu(row.dataset.k || "", row)) { halt(ev); }
       return;
     }
     if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(ev.key) || ev.altKey || ev.ctrlKey || ev.metaKey) return;

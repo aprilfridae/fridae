@@ -6,11 +6,9 @@
 //! Planning (validation, prompt text, titles, flags) is kept separate from launching, so the rules can be tested
 //! without starting any AI, and the whole request is idempotent through `orchestrator::RECEIPTS`.
 
-use std::{collections::HashSet, path::Path, sync::Arc, thread};
-
-use serde_json::{Value, json};
-
-use crate::{agents, orchestrator::CommandReceipts, paths, projects};
+use crate::prelude::*;
+use crate::orchestrator::CommandReceipts;
+use crate::{learning::cut_end, store_util::trim_opt};
 
 const MIN_TARGETS: usize = 2;
 const MAX_TARGETS: usize = 6;
@@ -48,18 +46,6 @@ pub(crate) struct Plan {
     pub client_request_id: Option<String>,
 }
 
-fn err_json(why: impl AsRef<str>) -> Value {
-    json!({ "ok": false, "error": why.as_ref() })
-}
-
-fn text_field(obj: &Value, key: &str) -> Option<String> {
-    obj[key]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
 fn flag_alias(body: &Value, primary: &str, legacy: &str) -> bool {
     body[primary]
         .as_bool()
@@ -82,26 +68,13 @@ fn model_label(spec: &TargetSpec) -> String {
         .unwrap_or_else(|| ai_title(&spec.ai))
 }
 
-fn truncate_chars(text: &str, max: usize) -> String {
-    if max == 0 {
-        return String::new();
-    }
-    let count = text.chars().count();
-    if count <= max {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
-    out.push('…');
-    out
-}
-
 /// The first line of the prompt, whitespace tidied, cut to a short readable prefix.
 fn prompt_prefix(text: &str) -> String {
-    let first = text.lines().next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+    let first = text.lines().next().unwrap_or("").split_whitespace().joined(" ");
     if first.is_empty() {
         return "New chat".into();
     }
-    truncate_chars(&first, PREFIX_CHARS)
+    cut_end(&first, PREFIX_CHARS)
 }
 
 /// A title per target: short prompt prefix · model label. Duplicate labels gain their provider in brackets, and
@@ -122,11 +95,11 @@ fn build_titles(specs: &[TargetSpec], text: &str) -> Vec<String> {
                 labels[i].clone()
             };
             let base = format!("{prefix} · {label}");
-            let mut title = truncate_chars(&base, TITLE_CHARS);
+            let mut title = cut_end(&base, TITLE_CHARS);
             let mut n = 2;
             while !used.insert(title.to_lowercase()) {
                 let suffix = format!(" ({n})");
-                let trimmed = truncate_chars(&base, TITLE_CHARS.saturating_sub(suffix.chars().count()));
+                let trimmed = cut_end(&base, TITLE_CHARS.saturating_sub(suffix.chars().count()));
                 title = format!("{trimmed}{suffix}");
                 n += 1;
             }
@@ -136,54 +109,50 @@ fn build_titles(specs: &[TargetSpec], text: &str) -> Vec<String> {
 }
 
 /// Validate a request and turn it into a launch plan, or return a friendly reason it cannot run.
-pub(crate) fn plan(body: &Value) -> Result<Plan, String> {
-    let project = text_field(body, "project").ok_or_else(|| "Choose a project folder first.".to_string())?;
+pub(crate) fn plan(body: &Value) -> Result<Plan> {
+    let project = trim_opt(body, "project").ok_or_else(|| "Choose a project folder first.".to_string())?;
     if !Path::new(&project).is_dir() {
-        return Err("That folder does not exist.".into());
+        bail!("That folder does not exist.");
     }
-    let choice=text_field(body,"method").unwrap_or_else(crate::extensions::method);
+    let choice=trim_opt(body,"method").unwrap_or_else(crate::extensions::method);
     let method=crate::jj::choose(Path::new(&project),&choice)?.to_string();
 
-    let raw_text = body["text"].as_str().unwrap_or("").trim().to_string();
-    let attachments: Vec<String> = body["attachments"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let raw_text = body.text("text").trim().to_string();
+    let attachments: Vec<String> = body.items("attachments")
         .filter_map(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+        .trimmed()
+        .owned()
         .collect();
     if raw_text.is_empty() && attachments.is_empty() {
-        return Err("Write a message first, or attach a file.".into());
+        bail!("Write a message first, or attach a file.");
     }
     let text = if raw_text.is_empty() { ATTACHMENT_ONLY_PROMPT.to_string() } else { raw_text };
 
     let raw_targets = body["targets"].as_array().ok_or_else(|| "Choose at least 2 models to compare.".to_string())?;
     if raw_targets.len() < MIN_TARGETS {
-        return Err("Choose at least 2 models to compare.".into());
+        bail!("Choose at least 2 models to compare.");
     }
     if raw_targets.len() > MAX_TARGETS {
-        return Err("Choose up to 6 models at once.".into());
+        bail!("Choose up to 6 models at once.");
     }
     let mut specs = Vec::with_capacity(raw_targets.len());
     for (i, target) in raw_targets.iter().enumerate() {
         if !target.is_object() {
-            return Err(format!("Model {} is not valid.", i + 1));
+            bail!("Model {} is not valid.", i + 1);
         }
-        let ai = target["ai"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+        let ai = target.text("ai").trim().to_ascii_lowercase();
         if ai.is_empty() {
-            return Err(format!("Model {} needs an AI.", i + 1));
+            bail!("Model {} needs an AI.", i + 1);
         }
         if !paths::AIS.contains(&ai.as_str()) {
-            return Err(format!("Unknown AI: {ai}"));
+            bail!("Unknown AI: {ai}");
         }
         specs.push(TargetSpec {
             ai,
-            model: text_field(target, "model"),
-            effort: text_field(target, "effort"),
-            account: text_field(target, "account"),
-            label: text_field(target, "label"),
+            model: trim_opt(target, "model"),
+            effort: trim_opt(target, "effort"),
+            account: trim_opt(target, "account"),
+            label: trim_opt(target, "label"),
         });
     }
 
@@ -202,7 +171,7 @@ pub(crate) fn plan(body: &Value) -> Result<Plan, String> {
         targets,
         self_test: flag_alias(body, "self_test", "selftest"),
         gemini_mode: flag_alias(body, "gemini_mode", "gemini"),
-        client_request_id: text_field(body, "client_request_id"),
+        client_request_id: trim_opt(body, "client_request_id"),
     })
 }
 
@@ -237,15 +206,12 @@ fn abort_created(prepared: &[(Arc<agents::Agent>, agents::Ask, Launch, String)])
 fn execute(plan: &Plan) -> Value {
     let project = projects::add(&plan.project, None)
         .ok()
-        .and_then(|p| p["path"].as_str().filter(|s| !s.is_empty()).map(str::to_string))
+        .and_then(|p| p.str("path").nonempty().owned())
         .unwrap_or_else(|| plan.project.clone());
 
     let mut prepared: Vec<(Arc<agents::Agent>, agents::Ask, Launch, String)> = Vec::with_capacity(plan.targets.len());
     for target in &plan.targets {
-        let Some(agent) = agents::new_agent(Some(&target.ai)) else {
-            abort_created(&prepared);
-            return err_json(format!("Could not start a chat for {}.", ai_title(&target.ai)));
-        };
+        let agent = agents::new_agent(Some(&target.ai));
         if !agent.set_project(&project) {
             agents::remove_agent(&agent.id);
             abort_created(&prepared);

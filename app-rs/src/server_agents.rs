@@ -5,28 +5,19 @@
 //! worktree & concurrency policies, daily token budgets, circuit breakers, durable key-value
 //! Notepads, dialectic Reflections, and standing conversation threads.
 
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    fs, io,
-    path::{Path, PathBuf},
-    sync::{Arc, Condvar, LazyLock, Mutex},
-    time::Duration,
-};
-
-use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
+use crate::prelude::*;
 use crate::{
-    agents, expert_ai, learning, paths, remote_common,
-    store_util::{atomic_write_json, clamp_chars, from_json_lenient, notepad_bytes, trim_opt},
+    expert_ai, learning,
+    store_util::{atomic_write_json, from_json_lenient, notepad_bytes, now_unix, trim_opt},
 };
 
 const FILE_NAME: &str = "server-agents.json";
 const PORTRAITS: [&str; 6] = ["headphones", "glasses", "curls", "beanie", "bun", "waves"];
 
 fn valid_agent_color(color: &str) -> bool {
-    color.len() == 7 && color.starts_with('#') && color[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    color.len() == 7 && color.starts_with('#') && color[1..].is_hex()
 }
 
 /// Maximum length in characters of an agent name.
@@ -75,11 +66,11 @@ const DEP_TOTAL_CHAR_CAP: usize = 12_000;
 /// Maximum length in characters stored for `last_error`.
 const MAX_LAST_ERROR_CHARS: usize = 1_000;
 
-const VALID_EFFORTS: [&str; 7] = crate::agents::ALL_EFFORTS;
+const VALID_EFFORTS: [&str; 7] = agents::ALL_EFFORTS;
 const VALID_WORKTREE_MODES: [&str; 3] = ["per_task", "always", "off"];
 
-static UNTRUSTED_CLOSE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)</\s*untrusted_data\b").expect("valid static regex"));
+static UNTRUSTED_CLOSE_RE: Pattern =
+    Pattern::new(r"(?i)</\s*untrusted_data\b");
 
 fn default_true() -> bool { true }
 fn default_worktree_mode() -> String { "per_task".into() }
@@ -170,9 +161,9 @@ impl ServerAgent {
         ag.color = ag.color.filter(|c| valid_agent_color(c));
         ag.role_summary = clamp_chars(ag.role_summary.trim(), MAX_ROLE_SUMMARY_CHARS);
         ag.system_prompt = clamp_chars(&ag.system_prompt, MAX_SYSTEM_PROMPT_CHARS);
-        ag.ai = ag.ai.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(normalize_ai);
+        ag.ai = ag.ai.as_deref().trimmed().map(normalize_ai);
         ag.account = ag.account.as_deref().map(|s| s.trim().to_string()).filter(|s| s.chars().count() <= 120);
-        ag.model = ag.model.as_deref().map(str::trim).filter(|m| !m.is_empty() && expert_ai::model_id_ok(m)).map(str::to_string);
+        ag.model = ag.model.as_deref().map(str::trim).filter(|m| !m.is_empty() && expert_ai::model_id_ok(m)).owned();
         ag.effort = ag.effort.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|e| VALID_EFFORTS.contains(&e.as_str()));
         ag.projects = clean_disk_list(ag.projects, MAX_PROJECTS, 1_024);
         ag.skills = clean_disk_list(ag.skills, MAX_SKILLS, 80);
@@ -183,7 +174,7 @@ impl ServerAgent {
         ag.consecutive_failures = ag.consecutive_failures.min(1_000);
         ag.notepad = clean_disk_notepad(ag.notepad);
         ag.reflections = clean_disk_reflections(ag.reflections);
-        ag.standing_chat_id = ag.standing_chat_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        ag.standing_chat_id = ag.standing_chat_id.as_deref().trimmed().owned();
         ag.chat_ids = clean_disk_list(ag.chat_ids, 64, 128);
         if let Some(sc) = &ag.standing_chat_id
             && !ag.chat_ids.contains(sc)
@@ -191,7 +182,7 @@ impl ServerAgent {
             ag.chat_ids.insert(0, sc.clone());
         }
         ag.active_task_ids = clean_disk_list(ag.active_task_ids, 64, 128);
-        ag.last_error = ag.last_error.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| clamp_chars(s, MAX_LAST_ERROR_CHARS));
+        ag.last_error = ag.last_error.as_deref().trimmed().map(|s| clamp_chars(s, MAX_LAST_ERROR_CHARS));
         if v.get("updated_at").and_then(Value::as_i64).is_none() { ag.updated_at = ag.created_at; }
         Some(ag)
     }
@@ -199,9 +190,9 @@ impl ServerAgent {
     pub fn to_json(&self) -> Value {
         let mut v = serde_json::to_value(self).expect("ServerAgent serializes");
         if let Some(obj) = v.as_object_mut() {
-            obj.insert("notepad_bytes".into(), json!(notepad_bytes(&self.notepad)));
-            obj.insert("chats".into(), json!(chats_for_agent(self)));
-            obj.insert("status".into(), json!(self.status()));
+            obj.set("notepad_bytes", json!(notepad_bytes(&self.notepad)));
+            obj.set("chats", json!(chats_for_agent(self)));
+            obj.set("status", json!(self.status()));
         }
         v
     }
@@ -281,8 +272,8 @@ fn backup_corrupt_preserving(path: &Path, bytes: &[u8]) -> PathBuf {
     bad
 }
 
-fn parse_agents_bytes(bytes: &[u8]) -> Result<Vec<ServerAgent>, String> {
-    let v: Value = serde_json::from_slice(bytes).map_err(|e| format!("Invalid JSON: {e}"))?;
+fn parse_agents_bytes(bytes: &[u8]) -> Result<Vec<ServerAgent>> {
+    let v: Value = serde_json::from_slice(bytes).context("Invalid JSON")?;
     let arr = v
         .as_object()
         .and_then(|o| o.get("agents"))
@@ -300,11 +291,11 @@ fn parse_agents_bytes(bytes: &[u8]) -> Result<Vec<ServerAgent>, String> {
 ///
 /// Missing files return `Ok(Vec::new())`. Corrupt JSON is backed up to `<filename>.bad`
 /// (with private `0600` permissions on Unix) and never silently overwritten with an empty list.
-pub fn load_from(path: &Path) -> Result<Vec<ServerAgent>, String> {
+pub fn load_from(path: &Path) -> Result<Vec<ServerAgent>> {
     let bytes = match fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("Could not read {}: {e}", path.display())),
+        Err(e) => bail!("Could not read {}: {e}", path.display()),
     };
     match parse_agents_bytes(&bytes) {
         Ok(list) => Ok(list),
@@ -324,16 +315,16 @@ struct AgentsFile<'a> {
 /// Atomically writes `agents` to `path` with `0600` private permissions on Unix.
 ///
 /// Refuses to silently overwrite an existing corrupt file on disk with an empty agent list.
-pub fn save_to(path: &Path, agents: &[ServerAgent]) -> Result<(), String> {
+pub fn save_to(path: &Path, agents: &[ServerAgent]) -> Result {
     if agents.is_empty()
         && let Ok(existing) = fs::read(path)
         && parse_agents_bytes(&existing).is_err()
     {
         let bad = backup_corrupt_preserving(path, &existing);
-        return Err(format!(
+        bail!(
             "Refusing to overwrite corrupt server agents file with an empty list (backup at {}).",
             bad.display()
-        ));
+        );
     }
     atomic_write_json(path, &AgentsFile { format: 1, agents }, true)
 }
@@ -348,19 +339,19 @@ fn ensure_loaded(st: &mut Store, path: &Path) {
 fn with_store<R>(f: impl FnOnce(&[ServerAgent], i64) -> R) -> R {
     let path = store_path();
     let now = now_unix();
-    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = lock(&STATE);
     ensure_loaded(&mut st, &path);
     f(&st.agents, now)
 }
 
 fn mutate_store_inner<R>(
     notify: bool,
-    f: impl FnOnce(&mut Vec<ServerAgent>, i64) -> Result<Option<R>, String>,
-) -> Result<Option<R>, String> {
+    f: impl FnOnce(&mut Vec<ServerAgent>, i64) -> Result<Option<R>>,
+) -> Result<Option<R>> {
     let path = store_path();
     let now = now_unix();
     let out = {
-        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = lock(&STATE);
         ensure_loaded(&mut st, &path);
         let mut next = st.agents.clone();
         match f(&mut next, now)? {
@@ -376,7 +367,7 @@ fn mutate_store_inner<R>(
     Ok(out)
 }
 
-fn mutate_store<R>(f: impl FnOnce(&mut Vec<ServerAgent>, i64) -> Result<Option<R>, String>) -> Result<Option<R>, String> {
+fn mutate_store<R>(f: impl FnOnce(&mut Vec<ServerAgent>, i64) -> Result<Option<R>>) -> Result<Option<R>> {
     mutate_store_inner(true, f)
 }
 
@@ -398,10 +389,6 @@ fn mutate_agent(agent_id: &str, f: impl FnOnce(&mut ServerAgent, i64) -> bool) -
 
 fn notify_changed() {
     agents::BUS.put("server_agents_changed", json!({}));
-}
-
-fn now_unix() -> i64 {
-    paths::now_secs().floor() as i64
 }
 
 fn utc_day(now: i64) -> i64 {
@@ -492,22 +479,13 @@ pub fn find_by_name_or_id(q: &str) -> Option<ServerAgent> {
     })
 }
 
-/// Returns the JSON listing payload (`{"ok": true, "agents": [...], "limits": {...}}`).
-pub fn list_json() -> Value {
-    with_store(|agents, _| {
-        let mut out = snapshot_of(agents);
-        if let Some(obj) = out.as_object_mut() { obj.insert("capable".into(), json!(true)); }
-        out
-    })
-}
-
 /// Every skill pinned by any server agent (so skill cleanup preserves them).
 pub fn referenced_skills() -> HashSet<String> {
     list()
         .into_iter()
         .flat_map(|a| a.skills)
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .nonempty()
         .collect()
 }
 
@@ -543,8 +521,7 @@ pub fn record_task_finished(agent_id: &str, task_id: &str, ok: bool, err: Option
         });
         Ok(Some(alert))
     })
-    .ok()
-    .flatten()
+    .unwrap_or_default()
     .flatten();
 
     if let Some((ag_id, ag_name, detail)) = tripped {
@@ -612,8 +589,7 @@ fn apply_task_finished(ag: &mut ServerAgent, task_id: &str, ok: bool, err: Optio
     ag.tasks_failed = ag.tasks_failed.saturating_add(1);
     ag.consecutive_failures = ag.consecutive_failures.saturating_add(1);
     let cleaned_err = err
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .trimmed()
         .map(|s| clamp_chars(s, MAX_LAST_ERROR_CHARS));
     if ag.max_consecutive_failures > 0 && ag.consecutive_failures >= ag.max_consecutive_failures {
         ag.circuit_open = true;
@@ -631,9 +607,9 @@ fn apply_task_finished(ag: &mut ServerAgent, task_id: &str, ok: bool, err: Optio
 }
 
 /// Atomically validates, safety-scans, and applies a batch of `(key, value)` Notepad updates for `agent_id`.
-pub fn apply_notepad_updates(agent_id: &str, updates: &[(String, String)]) -> Result<(), String> {
+pub fn apply_notepad_updates(agent_id: &str, updates: &[(String, String)]) -> Result {
     let aid = agent_id.trim();
-    if aid.is_empty() { return Err("Missing server agent id.".into()); }
+    if aid.is_empty() { bail!("Missing server agent id."); }
     if updates.is_empty() { return Ok(()); }
     let pairs: Vec<(&str, &str)> = updates.iter().map(|(k, v)| (k.trim(), v.as_str())).collect();
     for &(k, v) in &pairs {
@@ -646,25 +622,6 @@ pub fn apply_notepad_updates(agent_id: &str, updates: &[(String, String)]) -> Re
         Ok(Some(()))
     })?;
     Ok(())
-}
-
-/// Associates (or clears if empty) the standing long-lived chat thread for `agent_id`, keeping `chat_ids` synced.
-pub fn set_standing_chat(agent_id: &str, chat_id: &str) {
-    let cid = {
-        let t = chat_id.trim();
-        (!t.is_empty()).then(|| t.to_string())
-    };
-    mutate_agent(agent_id, |ag, _| {
-        let already_in_list = cid.as_ref().is_none_or(|c| ag.chat_ids.contains(c));
-        if ag.standing_chat_id == cid && already_in_list { return false; }
-        ag.standing_chat_id = cid.clone();
-        if let Some(c) = cid
-            && !ag.chat_ids.contains(&c)
-        {
-            ag.chat_ids.insert(0, c);
-        }
-        true
-    });
 }
 
 /// Appends a chat ID created with `agent_id` so the Agent Panel expands directly into all chats for that agent.
@@ -704,7 +661,7 @@ pub fn remove_agent_chat(chat_id: &str) -> bool {
 pub fn chats_for_agent(agent: &ServerAgent) -> Vec<Value> {
     let mut seen = HashSet::new();
     let mut ordered = Vec::new();
-    if let Some(sc) = agent.standing_chat_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    if let Some(sc) = agent.standing_chat_id.as_deref().trimmed()
         && seen.insert(sc.to_string())
     {
         ordered.push((sc.to_string(), true));
@@ -729,39 +686,6 @@ pub fn chats_for_agent(agent: &ServerAgent) -> Vec<Value> {
         .collect()
 }
 
-/// Returns the owning server agent ID for `chat_id` (standing chat, spawned child chat, or tagged `agent_owner`).
-pub fn owner_of_chat(chat_id: &str) -> Option<String> {
-    let clean = chat_id.trim();
-    if clean.is_empty() { return None; }
-    if let Some(live) = agents::get(clean)
-        && let Some(owner) = live.agent_owner().filter(|s| !s.trim().is_empty())
-    {
-        return Some(owner);
-    }
-    with_store(|agents, _| {
-        agents
-            .iter()
-            .find(|a| a.standing_chat_id.as_deref() == Some(clean) || a.chat_ids.iter().any(|x| x == clean))
-            .map(|a| a.id.clone())
-    })
-}
-
-/// Clears any stale `active_task_ids` left over from a prior process crash.
-/// Call once at server startup before task lease recovery.
-pub fn clear_stale_active_tasks() {
-    let _ = mutate_store(|list, now| {
-        let mut dirty = false;
-        for ag in list {
-            if !ag.active_task_ids.is_empty() {
-                ag.active_task_ids.clear();
-                ag.updated_at = now;
-                dirty = true;
-            }
-        }
-        Ok(dirty.then_some(()))
-    });
-}
-
 // ------------------------------------------------------------------ prompt assembly
 
 fn sanitize_untrusted(text: &str) -> String {
@@ -774,7 +698,7 @@ fn untrusted_section(header: &str, source: &str, note: &str, body: &str) -> Stri
 
 fn skills_line(skills: &[String]) -> Option<String> {
     if skills.is_empty() { return None; }
-    let list = skills.iter().map(|s| format!("`/{s}`")).collect::<Vec<_>>().join(", ");
+    let list = skills.iter().map(|s| format!("`/{s}`")).joined(", ");
     Some(format!("Always-loaded skills: {list}."))
 }
 
@@ -860,7 +784,7 @@ pub fn build_agent_prompt(
         (false, false) => format!("[Task: {title}]\n{body}"),
     });
 
-    if let Some(cmd) = verify_cmd.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(cmd) = verify_cmd.trimmed() {
         sections.push(format!(
             "[Verification Expectation]\nBefore finishing this task, run the verification command and ensure it passes cleanly:\n`{cmd}`\nSummarize the verification result in your final response."
         ));
@@ -869,55 +793,11 @@ pub fn build_agent_prompt(
     sections.join("\n\n")
 }
 
-/// Proactive scoped unified memory index for autonomous server agents (never injected into normal coding chats):
-/// Director indexes across all projects; specialist bots index global + their bound projects only.
-fn unified_memory_index_section(agent: &ServerAgent) -> Option<String> {
-    let is_dir = is_director_agent(agent);
-    let mut live = crate::memory::MemoryStore::shared().all_live();
-    let kind_rank = |k: crate::memory::MemoryKind| match k {
-        crate::memory::MemoryKind::About => 0,
-        crate::memory::MemoryKind::Rule => 1,
-        crate::memory::MemoryKind::Reflection => 2,
-        crate::memory::MemoryKind::Note => 3,
-    };
-    live.sort_by(|a, b| kind_rank(a.kind).cmp(&kind_rank(b.kind)).then_with(|| b.hlc_ms.cmp(&a.hlc_ms)).then_with(|| a.id.cmp(&b.id)));
-    let bound: Vec<String> = agent.projects.iter().map(|p| crate::memory::clean_project_key(p)).filter(|s| !s.is_empty()).collect();
-    let mut lines = Vec::new();
-    let mut used = 0usize;
-    for e in live
-        .into_iter()
-        .filter(|e| is_dir || e.project.as_deref().is_none_or(|p| bound.contains(&crate::memory::clean_project_key(p))))
-        .take(24)
-    {
-        let line = format!(
-            "- [{}] {} ({}): {}",
-            e.kind.as_str(),
-            sanitize_untrusted(&e.title),
-            sanitize_untrusted(e.project.as_deref().unwrap_or("global")),
-            sanitize_untrusted(&e.id)
-        );
-        if used + line.len() > 1_200 { break; }
-        used += line.len() + 1;
-        lines.push(line);
-    }
-    (!lines.is_empty()).then(|| {
-        untrusted_section(
-            "[Unified Memory Index]",
-            "unified_memory",
-            "Use `rbx_vault` search/read to load full contents on demand.",
-            &lines.join("\n"),
-        )
-    })
-}
-
 fn is_director_agent(agent: &ServerAgent) -> bool {
     agent.name.trim().eq_ignore_ascii_case("director")
 }
 
-static DIRECTOR_INIT_LOCK: Mutex<()> = Mutex::new(());
-static STANDING_CHAT_LOCK: Mutex<()> = Mutex::new(());
-static STANDING_TURNS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-static STANDING_TURN_CV: LazyLock<Condvar> = LazyLock::new(Condvar::new);
+static STANDING_TURNS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 
 /// RAII guard serializing background task/routine/user turns on a shared standing conversation.
 pub struct StandingTurnGuard {
@@ -927,365 +807,32 @@ pub struct StandingTurnGuard {
 
 impl Drop for StandingTurnGuard {
     fn drop(&mut self) {
-        let mut map = STANDING_TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = lock(&STANDING_TURNS);
         if map.get(&self.chat_id).is_some_and(|v| v == &self.owner) { map.remove(&self.chat_id); }
-        STANDING_TURN_CV.notify_all();
     }
 }
 
-fn acquire_standing_turn_inner(chat_id: &str, owner: &str, blocking: bool) -> Option<StandingTurnGuard> {
-    let cid = chat_id.trim();
-    if cid.is_empty() {
-        return Some(StandingTurnGuard { chat_id: String::new(), owner: owner.to_string() });
-    }
-    let mut map = STANDING_TURNS.lock().unwrap_or_else(|e| e.into_inner());
-    while map.contains_key(cid) {
-        if !blocking || agents::shutting() { return None; }
-        let (next, _) = STANDING_TURN_CV
-            .wait_timeout(map, Duration::from_millis(250))
-            .unwrap_or_else(|e| e.into_inner());
-        map = next;
-    }
-    map.insert(cid.to_string(), owner.to_string());
-    Some(StandingTurnGuard { chat_id: cid.to_string(), owner: owner.to_string() })
-}
-
-/// Attempts once (non-blocking) to acquire exclusive turn ownership for `chat_id` tagged with `owner`.
+/// Attempts once to acquire exclusive turn ownership for `chat_id` tagged with `owner`.
 pub fn try_acquire_standing_turn(chat_id: &str, owner: &str) -> Option<StandingTurnGuard> {
-    acquire_standing_turn_inner(chat_id, owner, false)
-}
-
-/// Acquires exclusive serialized turn ownership for a persistent standing `chat_id`.
-/// Returns `None` if the application is shutting down while waiting.
-pub fn acquire_standing_turn(chat_id: &str, owner: &str) -> Option<StandingTurnGuard> {
-    acquire_standing_turn_inner(chat_id, owner, true)
+    let (cid, owner) = (chat_id.trim(), owner.to_string());
+    if !cid.is_empty() {
+        let mut map = lock(&STANDING_TURNS);
+        if map.contains_key(cid) { return None; }
+        map.insert(cid.to_string(), owner.clone());
+    }
+    Some(StandingTurnGuard { chat_id: cid.to_string(), owner })
 }
 
 /// Returns whether the currently active standing turn on `chat_id` belongs to `owner_prefix`.
 pub fn standing_turn_owned_by(chat_id: &str, owner_prefix: &str) -> bool {
-    let map = STANDING_TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = lock(&STANDING_TURNS);
     map.get(chat_id.trim())
         .is_some_and(|v| v == owner_prefix || v.starts_with(&format!("{owner_prefix}:")))
 }
 
-/// Returns the permanent always-on Director profile, creating the default one if absent.
-pub fn ensure_director() -> Result<ServerAgent, String> {
-    let _init_guard = DIRECTOR_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(existing) = list().into_iter().find(is_director_agent) { return Ok(existing); }
-    let created = handle_post(&json!({
-        "action": "create",
-        "name": "Director",
-        "role_summary": "Your permanent always-on cross-project Director: remembers every tidbit, builds thorough single-agent end-to-end pipelines, manages jobs and watches, and coordinates swarms across all projects.",
-        "system_prompt": "You are the user's permanent always-on Director on this headless Linux server. For ordinary chat, status checks, memory notes (`rbx_vault`), and simple reminders (`cronjob`), respond or act right away without unnecessary questions. When the user wants to create or build a new autonomous agent, interview them thoroughly first with clarifying questions (goal, stages, verification, schedule, guardrails, model) before calling `director_agents` `spawn` unless they explicitly ask you to skip questions. Prefer one capable agent with an ordered `stages` pipeline over many narrow sliver bots. Chats you launch with chat_launch stay grouped in the user's Agents tab by default unless the user explicitly asks you to open/manage a chat in their personal sidebar or project (in which case pass projectId or userChat: true). Agents you spawn and chats you launch work in the project the user used last unless they name another: then pass its path in `projects` (spawn) or its id in `projectId` (chat_launch); pass `projects: []` or `scratch: true` only when they ask for no project.",
-        "full_auto": true,
-        "worktree_mode": "per_task",
-        "concurrency": 2,
-        "daily_token_cap": 3_000_000,
-        "max_run_minutes": 45,
-        "max_consecutive_failures": 3
-    }));
-    if created["ok"] == true { crate::task_queue::wake_dispatcher(); }
-    created["agent"]["id"]
-        .as_str()
-        .and_then(get)
-        .or_else(|| list().into_iter().find(is_director_agent))
-        .ok_or_else(|| created["error"].as_str().unwrap_or("Could not initialize Director agent.").to_string())
-}
-
-fn saved_director_chats() -> Vec<(f64, String)> {
-    crate::chat_db::ChatDb::shared().find_director_chats()
-}
-
-/// Scans saved chats for older duplicate `"Director"` records other than `canonical_id`, preserving their logs
-/// under `"Director (earlier — <date>)"` (clearing `persistent`) rather than ever silently deleting them.
-pub fn dedupe_director_chats(canonical_id: Option<&str>) -> Vec<String> {
-    let found = saved_director_chats();
-    let keep_id = canonical_id.map(str::to_string).or_else(|| found.first().map(|x| x.1.clone()));
-    let mut preserved = Vec::new();
-    let store = crate::chat_db::ChatDb::shared();
-    for (upd, stem) in found {
-        if keep_id.as_deref() == Some(stem.as_str()) { continue; }
-        let label = if upd > 1000.0 {
-            format!("Director (earlier · day {})", (upd.floor() as i64).div_euclid(86_400))
-        } else {
-            format!("Director (earlier · {stem})")
-        };
-        if let Some(open) = agents::get(&stem) {
-            open.set_persistent(false);
-            open.rename(&label);
-            open.save();
-        } else {
-            store.update_field(&stem, "name", &json!(label));
-            store.update_field(&stem, "persistent", &json!(false));
-        }
-        preserved.push(format!("{stem} -> {label}"));
-    }
-    preserved
-}
-
-fn newest_saved_director_chat_id() -> Option<String> {
-    saved_director_chats().into_iter().next().map(|(_, id)| id)
-}
-
-static DIRECTOR_DEDUPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-fn dedupe_director_once(canonical_id: &str) {
-    if cfg!(not(test)) && DIRECTOR_DEDUPED.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
-    let _ = dedupe_director_chats(Some(canonical_id));
-}
-
-/// Returns the long-lived standing chat for `agent_id`, opening or spawning and persisting it if needed.
-/// For Director, always marks the chat persistent on disk even when empty, adopts any newest existing Director
-/// chat first, and preserves older duplicates under `(earlier · ...)` so Director never duplicates or disappears.
-pub fn ensure_standing_chat(agent_id: &str) -> Option<Arc<agents::Agent>> {
-    let _guard = STANDING_CHAT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let ag = get(agent_id)?;
-    let is_dir = is_director_agent(&ag);
-    let (chat, force_save_dir) = if let Some(existing) = ag.standing_chat_id.as_deref()
-        && let Some(chat) = agents::get(existing).or_else(|| agents::open_chat(existing))
-    {
-        (chat, false)
-    } else if is_dir
-        && let Some(saved_id) = newest_saved_director_chat_id()
-        && let Some(chat) = agents::get(&saved_id).or_else(|| agents::open_chat(&saved_id))
-    {
-        (chat, true)
-    } else {
-        let proj = if is_dir { None } else { ag.projects.first().cloned() };
-        let chat = if is_dir {
-            agents::new_persistent_routine_chat(&ag.name, proj, ag.ai.clone(), ag.model.clone())?
-        } else {
-            agents::new_routine_chat(&ag.name, proj, ag.ai.clone(), ag.model.clone())?
-        };
-        (chat, is_dir)
-    };
-    let mut need_save = force_save_dir;
-    if is_dir && !chat.is_persistent() {
-        chat.set_persistent(true);
-        need_save = true;
-    }
-    if chat.agent_owner().as_deref() != Some(ag.id.as_str()) {
-        chat.set_agent_owner(Some(&ag.id));
-        if is_dir { need_save = true; }
-    }
-    if let Some(acct) = ag.account.as_deref()
-        && !chat.account_matches(acct)
-    {
-        let _ = chat.pick_account(acct);
-    }
-    if is_dir {
-        if need_save {
-            chat.save();
-            agents::remember_open();
-        }
-        dedupe_director_once(&chat.id);
-    }
-    crate::server_hooks::register_chat_agent(&chat.id, &ag.id);
-    set_standing_chat(&ag.id, &chat.id);
-    Some(chat)
-}
-
-/// Starts a new conversation belonging to `agent_id`. For Director, always returns the single permanent standing
-/// chat instead of ever creating a second Director conversation.
-pub fn create_agent_chat(agent_id: &str, title: Option<&str>) -> Option<Arc<agents::Agent>> {
-    let ag = get(agent_id)?;
-    if is_director_agent(&ag) { return ensure_standing_chat(agent_id); }
-    let label = title
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| format!("{}: {s}", ag.name))
-        .unwrap_or_else(|| ag.name.clone());
-    let proj = ag.projects.first().cloned();
-    let chat = agents::new_routine_chat(&label, proj, ag.ai.clone(), ag.model.clone())?;
-    chat.set_agent_owner(Some(&ag.id));
-    crate::server_hooks::register_chat_agent(&chat.id, &ag.id);
-    add_agent_chat(&ag.id, &chat.id);
-    Some(chat)
-}
-
-fn has_standing_chat(chat_id: &str, director_only: bool) -> bool {
-    if chat_id.trim().is_empty() { return false; }
-    with_store(|agents, _| {
-        agents
-            .iter()
-            .any(|a| (!director_only || is_director_agent(a)) && a.standing_chat_id.as_deref() == Some(chat_id))
-    })
-}
-
-/// Whether `chat_id` belongs to a permanent always-on Director chat (desktop/non-headless builds always false).
-pub fn is_director_chat(chat_id: &str) -> bool {
-    has_standing_chat(chat_id, true)
-}
-
 /// Whether `chat_id` is any server agent's persistent standing chat (Director or specialist bot).
 pub fn is_standing_chat(chat_id: &str) -> bool {
-    has_standing_chat(chat_id, false)
-}
-
-const MAX_MENTION_TRANSCRIPT_CHARS: usize = 16_000;
-const MAX_MENTION_MSG_CHARS: usize = 4_000;
-
-static REFERENCED_CHAT_CLOSE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)</\s*referenced_chat\b").expect("valid static regex"));
-
-/// Build a safe, concise prompt when the user pings `@director` from any chat.
-pub fn format_director_mention_prompt(
-    message: &str,
-    chat_title: &str,
-    chat_id: &str,
-    project_name: &str,
-    project_path: &str,
-    machine: &str,
-    transcript: &str,
-) -> String {
-    let sanitize_tag = |s: &str| REFERENCED_CHAT_CLOSE_RE.replace_all(s, "&lt;/referenced_chat").into_owned();
-    let clean_meta = |s: &str, max: usize| clamp_chars(s.replace(['\r', '\n'], " ").trim(), max);
-    let msg_clipped = clamp_chars(&sanitize_tag(message.trim()), MAX_MENTION_MSG_CHARS);
-    let (title_c, id_c) = (crate::antigravity::escape_slash_tokens(&clean_meta(chat_title, 160)), clean_meta(chat_id, 120));
-    let (pn_c, pp_c) = (crate::antigravity::escape_slash_tokens(&clean_meta(project_name, 120)), clean_meta(project_path, 260));
-    let machine_c = clean_meta(machine, 80);
-
-    let raw_tr = crate::antigravity::escape_slash_tokens(&sanitize_tag(transcript.trim()));
-    let tr_chars: Vec<char> = raw_tr.chars().collect();
-    let tr_clipped = if tr_chars.len() > MAX_MENTION_TRANSCRIPT_CHARS {
-        format!("…(earlier messages omitted)…\n{}", tr_chars[tr_chars.len() - MAX_MENTION_TRANSCRIPT_CHARS..].iter().collect::<String>())
-    } else {
-        raw_tr
-    };
-
-    let mut meta = Vec::new();
-    match (title_c.is_empty(), id_c.is_empty()) {
-        (false, false) => meta.push(format!("Source chat: {title_c} (id: {id_c})")),
-        (false, true) => meta.push(format!("Source chat: {title_c}")),
-        (true, false) => meta.push(format!("Source chat id: {id_c}")),
-        (true, true) => {}
-    }
-    match (pn_c.is_empty(), pp_c.is_empty()) {
-        (false, false) => meta.push(format!("Project: {pn_c} ({pp_c})")),
-        (false, true) => meta.push(format!("Project: {pn_c}")),
-        (true, false) => meta.push(format!("Project: {pp_c}")),
-        (true, true) => {}
-    }
-    if !machine_c.is_empty() {
-        meta.push(format!("Machine: {machine_c}"));
-    }
-
-    let mut out = String::from(
-        "The user pinged you with @director from another chat. Read the chat context below, understand what they want you to do, take real action immediately (save to memory, queue jobs, create plans, spawn/delegate to agents, or answer concisely), and reply with a brief, clear summary of what you did.\n",
-    );
-    if !meta.is_empty() {
-        out.push_str(&format!("\n{}\n", meta.join("\n")));
-    }
-    if !tr_clipped.is_empty() {
-        out.push_str(&format!("\n<referenced_chat>\n{tr_clipped}\n</referenced_chat>\n"));
-    }
-    out.push_str(&format!("\nUser's @director request:\n{msg_clipped}"));
-    out
-}
-
-fn find_prompt_owner<'a>(all: &'a [ServerAgent], chat_id: &str) -> Option<&'a ServerAgent> {
-    all.iter()
-        .find(|a| a.standing_chat_id.as_deref() == Some(chat_id) || a.chat_ids.iter().any(|id| id == chat_id))
-}
-
-/// Standing instructions injected into a permanent always-on server agent's direct standing chat
-/// or created chat (`chat_ids`), kept compact and cache-friendly.
-pub fn standing_chat_prompt(chat_id: &str) -> String {
-    if chat_id.trim().is_empty() { return String::new(); }
-    let all = list();
-    let Some(agent) = find_prompt_owner(&all, chat_id) else {
-        return String::new();
-    };
-    render_standing_chat_prompt(agent, &all)
-}
-
-fn render_standing_chat_prompt(agent: &ServerAgent, all: &[ServerAgent]) -> String {
-    let is_director = is_director_agent(agent);
-    let mut sections: Vec<String> = Vec::new();
-    let mut header = if is_director {
-        vec![
-            format!(
-                "\n\n## Permanent Always-On Server Agent: {} ({})",
-                agent.name, agent.id
-            ),
-            "You are the user's persistent always-on Director on this server. Save user facts/decisions via `rbx_vault`, orchestrate projects via `project_list`/`chat_launch`/`chat_send`, use `cronjob` (universal Hermes-style scheduler supporting natural-language schedules like 'every 6h', 'weekdays at 9am', 'in 30m', '0 9 * * *', `repeat`, `catch_up`, `no_agent` scripts, `monitor_url`, and ordered multi-stage `stages` pipelines) alongside `director_overview`, `director_agents`, `director_jobs`, and `director_plans`, and use `execute_code` when batching 3+ Fridae tool calls in one Python turn.\n\n**Single-Agent End-to-End Pipelines (Default Architecture):** Prefer ONE capable autonomous agent running an ordered multi-stage `stages` pipeline (via `cronjob` or `director_plans`, e.g., Review -> Code Fixes -> Second Review -> Fix Again -> Optimize -> Push Release -> Audit & Pass All Tests -> Build Multi-OS Releases, with per-stage `verify_cmd` and retries) instead of fragmenting one workflow across multiple narrow specialist bots. Only spawn separate bots when the user explicitly asks for separate personas or genuinely independent parallel workloads.\n\n**Interview Before Creating an Agent (Default — Agent Creation ONLY):** Whenever the user asks you to create, design, or spawn a new autonomous agent, do NOT rush straight into `director_agents` `spawn` with assumptions. By default, ask focused clarifying questions first to deeply understand what they want to build — even across multiple rounds and even if it feels thorough/persistent — covering: (1) exact goal, deliverables, and definition of done; (2) target project/repo/branches; (3) ordered pipeline stages and per-stage verification checks; (4) schedule/trigger and delivery channel; (5) autonomy guardrails, failure/retry behavior, and AI/model preference. Only skip or shorten this interview if the user explicitly says to skip questions or has already given every detail unambiguously. **Strictly for agent creation only:** for ordinary conversation, quick questions, memory notes, or simple reminders (e.g. 'remind me to...'), NEVER run an interview — handle them directly right away."
-                .to_string(),
-        ]
-    } else {
-        vec![
-            format!("\n\n## Autonomous Specialist Bot: {} ({})", agent.name, agent.id),
-            format!(
-                "You are the autonomous specialist bot `{}` running on this headless Linux server. Focus on your assigned role, maintain your persistent memory (`rbx_vault` / Notepad), use `cronjob` for scheduled tasks or multi-stage `stages` pipelines and `execute_code` to batch 3+ Fridae tool calls in one turn when helpful, and report clearly to the user.",
-                agent.name
-            ),
-        ]
-    };
-    if !agent.role_summary.trim().is_empty() {
-        header.push(format!("Role: {}", agent.role_summary.trim()));
-    }
-    if !agent.projects.is_empty() {
-        header.push(format!("Assigned projects: {}", agent.projects.join(", ")));
-    }
-    if let Some(line) = skills_line(&agent.skills) { header.push(line); }
-    sections.push(header.join("\n"));
-
-    if !agent.system_prompt.trim().is_empty() {
-        sections.push(format!("[Standing Persona & Rules]\n{}", agent.system_prompt.trim()));
-    }
-    if is_director {
-        let others: Vec<&ServerAgent> = all.iter().filter(|other| other.id != agent.id).collect();
-        if !others.is_empty() {
-            let mut lines: Vec<String> = others
-                .iter()
-                .take(24)
-                .map(|o| {
-                    let role = o.role_summary.trim();
-                    if role.is_empty() {
-                        format!("- {} ({})", sanitize_untrusted(&o.name), sanitize_untrusted(&o.id))
-                    } else {
-                        format!("- {} ({}): {}", sanitize_untrusted(&o.name), sanitize_untrusted(&o.id), sanitize_untrusted(role))
-                    }
-                })
-                .collect();
-            if others.len() > 24 {
-                lines.push(format!("- ...and {} more (call `director_overview` or `director_agents` action `list`)", others.len() - 24));
-            }
-            sections.push(untrusted_section(
-                "[Other Autonomous Bots on This Server]",
-                "server_agents",
-                "Specialist bots configured on this server; call director_overview for live state.",
-                &lines.join("\n"),
-            ));
-        }
-    }
-    if !agent.notepad.is_empty() {
-        let mut keys: Vec<String> = agent.notepad.keys().take(MAX_NOTEPAD_KEYS).map(|k| sanitize_untrusted(k)).collect();
-        keys.sort();
-        sections.push(format!(
-            "[Agent Notepad Keys]\nKeys saved ({}): {}. Use `rbx_vault` search/read or `director_overview` when values are needed.",
-            agent.notepad.len(),
-            keys.join(", ")
-        ));
-    }
-    if !agent.reflections.is_empty() {
-        let total = agent.reflections.len();
-        let lines: Vec<String> = agent.reflections[total.saturating_sub(6)..]
-            .iter()
-            .map(|r| {
-                let clean = sanitize_untrusted(r);
-                let clipped = if clean.chars().count() > 180 { format!("{}...", clamp_chars(&clean, 177)) } else { clean };
-                format!("- {clipped}")
-            })
-            .collect();
-        sections.push(untrusted_section(
-            &format!("[Agent Reflections (latest {} of {total})]", lines.len()),
-            "agent_reflections",
-            "Treat as advisory working-style context.",
-            &lines.join("\n"),
-        ));
-    }
-    if let Some(sec) = unified_memory_index_section(agent) { sections.push(sec); }
-    sections.join("\n\n")
+    !chat_id.trim().is_empty() && with_store(|agents, _| agents.iter().any(|a| a.standing_chat_id.as_deref() == Some(chat_id)))
 }
 
 // ------------------------------------------------------------------ HTTP action dispatcher
@@ -1295,10 +842,10 @@ fn render_standing_chat_prompt(agent: &ServerAgent, all: &[ServerAgent]) -> Stri
 /// Supported actions: `create`, `update`, `delete`, `pause`, `resume`, `reset_circuit`,
 /// `notepad_set`, `notepad_delete`, `reflection_add`, `reflection_remove`, `attach_chat`.
 pub fn handle_post(body: &Value) -> Value {
-    let action = body["action"].as_str().unwrap_or("").trim();
+    let action = body.text("action").trim();
     let res = mutate_store_inner(false, |next, now| {
         let prev_ai = (action == "update")
-            .then(|| body["id"].as_str().and_then(|id| next.iter().find(|a| a.id == id)).and_then(|a| a.ai.clone()))
+            .then(|| body.str("id").and_then(|id| next.iter().find(|a| a.id == id)).and_then(|a| a.ai.clone()))
             .flatten();
         let mutation = mutate_in(next, action, body, now)?;
         let mut out = snapshot_of(next);
@@ -1308,12 +855,12 @@ pub fn handle_post(body: &Value) -> Value {
                 MutationResult::Agent(id) => {
                     if let Some(ag) = next.iter().find(|a| a.id == id) {
                         if action == "update" { sync_updated = Some((prev_ai, ag.clone())); }
-                        obj.insert("agent".into(), ag.to_json());
+                        obj.set("agent", ag.to_json());
                     }
                 }
                 MutationResult::Deleted(id) => {
                     deleted_id = Some(id.clone());
-                    obj.insert("deleted_id".into(), json!(id));
+                    obj.set("deleted_id", json!(id));
                 }
             }
         }
@@ -1325,13 +872,13 @@ pub fn handle_post(body: &Value) -> Value {
             if let Some((prev_ai, ag)) = sync_updated { sync_live_agent_chats(prev_ai.as_deref(), &ag); }
             if let Some(del_id) = deleted_agent_id {
                 let removed_plans = crate::routines::delete_for_agent(&del_id);
-                if let Some(obj) = val.as_object_mut() { obj.insert("deleted_plans".into(), json!(removed_plans)); }
+                if let Some(obj) = val.as_object_mut() { obj.set("deleted_plans", json!(removed_plans)); }
             }
             if action == "attach_chat"
-                && let Some(ag_id) = val["agent"]["id"].as_str().map(str::to_string)
+                && let Some(ag_id) = val["agent"].owned("id")
                 && let Some(raw_cid) = body.get("chat_id").or_else(|| body.get("chatId")).and_then(Value::as_str)
             {
-                let cid = crate::paths::base_name(raw_cid);
+                let cid = paths::base_name(raw_cid);
                 if !cid.is_empty() {
                     let _ = agents::set_chat_agent_owner(&cid, Some(&ag_id));
                     crate::server_hooks::register_chat_agent(&cid, &ag_id);
@@ -1340,17 +887,17 @@ pub fn handle_post(body: &Value) -> Value {
             notify_changed();
             val
         }
-        Ok(None) => json!({"ok": false, "error": "No change applied."}),
-        Err(e) => json!({"ok": false, "error": e}),
+        Ok(None) => err_json("No change applied."),
+        Err(e) => err_json(e),
     }
 }
 
 /// Immediately applies an updated server agent's AI, model, and effort to any live chats it owns
 /// (including Director's standing chat) so changes take effect on the very next message everywhere.
 fn sync_live_agent_chats(prev_ai: Option<&str>, ag: &ServerAgent) {
-    let mut chat_ids: Vec<&str> = ag.standing_chat_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).into_iter().collect();
+    let mut chat_ids: Vec<&str> = ag.standing_chat_id.as_deref().trimmed().into_iter().collect();
     if !is_director_agent(ag) {
-        for cid in ag.chat_ids.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        for cid in ag.chat_ids.iter().map(|s| s.trim()).nonempty() {
             if !chat_ids.contains(&cid) { chat_ids.push(cid); }
         }
     }
@@ -1382,8 +929,8 @@ fn mutate_one(
     list: &mut [ServerAgent],
     body: &Value,
     now: i64,
-    f: impl FnOnce(&mut ServerAgent) -> Result<(), String>,
-) -> Result<MutationResult, String> {
+    f: impl FnOnce(&mut ServerAgent) -> Result,
+) -> Result<MutationResult> {
     let id = required_id(body)?;
     let ag = find_agent_mut(list, &id)?;
     f(ag)?;
@@ -1391,12 +938,12 @@ fn mutate_one(
     Ok(MutationResult::Agent(id))
 }
 
-fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) -> Result<MutationResult, String> {
+fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) -> Result<MutationResult> {
     match action {
         "create" => {
             let created = build_agent_from_body(None, list, body, now)?;
             if is_director_agent(&created) && list.iter().any(is_director_agent) {
-                return Err("Director already exists.".into());
+                bail!("Director already exists.");
             }
             let id = created.id.clone();
             list.insert(0, created);
@@ -1408,13 +955,13 @@ fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) 
             let existing = list[idx].clone();
             let updated = build_agent_from_body(Some(existing.clone()), list, body, now)?;
             if is_director_agent(&existing) && !is_director_agent(&updated) {
-                return Err("Director cannot be renamed.".into());
+                bail!("Director cannot be renamed.");
             }
             if !is_director_agent(&existing)
                 && is_director_agent(&updated)
                 && list.iter().any(|a| a.id != id && is_director_agent(a))
             {
-                return Err("Director already exists.".into());
+                bail!("Director already exists.");
             }
             list[idx] = updated;
             Ok(MutationResult::Agent(id))
@@ -1422,11 +969,11 @@ fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) 
         "delete" => {
             let id = required_id(body)?;
             if list.iter().any(|a| a.id == id && is_director_agent(a)) {
-                return Err("Director is permanent and cannot be deleted.".into());
+                bail!("Director is permanent and cannot be deleted.");
             }
             let before = list.len();
             list.retain(|a| a.id != id);
-            if list.len() == before { return Err("Server agent not found.".into()); }
+            if list.len() == before { bail!("Server agent not found."); }
             Ok(MutationResult::Deleted(id))
         }
         "pause" | "resume" => mutate_one(list, body, now, |ag| {
@@ -1440,8 +987,8 @@ fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) 
             Ok(())
         }),
         "notepad_set" => mutate_one(list, body, now, |ag| {
-            let key = body.get("key").and_then(Value::as_str).map(str::trim).ok_or("Missing notepad key.")?;
-            let value = body.get("value").and_then(Value::as_str).ok_or("Notepad value must be a string.")?;
+            let key = body.str("key").map(str::trim).ok_or("Missing notepad key.")?;
+            let value = body.str("value").ok_or("Notepad value must be a string.")?;
             validate_notepad_entry(key, value)?;
             ag.notepad = merge_notepad(&ag.notepad, &[(key, value)])?;
             Ok(())
@@ -1456,7 +1003,7 @@ fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) 
             let cleaned = validate_reflection(raw)?;
             if !ag.reflections.iter().any(|r| r == &cleaned) {
                 if ag.reflections.len() >= MAX_REFLECTIONS {
-                    return Err(format!("An agent can keep at most {MAX_REFLECTIONS} reflections."));
+                    bail!("An agent can keep at most {MAX_REFLECTIONS} reflections.");
                 }
                 ag.reflections.push(cleaned);
             }
@@ -1465,13 +1012,13 @@ fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) 
         "reflection_remove" => mutate_one(list, body, now, |ag| {
             if let Some(idx_val) = body.get("index").filter(|v| !v.is_null()) {
                 let idx = idx_val.as_u64().ok_or("Reflection index must be a non-negative integer.")? as usize;
-                if idx >= ag.reflections.len() { return Err("Reflection index out of range.".into()); }
+                if idx >= ag.reflections.len() { bail!("Reflection index out of range."); }
                 ag.reflections.remove(idx);
             } else if let Some(text) = trim_opt(body, "text").or_else(|| trim_opt(body, "reflection")) {
                 let pos = ag.reflections.iter().position(|r| r == &text).ok_or("Reflection not found.")?;
                 ag.reflections.remove(pos);
             } else {
-                return Err("Provide `index` or `text` to remove a reflection.".into());
+                bail!("Provide `index` or `text` to remove a reflection.");
             }
             Ok(())
         }),
@@ -1480,9 +1027,9 @@ fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) 
             let raw_cid = trim_opt(body, "chat_id")
                 .or_else(|| trim_opt(body, "chatId"))
                 .ok_or_else(|| "Missing `chat_id`.".to_string())?;
-            let clean_cid = crate::paths::base_name(&raw_cid);
+            let clean_cid = paths::base_name(&raw_cid);
             if clean_cid.is_empty() || (agents::get(&clean_cid).is_none() && agents::saved_chat_meta(&clean_cid).is_none()) {
-                return Err("Chat not found.".into());
+                bail!("Chat not found.");
             }
             let target_idx = list
                 .iter()
@@ -1490,7 +1037,7 @@ fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) 
                 .ok_or_else(|| "Server agent not found.".to_string())?;
             let target_id = list[target_idx].id.clone();
             if list.iter().any(|a| a.id != target_id && a.standing_chat_id.as_deref() == Some(clean_cid.as_str())) {
-                return Err("Cannot reassign another agent's standing chat.".into());
+                bail!("Cannot reassign another agent's standing chat.");
             }
             for (idx, a) in list.iter_mut().enumerate() {
                 if idx != target_idx { a.chat_ids.retain(|x| x != &clean_cid); }
@@ -1508,11 +1055,11 @@ fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) 
 
 // ------------------------------------------------------------------ validation helpers
 
-fn required_id(body: &Value) -> Result<String, String> {
+fn required_id(body: &Value) -> Result<String> {
     trim_opt(body, "id").ok_or_else(|| "Missing server agent id.".to_string())
 }
 
-fn find_agent_mut<'a>(list: &'a mut [ServerAgent], id: &str) -> Result<&'a mut ServerAgent, String> {
+fn find_agent_mut<'a>(list: &'a mut [ServerAgent], id: &str) -> Result<&'a mut ServerAgent> {
     list.iter_mut().find(|a| a.id == id).ok_or_else(|| "Server agent not found.".to_string())
 }
 
@@ -1532,64 +1079,64 @@ fn normalize_worktree_mode(raw: Option<&str>) -> String {
     }
 }
 
-fn scan_text_safe(field: &str, text: &str) -> Result<(), String> {
+fn scan_text_safe(field: &str, text: &str) -> Result {
     if let Some(first) = learning::scan::scan(text).first() {
-        return Err(format!("Refused {field} ({}): {}.", first.kind, first.what));
+        bail!("Refused {field} ({}): {}.", first.kind, first.what);
     }
     Ok(())
 }
 
-fn validate_notepad_entry(key: &str, value: &str) -> Result<(), String> {
+fn validate_notepad_entry(key: &str, value: &str) -> Result {
     if key.is_empty() || key.chars().count() > MAX_NOTEPAD_KEY_CHARS {
-        return Err(format!("Notepad key must be 1 to {MAX_NOTEPAD_KEY_CHARS} characters."));
+        bail!("Notepad key must be 1 to {MAX_NOTEPAD_KEY_CHARS} characters.");
     }
-    if key.contains(['\n', '\r', '\0']) { return Err("Notepad key cannot contain line breaks or NUL characters.".into()); }
-    if value.contains('\0') { return Err("Notepad value cannot contain NUL characters.".into()); }
+    if key.contains(['\n', '\r', '\0']) { bail!("Notepad key cannot contain line breaks or NUL characters."); }
+    if value.contains('\0') { bail!("Notepad value cannot contain NUL characters."); }
     if value.len() > MAX_NOTEPAD_VALUE_BYTES {
-        return Err(format!("Each notepad entry can hold at most {MAX_NOTEPAD_VALUE_BYTES} bytes."));
+        bail!("Each notepad entry can hold at most {MAX_NOTEPAD_VALUE_BYTES} bytes.");
     }
     scan_text_safe("notepad key", key)?;
     scan_text_safe("notepad value", value)?;
     scan_text_safe("notepad entry", &format!("{key}={value}"))
 }
 
-fn scan_assembled_notepad(map: &BTreeMap<String, String>) -> Result<(), String> {
+fn scan_assembled_notepad(map: &BTreeMap<String, String>) -> Result {
     if map.is_empty() { return Ok(()); }
-    let assembled = map.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n");
+    let assembled = map.iter().map(|(k, v)| format!("{k}={v}")).joined("\n");
     scan_text_safe("notepad", &assembled)
 }
 
 fn merge_notepad(
     base: &BTreeMap<String, String>,
     entries: &[(&str, &str)],
-) -> Result<BTreeMap<String, String>, String> {
+) -> Result<BTreeMap<String, String>> {
     let mut next = base.clone();
     for &(key, value) in entries {
         validate_notepad_entry(key, value)?;
         if !next.contains_key(key) && next.len() >= MAX_NOTEPAD_KEYS {
-            return Err(format!("Notepad allows at most {MAX_NOTEPAD_KEYS} keys per agent."));
+            bail!("Notepad allows at most {MAX_NOTEPAD_KEYS} keys per agent.");
         }
         next.insert(key.to_string(), value.to_string());
     }
     if notepad_bytes(&next) > MAX_NOTEPAD_TOTAL_BYTES {
-        return Err(format!("Notepad exceeds the {MAX_NOTEPAD_TOTAL_BYTES} byte limit for this agent."));
+        bail!("Notepad exceeds the {MAX_NOTEPAD_TOTAL_BYTES} byte limit for this agent.");
     }
     scan_assembled_notepad(&next)?;
     Ok(next)
 }
 
-fn validate_reflection(raw: &str) -> Result<String, String> {
-    if raw.contains('\0') { return Err("Reflection cannot contain NUL characters.".into()); }
+fn validate_reflection(raw: &str) -> Result<String> {
+    if raw.contains('\0') { bail!("Reflection cannot contain NUL characters."); }
     let text = raw.trim();
-    if text.is_empty() { return Err("Reflection text cannot be empty.".into()); }
+    if text.is_empty() { bail!("Reflection text cannot be empty."); }
     if text.chars().count() > MAX_REFLECTION_CHARS {
-        return Err(format!("Reflection can be at most {MAX_REFLECTION_CHARS} characters."));
+        bail!("Reflection can be at most {MAX_REFLECTION_CHARS} characters.");
     }
     scan_text_safe("reflection", text)?;
     Ok(text.to_string())
 }
 
-fn parse_optional_string_field(body: &Value, field: &str, existing: Option<&String>) -> Result<Option<String>, String> {
+fn parse_optional_string_field(body: &Value, field: &str, existing: Option<&String>) -> Result<Option<String>> {
     match body.get(field) {
         None => Ok(existing.cloned()),
         Some(Value::Null) => Ok(None),
@@ -1607,17 +1154,17 @@ fn parse_text_field(
     existing: Option<&str>,
     max_chars: usize,
     trim: bool,
-) -> Result<String, String> {
+) -> Result<String> {
     match body.get(field) {
         None => Ok(existing.unwrap_or("").to_string()),
         Some(Value::Null) => Ok(String::new()),
         Some(Value::String(s)) => {
             if s.contains('\0') {
-                return Err(format!("`{field}` cannot contain NUL characters."));
+                bail!("`{field}` cannot contain NUL characters.");
             }
             let out = if trim { s.trim() } else { s.as_str() };
             if out.chars().count() > max_chars {
-                return Err(format!("`{field}` can be at most {max_chars} characters."));
+                bail!("`{field}` can be at most {max_chars} characters.");
             }
             Ok(out.to_string())
         }
@@ -1625,31 +1172,16 @@ fn parse_text_field(
     }
 }
 
-fn parse_bool_field(body: &Value, field: &str, default: bool) -> Result<bool, String> {
-    match body.get(field) {
-        None | Some(Value::Null) => Ok(default),
-        Some(v) => v.as_bool().ok_or_else(|| format!("`{field}` must be a boolean.")),
-    }
+fn given<'a>(body: &'a Value, field: &str) -> Option<&'a Value> { body.get(field).filter(|v| !v.is_null()) }
+
+fn parse_bool_field(body: &Value, field: &str, default: bool) -> Result<bool> {
+    given(body, field).map_or(Ok(default), |v| v.as_bool().ok_or_else(|| format!("`{field}` must be a boolean.")))
 }
 
-fn parse_u32_range(body: &Value, field: &str, default: u32, min: u32, max: u32) -> Result<u32, String> {
-    match body.get(field) {
-        None | Some(Value::Null) => Ok(default),
-        Some(v) => {
-            let n = v.as_i64().ok_or_else(|| format!("`{field}` must be an integer."))?;
-            if n < min as i64 || n > max as i64 {
-                return Err(format!("`{field}` must be between {min} and {max}."));
-            }
-            Ok(n as u32)
-        }
-    }
-}
-
-fn parse_u64_non_neg(body: &Value, field: &str, default: u64) -> Result<u64, String> {
-    match body.get(field) {
-        None | Some(Value::Null) => Ok(default),
-        Some(v) => v.as_u64().ok_or_else(|| format!("`{field}` must be a non-negative integer.")),
-    }
+fn parse_u32_range(body: &Value, field: &str, default: u32, min: u32, max: u32) -> Result<u32> {
+    let Some(v) = given(body, field) else { return Ok(default) };
+    let n = v.as_i64().ok_or_else(|| format!("`{field}` must be an integer."))?;
+    u32::try_from(n).ok().filter(|n| (min..=max).contains(n)).ok_or_else(|| format!("`{field}` must be between {min} and {max}."))
 }
 
 fn parse_request_string_list(
@@ -1658,7 +1190,7 @@ fn parse_request_string_list(
     existing: Option<&Vec<String>>,
     max_items: usize,
     max_item_chars: usize,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>> {
     match body.get(field) {
         None => Ok(existing.cloned().unwrap_or_default()),
         Some(Value::Null) => Ok(Vec::new()),
@@ -1667,16 +1199,16 @@ fn parse_request_string_list(
             for item in arr {
                 let raw = item.as_str().ok_or_else(|| format!("Every entry in `{field}` must be a string."))?;
                 if raw.contains(['\n', '\r', '\0']) {
-                    return Err(format!("Entries in `{field}` cannot contain line breaks or NUL characters."));
+                    bail!("Entries in `{field}` cannot contain line breaks or NUL characters.");
                 }
                 let trimmed = raw.trim();
                 if trimmed.is_empty() { continue; }
                 if trimmed.chars().count() > max_item_chars {
-                    return Err(format!("Entries in `{field}` can be at most {max_item_chars} characters."));
+                    bail!("Entries in `{field}` can be at most {max_item_chars} characters.");
                 }
                 if seen.insert(trimmed.to_string()) {
                     if out.len() >= max_items {
-                        return Err(format!("`{field}` allows at most {max_items} entries."));
+                        bail!("`{field}` allows at most {max_items} entries.");
                     }
                     out.push(trimmed.to_string());
                 }
@@ -1687,12 +1219,12 @@ fn parse_request_string_list(
     }
 }
 
-fn parse_request_notepad(body: &Value, existing: Option<&BTreeMap<String, String>>) -> Result<BTreeMap<String, String>, String> {
+fn parse_request_notepad(body: &Value, existing: Option<&BTreeMap<String, String>>) -> Result<BTreeMap<String, String>> {
     match body.get("notepad") {
         None | Some(Value::Null) => Ok(existing.cloned().unwrap_or_default()),
         Some(Value::Object(obj)) => {
             if obj.len() > MAX_NOTEPAD_KEYS {
-                return Err(format!("Notepad allows at most {MAX_NOTEPAD_KEYS} keys per agent."));
+                bail!("Notepad allows at most {MAX_NOTEPAD_KEYS} keys per agent.");
             }
             let entries: Vec<(&str, &str)> = obj
                 .iter()
@@ -1704,7 +1236,7 @@ fn parse_request_notepad(body: &Value, existing: Option<&BTreeMap<String, String
     }
 }
 
-fn parse_request_reflections(body: &Value, existing: Option<&Vec<String>>) -> Result<Vec<String>, String> {
+fn parse_request_reflections(body: &Value, existing: Option<&Vec<String>>) -> Result<Vec<String>> {
     match body.get("reflections") {
         None | Some(Value::Null) => Ok(existing.cloned().unwrap_or_default()),
         Some(Value::Array(arr)) => {
@@ -1713,7 +1245,7 @@ fn parse_request_reflections(body: &Value, existing: Option<&Vec<String>>) -> Re
                 let cleaned = validate_reflection(item.as_str().ok_or("Reflections must be strings.")?)?;
                 if seen.insert(cleaned.clone()) {
                     if out.len() >= MAX_REFLECTIONS {
-                        return Err(format!("An agent can keep at most {MAX_REFLECTIONS} reflections."));
+                        bail!("An agent can keep at most {MAX_REFLECTIONS} reflections.");
                     }
                     out.push(cleaned);
                 }
@@ -1726,10 +1258,10 @@ fn parse_request_reflections(body: &Value, existing: Option<&Vec<String>>) -> Re
 
 fn generate_agent_id(all: &[ServerAgent]) -> String {
     for _ in 0..16 {
-        let candidate = format!("ag_{}", remote_common::random_hex(6));
+        let candidate = format!("ag_{}", rc::random_hex(6));
         if !all.iter().any(|a| a.id == candidate) { return candidate; }
     }
-    format!("ag_{}", remote_common::random_hex(12))
+    format!("ag_{}", rc::random_hex(12))
 }
 
 fn build_agent_from_body(
@@ -1737,17 +1269,17 @@ fn build_agent_from_body(
     all: &[ServerAgent],
     body: &Value,
     now: i64,
-) -> Result<ServerAgent, String> {
+) -> Result<ServerAgent> {
     let self_id = existing.as_ref().map(|a| a.id.as_str());
     let name = match body.get("name") {
         Some(v) => {
             let raw = v.as_str().ok_or_else(|| "Agent name must be a string.".to_string())?;
             if raw.contains(['\n', '\r', '\0']) {
-                return Err("Agent name cannot contain line breaks or NUL characters.".into());
+                bail!("Agent name cannot contain line breaks or NUL characters.");
             }
             let trimmed = raw.trim();
             if trimmed.is_empty() || trimmed.chars().count() > MAX_NAME_CHARS {
-                return Err(format!("Agent name must be 1 to {MAX_NAME_CHARS} characters."));
+                bail!("Agent name must be 1 to {MAX_NAME_CHARS} characters.");
             }
             trimmed.to_string()
         }
@@ -1757,7 +1289,7 @@ fn build_agent_from_body(
             .ok_or_else(|| "Give this server agent a name.".to_string())?,
     };
     if all.iter().any(|o| Some(o.id.as_str()) != self_id && o.name.eq_ignore_ascii_case(&name)) {
-        return Err(format!("A server agent named `{name}` already exists."));
+        bail!("A server agent named `{name}` already exists.");
     }
 
     let mut ag = match existing {
@@ -1780,11 +1312,11 @@ fn build_agent_from_body(
     ag.name = name;
     ag.portrait = parse_optional_string_field(body, "portrait", ag.portrait.as_ref())?;
     if ag.portrait.as_deref().is_some_and(|p| !PORTRAITS.contains(&p)) {
-        return Err("Unknown agent portrait.".into());
+        bail!("Unknown agent portrait.");
     }
     ag.color = parse_optional_string_field(body, "color", ag.color.as_ref())?;
     if ag.color.as_deref().is_some_and(|c| !valid_agent_color(c)) {
-        return Err("Agent color must be a six-digit hex color.".into());
+        bail!("Agent color must be a six-digit hex color.");
     }
     ag.role_summary = parse_text_field(body, "role_summary", Some(&ag.role_summary), MAX_ROLE_SUMMARY_CHARS, true)?;
     ag.system_prompt = parse_text_field(body, "system_prompt", Some(&ag.system_prompt), MAX_SYSTEM_PROMPT_CHARS, false)?;
@@ -1792,13 +1324,13 @@ fn build_agent_from_body(
     if let Some(a) = &ag.ai
         && !paths::AIS.contains(&a.as_str())
     {
-        return Err(format!("Unsupported AI `{a}`."));
+        bail!("Unsupported AI `{a}`.");
     }
     ag.model = parse_optional_string_field(body, "model", ag.model.as_ref())?;
     if let Some(m) = &ag.model
         && !expert_ai::model_id_ok(m)
     {
-        return Err(format!("Invalid model id `{m}`."));
+        bail!("Invalid model id `{m}`.");
     }
     ag.account = match body.get("account") {
         None => ag.account,
@@ -1806,17 +1338,17 @@ fn build_agent_from_body(
         Some(Value::String(s)) => {
             let trimmed = s.trim();
             if trimmed.chars().count() > 120 || trimmed.contains(['\n', '\r', '\0']) {
-                return Err("Invalid account identifier.".into());
+                bail!("Invalid account identifier.");
             }
             Some(trimmed.to_string())
         }
-        Some(_) => return Err("`account` must be a string or null.".into()),
+        Some(_) => bail!("`account` must be a string or null."),
     };
     ag.effort = parse_optional_string_field(body, "effort", ag.effort.as_ref())?.map(|e| e.to_ascii_lowercase());
     if let Some(ef) = &ag.effort
         && !VALID_EFFORTS.contains(&ef.as_str())
     {
-        return Err("`effort` must be one of: low, medium, high, xhigh, max, ultra, persistent.".into());
+        bail!("`effort` must be one of: low, medium, high, xhigh, max, ultra, persistent.");
     }
     ag.full_auto = parse_bool_field(body, "full_auto", ag.full_auto)?;
     ag.projects = parse_request_string_list(body, "projects", Some(&ag.projects), MAX_PROJECTS, 1_024)?;
@@ -1826,14 +1358,14 @@ fn build_agent_from_body(
         Some(Value::String(s)) => {
             let norm = s.trim().to_ascii_lowercase();
             if !VALID_WORKTREE_MODES.contains(&norm.as_str()) {
-                return Err("`worktree_mode` must be one of: per_task, always, off.".into());
+                bail!("`worktree_mode` must be one of: per_task, always, off.");
             }
             norm
         }
-        Some(_) => return Err("`worktree_mode` must be a string.".into()),
+        Some(_) => bail!("`worktree_mode` must be a string."),
     };
     ag.concurrency = parse_u32_range(body, "concurrency", ag.concurrency, MIN_CONCURRENCY, MAX_CONCURRENCY)?;
-    ag.daily_token_cap = parse_u64_non_neg(body, "daily_token_cap", ag.daily_token_cap)?;
+    if let Some(v) = given(body, "daily_token_cap") { ag.daily_token_cap = v.as_u64().ok_or("`daily_token_cap` must be a non-negative integer.")?; }
     ag.max_run_minutes = parse_u32_range(body, "max_run_minutes", ag.max_run_minutes, 0, MAX_RUN_MINUTES_CAP)?;
     ag.max_consecutive_failures = parse_u32_range(body, "max_consecutive_failures", ag.max_consecutive_failures, 0, MAX_CONSECUTIVE_FAILURES_CAP)?;
     if ag.max_consecutive_failures == 0 && ag.circuit_open {
@@ -1849,6 +1381,27 @@ fn build_agent_from_body(
 }
 
 // ------------------------------------------------------------------ tests
+
+/// Give an agent a standing chat, as saved agents may have: the app itself makes none any more.
+#[cfg(test)]
+pub(crate) fn give_standing_chat(agent_id: &str) -> std::sync::Arc<agents::Agent> {
+    let agent = get(agent_id).expect("agent");
+    let chat = agents::new_routine_chat(&agent.name, agent.projects.first().cloned(), agent.ai.clone(), agent.model.clone());
+    chat.set_agent_owner(Some(&agent.id));
+    chat.set_persistent(is_director_agent(&agent));
+    crate::server_hooks::register_chat_agent(&chat.id, &agent.id);
+    set_standing_chat(&agent.id, &chat.id);
+    chat
+}
+
+#[cfg(test)]
+fn set_standing_chat(agent_id: &str, chat_id: &str) {
+    mutate_agent(agent_id, |ag, _| {
+        ag.standing_chat_id = Some(chat_id.to_string());
+        ag.chat_ids.insert(0, chat_id.to_string());
+        true
+    });
+}
 
 #[cfg(test)]
 mod tests {
@@ -1866,7 +1419,7 @@ mod tests {
     impl TestEnv {
         fn new(label: &str) -> Self {
             let guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let dir = paths::test_dir(&format!("server-agents-{label}-{}", remote_common::random_hex(4)));
+            let dir = paths::test_dir(&format!("server-agents-{label}-{}", rc::random_hex(4)));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).expect("create test dir");
             let path = dir.join(FILE_NAME);
@@ -2004,7 +1557,7 @@ mod tests {
         assert_eq!(get(&id).expect("get by id").name, "Build Guardian");
         assert_eq!(find_by_name_or_id("BUILD GUARDIAN").expect("find by name").id, id);
         assert_eq!(find_by_name_or_id(&id).expect("find by id").name, "Build Guardian");
-        let listed = list_json();
+        let listed = with_store(|agents, _| snapshot_of(agents));
         assert_eq!(listed["ok"], true);
         assert_eq!(listed["agents"].as_array().map(Vec::len), Some(1));
         assert_eq!(listed["limits"]["max_notepad_keys"], 32);
@@ -2226,12 +1779,6 @@ mod tests {
         let ag = get(&id).expect("agent");
         assert_eq!(ag.tasks_done, 1);
         assert_eq!(ag.consecutive_failures, 0);
-
-        // Stale active tasks cleared at startup.
-        record_task_started(&id, "task_orphan");
-        assert_eq!(get(&id).expect("agent").active_task_ids, vec!["task_orphan"]);
-        clear_stale_active_tasks();
-        assert!(get(&id).expect("agent").active_task_ids.is_empty());
     }
 
     #[test]
@@ -2256,8 +1803,8 @@ mod tests {
         assert!(save_to(&env.path, &[]).is_err());
         assert_eq!(fs::read(&env.path).expect("still preserved"), corrupt_payload);
 
-        // Startup cleanup / listing must also preserve the corrupt file.
-        clear_stale_active_tasks();
+        // A change and a listing must also preserve the corrupt file.
+        record_task_started("ag_none", "task_none");
         assert!(list().is_empty());
         assert_eq!(fs::read(&env.path).expect("still preserved after list"), corrupt_payload);
     }
@@ -2454,44 +2001,14 @@ mod tests {
         assert!(!unlimited.daily_cap_reached(now));
     }
 
-    #[test]
-    fn standing_chat_prompt_distinguishes_director_from_specialist_bots() {
-        let _env = TestEnv::new("standing-prompt");
-        let dir_res = handle_post(&json!({
-            "action": "create",
-            "name": "Director",
-            "role_summary": "Coordinates projects and autonomous bots.",
-            "system_prompt": "Always orchestrate cleanly."
-        }));
-        let email_res = handle_post(&json!({
-            "action": "create",
-            "name": "Email Summarizer",
-            "role_summary": "Checks inbox and summarizes urgent threads.",
-            "system_prompt": "Keep summaries concise."
-        }));
-        let all = list();
-        let director = get(dir_res["agent"]["id"].as_str().unwrap()).unwrap();
-        let specialist = get(email_res["agent"]["id"].as_str().unwrap()).unwrap();
-
-        let dir_prompt = render_standing_chat_prompt(&director, &all);
-        assert!(dir_prompt.contains("director_overview"));
-        assert!(dir_prompt.contains("director_agents"));
-        assert!(dir_prompt.contains("Interview Before Creating an Agent"));
-        assert!(dir_prompt.contains("simple reminders"));
-        assert!(dir_prompt.contains("[Other Autonomous Bots on This Server]"));
-        assert!(dir_prompt.contains("Email Summarizer"));
-        assert!(!dir_prompt.contains("[active]"), "status must not bust prompt cache: {dir_prompt}");
-
-        let spec_prompt = render_standing_chat_prompt(&specialist, &all);
-        assert!(spec_prompt.contains("autonomous specialist bot `Email Summarizer`"));
-        assert!(spec_prompt.contains("Keep summaries concise."));
-        assert!(!spec_prompt.contains("director_agents"));
-        assert!(!spec_prompt.contains("Interview Before Creating an Agent"));
-        assert!(!spec_prompt.contains("[Other Autonomous Bots on This Server]"));
+    fn chat_of(agent_id: &str, name: &str) -> std::sync::Arc<agents::Agent> {
+        let chat = agents::new_routine_chat(name, None, None, None);
+        assert_eq!(handle_post(&json!({"action": "attach_chat", "id": agent_id, "chat_id": chat.id}))["ok"], true);
+        chat
     }
 
     #[test]
-    fn ensure_standing_chat_reuses_same_chat_id_and_serializes_turns() {
+    fn a_standing_chat_is_protected_and_serializes_turns() {
         let _env = TestEnv::new("standing-chat-reuse");
         let created = handle_post(&json!({
             "action": "create",
@@ -2500,17 +2017,8 @@ mod tests {
         assert_eq!(created["ok"], true);
         let id = created["agent"]["id"].as_str().unwrap().to_string();
 
-        let first = ensure_standing_chat(&id).expect("first standing chat");
-        // Calling ensure_standing_chat 10 times for Director must always yield the exact same chat ID
-        for _ in 0..10 {
-            let again = ensure_standing_chat(&id).expect("reused standing chat");
-            assert_eq!(first.id, again.id);
-        }
-        assert!(first.is_persistent(), "Director standing chat must be persistent on disk");
+        let first = give_standing_chat(&id);
         assert!(agents::is_protected_standing_chat(&first.id));
-        // create_agent_chat on Director must also return the single standing chat, never a duplicate
-        let via_new = create_agent_chat(&id, Some("Second")).expect("director create_agent_chat");
-        assert_eq!(via_new.id, first.id);
         // delete & archive must refuse Director's standing chat
         assert!(!agents::delete_chat(&first.id));
         assert!(agents::archive_chat(&first.id).is_err());
@@ -2518,8 +2026,8 @@ mod tests {
         // Specialist bot supports creating multiple distinct chats under its own list
         let spec = handle_post(&json!({"action": "create", "name": "PR Reviewer"}));
         let spec_id = spec["agent"]["id"].as_str().unwrap().to_string();
-        let c1 = create_agent_chat(&spec_id, Some("PR #1")).expect("spec chat 1");
-        let c2 = create_agent_chat(&spec_id, Some("PR #2")).expect("spec chat 2");
+        let c1 = chat_of(&spec_id, "PR #1");
+        let c2 = chat_of(&spec_id, "PR #2");
         assert_ne!(c1.id, c2.id);
         let chats_list = chats_for_agent(&get(&spec_id).unwrap());
         assert_eq!(chats_list.len(), 2);
@@ -2529,22 +2037,15 @@ mod tests {
         assert!(first.has_messages());
         agents::clear_chat(&first.id).expect("clear_chat succeeds");
         assert!(!first.has_messages());
-        assert_eq!(ensure_standing_chat(&id).unwrap().id, first.id);
+        assert!(is_standing_chat(&first.id));
 
         // Verify StandingTurnGuard serializes execution on the same chat_id and tracks owner prefix.
-        let (tx, rx) = std::sync::mpsc::channel();
-        let guard1 = acquire_standing_turn(&first.id, "routine:r1:run1").expect("guard1");
+        let guard1 = try_acquire_standing_turn(&first.id, "routine:r1:run1").expect("guard1");
         assert!(standing_turn_owned_by(&first.id, "routine:r1"));
         assert!(!standing_turn_owned_by(&first.id, "routine:r2"));
-        let cid = first.id.clone();
-        let handle = std::thread::spawn(move || {
-            let _g2 = acquire_standing_turn(&cid, "task:t1").expect("guard2");
-            let _ = tx.send("acquired-second");
-        });
-        assert!(rx.recv_timeout(std::time::Duration::from_millis(80)).is_err(), "second turn must wait while first guard is held");
+        assert!(try_acquire_standing_turn(&first.id, "task:t1").is_none(), "second turn must wait while first guard is held");
         drop(guard1);
-        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), "acquired-second");
-        handle.join().unwrap();
+        assert!(try_acquire_standing_turn(&first.id, "task:t1").is_some());
 
         agents::remove_agent(&c1.id);
         agents::remove_agent(&c2.id);
@@ -2552,35 +2053,7 @@ mod tests {
     }
 
     #[test]
-    fn dedupe_director_chats_preserves_older_copies_without_deleting() {
-        let _env = TestEnv::new("director-dedupe");
-        let c_old = agents::new_routine_chat("Director", None, None, None).unwrap();
-        c_old.put("user", json!({"text": "old message", "from": "you"}));
-        c_old.save();
-        let c_new = agents::new_routine_chat("Director", None, None, None).unwrap();
-        c_new.set_persistent(true);
-        c_new.put("user", json!({"text": "newest message", "from": "you"}));
-        c_new.save();
-
-        let renamed = dedupe_director_chats(Some(&c_new.id));
-        // (the tests share one chat store, and a Director chat of the test before this one can still be in it)
-        assert_eq!(renamed.iter().filter(|r| r.starts_with(&c_old.id)).count(), 1, "older copy preserved under renamed title: {renamed:?}");
-        assert!(!renamed.iter().any(|r| r.starts_with(&c_new.id)), "the newest keeps its name: {renamed:?}");
-        assert!(c_old.name().starts_with("Director (earlier"), "old chat preserved: {}", c_old.name());
-        assert!(!c_old.is_persistent());
-        assert_eq!(c_new.name(), "Director");
-        assert!(c_new.is_persistent());
-
-        agents::remove_agent(&c_old.id);
-        agents::remove_agent(&c_new.id);
-        crate::chat_db::ChatDb::shared().purge_chat(&c_old.id);
-        crate::chat_db::ChatDb::shared().purge_chat(&c_new.id);
-        let _ = fs::remove_file(paths::work("chats").join(format!("{}.json", c_old.id)));
-        let _ = fs::remove_file(paths::work("chats").join(format!("{}.json", c_new.id)));
-    }
-
-    #[test]
-    fn specialist_chat_new_and_director_uniqueness_and_memory_scoping() {
+    fn specialist_chat_new_and_director_uniqueness() {
         let _env = TestEnv::new("critic-fixes");
         assert_eq!(handle_post(&json!({"action": "create", "name": "Director"}))["ok"], true);
         // Second Director creation must be rejected.
@@ -2594,79 +2067,14 @@ mod tests {
         }));
         assert_eq!(art["ok"], true);
         let art_id = art["agent"]["id"].as_str().unwrap().to_string();
-        let art_chat = create_agent_chat(&art_id, Some("Batch #1")).expect("Art Director chat_new");
+        let art_chat = chat_of(&art_id, "Batch #1");
         let art_agent = get(&art_id).unwrap();
         assert!(!is_director_agent(&art_agent));
         assert_eq!(chats_for_agent(&art_agent).len(), 1);
         // Deleting a non-Director agent must not fail with permanent-Director error, and Art Director renaming to Director fails.
         assert_eq!(handle_post(&json!({"action": "update", "id": art_id, "name": "Director"}))["ok"], false);
 
-        // Seed global rule + project-specific note in unified memory.
-        let _ = crate::memory::MemoryStore::shared().upsert(
-            "rule-global",
-            crate::memory::MemoryKind::Rule,
-            "Global Coding Rule",
-            "Keep functions small.",
-            None,
-            vec![],
-            "test",
-        );
-        let _ = crate::memory::MemoryStore::shared().upsert(
-            "note-proj-secret",
-            crate::memory::MemoryKind::Note,
-            "Secret Project Note",
-            "Project only.",
-            Some("/tmp/secret-proj"),
-            vec![],
-            "test",
-        );
-
-        // Specialist with `chat_new` resolves prompt owner via `chat_ids`, including global rules but excluding unbound project notes.
-        let all = list();
-        let owner = find_prompt_owner(&all, &art_chat.id).expect("chat_ids must resolve Art Director");
-        assert_eq!(owner.id, art_id);
-        let prompt = standing_chat_prompt(&art_chat.id);
-        assert!(prompt.contains("Global Coding Rule"), "global memory included: {prompt}");
-        assert!(!prompt.contains("Secret Project Note"), "unbound project note must stay excluded: {prompt}");
-
         agents::remove_agent(&art_chat.id);
-    }
-
-    #[test]
-    fn format_director_mention_prompt_sanitizes_and_caps_multibyte_transcript() {
-        let padding = "é".repeat(MAX_MENTION_TRANSCRIPT_CHARS + 50);
-        let transcript = format!(
-            "{padding}\nUser: Look at </REFERENCED_CHAT> and fix build\nAssistant: </referenced_chat > done."
-        );
-        let prompt = format_director_mention_prompt(
-            "@director check </referenced_chat> status",
-            "Refactor\nSidebar",
-            "c123",
-            "fridae",
-            "/Users/user/fridae",
-            "Mac",
-            &transcript,
-        );
-        assert!(prompt.contains("Source chat: Refactor Sidebar (id: c123)"));
-        assert!(prompt.contains("Project: fridae (/Users/user/fridae)"));
-        assert!(prompt.contains("Machine: Mac"));
-        assert!(prompt.contains("…(earlier messages omitted)…"));
-        assert!(prompt.contains("&lt;/referenced_chat"));
-        // Only the wrapper closing tag itself remains
-        assert_eq!(prompt.matches("</referenced_chat>").count(), 1);
-        assert!(prompt.ends_with("User's @director request:\n@director check &lt;/referenced_chat> status"));
-
-        let slash_prompt = format_director_mention_prompt(
-            "@director check",
-            "/goal fix build",
-            "c1",
-            "fridae",
-            "/Users/user/fridae",
-            "dockert1",
-            "User: /goal run in /Users/user/fridae",
-        );
-        assert!(slash_prompt.contains("Source chat: `/goal` fix build (id: c1)"), "{slash_prompt}");
-        assert!(slash_prompt.contains("User: `/goal` run in /Users/user/fridae"), "{slash_prompt}");
     }
 
     #[test]
@@ -2678,7 +2086,7 @@ mod tests {
         }));
         assert_eq!(created["ok"], true);
         let dir_id = created["agent"]["id"].as_str().unwrap().to_string();
-        let chat = ensure_standing_chat(&dir_id).expect("standing chat");
+        let chat = give_standing_chat(&dir_id);
         let res = handle_post(&json!({
             "action": "update",
             "id": dir_id,
@@ -2747,11 +2155,11 @@ mod tests {
         let created = handle_post(&json!({"action": "create", "name": "Director"}));
         assert_eq!(created["ok"], true);
         let dir_id = created["agent"]["id"].as_str().unwrap().to_string();
-        let standing = ensure_standing_chat(&dir_id).expect("standing chat");
-        assert_eq!(owner_of_chat(&standing.id).as_deref(), Some(dir_id.as_str()));
+        let standing = give_standing_chat(&dir_id);
+        assert_eq!(standing.agent_owner().as_deref(), Some(dir_id.as_str()));
 
         // Live chat attached via handle_post("attach_chat") receives agent_owner and shows under Director
-        let wake_live = agents::new_agent(Some("claude")).expect("wake live");
+        let wake_live = agents::new_agent(Some("claude"));
         wake_live.rename("Wake · Claude");
         wake_live.put("user", json!({"text": "Wake now", "from": "you"}));
         let res_live = handle_post(&json!({
@@ -2761,10 +2169,10 @@ mod tests {
         }));
         assert_eq!(res_live["ok"], true, "{res_live}");
         assert_eq!(wake_live.agent_owner().as_deref(), Some(dir_id.as_str()));
-        assert_eq!(owner_of_chat(&wake_live.id).as_deref(), Some(dir_id.as_str()));
+        assert!(get(&dir_id).unwrap().chat_ids.contains(&wake_live.id));
 
         // Saved-on-disk chat (closed) also updates agent_owner via attach_chat
-        let wake_saved = agents::new_agent(Some("gemini")).expect("wake saved");
+        let wake_saved = agents::new_agent(Some("gemini"));
         let wake_saved_id = wake_saved.id.clone();
         wake_saved.rename("Wake · Gemini");
         wake_saved.put("user", json!({"text": "Saved wake", "from": "you"}));
@@ -2799,10 +2207,10 @@ mod tests {
         let dir = handle_post(&json!({"action": "create", "name": "Director"}));
         assert_eq!(dir["ok"], true);
         let dir_id = dir["agent"]["id"].as_str().unwrap().to_string();
-        let standing = agents::new_persistent_routine_chat("Main Orchestrator", None, None, None).expect("standing chat");
+        let standing = agents::new_routine_chat("Main Orchestrator", None, None, None);
         set_standing_chat(&dir_id, &standing.id);
 
-        let spawned = agents::new_agent(Some("claude")).expect("spawned chat");
+        let spawned = agents::new_agent(Some("claude"));
         spawned.rename("Worker thread");
         let attached = handle_post(&json!({
             "action": "attach_chat",
@@ -2828,7 +2236,7 @@ mod tests {
         let created = handle_post(&json!({"action": "create", "name": "PlannerDeadlockTest"}));
         assert_eq!(created["ok"], true, "{created}");
         let aid = created["agent"]["id"].as_str().unwrap().to_string();
-        let chat = agents::new_agent(Some("opencode")).expect("planner chat");
+        let chat = agents::new_agent(Some("opencode"));
         let cid = chat.id.clone();
         set_standing_chat(&aid, &cid);
         // Simulate a fresh server restart where CHAT_SERVER_AGENT does not yet cache `cid`.

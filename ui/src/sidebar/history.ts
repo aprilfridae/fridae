@@ -1,15 +1,15 @@
 /* Back and forward for the top bar's arrows: every place the user lands (a chat, a project view, or one of the
-   full panels: Settings, Usage, Agents) is remembered in order, the way a browser remembers pages. Moving with the
+   full panels: Settings, Usage) is remembered in order, the way a browser remembers pages. Moving with the
    arrows replays a place without adding a new one. */
 import { useEffect, useState } from "preact/hooks";
 import { store } from "../store";
 import { app } from "../app/state";
 import { openChatById, select, setView, showAll, showNewProject, showProject } from "../app/nav";
-import { closeRoutines, closeSetup, closeUsage, openRoutines, openSetup, openUsage } from "../windows";
+import { closeSetup, closeUsage, openSetup, openUsage } from "../windows";
 
-type Win = "" | "setup" | "usage" | "routines";
+type Win = "" | "setup" | "usage";
 type Place = { view: string; proj: string | null; chat: string | null; win: Win };
-const MAX = 60, WINS: Win[] = ["setup", "usage", "routines"];
+const MAX = 60, WINS: Win[] = ["setup", "usage"];
 let stack: Place[] = [], at = -1, replayUntil = 0;
 const subs = new Set<() => void>();
 const same = (a: Place, b: Place) => a.view === b.view && a.proj === b.proj && a.chat === b.chat && a.win === b.win;
@@ -51,8 +51,7 @@ function go(p: Place) {
   setTimeout(() => { const now = here(); if (at >= 0 && !blank(now)) stack[at] = now; tell(); }, 720);
   if (p.win === "setup") return openSetup();
   if (p.win === "usage") return openUsage();
-  if (p.win === "routines") return openRoutines();
-  closeSetup(); closeUsage(); closeRoutines();
+  closeSetup(); closeUsage();
   if (p.view === "all") showAll();
   else if (p.view === "newproj") showNewProject();
   else if (p.proj !== null) {

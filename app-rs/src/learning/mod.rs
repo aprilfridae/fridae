@@ -7,18 +7,14 @@ pub mod synthesis;
 pub mod trajectory;
 pub mod validate;
 
-use std::{collections::{HashMap, HashSet}, path::Path, sync::{Arc, LazyLock, Mutex}};
-
-use serde_json::{Value, json};
-
-use crate::{agents::{Agent, Sender, sender_of}, paths};
+use crate::prelude::*;
+use crate::{agents::{Agent, Sender, sender_of}, skill_usage::knowledge};
 
 /// Review due thresholds and `/learn <source>` prompt template.
 pub const DUE_MESSAGES: usize = 10;
 pub const DUE_STEPS: usize = 25;
 pub const LEARN_SOURCE: &str = include_str!("../text/learn_source.txt");
 
-pub(crate) fn flat_ws(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") }
 pub(crate) fn scan_clean_parts(parts: &[&str]) -> bool {
     parts.iter().all(|p| scan::scan(p).is_empty()) && (parts.len() <= 1 || scan::scan(&parts.join("\n")).is_empty())
 }
@@ -27,16 +23,16 @@ pub(crate) fn char_len(s: &str) -> usize { s.chars().count() }
 pub(crate) fn cut_end(s: &str, max_chars: usize) -> String {
     if char_len(s) <= max_chars { s.to_string() }
     else if max_chars == 0 { String::new() }
-    else { format!("{}…", s.chars().take(max_chars.saturating_sub(1)).collect::<String>()) }
+    else { format!("{}…", clamp_chars(&s, max_chars.saturating_sub(1))) }
 }
 
 pub(crate) fn cut_middle(s: &str, max_chars: usize, min_cut: usize, mark: &str) -> String {
     let len = char_len(s);
     if len <= max_chars { return s.to_string(); }
-    if max_chars < min_cut { return s.chars().take(max_chars).collect(); }
+    if max_chars < min_cut { return clamp_chars(s, max_chars); }
     let keep = max_chars.saturating_sub(char_len(mark));
     let (head_len, tail_len) = (keep / 3, keep.saturating_sub(keep / 3));
-    let head: String = s.chars().take(head_len).collect();
+    let head = clamp_chars(s, head_len);
     let tail: String = s.chars().skip(len.saturating_sub(tail_len)).collect();
     format!("{head}{mark}{tail}")
 }
@@ -55,13 +51,13 @@ pub(crate) fn push_section(out: &mut String, cap: usize, tail_len: usize, title:
 
 pub(crate) fn finish_prompt(mut out: String, tail: &str, cap: usize) -> String {
     out.push_str(tail);
-    if char_len(&out) > cap { out = out.chars().take(cap).collect(); }
+    if char_len(&out) > cap { out = clamp_chars(&out, cap); }
     out
 }
 
 pub(crate) fn is_safe_dotted_id(id: &str, max_chars: usize) -> bool {
     !id.is_empty() && char_len(id) <= max_chars && !id.starts_with('.') && !id.contains("..")
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && id.is_plain("_-.")
 }
 
 pub(crate) fn parse_json_object(raw_json: &str, allow_fallback: bool, matches: impl Fn(&Value) -> bool) -> Option<Value> {
@@ -77,8 +73,8 @@ pub(crate) fn parse_json_object(raw_json: &str, allow_fallback: bool, matches: i
 }
 
 pub(crate) fn read_tail_text(path: &Path, max_bytes: u64) -> Option<(String, bool)> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
+    use std::io::{Seek, SeekFrom};
+    let mut f = fs::File::open(path).ok()?;
     let from = f.metadata().map(|m| m.len()).unwrap_or(0).saturating_sub(max_bytes);
     f.seek(SeekFrom::Start(from)).ok()?;
     let mut buf = Vec::new();
@@ -115,39 +111,37 @@ pub fn decide(log: &[Value], since: usize, asked: bool) -> Option<review::Why> {
 }
 
 /// Claim a chat's review slot (false if one is already running).
-pub fn claim(chat: &str) -> bool { RUNNING.lock().unwrap_or_else(|e| e.into_inner()).insert(chat.to_string()) }
-pub fn release(chat: &str) { RUNNING.lock().unwrap_or_else(|e| e.into_inner()).remove(chat); }
+pub fn claim(chat: &str) -> bool { lock(&RUNNING).insert(chat.to_string()) }
+pub fn release(chat: &str) { lock(&RUNNING).remove(chat); }
 
-fn ledger(know: &Path) -> std::path::PathBuf { know.join(".fridae-learning").join("ledger.jsonl") }
+fn ledger(know: &Path) -> PathBuf { know.join(".fridae-learning").join("ledger.jsonl") }
 
 fn ledger_tail(know: &Path) -> Vec<Value> {
     let Some((text, skipped)) = read_tail_text(&ledger(know), 512 * 1024) else { return Vec::new() };
-    text.lines().skip(usize::from(skipped)).filter_map(|l| serde_json::from_str(l).ok()).collect()
+    text.lines().skip(usize::from(skipped)).filter_map(|l| parse_json(l)).collect()
 }
 
 /// Whether `chat`'s own AI wrote a non-undo ledger entry after `t`.
 pub fn ai_saved_since(know: &Path, chat: &str, t: f64) -> bool {
     let by = format!("ai:{chat}");
-    ledger_tail(know).iter().any(|l| l["by"] == by.as_str() && l["at"].as_f64().unwrap_or(0.0) > t && l["action"] != "undo")
+    ledger_tail(know).iter().any(|l| l["by"] == by.as_str() && l.float("at") > t && l["action"] != "undo")
 }
 
 /// Skills created by `chat`'s AI at or after `t`, formatted as chip items.
 pub fn skills_made_since(know: &Path, chat: &str, t: f64) -> Vec<Value> {
     let by = format!("ai:{chat}");
     ledger_tail(know).iter()
-        .filter(|l| l["by"] == by.as_str() && l["kind"] == "skill" && l["action"] == "create" && l["at"].as_f64().unwrap_or(0.0) >= t)
+        .filter(|l| l["by"] == by.as_str() && l["kind"] == "skill" && l["action"] == "create" && l.float("at") >= t)
         .map(|l| {
-            let path = l["path"].as_str().unwrap_or("");
-            let name = Path::new(path).parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let path = l.text("path");
+            let name = Path::new(path).parent().and_then(|p| p.file_name()).map(|n| n.shown()).unwrap_or_default();
             json!({"id": l["id"], "kind": "skill_new", "title": name, "summary": format!("New skill: {name}"), "status": "saved", "entry": l["id"], "path": path, "flag": l["flag"]})
         })
         .collect()
 }
 
-fn knowledge() -> std::path::PathBuf { crate::categories::knowledge(&paths::PATHS.home) }
-
 fn since_for(chat: &str, log: &[Value], know: &Path) -> usize {
-    let mut resets = RESETS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut resets = lock(&RESETS);
     let (mark, looked) = resets.get(chat).copied().unwrap_or((0, 0.0));
     let mark = if ai_saved_since(know, chat, looked) { log.len() } else { mark };
     resets.insert(chat.to_string(), (mark, paths::now_secs()));
@@ -164,15 +158,15 @@ pub fn flush_before_compaction(agent: &Arc<Agent>) {
 
 /// Post-turn hook: emit `/learn <source>` chip or spawn a background review if due/asked.
 pub fn after_turn(agent: &Arc<Agent>, end: &End) {
-    let asked = ASKED.lock().unwrap_or_else(|e| e.into_inner()).remove(&agent.id);
-    let source = SOURCES.lock().unwrap_or_else(|e| e.into_inner()).remove(&agent.id);
+    let asked = lock(&ASKED).remove(&agent.id);
+    let source = lock(&SOURCES).remove(&agent.id);
     if !may_review(end, agent.is_subagent() || agent.role().is_some(), paths::learning_on()) { return; }
     let know = knowledge();
     if let Some(t) = source {
         let items = skills_made_since(&know, &agent.id, t);
         let upto = agent.log_len();
         agent.put("learned", json!({"review": paths::random_hex(1)[..10].to_string(), "items": items, "upto": upto, "asked": true, "source": true, "nothing": items.is_empty()}));
-        RESETS.lock().unwrap_or_else(|e| e.into_inner()).insert(agent.id.clone(), (upto, paths::now_secs()));
+        lock(&RESETS).insert(agent.id.clone(), (upto, paths::now_secs()));
         return;
     }
     let log = agent.log_snapshot();
@@ -187,7 +181,7 @@ fn start(agent: &Arc<Agent>, why: review::Why) -> bool {
     if !claim(&agent.id) { return false; }
     let guard = ClaimGuard(agent.id.clone());
     #[cfg(not(test))]
-    std::thread::spawn(move || { let _guard = guard; let _ = review::run(&_guard.0, why); });
+    thread::spawn(move || { let _guard = guard; let _ = review::run(&_guard.0, why); });
     #[cfg(test)]
     { let _ = why; drop(guard); }
     true
@@ -196,13 +190,13 @@ fn start(agent: &Arc<Agent>, why: review::Why) -> bool {
 /// `/learn` (`POST /api/learning/run`): start a review now when idle, or queue it after the active turn.
 pub fn ask_now(agent: &Arc<Agent>) -> Value {
     if agent.is_subagent() || agent.role().is_some() {
-        return json!({"ok": false, "error": "Fridae reviews the chats you talk to, not its helpers."});
+        return err_json("Fridae reviews the chats you talk to, not its helpers.");
     }
     if !paths::learning_on() {
-        return json!({"ok": false, "error": "Learning is off. Turn it on in Settings › Knowledge › Learning."});
+        return err_json("Learning is off. Turn it on in Settings › Knowledge › Learning.");
     }
     if agent.is_working() {
-        ASKED.lock().unwrap_or_else(|e| e.into_inner()).insert(agent.id.clone());
+        lock(&ASKED).insert(agent.id.clone());
         return json!({"ok": true, "now": false});
     }
     if !start(agent, review::Why::Asked) { return json!({"ok": true, "now": false, "running": true}); }
@@ -210,17 +204,17 @@ pub fn ask_now(agent: &Arc<Agent>) -> Value {
 }
 
 /// Validate and format a `/learn <folder or URL>` prompt.
-pub fn source_message(source: &str) -> Result<String, String> {
+pub fn source_message(source: &str) -> Result<String> {
     let s = source.trim();
     if s.is_empty() || s.chars().count() > 2000 || s.contains('\0') {
-        return Err("Give a folder or a link after /learn.".into());
+        bail!("Give a folder or a link after /learn.");
     }
     Ok(LEARN_SOURCE.trim().replace("{source}", s))
 }
 
 /// Mark a `/learn <source>` turn start timestamp for `chat`.
 pub fn source_started(chat: &str) {
-    SOURCES.lock().unwrap_or_else(|e| e.into_inner()).insert(chat.to_string(), paths::now_secs() - 1.0);
+    lock(&SOURCES).insert(chat.to_string(), paths::now_secs() - 1.0);
 }
 
 /// Build a `learned_item` status update event.
@@ -299,7 +293,7 @@ mod tests {
         assert!(!may_review(&End { compaction: true, ..ok }, false, true));
         assert!(!may_review(&ok, false, false), "learning off");
         // through the hook: an expert's chat never starts one
-        let x = crate::agents::spawn_helper(None, "worker", "Helper: learn", None, None, None).unwrap();
+        let x = crate::agents::spawn_helper(None, "worker", "Helper: learn", None, None, None);
         for i in 0..10 {
             x.put("user", you(&format!("m{i}")));
         }
@@ -339,7 +333,7 @@ mod tests {
     #[test]
     fn learn_command_reviews_now() {
         assert_eq!(decide(&[], 0, true), Some(review::Why::Asked), "whatever the counts");
-        let a = crate::agents::new_agent(Some("claude")).unwrap();
+        let a = crate::agents::new_agent(Some("claude"));
         if paths::learning_on() {
             assert_eq!(ask_now(&a), json!({"ok": true, "now": true}));
         }

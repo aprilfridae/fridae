@@ -10,14 +10,10 @@
 //! - Manual: `"manual"`
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
+use crate::prelude::*;
 use crate::routines::{Schedule, parse_cron};
-use crate::store_util::{clamp_chars, sanitize_single_line};
-
-fn trim_opt_str(v: Option<String>) -> Option<String> {
-    v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
-}
+use crate::store_util::{sanitize_single_line, trimmed};
 
 pub const MAX_PIPELINE_STAGES: usize = 16;
 pub const MAX_STAGE_NAME_CHARS: usize = 100;
@@ -45,20 +41,20 @@ pub struct PipelineStage {
 }
 
 impl PipelineStage {
-    pub fn normalize(mut self, index: usize) -> Result<Self, String> {
+    pub fn normalize(mut self, index: usize) -> Result<Self> {
         let name = sanitize_single_line(&self.name, MAX_STAGE_NAME_CHARS);
         self.name = if name.is_empty() { format!("Stage {}", index + 1) } else { name };
         self.prompt = self.prompt.trim().to_string();
         if self.prompt.is_empty() {
-            return Err(format!("Pipeline stage \"{}\" requires a non-empty `prompt`.", self.name));
+            bail!("Pipeline stage \"{}\" requires a non-empty `prompt`.", self.name);
         }
         if self.prompt.len() > MAX_STAGE_PROMPT_BYTES {
-            return Err(format!("Pipeline stage \"{}\" prompt exceeds {} bytes.", self.name, MAX_STAGE_PROMPT_BYTES));
+            bail!("Pipeline stage \"{}\" prompt exceeds {} bytes.", self.name, MAX_STAGE_PROMPT_BYTES);
         }
-        self.verify_cmd = trim_opt_str(self.verify_cmd.take()).map(|s| clamp_chars(&s, MAX_STAGE_VERIFY_CHARS));
+        self.verify_cmd = trimmed(self.verify_cmd.take()).map(|s| clamp_chars(&s, MAX_STAGE_VERIFY_CHARS));
         self.max_retries = self.max_retries.min(MAX_STAGE_RETRIES);
-        self.model = trim_opt_str(self.model.take());
-        self.effort = trim_opt_str(self.effort.take()).and_then(|e| {
+        self.model = trimmed(self.model.take());
+        self.effort = trimmed(self.effort.take()).and_then(|e| {
             let low = e.to_ascii_lowercase();
             matches!(low.as_str(), "low" | "medium" | "high" | "max").then_some(low)
         });
@@ -83,13 +79,13 @@ pub struct StageResult {
 }
 
 /// Parse an optional JSON array of `PipelineStage` entries.
-pub fn parse_stages(v: &Value) -> Result<Vec<PipelineStage>, String> {
+pub fn parse_stages(v: &Value) -> Result<Vec<PipelineStage>> {
     if v.is_null() {
         return Ok(Vec::new());
     }
     let arr = v.as_array().ok_or_else(|| "`stages` must be an array of stage objects.".to_string())?;
     if arr.len() > MAX_PIPELINE_STAGES {
-        return Err(format!("A pipeline can have at most {MAX_PIPELINE_STAGES} stages."));
+        bail!("A pipeline can have at most {MAX_PIPELINE_STAGES} stages.");
     }
     let mut out = Vec::with_capacity(arr.len());
     for (i, item) in arr.iter().enumerate() {
@@ -101,7 +97,7 @@ pub fn parse_stages(v: &Value) -> Result<Vec<PipelineStage>, String> {
 }
 
 /// Parse a Hermes-compatible natural-language, cron, duration, or ISO-8601 schedule string.
-pub fn parse_schedule_str(raw: &str, now_epoch: f64) -> Result<Schedule, String> {
+pub fn parse_schedule_str(raw: &str, now_epoch: f64) -> Result<Schedule> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("manual") || trimmed.eq_ignore_ascii_case("none") {
         return Ok(Schedule::Manual);
@@ -137,7 +133,7 @@ pub fn parse_schedule_str(raw: &str, now_epoch: f64) -> Result<Schedule, String>
         if let Some(mins) = parse_duration_minutes(rest.trim()) {
             return Ok(Schedule::Interval { every_minutes: mins });
         }
-        return Err(format!("Could not understand schedule '{trimmed}'. Examples: 'every 30m', 'every 2h', 'every monday 9am', 'weekdays at 9am', '0 9 * * *'."));
+        bail!("Could not understand schedule '{trimmed}'. Examples: 'every 30m', 'every 2h', 'every monday 9am', 'weekdays at 9am', '0 9 * * *'.");
     }
 
     // Standard 5-field cron expression (also accepts named weekdays SUN..SAT and months JAN..DEC)
@@ -359,27 +355,13 @@ fn parse_iso_timestamp(raw: &str) -> Option<i64> {
     }
 
     if let Some(off) = utc_offset_secs {
-        let days = civil_days_since_epoch(year, month as i32, day as i32)?;
-        Some(days * 86_400 + (hour as i64) * 3600 + (minute as i64) * 60 + (second as i64) - off)
+        if !(1970..=2200).contains(&year) { return None; }
+        Some(crate::civil::days(year.into(), month.into(), day.into()) * 86_400 + (hour as i64) * 3600 + (minute as i64) * 60 + (second as i64) - off)
     } else {
         // Naive timestamp -> local wall clock
         let base = crate::routines::local_to_epoch(year, month, day, hour, minute)?;
         Some(base + second as i64)
     }
-}
-
-/// Howard Hinnant's civil-from-days inverse: days since 1970-01-01 UTC.
-fn civil_days_since_epoch(y: i32, m: i32, d: i32) -> Option<i64> {
-    if !(1970..=2200).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    let y = y as i64 - if m <= 2 { 1 } else { 0 };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = m as i64 + if m > 2 { -3 } else { 9 };
-    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + doe - 719_468)
 }
 
 #[cfg(test)]

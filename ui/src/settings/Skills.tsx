@@ -5,13 +5,14 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { api } from "../api";
 import { Switch } from "../ui/Switch";
 import { useStore } from "../store";
-import { ago } from "../util";
+import { ago, listen } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { SearchBar } from "../sidebar/SearchBar";
 import { Pin, ScriptsMark } from "../ui/icons";
 import { shown } from "./state";
 import { loadSkills, SK_APPLIES, SK_OWNER, changed, sk, skAcceptAll, skCheckNotes, skDecide, skFrom, skHeadline, skHome, skImport, skLabels, skOpen, skPinned, skSideInfo, skSortedClose, skSortedShown } from "./skills-data";
+import { remember, remembered } from "../saved";
 
 function Side(p: { tag: string; name: string; who?: string; desc?: string; where?: string; whereTitle?: string; scripts?: boolean; children?: ComponentChildren }) {
   return (
@@ -57,14 +58,14 @@ function DecisionCard({ d, said }: { d: any; said?: string }) {
 }
 
 function Library() {
-  const [open, setOpen] = useState(() => { try { return localStorage.getItem("skills-shown") !== "0"; } catch { return true; } });
+  const [open, setOpen] = useState(() => remembered("skills-shown") !== "0");
   const [filter, setFilter] = useState("");
-  const navigation = useStore(s => s.settings);
+  const navigation = useStore("settings");
   // Reveal search results for this visit. Only Show/Hide changes the user's preference.
   useLayoutEffect(() => {
     if (navigation.target === "set-your-skills") setOpen(true);
   }, [navigation]);
-  const fold = () => { try { localStorage.setItem("skills-shown", open ? "0" : "1"); } catch {} setOpen(!open); };
+  const fold = () => { remember("skills-shown", open ? "0" : "1"); setOpen(!open); };
   const indexed = useMemo(() => {
     const items: any[] = sk.data ? (sk.data.skills || []).slice().sort((x: any, y: any) => (+skPinned(y) - +skPinned(x)) || (x.name || x.id || "").localeCompare(y.name || y.id || "")) : [];
     return items.map((s) => ({
@@ -143,15 +144,7 @@ export function VaultLibrary() {
     if (revision.current !== undefined && revision.current !== next && !action) void loadSkills(true);
     revision.current = next;
   }, [st]);
-  useEffect(() => {
-    const refresh = () => { void request(); };
-    window.addEventListener("vault_sync", refresh);
-    window.addEventListener("focus", refresh);
-    return () => {
-      window.removeEventListener("vault_sync", refresh);
-      window.removeEventListener("focus", refresh);
-    };
-  }, []);
+  useEffect(() => listen(window, "vault_sync focus", () => { void request(); }), []);
   const run = async (action: string, enabled?: boolean) => {
     if (busy) return;
     setAction(action); setFailure(""); setRemoving(false);

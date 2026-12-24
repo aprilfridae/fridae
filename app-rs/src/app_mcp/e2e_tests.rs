@@ -163,7 +163,7 @@ fn every_ai_gets_a_toolbox_entry() {
                 vec![text]
             }
             "chatgpt" => {
-                let cmd = crate::codex::command(std::path::Path::new("codex"), &work, &none, None, None, None, false, Some(&wire), &[]);
+                let cmd = crate::codex::command(std::path::Path::new("codex"), &work, &none, None, None, None, Some(&wire), &[]);
                 let env: Vec<(String, String)> = cmd.get_envs().filter_map(|(k, v)| Some((k.to_string_lossy().to_string(), v?.to_string_lossy().to_string()))).collect();
                 assert!(env.contains(&("FRIDAE_MCP_KEY".to_string(), raw.clone())), "{ai}: the key travels in the environment");
                 let args = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>().join(" ");

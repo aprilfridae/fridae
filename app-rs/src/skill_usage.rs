@@ -1,26 +1,18 @@
 //! Skill usage tracking, outcome telemetry, and idle cleanup (`Knowledge/.fridae-learning/skills.json`).
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    path::{MAIN_SEPARATOR_STR, Path, PathBuf},
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use std::path::MAIN_SEPARATOR_STR;
 
-use crate::paths;
+use serde::{Deserialize, Serialize};
+
+use crate::prelude::*;
 
 const STALE_AFTER: f64 = 14.0 * 86400.0;
 const ARCHIVE_AFTER: f64 = 30.0 * 86400.0;
 const IDLE_FOR: f64 = 2.0 * 3600.0;
 const EVERY: f64 = 7.0 * 86400.0;
-#[cfg_attr(test, allow(dead_code))]
-const LOOK: Duration = Duration::from_secs(600);
-#[cfg_attr(test, allow(dead_code))]
-const SAMPLE: Duration = Duration::from_secs(30);
-#[cfg_attr(test, allow(dead_code))]
-const DEBOUNCE: Duration = Duration::from_secs(5);
+const LOOK: Duration = secs(600);
+const SAMPLE: Duration = secs(30);
+const DEBOUNCE: Duration = secs(5);
 const FILE: &str = "skills.json";
 const LEARN_DIR: &str = ".fridae-learning";
 #[cfg(test)]
@@ -167,7 +159,7 @@ fn made_by_of(by: &str) -> String {
 
 fn key_path(know: &Path, key: &str) -> PathBuf { know.join(key.replace('/', MAIN_SEPARATOR_STR)) }
 
-fn key_of(know: &Path, path: &Path) -> Option<String> {
+pub(crate) fn key_of(know: &Path, path: &Path) -> Option<String> {
     let dir = if path.file_name().is_some_and(|n| n == "SKILL.md") { path.parent()? } else { path };
     let rel: PathBuf = match dir.strip_prefix(know) {
         Ok(r) => r.to_path_buf(),
@@ -176,16 +168,16 @@ fn key_of(know: &Path, path: &Path) -> Option<String> {
             d.strip_prefix(&k).ok()?.to_path_buf()
         }
     };
-    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().shown()).collect();
     (!parts.is_empty() && parts.iter().all(|p| !p.is_empty() && p != "..")).then(|| parts.join("/"))
 }
 
 fn scan_ledger_creates(know: &Path, skill_only: bool, mut visit: impl FnMut(String, &Value)) {
-    let text = std::fs::read_to_string(know.join(LEARN_DIR).join("ledger.jsonl")).unwrap_or_default();
+    let text = fs::read_to_string(know.join(LEARN_DIR).join("ledger.jsonl")).unwrap_or_default();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         if v["action"] != "create" || (skill_only && v["kind"] != "skill") { continue; }
-        if let Some(path) = v["path"].as_str()
+        if let Some(path) = v.str("path")
             && let Some(key) = key_of(know, Path::new(path))
         {
             visit(key, &v);
@@ -196,10 +188,10 @@ fn scan_ledger_creates(know: &Path, skill_only: bool, mut visit: impl FnMut(Stri
 fn made_and_chats_from_ledger(know: &Path) -> (HashMap<String, (String, f64)>, HashMap<String, String>) {
     let (mut made, mut chats) = (HashMap::new(), HashMap::new());
     scan_ledger_creates(know, true, |key, v| {
-        if let Some(by) = v["by"].as_str() {
-            made.entry(key.clone()).or_insert_with(|| (made_by_of(by), v["at"].as_f64().unwrap_or(0.0)));
+        if let Some(by) = v.str("by") {
+            made.entry(key.clone()).or_insert_with(|| (made_by_of(by), v.float("at")));
         }
-        if let Some(chat) = v["chat"].as_str() {
+        if let Some(chat) = v.str("chat") {
             chats.entry(key).or_insert_with(|| chat.to_string());
         }
     });
@@ -209,20 +201,18 @@ fn made_and_chats_from_ledger(know: &Path) -> (HashMap<String, (String, f64)>, H
 pub(crate) fn learned_in(know: &Path) -> (HashMap<String, String>, BTreeMap<String, Item>) {
     let mut made = HashMap::new();
     scan_ledger_creates(know, false, |key, v| {
-        if let Some(by) = v["by"].as_str() {
+        if let Some(by) = v.str("by") {
             made.entry(key).or_insert_with(|| made_by_of(by));
         }
     });
     (made, load_in(know).skills)
 }
 
-pub(crate) fn learned_key(know: &Path, path: &Path) -> Option<String> { key_of(know, path) }
-
 pub(crate) fn learned_files(know: &Path) -> [PathBuf; 2] {
     [know.join(LEARN_DIR).join("ledger.jsonl"), file_in(know)]
 }
 
-fn knowledge() -> PathBuf { crate::categories::knowledge(&paths::PATHS.home) }
+pub(crate) fn knowledge() -> PathBuf { crate::categories::knowledge(&paths::PATHS.home) }
 fn file_in(know: &Path) -> PathBuf { know.join(LEARN_DIR).join(FILE) }
 fn load_in(know: &Path) -> Record { crate::store_util::read_json_or_default(&file_in(know)) }
 
@@ -238,7 +228,7 @@ fn save_in(know: &Path, rec: &Record) -> bool {
 static WRITING: Mutex<()> = Mutex::new(());
 
 fn change<T>(know: &Path, f: impl FnOnce(&mut Record) -> T) -> T {
-    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&WRITING);
     let mut rec = load_in(know);
     let out = f(&mut rec);
     save_in(know, &rec);
@@ -246,7 +236,7 @@ fn change<T>(know: &Path, f: impl FnOnce(&mut Record) -> T) -> T {
 }
 
 fn change_if_dirty<T>(know: &Path, f: impl FnOnce(&mut Record) -> T) -> T {
-    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&WRITING);
     let mut rec = load_in(know);
     let before = rec.clone();
     let out = f(&mut rec);
@@ -258,11 +248,11 @@ fn resolve_in(know: &Path, name: &str) -> String {
     let name = name.trim().trim_start_matches('/');
     let bare = name.rsplit(':').next().unwrap_or(name).split('/').next().unwrap_or(name);
     if !bare.is_empty() && !bare.starts_with('.') && !bare.contains(['\\', '\0']) {
-        let mut cats: Vec<PathBuf> = std::fs::read_dir(know).into_iter().flatten().flatten().map(|e| e.path())
+        let mut cats: Vec<PathBuf> = fs::read_dir(know).into_iter().flatten().flatten().map(|e| e.path())
             .filter(|p| p.file_name().is_some_and(|n| !n.to_string_lossy().starts_with('.'))).collect();
         cats.sort();
         for cat in cats {
-            let hit = std::fs::read_dir(cat.join(crate::categories::SKILLS)).into_iter().flatten().flatten()
+            let hit = fs::read_dir(cat.join(crate::categories::SKILLS)).into_iter().flatten().flatten()
                 .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(bare) && e.path().join("SKILL.md").is_file());
             if let Some(k) = hit.and_then(|e| key_of(know, &e.path())) { return k; }
         }
@@ -272,15 +262,14 @@ fn resolve_in(know: &Path, name: &str) -> String {
 
 static PENDING: Mutex<Vec<(String, f64)>> = Mutex::new(Vec::new());
 static PENDING_OUTCOMES: Mutex<Vec<(String, bool, f64)>> = Mutex::new(Vec::new());
-#[cfg_attr(test, allow(dead_code))]
-static FLUSHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FLUSHING: AtomicBool = AtomicBool::new(false);
 
 fn schedule_flush() {
     #[cfg(not(test))]
-    if !FLUSHING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        std::thread::spawn(|| {
-            std::thread::sleep(DEBOUNCE);
-            FLUSHING.store(false, std::sync::atomic::Ordering::SeqCst);
+    if !FLUSHING.replace(true) {
+        thread::spawn(|| {
+            sleep(DEBOUNCE);
+            FLUSHING.set(false);
             flush_in(&knowledge());
         });
     }
@@ -288,13 +277,13 @@ fn schedule_flush() {
 
 pub fn bump(name: &str) {
     if name.trim().is_empty() { return; }
-    PENDING.lock().unwrap_or_else(|e| e.into_inner()).push((name.to_string(), paths::now_secs()));
+    lock(&PENDING).push((name.to_string(), paths::now_secs()));
     schedule_flush();
 }
 
 pub fn record_outcome(key: &str, ok: bool) {
     if key.trim().is_empty() { return; }
-    PENDING_OUTCOMES.lock().unwrap_or_else(|e| e.into_inner()).push((key.to_string(), ok, paths::now_secs()));
+    lock(&PENDING_OUTCOMES).push((key.to_string(), ok, paths::now_secs()));
     schedule_flush();
 }
 
@@ -303,8 +292,8 @@ pub fn needs_refinement(item: &Item) -> bool {
 }
 
 fn flush_in(know: &Path) {
-    let waiting = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
-    let outcomes = std::mem::take(&mut *PENDING_OUTCOMES.lock().unwrap_or_else(|e| e.into_inner()));
+    let waiting = mem::take(&mut *lock(&PENDING));
+    let outcomes = mem::take(&mut *lock(&PENDING_OUTCOMES));
     if waiting.is_empty() && outcomes.is_empty() { return; }
     let resolve_key = |n: String| {
         let t = n.trim();
@@ -328,8 +317,8 @@ fn learn_cli(args: &[String]) -> Option<Value> {
     #[cfg(test)]
     if let Some(v) = MOVER.with(|m| m.borrow().as_ref().map(|f| f(args))) { return v; }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (out, _, ok) = crate::signin::run_limited(paths::cli(&args), Duration::from_secs(30))?;
-    ok.then(|| serde_json::from_str(out.trim()).ok()).flatten()
+    let (out, _, ok) = crate::signin::run_limited(paths::cli(&args), secs(30))?;
+    ok.then(|| parse_json(out.trim())).flatten()
 }
 
 fn learn_move(know: &Path, args: &[&str]) -> Option<String> {
@@ -347,7 +336,7 @@ fn run_archives(know: &Path, changes: &[Change]) -> Vec<(String, SkillState, Opt
     if going.is_empty() { return Vec::new(); }
     let why = format!("Cleaned up: {} skill{} archived", going.len(), if going.len() == 1 { "" } else { "s" });
     going.into_iter().map(|c| {
-        let dir = key_path(know, &c.key).to_string_lossy().into_owned();
+        let dir = key_path(know, &c.key).shown();
         let to = learn_move(know, &["learn", "archive", &dir, "--by", "cleanup", "--why", &why, "--json"]);
         (c.key.clone(), c.from, to)
     }).collect()
@@ -423,15 +412,14 @@ thread_local! {
     static MERGE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn watch() {
     let mut last_busy = paths::now_secs();
     let mut next_look = Instant::now() + LOOK;
     loop {
-        std::thread::sleep(SAMPLE);
-        if crate::agents::shutting() { return; }
+        sleep(SAMPLE);
+        if agents::shutting() { return; }
         let now = paths::now_secs();
-        if crate::agents::agents().iter().any(|a| a.busy()) { last_busy = now; }
+        if agents::agents().iter().any(|a| a.busy()) { last_busy = now; }
         if Instant::now() < next_look { continue; }
         next_look = Instant::now() + LOOK;
         flush_in(&knowledge());
@@ -452,7 +440,7 @@ fn keep_in(know: &Path, key: &str) -> Value {
             if it.state == SkillState::Stale { it.state = SkillState::Active; }
             json!({"ok": true})
         }
-        None => json!({"ok": false, "error": "That skill is not in the record."}),
+        None => err_json("That skill is not in the record."),
     })
 }
 
@@ -460,15 +448,15 @@ pub fn restore(key: &str) -> Value { restore_in(&knowledge(), key, paths::now_se
 
 fn restore_in(know: &Path, key: &str, now: f64) -> Value {
     let it = {
-        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = lock(&WRITING);
         let Some(it) = load_in(know).skills.get(key)
             .filter(|i| i.state == SkillState::Archived && !i.archived_to.is_empty()).cloned()
-        else { return json!({"ok": false, "error": "That skill is not put away."}); };
+        else { return err_json("That skill is not put away."); };
         it
     };
-    let away = key_path(know, &it.archived_to).to_string_lossy().into_owned();
+    let away = key_path(know, &it.archived_to).shown();
     let Some(back) = learn_move(know, &["learn", "restore", &away, "--by", "user", "--json"]) else {
-        return json!({"ok": false, "error": "The skill could not be put back."});
+        return err_json("The skill could not be put back.");
     };
     change(know, |rec| {
         rec.skills.remove(key);
@@ -481,7 +469,7 @@ pub fn summary() -> Value {
     let mut v = summary_in(&knowledge());
     v["on"] = json!(paths::skills_cleanup_on());
     for it in v["items"].as_array_mut().into_iter().flatten() {
-        let name = it["chat"].as_str().filter(|c| !c.is_empty()).and_then(crate::agents::get).map(|a| a.name());
+        let name = it.str("chat").nonempty().and_then(agents::get).map(|a| a.name());
         it["chat_name"] = json!(name.unwrap_or_default());
     }
     v
@@ -518,7 +506,7 @@ fn summary_in(know: &Path) -> Value {
             "last_failure_at": it.last_failure_at, "needs_refinement": needs_refinement(&it),
         }));
     }
-    items.sort_by_key(|v| match v["state"].as_str() { Some("stale") => 0, Some("archived") => 1, _ => 2 });
+    items.sort_by_key(|v| match v.str("state") { Some("stale") => 0, Some("archived") => 1, _ => 2 });
     json!({"active": active, "stale": stale, "archived": archived, "items": items})
 }
 

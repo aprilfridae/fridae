@@ -11,7 +11,7 @@ import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
 import { More, Press } from "../ui/controls";
 import { Arrow } from "../ui/icons";
-import { copyText } from "../chat/compose";
+import { copyText } from "../util";
 import type { Row } from "./guide-data";
 
 declare const __FRIDAE_UI_VERSION__: string | undefined;
@@ -49,7 +49,7 @@ function Diagnostic() {
     <SettingsRow id="set-diagnostic" find="diagnostic report bug problem support logs errors" title="Diagnostic report"
       desc={said || "Includes system details, app versions and recent errors. Keys, emails and folder names are removed."}
       ctl={<>
-        {text && <button class="pill" aria-expanded={shown ? "true" : "false"} aria-controls="diag-text" onClick={() => setShown(!shown)}>{shown ? "Hide the report" : "Show the report"}</button>}
+        {text && <button class="pill" aria-expanded={shown} aria-controls="diag-text" onClick={() => setShown(!shown)}>{shown ? "Hide the report" : "Show the report"}</button>}
         <Press cls="pill" id="diag-copy" onPress={copy}>Copy diagnostic report</Press>
       </>}
       after={<div class={"wg-grow" + (shown && text ? " open" : "")}><div class="wg-grow-in"><pre class="diag-text" id="diag-text" tabIndex={0}>{text}</pre></div></div>} />
@@ -57,7 +57,7 @@ function Diagnostic() {
 }
 
 export function About() {
-  const status = useStore((s) => s.status), u = status.update || {}, sync = status.ui_sync || {}, known = "version" in status || "ai" in status;
+  const status = useStore("status"), u = status.update || {}, sync = status.ui_sync || {}, known = "version" in status || "ai" in status;
   const ver = appVersion(status);
   const ch = u.channel === "dev" ? "dev" : "stable";
   const texts: Record<string, string> = {

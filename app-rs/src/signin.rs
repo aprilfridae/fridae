@@ -1,28 +1,20 @@
 //! Sign-in status checks, interactive/link-based login flows, and user-requested sign-out for Claude, Cursor, Gemini, and ChatGPT.
 
 use std::{
-    collections::HashMap,
-    io::{BufRead, BufReader, Read, Write},
-    process::{ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    io::{BufRead, BufReader},
+    process::ChildStdin,
 };
 
-use serde_json::{Value, json};
-
-use crate::{
-    antigravity,
-    paths::{self, Start},
-    procs,
-};
+use crate::prelude::*;
+use crate::{antigravity, procs};
 
 pub const AIS: [&str; 4] = ["claude", "cursor", "gemini", "chatgpt"];
-const AGAIN_SIGNED_IN: Duration = Duration::from_secs(30 * 60);
-const AGAIN_OTHERWISE: Duration = Duration::from_secs(5 * 60);
-const LOGIN_WAIT: Duration = Duration::from_secs(10 * 60);
-pub const CHECK_WAIT: Duration = Duration::from_secs(30);
-const SAME_CLICK: Duration = Duration::from_secs(3);
-const LINK_WAIT: Duration = Duration::from_secs(8);
+const AGAIN_SIGNED_IN: Duration = secs(30 * 60);
+const AGAIN_OTHERWISE: Duration = secs(5 * 60);
+const LOGIN_WAIT: Duration = secs(10 * 60);
+pub const CHECK_WAIT: Duration = secs(30);
+const SAME_CLICK: Duration = secs(3);
+const LINK_WAIT: Duration = secs(8);
 pub const PASTE_MOST: usize = 4096;
 const CLAUDE_KEY_METHODS: [&str; 4] = ["api_key", "oauth_token", "api_key_helper", "third_party"];
 const CLAUDE_SIGNED_OUT: &str = "Claude is not signed in. Sign in, then send your message again.";
@@ -30,20 +22,20 @@ const AGY_METHOD: &str = "oauth-personal";
 const SIGN_IN_HOSTS: [&str; 7] = ["claude.ai", "claude.com", "anthropic.com", "cursor.com", "accounts.google.com", "auth.openai.com", "opencode.ai"];
 
 pub fn extra(id: &str) -> Option<(&str, &str)> {
-    id.split_once(':').filter(|(ai, name)| crate::accounts::name_ok(ai, name))
+    id.split_once(':').filter(|(ai, name)| accounts::name_ok(ai, name))
 }
 
 fn ids() -> Vec<&'static str> {
-    AIS.into_iter().chain(crate::accounts::ids().iter().filter_map(|id| valid(id))).collect()
+    AIS.into_iter().chain(accounts::ids().iter().filter_map(|id| valid(id))).collect()
 }
 
 fn valid(id: &str) -> Option<&'static str> {
     if let Some(ai) = AIS.into_iter().find(|a| *a == id) { return Some(ai); }
     extra(id)?;
     static KEPT: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut kept = lock(&KEPT);
     if let Some(have) = kept.iter().find(|k| **k == id) { return Some(have); }
-    if !crate::accounts::ids().iter().any(|a| a == id) { return None; }
+    if !accounts::ids().iter().any(|a| a == id) { return None; }
     let new: &'static str = Box::leak(id.to_string().into_boxed_str());
     kept.push(new);
     Some(new)
@@ -53,11 +45,11 @@ pub fn tool(id: &str) -> &str { id.split_once(':').map_or(id, |(ai, _)| ai) }
 
 fn name(id: &str) -> String {
     match extra(id) {
-        Some((ai, account)) => match crate::accounts::position(ai, account) {
-            Some(n) => format!("{} account {n}", crate::expert_ai::ai_name(ai)),
-            None => format!("That {} account", crate::expert_ai::ai_name(ai)),
+        Some((ai, account)) => match accounts::position(ai, account) {
+            Some(n) => format!("{} account {n}", agents::ai_label(ai)),
+            None => format!("That {} account", agents::ai_label(ai)),
         },
-        None => crate::expert_ai::ai_name(id).to_string(),
+        None => agents::ai_label(id).to_string(),
     }
 }
 
@@ -106,13 +98,13 @@ static STATE: Mutex<Option<HashMap<&'static str, Entry>>> = Mutex::new(None);
 
 fn with<R>(ai: &str, f: impl FnOnce(&mut Entry) -> R) -> Option<R> {
     let key = valid(ai)?;
-    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = lock(&STATE);
     Some(f(g.get_or_insert_with(HashMap::new).entry(key).or_default()))
 }
 
 pub fn offered(id: &str) -> bool {
     if let Some((ai, name)) = extra(id) {
-        return crate::accounts::offered(ai) && crate::accounts::folder_of(ai, name).is_some();
+        return accounts::offered(ai) && accounts::folder_of(ai, name).is_some();
     }
     AIS.contains(&id)
 }
@@ -122,33 +114,16 @@ pub fn second_ready(id: &str) -> bool {
 }
 
 pub fn who(id: &str) -> Option<String> {
-    with(id, |e| if let Known::In(Some(w)) = &e.known { Some(w.trim().to_string()) } else { None }).flatten().filter(|w| !w.is_empty())
+    with(id, |e| if let Known::In(Some(w)) = &e.known { Some(w.trim().to_string()) } else { None }).flatten().nonempty()
 }
 
 pub fn same_as_first(id: &str) -> bool {
     let Some((ai, name)) = extra(id) else { return false };
-    let identity = |id: &str| {
-        with(id, |e| {
-            let w = match &e.known {
-                Known::In(Some(w)) => {
-                    let t = w.trim().to_lowercase();
-                    (!t.is_empty()).then_some(t)
-                }
-                _ => None,
-            };
-            let aid = e.account_id.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
-            (w, aid)
-        })
-        .unwrap_or((None, None))
-    };
-    let same = |a: &(Option<String>, Option<String>), b: &(Option<String>, Option<String>)| match (&a.1, &b.1) {
-        (Some(id_a), Some(id_b)) => id_a == id_b,
-        _ => matches!((&a.0, &b.0), (Some(wa), Some(wb)) if wa == wb),
-    };
+    let identity = |id: &str| with(id, |e| entry_identity(e)).unwrap_or_default();
     let mine = identity(id);
     if mine.0.is_none() && mine.1.is_none() { return false; }
-    let earlier: Vec<String> = crate::accounts::list(ai).into_iter().take_while(|n| n != name).map(|n| crate::accounts::id_of(ai, &n)).collect();
-    same(&identity(ai), &mine) || earlier.iter().any(|e| same(&identity(e), &mine))
+    let earlier: Vec<String> = accounts::list(ai).into_iter().take_while(|n| n != name).map(|n| accounts::id_of(ai, &n)).collect();
+    same_identity(&identity(ai), &mine) || earlier.iter().any(|e| same_identity(&identity(e), &mine))
 }
 
 pub fn known_out(id: &str) -> bool { with(id, |e| e.known == Known::Out).unwrap_or(false) }
@@ -164,15 +139,15 @@ fn plain(text: &str) -> String {
 }
 
 fn account(name: &str) -> Option<String> {
-    let shown: String = plain(name).chars().take(80).collect();
+    let shown = clamp_chars(&plain(name), 80);
     (!shown.is_empty()).then_some(shown)
 }
 
 pub fn parse_claude(stdout: &str) -> Answer {
     let Ok(v) = serde_json::from_str::<Value>(stdout.trim()) else { return Answer::default() };
-    let by_key = v["authMethod"].as_str().is_some_and(|m| CLAUDE_KEY_METHODS.contains(&m));
+    let by_key = v.str("authMethod").is_some_and(|m| CLAUDE_KEY_METHODS.contains(&m));
     let known = match v["loggedIn"].as_bool() {
-        Some(true) => Known::In(v["email"].as_str().and_then(account)),
+        Some(true) => Known::In(v.str("email").and_then(account)),
         Some(false) => Known::Out,
         None => Known::Unknown,
     };
@@ -182,7 +157,7 @@ pub fn parse_claude(stdout: &str) -> Answer {
 pub fn parse_cursor(stdout: &str) -> Answer {
     let Ok(v) = serde_json::from_str::<Value>(stdout.trim()) else { return Answer::default() };
     let known = match v["isAuthenticated"].as_bool() {
-        Some(true) => Known::In(v["userInfo"]["email"].as_str().and_then(account)),
+        Some(true) => Known::In(v["userInfo"].str("email").and_then(account)),
         Some(false) => Known::Out,
         None => Known::Unknown,
     };
@@ -244,7 +219,7 @@ fn codex_plan_label(plan: &str) -> Option<&'static str> {
 }
 
 fn format_chatgpt_who(email: Option<&str>, plan: Option<&str>, workspace: Option<&str>) -> Option<String> {
-    let email = email.map(plain).filter(|s| !s.is_empty());
+    let email = email.map(plain).nonempty();
     let plan_label = plan.and_then(codex_plan_label);
     let ws = workspace.map(plain).filter(|s| !s.is_empty() && !(plan_label.is_some() && s.eq_ignore_ascii_case("personal")));
     let tag = match (ws, plan_label) {
@@ -275,49 +250,49 @@ fn is_personal_codex_plan(plan: &str) -> bool {
 fn parse_codex_auth_json(v: &Value) -> CodexAuthMeta {
     let tokens = &v["tokens"];
     let mut meta = CodexAuthMeta {
-        account_id: tokens["account_id"].as_str().and_then(clean_id),
+        account_id: tokens.str("account_id").and_then(clean_id),
         ..Default::default()
     };
     for key in ["id_token", "access_token"] {
-        let Some(claims) = tokens[key].as_str().and_then(decode_jwt_payload) else { continue };
+        let Some(claims) = tokens.str(key).and_then(decode_jwt_payload) else { continue };
         if meta.email.is_none() {
-            meta.email = claims["email"].as_str().map(plain).filter(|s| !s.is_empty());
+            meta.email = claims.str("email").map(plain).nonempty();
         }
         let auth = &claims["https://api.openai.com/auth"];
         if meta.account_id.is_none() {
-            meta.account_id = auth["chatgpt_account_id"].as_str().and_then(clean_id);
+            meta.account_id = auth.str("chatgpt_account_id").and_then(clean_id);
         }
         if meta.user_id.is_none() {
-            meta.user_id = auth["chatgpt_user_id"].as_str().and_then(clean_id);
+            meta.user_id = auth.str("chatgpt_user_id").and_then(clean_id);
         }
         if meta.plan_type.is_none() {
-            meta.plan_type = auth["chatgpt_plan_type"].as_str().map(plain).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"));
+            meta.plan_type = auth.str("chatgpt_plan_type").map(plain).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"));
         }
         if meta.workspace_name.is_none()
             && meta.plan_type.as_deref().is_some_and(|p| !is_personal_codex_plan(p))
             && let Some(orgs) = auth["organizations"].as_array()
         {
             let picked = orgs.iter().find(|o| o["is_default"].as_bool() == Some(true)).or_else(|| (orgs.len() == 1).then(|| &orgs[0]));
-            meta.workspace_name = picked.and_then(|o| o["title"].as_str()).map(plain).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("personal"));
+            meta.workspace_name = picked.and_then(|o| o.str("title")).map(plain).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("personal"));
         }
     }
     meta
 }
 
-fn read_codex_auth_meta(dir: &std::path::Path) -> CodexAuthMeta {
+fn read_codex_auth_meta(dir: &Path) -> CodexAuthMeta {
     let file = dir.join("auth.json");
-    let Ok(bytes) = std::fs::read(&file) else { return CodexAuthMeta::default() };
+    let Ok(bytes) = fs::read(&file) else { return CodexAuthMeta::default() };
     serde_json::from_slice::<Value>(&bytes).map(|v| parse_codex_auth_json(&v)).unwrap_or_default()
 }
 
 fn parse_codex_account_with(result: &Value, meta: &CodexAuthMeta) -> Answer {
     let info = &result["account"];
-    match info["type"].as_str() {
+    match info.str("type") {
         Some("chatgpt") => {
-            let email = info["email"].as_str().filter(|s| !s.trim().is_empty()).or(meta.email.as_deref());
-            let user_id = result["userId"].as_str().filter(|s| !s.trim().is_empty()).or(meta.user_id.as_deref());
-            let plan = info["planType"].as_str().filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("unknown")).or(meta.plan_type.as_deref());
-            let workspace = info["workspaceName"].as_str().filter(|s| !s.trim().is_empty()).or(meta.workspace_name.as_deref());
+            let email = info.str("email").nonblank().or(meta.email.as_deref());
+            let user_id = result.str("userId").nonblank().or(meta.user_id.as_deref());
+            let plan = info.str("planType").filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("unknown")).or(meta.plan_type.as_deref());
+            let workspace = info.str("workspaceName").nonblank().or(meta.workspace_name.as_deref());
             Answer {
                 known: Known::In(format_chatgpt_who(email, plan, workspace)),
                 account_id: chatgpt_seat_id(user_id, email, meta.account_id.as_deref()),
@@ -380,14 +355,14 @@ pub fn check(ai: &str, now: bool) {
         go
     });
     if go != Some(true) { return; }
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         let mut forced = now;
         loop {
             let mut answer = ask(ai);
             // Give a freshly completed login one chance to finish writing its credentials.
             let confirming = |e: &mut Entry| e.login.state == "done" && !e.again && e.known == Known::Unknown;
             if forced && !answer.verify && !matches!(answer.known, Known::In(_)) && with(ai, confirming) == Some(true) {
-                std::thread::sleep(Duration::from_millis(800));
+                sleep(millis(800));
                 if with(ai, confirming) == Some(true) { answer = ask(ai); }
             }
             #[cfg(not(test))]
@@ -412,12 +387,12 @@ fn take_answer_with(e: &mut Entry, answer: Answer, forced: bool) -> bool {
         e.again = false;
         return false;
     }
-    if std::mem::take(&mut e.again) {
+    if mem::take(&mut e.again) {
         e.asked = Some(Instant::now());
         return true;
     }
     if !forced && matches!(e.known, Known::In(_)) && matches!(answer.known, Known::Unknown) && !answer.verify {
-        e.asked = Instant::now().checked_sub(AGAIN_SIGNED_IN.saturating_sub(Duration::from_secs(30)));
+        e.asked = Instant::now().checked_sub(AGAIN_SIGNED_IN.saturating_sub(secs(30)));
         e.asking = false;
         return false;
     }
@@ -445,7 +420,7 @@ struct BootCacheEntry {
 #[cfg(not(test))]
 fn save_boot_cache() {
     let map = {
-        let guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&STATE);
         let mut m = HashMap::<String, BootCacheEntry>::new();
         for (k, e) in guard.as_ref().into_iter().flatten() {
             let (state, account) = match &e.known {
@@ -489,22 +464,22 @@ pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &
     let mut child = cmd.start().ok()?;
     let pid = child.id();
     procs::record(what, pid);
-    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+    lock(&RUNNING).push(pid);
     if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
-        std::thread::spawn(move || { let _ = Write::write_all(&mut pipe, text.as_bytes()); });
+        thread::spawn(move || { let _ = Write::write_all(&mut pipe, text.as_bytes()); });
     }
     // Browser helpers can keep the CLI's output handles open after it exits.
     // Keep bytes as they arrive so finishing a probe never depends on a helper exiting.
     fn read(pipe: Option<impl Read + Send + 'static>) -> impl FnOnce(Instant) -> String {
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let got = bytes.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
             if let Some(mut p) = pipe {
                 let mut chunk = [0u8; 8192];
                 while let Ok(n) = p.read(&mut chunk) {
                     if n == 0 { break; }
-                    got.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]);
+                    lock(&got).extend_from_slice(&chunk[..n]);
                     if Arc::strong_count(&got) == 1 { break; }
                 }
             }
@@ -512,21 +487,15 @@ pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &
         });
         move |until| {
             let _ = rx.recv_timeout(until.saturating_duration_since(Instant::now()));
-            String::from_utf8_lossy(&bytes.lock().unwrap_or_else(|e| e.into_inner())).into_owned()
+            String::from_utf8_lossy(&lock(&bytes)).into_owned()
         }
     }
     let (out, err) = (read(child.stdout.take()), read(child.stderr.take()));
     let until = Instant::now() + limit;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
-            Ok(None) if Instant::now() < until && !stop() => std::thread::sleep(Duration::from_millis(50)),
-            _ => { paths::end_trees(&[pid]); let _ = child.wait(); break None; }
-        }
-    };
+    let status = paths::wait_by(&mut child, until, stop);
     procs::forget(pid);
-    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != pid);
-    let drain = until.min(Instant::now() + Duration::from_millis(300));
+    lock(&RUNNING).retain(|p| *p != pid);
+    let drain = until.min(Instant::now() + millis(300));
     status.map(|s| (out(drain), err(drain), s.success()))
 }
 
@@ -549,13 +518,10 @@ fn ask(ai: &str) -> Answer {
     return STAND_IN.lock().unwrap().as_ref().and_then(|s| s.status.get(ai).cloned().or_else(|| s.rest.clone())).unwrap_or_default();
     #[allow(unreachable_code)]
     {
-        if ai == "gemini" {
-            return antigravity::ask_models().map(|(out, err, ok, who)| as_whom(parse_agy(&out, &err, ok), who)).unwrap_or_default();
-        }
+        let gemini = |account: Option<&str>| antigravity::ask_models(account).map(|(out, err, ok, who)| as_whom(parse_agy(&out, &err, ok), who)).unwrap_or_default();
+        if ai == "gemini" { return gemini(None); }
         if !offered(ai) && !AIS.contains(&ai) { return Answer::default(); }
-        if let Some(("gemini", name)) = extra(ai) {
-            return antigravity::ask_models_of(Some(name)).map(|(out, err, ok, who)| as_whom(parse_agy(&out, &err, ok), who)).unwrap_or_default();
-        }
+        if let Some(("gemini", name)) = extra(ai) { return gemini(Some(name)); }
         if let Some(("opencode", name)) = extra(ai) {
             let probe = |args: &[&str]| {
                 let cmd = ai_tool_command(ai, args, "OpenCode account unavailable.").ok()?;
@@ -571,8 +537,8 @@ fn ask(ai: &str) -> Answer {
         }
         let codex_meta = if tool(ai) == "chatgpt" {
             let dir = match extra(ai) {
-                Some((_, n)) => crate::accounts::folder_of("chatgpt", n),
-                None => Some(crate::accounts::users_codex()),
+                Some((_, n)) => accounts::folder_of("chatgpt", n),
+                None => Some(accounts::users_codex()),
             };
             dir.as_deref().map(read_codex_auth_meta).unwrap_or_default()
         } else {
@@ -615,7 +581,7 @@ fn tool_env(cmd: &mut Command, id: &str) -> bool {
     }
     if id == "gemini" && let Some(h) = antigravity::home_override() { cmd.env("HOME", h); }
     match extra(id) {
-        Some((ai, name)) => crate::accounts::env_of(cmd, ai, Some(name)),
+        Some((ai, name)) => accounts::env_of(cmd, ai, Some(name)),
         None => AIS.contains(&id),
     }
 }
@@ -667,8 +633,6 @@ pub fn failure(ai: &str, said: &str) -> Failure {
     failure_of(ai, said, with(ai, |e| e.by_key).unwrap_or(false), offered(ai))
 }
 
-pub fn turn_failed(ai: &str) { check(ai, true); }
-
 fn acp_initialize() -> String {
     json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}}}).to_string()
 }
@@ -676,14 +640,14 @@ fn acp_initialize() -> String {
 #[derive(Debug, PartialEq)]
 enum Acp {
     Authenticate(String),
-    Ended(Result<(), String>),
+    Ended(Result),
     Other,
 }
 
 fn acp_line(line: &str) -> Acp {
     let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { return Acp::Other };
     if !v["method"].is_null() { return Acp::Other; }
-    let failed = |v: &Value| v["error"]["data"]["message"].as_str().or(v["error"]["message"].as_str()).unwrap_or("agy gave no reason").chars().take(200).collect::<String>();
+    let failed = |v: &Value| clamp_chars(&v["error"]["data"].str("message").or(v["error"].str("message")).unwrap_or("agy gave no reason"), 200);
     match v["id"].as_i64() {
         Some(1) if v["error"].is_object() => Acp::Ended(Err(failed(&v))),
         Some(1) => {
@@ -703,7 +667,7 @@ fn reason(line: &str) -> Option<String> {
     let plain = plain(line);
     let low = plain.to_lowercase();
     let wrong = ["error", "fail", "denied", "expired", "invalid", "could not", "couldn't", "cannot", "unable", "not accepted", "wasn't accepted", "cancelled"].iter().any(|w| low.contains(w));
-    (wrong && !low.contains("http://") && !low.contains("https://")).then(|| plain.chars().take(200).collect())
+    (wrong && !low.contains("http://") && !low.contains("https://")).then(|| clamp_chars(&plain, 200))
 }
 
 fn link_way(ai: &str, elsewhere: bool) -> bool { elsewhere || crate::remote_host::headless() || matches!(tool(ai), "chatgpt" | "opencode") }
@@ -713,11 +677,11 @@ fn pastes(ai: &str) -> bool { matches!(tool(ai), "claude" | "gemini") }
 /// which opens Google OAuth directly instead of `agy acp`'s embedded `http://127.0.0.1:<port>/onboarding` Hub SPA.
 /// Cached per `(exe_path, mtime)` on definitive probe outcomes so transient timeouts don't poison the cache.
 #[cfg_attr(all(test, not(unix)), allow(dead_code))]
-fn agy_supports_login_for(exe: &std::path::Path) -> bool {
-    static CACHE: Mutex<Option<(std::path::PathBuf, Option<std::time::SystemTime>, bool)>> = Mutex::new(None);
-    let mtime = std::fs::metadata(exe).and_then(|m| m.modified()).ok();
+fn agy_supports_login_for(exe: &Path) -> bool {
+    static CACHE: Mutex<Option<(PathBuf, Option<SystemTime>, bool)>> = Mutex::new(None);
+    let mtime = fs::metadata(exe).and_then(|m| m.modified()).ok();
     {
-        let g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let g = lock(&CACHE);
         if let Some((p, mt, ok)) = g.as_ref()
             && p == exe
             && *mt == mtime
@@ -728,10 +692,10 @@ fn agy_supports_login_for(exe: &std::path::Path) -> bool {
     let mut cmd = Command::new(exe);
     cmd.args(["login", "--help"]);
     paths::child_env(&mut cmd, "gemini");
-    match run_limited(cmd, Duration::from_secs(5)) {
+    match run_limited(cmd, secs(5)) {
         Some((out, err, success)) => {
             let ok = success && (out.contains("--no-browser") || err.contains("--no-browser"));
-            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((exe.to_path_buf(), mtime, ok));
+            *lock(&CACHE) = Some((exe.to_path_buf(), mtime, ok));
             ok
         }
         None => false,
@@ -771,61 +735,60 @@ const STAND_IN_SCRIPT: &str = "#!/bin/sh\n# Fridae: a sign-in's page opens on th
 #[cfg(unix)]
 fn no_browser(cmd: &mut Command) {
     let Some(dir) = stand_in_dir(&paths::work("no-browser")) else { return };
-    let path = cmd.get_envs().find(|(k, _)| *k == "PATH").and_then(|(_, v)| v.map(|v| v.to_os_string())).or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+    let path = cmd.get_envs().find(|(k, _)| *k == "PATH").and_then(|(_, v)| v.map(|v| v.to_os_string())).or_else(|| env::var_os("PATH")).unwrap_or_default();
     let mut all = vec![dir.clone()];
-    all.extend(std::env::split_paths(&path));
-    if let Ok(joined) = std::env::join_paths(all) { cmd.env("PATH", joined); }
+    all.extend(env::split_paths(&path));
+    if let Ok(joined) = env::join_paths(all) { cmd.env("PATH", joined); }
     cmd.env("BROWSER", dir.join("browser")).env("NO_OPEN_BROWSER", "1");
 }
 #[cfg(not(unix))]
 fn no_browser(_cmd: &mut Command) {}
 
 #[cfg(unix)]
-fn stand_in_dir(dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    if std::fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir()) { let _ = std::fs::remove_file(dir); }
-    let _ = std::fs::create_dir_all(dir);
-    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) { return None; }
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+fn stand_in_dir(dir: &Path) -> Option<PathBuf> {
+    if fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir()) { let _ = fs::remove_file(dir); }
+    let _ = fs::create_dir_all(dir);
+    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) { return None; }
+    paths::set_mode(dir, 0o700);
+    for entry in fs::read_dir(dir).ok()?.flatten() {
         let name = entry.file_name();
         if STAND_INS.iter().any(|s| name == *s) { continue; }
         let p = entry.path();
-        let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+        let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
     }
     STAND_INS.iter().all(|name| put_stand_in(&dir.join(name))).then(|| dir.to_path_buf())
 }
 
 #[cfg(unix)]
-fn put_stand_in(file: &std::path::Path) -> bool {
+fn put_stand_in(file: &Path) -> bool {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let ours = |file: &std::path::Path| {
-        std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o777 == 0o755)
-            && std::fs::read_to_string(file).is_ok_and(|t| t == STAND_IN_SCRIPT)
+    let ours = |file: &Path| {
+        fs::symlink_metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o777 == 0o755)
+            && fs::read_to_string(file).is_ok_and(|t| t == STAND_IN_SCRIPT)
     };
     if ours(file) { return true; }
     let tmp = file.with_file_name(format!(".{}.{}.tmp", file.file_name().unwrap_or_default().to_string_lossy(), paths::random_hex(1)));
-    let made = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&tmp).and_then(|mut f| {
+    let made = fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&tmp).and_then(|mut f| {
         Write::write_all(&mut f, STAND_IN_SCRIPT.as_bytes())?;
-        f.set_permissions(std::fs::Permissions::from_mode(0o755))
+        f.set_permissions(fs::Permissions::from_mode(0o755))
     });
-    if made.is_err() || std::fs::rename(&tmp, file).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    if made.is_err() || fs::rename(&tmp, file).is_err() {
+        let _ = fs::remove_file(&tmp);
         return false;
     }
     ours(file)
 }
 
 #[allow(dead_code)]
-fn ai_tool_command(ai: &str, args: &[&str], env_err: &str) -> Result<Command, String> {
-    let exe = paths::find_ai(tool(ai)).ok_or_else(|| format!("{} is not installed.", crate::expert_ai::ai_name(tool(ai))))?;
+fn ai_tool_command(ai: &str, args: &[&str], env_err: &str) -> Result<Command> {
+    let exe = paths::find_ai(tool(ai)).ok_or_else(|| format!("{} is not installed.", agents::ai_label(tool(ai))))?;
     let mut cmd = Command::new(exe);
     cmd.args(args);
     if !tool_env(&mut cmd, ai) { return Err(env_err.to_string()); }
     Ok(cmd)
 }
 
-fn login_command(ai: &str, link: bool, agy_login: bool) -> Result<Command, String> {
+fn login_command(ai: &str, link: bool, agy_login: bool) -> Result<Command> {
     #[cfg(test)]
     return match STAND_IN.lock().unwrap().as_ref().and_then(|s| s.login.clone()) {
         Some(script) => {
@@ -859,7 +822,7 @@ pub fn open_link(url: &str) -> bool { sign_in_link(url) && paths::open_that(url)
 fn link_line(ai: &str, line: &str) -> (Option<String>, Option<String>) {
     if tool(ai) == "opencode" { return crate::opencode::login_line(line); }
     let line = crate::opencode::strip_ansi(line);
-    let url = line.split_whitespace().map(|w| w.trim_end_matches(['.', ',', ')', '"', '\''])).find(|w| sign_in_link(w)).map(str::to_string);
+    let url = line.split_whitespace().map(|w| w.trim_end_matches(['.', ',', ')', '"', '\''])).find(|w| sign_in_link(w)).owned();
     let word = line.trim();
     let code_like = (7..=24).contains(&word.len()) && word.contains('-') && !word.starts_with('-') && !word.ends_with('-')
         && word.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-');
@@ -889,8 +852,8 @@ fn clean_paste(text: &str) -> Result<String, &'static str> {
 }
 
 pub fn login_paste(ai: &str, text: &str) -> Value {
-    let Some(ai) = valid(ai) else { return json!({"ok": false, "error": "Fridae cannot start that sign-in here."}) };
-    let line = match clean_paste(text) { Ok(l) => l, Err(why) => return json!({"ok": false, "error": why}) };
+    let Some(ai) = valid(ai) else { return err_json("Fridae cannot start that sign-in here.") };
+    let line = match clean_paste(text) { Ok(l) => l, Err(why) => return err_json(why) };
     let sent = with(ai, |e| {
         let Some(input) = e.login.input.as_mut().filter(|_| e.login.state == "waiting") else { return false };
         let ok = writeln!(input, "{line}").and_then(|_| input.flush()).is_ok();
@@ -898,7 +861,7 @@ pub fn login_paste(ai: &str, text: &str) -> Value {
         ok
     });
     if sent != Some(true) {
-        return json!({"ok": false, "error": "This sign-in is not waiting for a code any more. Start it again."});
+        return err_json("This sign-in is not waiting for a code any more. Start it again.");
     }
     login_state(ai)
 }
@@ -913,19 +876,19 @@ fn confirm_line(ai: &str, known: &Known) -> String {
 }
 
 pub fn add_account(ai: &str, elsewhere: bool) -> Value {
-    match crate::accounts::add(ai) {
+    match accounts::add(ai) {
         Ok(name) => {
-            let id = crate::accounts::id_of(ai, &name);
+            let id = accounts::id_of(ai, &name);
             let mut answer = login_start(&id, false, elsewhere);
             answer["id"] = json!(id);
             answer
         }
-        Err(why) => json!({"ok": false, "error": why}),
+        Err(why) => err_json(why),
     }
 }
 
 pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
-    let Some(ai) = valid(ai).filter(|a| offered(a)) else { return json!({"ok": false, "error": "Fridae cannot start that sign-in here."}) };
+    let Some(ai) = valid(ai).filter(|a| offered(a)) else { return err_json("Fridae cannot start that sign-in here.") };
     match with(ai, |e| (e.login.state == "waiting").then(|| e.login.since.map(|t| t.elapsed()).unwrap_or_default())).flatten() {
         Some(age) if age < SAME_CLICK => return login_state(ai),
         Some(_) => end_login(ai),
@@ -948,16 +911,16 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
     let acp = tool(ai) == "gemini" && !link && !use_agy_login;
     let capture_url = link || use_agy_login;
     let mut child = {
-        let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock(&STATE);
         let e = g.get_or_insert_with(HashMap::new).entry(ai).or_default();
         if e.login.state == "waiting" { drop(g); return login_state(ai); }
-        let mut cmd = match login_command(ai, link, use_agy_login) { Ok(c) => c, Err(why) => return json!({"ok": false, "error": why}) };
+        let mut cmd = match login_command(ai, link, use_agy_login) { Ok(c) => c, Err(why) => return err_json(why) };
         cmd.stdin(if acp || (link && pastes(ai)) { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         paths::quiet(&mut cmd);
         paths::own_group(&mut cmd);
         let mut child = match cmd.start() {
             Ok(c) => c,
-            Err(err) => return json!({"ok": false, "error": format!("Could not start {}: {err}", crate::expert_ai::ai_name(tool(ai)))}),
+            Err(err) => return err_json(format!("Could not start {}: {err}", agents::ai_label(tool(ai)))),
         };
         procs::record("signin", child.id());
         let input = if acp { None } else { child.stdin.take() };
@@ -965,35 +928,31 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
         child
     };
     let pid = child.id();
-    let (said_tx, said_rx) = std::sync::mpsc::channel::<String>();
-    if let Some(err) = child.stderr.take() {
-        std::thread::spawn(move || {
-            let mut last = String::new();
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                if capture_url { note_link(ai, pid, &line); }
-                if let Some(r) = reason(&line) { last = r; }
-            }
-            let _ = said_tx.send(last);
-        });
+    // The last reason a pipe of the tool gave, once it closes.
+    fn last_reason(pipe: Option<impl Read + Send + 'static>, mut each: impl FnMut(&str) + Send + 'static) -> mpsc::Receiver<String> {
+        let (tx, rx) = mpsc::channel();
+        if let Some(pipe) = pipe {
+            thread::spawn(move || {
+                let mut last = String::new();
+                for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                    each(&line);
+                    if let Some(r) = reason(&line) { last = r; }
+                }
+                let _ = tx.send(last);
+            });
+        }
+        rx
     }
-    std::thread::spawn(move || {
-        std::thread::sleep(LOGIN_WAIT);
+    let look_for_link = move |line: &str| if capture_url { note_link(ai, pid, line) };
+    let said_rx = last_reason(child.stderr.take(), look_for_link);
+    thread::spawn(move || {
+        sleep(LOGIN_WAIT);
         if with(ai, |e| e.login.pid == Some(pid) && e.login.state == "waiting") == Some(true) { login_cancel(ai); }
     });
     let (mut stdin, mut stdout) = (child.stdin.take(), child.stdout.take());
     // Only the Gemini ACP exchange requires stdin and stdout to drive completion.
-    let (out_tx, out_rx) = std::sync::mpsc::channel();
-    if !acp && let Some(pipe) = stdout.take() {
-        std::thread::spawn(move || {
-            let mut last = String::new();
-            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                if capture_url { note_link(ai, pid, &line); }
-                if let Some(r) = reason(&line) { last = r; }
-            }
-            let _ = out_tx.send(last);
-        });
-    }
-    std::thread::spawn(move || {
+    let out_rx = last_reason(if acp { None } else { stdout.take() }, look_for_link);
+    thread::spawn(move || {
         let mut answered = None;
         if acp && let Some(input) = stdin.as_mut() { let _ = writeln!(input, "{}", acp_initialize()); let _ = input.flush(); }
         for line in stdout.map(BufReader::new).into_iter().flat_map(|r| r.lines()).map_while(Result::ok) {
@@ -1007,8 +966,8 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
         if acp { paths::end_trees(&[pid]); }
         let exited = child.wait().is_ok_and(|s| s.success());
         procs::forget(pid);
-        let last = if acp { String::new() } else { out_rx.recv_timeout(Duration::from_millis(300)).unwrap_or_default() };
-        let on_err = said_rx.recv_timeout(Duration::from_millis(500)).unwrap_or_default();
+        let last = if acp { String::new() } else { out_rx.recv_timeout(millis(300)).unwrap_or_default() };
+        let on_err = said_rx.recv_timeout(millis(500)).unwrap_or_default();
         let (ok, why) = match (acp, answered) {
             (true, Some(Ok(()))) => (true, String::new()),
             (true, Some(Err(why))) => (false, why),
@@ -1031,7 +990,7 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
         });
         if mine == Some(true) {
             if ok && let Some(("opencode", name)) = extra(ai)
-                && let Some(dir) = crate::accounts::folder_of("opencode", name) {
+                && let Some(dir) = accounts::folder_of("opencode", name) {
                 crate::opencode::forget_profile(&dir);
             }
             check(ai, true);
@@ -1046,7 +1005,7 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
         while Instant::now() < until
             && with(ai, |e| e.login.pid == Some(pid) && e.login.state == "waiting" && (e.login.url.is_empty() || (wants_code && e.login.code.is_empty()))) == Some(true)
         {
-            std::thread::sleep(Duration::from_millis(50));
+            sleep(millis(50));
         }
     }
     login_state(ai)
@@ -1080,7 +1039,7 @@ fn logout_args(ai: &str) -> Option<&'static [&'static str]> {
 
 fn signs_out(ai: &str) -> bool { logout_args(ai).is_some() }
 
-fn logout_command(ai: &str, args: &[&str]) -> Result<Command, String> {
+fn logout_command(ai: &str, args: &[&str]) -> Result<Command> {
     #[cfg(test)]
     return match STAND_IN.lock().unwrap().as_ref().and_then(|s| s.logout.clone()) {
         Some(script) => {
@@ -1096,22 +1055,22 @@ fn logout_command(ai: &str, args: &[&str]) -> Result<Command, String> {
 
 pub fn logout(ai: &str) -> Value {
     let Some(ai) = valid(ai).filter(|a| AIS.contains(a)) else {
-        return json!({"ok": false, "error": "Only an AI's own account signs out here. An added account is removed instead."});
+        return err_json("Only an AI's own account signs out here. An added account is removed instead.");
     };
     let Some(args) = logout_args(ai) else {
-        return json!({"ok": false, "error": format!("{} has no sign-out of its own. Sign out in its own app.", crate::expert_ai::ai_name(tool(ai)))});
+        return err_json(format!("{} has no sign-out of its own. Sign out in its own app.", agents::ai_label(tool(ai))));
     };
     end_login(ai);
     let ran = logout_command(ai, args).map(|cmd| run_limited(cmd, CHECK_WAIT));
     with(ai, |e| *e = Entry::default());
     check(ai, true);
     match ran {
-        Err(why) => json!({"ok": false, "error": why}),
-        Ok(None) => json!({"ok": false, "error": "The sign-out did not finish. Try again."}),
+        Err(why) => err_json(why),
+        Ok(None) => err_json("The sign-out did not finish. Try again."),
         Ok(Some((_, _, true))) => json!({"ok": true}),
         Ok(Some((out, err, false))) => {
-            let last = err.lines().chain(out.lines()).map(plain).filter(|l| !l.trim().is_empty()).last();
-            json!({"ok": false, "error": last.map(|l| l.trim().to_string()).unwrap_or_else(|| "The sign-out did not work.".to_string())})
+            let last = err.lines().chain(out.lines()).map(plain).nonblank().last();
+            err_json(last.map(|l| l.trim().to_string()).unwrap_or_else(|| "The sign-out did not work.".to_string()))
         }
     }
 }
@@ -1123,7 +1082,7 @@ pub fn login_cancel(ai: &str) {
 
 pub fn shut_down() {
     for ai in ids() { end_login(ai); }
-    let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let running = lock(&RUNNING).clone();
     if !running.is_empty() && !cfg!(test) { paths::end_trees(&running); }
 }
 
@@ -1146,7 +1105,7 @@ fn state_of(e: &Entry, offered: bool, kept_key: bool) -> Value {
     }
     let mut out = json!({"offered": offered, "state": state, "who": who, "kept_key": kept_key, "verify": e.verify, "checked": checked, "login": login});
     if matches!(e.known, Known::In(_))
-        && let Some(aid) = e.account_id.as_deref().filter(|s| !s.trim().is_empty())
+        && let Some(aid) = e.account_id.as_deref().nonblank()
     {
         out["account_key"] = json!(account_key_of(aid));
     }
@@ -1178,19 +1137,16 @@ fn state_for(ai: &str) -> Value {
     v
 }
 
-fn entry_identity(e: &Entry) -> (Option<String>, Option<String>) {
-    let w = match &e.known {
-        Known::In(Some(w)) => {
-            let t = w.trim().to_lowercase();
-            (!t.is_empty()).then_some(t)
-        }
-        _ => None,
-    };
-    let aid = e.account_id.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
-    (w, aid)
+/// Who is signed in: the name the tool shows, and the account's own id where it tells one.
+type Identity = (Option<String>, Option<String>);
+
+fn entry_identity(e: &Entry) -> Identity {
+    let who = if let Known::In(Some(w)) = &e.known { Some(w) } else { None };
+    let plain = |s: Option<&String>| s.map(|s| s.trim().to_lowercase()).nonempty();
+    (plain(who), plain(e.account_id.as_ref()))
 }
 
-fn same_identity(a: &(Option<String>, Option<String>), b: &(Option<String>, Option<String>)) -> bool {
+fn same_identity(a: &Identity, b: &Identity) -> bool {
     match (&a.1, &b.1) {
         (Some(id_a), Some(id_b)) => id_a == id_b,
         _ => matches!((&a.0, &b.0), (Some(wa), Some(wb)) if wa == wb),
@@ -1212,22 +1168,22 @@ pub fn state() -> Value {
         "chatgpt" => has_env_key[3],
         _ => !env_on && !paths::env_keys_present(t).is_empty(),
     };
-    let all_accounts = crate::accounts::all_lists();
-    let extra_ids: Vec<(usize, String, &'static str)> = crate::accounts::AIS
+    let all_accounts = accounts::all_lists();
+    let extra_ids: Vec<(usize, String, &'static str)> = accounts::AIS
         .iter()
         .enumerate()
         .flat_map(|(ai_idx, ai)| {
             all_accounts[ai_idx].iter().filter_map(move |name| {
-                let id_str = crate::accounts::id_of(ai, name);
+                let id_str = accounts::id_of(ai, name);
                 valid(&id_str).map(|k| (ai_idx, name.clone(), k))
             })
         })
         .collect();
-    let ai_offered: [bool; 5] = std::array::from_fn(|i| crate::accounts::offered(crate::accounts::AIS[i]));
+    let ai_offered: [bool; 5] = std::array::from_fn(|i| accounts::offered(accounts::AIS[i]));
 
-    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = lock(&STATE);
     let map = g.get_or_insert_with(HashMap::new);
-    let mut out = serde_json::Map::with_capacity(AIS.len() + extra_ids.len());
+    let mut out = Map::with_capacity(AIS.len() + extra_ids.len());
 
     for ai in AIS {
         let e = map.entry(ai).or_default();
@@ -1237,7 +1193,7 @@ pub fn state() -> Value {
     }
 
     for (ai_idx, name, key) in extra_ids {
-        let ai = crate::accounts::AIS[ai_idx];
+        let ai = accounts::AIS[ai_idx];
         let is_offered = ai_offered[ai_idx];
         let mut v = {
             let e = map.entry(key).or_default();
@@ -1245,17 +1201,17 @@ pub fn state() -> Value {
             v["by_key"] = json!(e.by_key && matches!(e.known, Known::In(_)));
             v
         };
-        let mine = map.get(key).map(entry_identity).unwrap_or((None, None));
+        let mine = map.get(key).map(entry_identity).unwrap_or_default();
         let same = if mine.0.is_none() && mine.1.is_none() {
             false
         } else {
-            let first = map.get(ai).map(entry_identity).unwrap_or((None, None));
+            let first = map.get(ai).map(entry_identity).unwrap_or_default();
             same_identity(&first, &mine)
                 || all_accounts[ai_idx]
                     .iter()
                     .take_while(|n| n.as_str() != name.as_str())
                     .any(|prev| {
-                        let pid = crate::accounts::id_of(ai, prev);
+                        let pid = accounts::id_of(ai, prev);
                         map.get(pid.as_str()).is_some_and(|pe| same_identity(&entry_identity(pe), &mine))
                     })
         };

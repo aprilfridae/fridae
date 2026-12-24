@@ -217,7 +217,7 @@ class SocialConnectionsAndScheduleTests(unittest.TestCase):
             sched_after = {x["account"]: x for x in publish.list_scheduled()}
             self.assertEqual(sched_after["ig-field"]["stats"]["views"], 1200)
             self.assertEqual(sched_after["tt-field"]["stats"]["likes"], 240)
-            checked, stat_rows = publish._load_stats()
+            checked, stat_rows = publish._load_stats_unlocked()
             self.assertGreater(checked, 0)
             ig_views = sum(r["views"] for r in stat_rows if r["account"] == "ig-field")
             tt_views = sum(r["views"] for r in stat_rows if r["account"] == "tt-field")

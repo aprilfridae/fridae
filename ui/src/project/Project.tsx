@@ -1,121 +1,37 @@
 import { installs } from "../settings/catalog";
 import { Switch } from "../ui/Switch";
 /* Project strip in the chat pull bar. The sidebar can also open an icon chooser for another project. */
-import type { ComponentType } from "preact";
 import { useEffect, useRef, useState, useLayoutEffect } from "preact/hooks";
 import { Skyline } from "./Skyline";
-import { refreshRepository } from "./Repository";
 import { api } from "../api";
 import { host } from "../host";
-import { cell, store, useStore, type Project } from "../store";
-import { closeSetup } from "../windows";
-import { baseName, frontProj, isGame, isPage, projOf } from "./kind";
-import { apps, filesName, loadApps, openIn } from "./apps";
+import { useStore, type Project } from "../store";
+import { closeProject, pd, set, stripOpen } from "./strip";
+import { later } from "../ui/later";
+import { isGame, projOf } from "./kind";
+import { apps, filesName, openIn } from "./apps";
 import { openProjectDoc } from "./projectDoc";
 import { bare, machineOf } from "../remote/route";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
 import { imageFileToIconDataUrl, PresetGlyph, PROJECT_COLORS, PROJECT_ICON_PRESETS, ProjectBadgeMark } from "../ui/projectIcon";
 import { Segmented } from "../ui/Segmented";
+import { stroke } from "../ui/icons";
 import "./project.css";
 import "./panels.css";
 
-let IssuesCached: ComponentType<{ project: string; back: () => void }> | null = null;
-let ScriptsCached: ComponentType<{ project: string; chatId?: string }> | null = null;
-function LazyIssues(props: { project: string; back: () => void }) {
-  const [Comp, setComp] = useState(() => IssuesCached);
-  useEffect(() => {
-    if (IssuesCached) return;
-    let alive = true;
-    void import("./Issues").then((m) => { IssuesCached = m.Issues; if (alive) setComp(() => m.Issues); });
-    return () => { alive = false; };
-  }, []);
-  return Comp ? <Comp {...props} /> : null;
-}
-function LazyProjectScripts(props: { project: string; chatId?: string }) {
-  const [Comp, setComp] = useState(() => ScriptsCached);
-  useEffect(() => {
-    if (ScriptsCached) return;
-    let alive = true;
-    void import("./ProjectScripts").then((m) => { ScriptsCached = m.ProjectScripts; if (alive) setComp(() => m.ProjectScripts); });
-    return () => { alive = false; };
-  }, []);
-  return Comp ? <Comp {...props} /> : null;
-}
+const Issues = later(() => import("./Issues").then((m) => m.Issues));
+const ProjectScripts = later(() => import("./ProjectScripts").then((m) => m.ProjectScripts));
 
-const pd = cell({
-  open: false,
-  path: "",
-  name: "Project",
-  out: "",
-  del: false,
-  delOut: "",
-  delBusy: false,
-  iconOpen: false,
-  iconBusy: false,
-  iconErr: "",
-  copiedPath: false,
-});
-
-const set = (patch: Partial<ReturnType<typeof pd.get>>) => pd.set({ ...pd.get(), ...patch });
-export const stripOpen = cell<false | "project" | "chat" | "jobs">(false);
-const bodyCls = () => document.body.classList;
-
-export function openProject(opts?: { path?: string; pickIcon?: boolean }) {
-  const targetPath = opts?.path;
-  const pr = targetPath ? projOf(targetPath) || { path: targetPath, name: baseName(targetPath) } : frontProj();
-  if (!targetPath && isPage(store.get().nav.view)) return;
-  if (!pr) {
-    stripOpen.set("chat");
-    return;
-  }
-  closeSetup();
-
-  set({
-    open: true,
-    path: pr.path,
-    name: pr.name,
-    out: "",
-    del: false,
-    delOut: "",
-    delBusy: false,
-    iconOpen: !!opts?.pickIcon,
-    iconBusy: false,
-    iconErr: "",
-    copiedPath: false,
-  });
-  loadApps();
-  if (!opts?.pickIcon) {
-    stripOpen.set("project");
-    return;
-  }
-  stripOpen.set(false);
-  bodyCls().add("pd-open");
-  requestAnimationFrame(() => {
-    if (bodyCls().contains("pd-open")) host.panelOpened(document.getElementById("pd-close"));
-  });
-
-  host.loadProjects();
-}
-
-export function closeProject() {
-  stripOpen.set(false);
-  set({ open: false, iconOpen: false });
-  if (!bodyCls().contains("pd-open")) return;
-  bodyCls().remove("pd-open");
-
-  host.panelClosed();
-}
-
-const IcoClose = <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>;
-const IcoFolder = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></svg>;
-const IcoCopy = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></svg>;
-const IcoCheck = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12" /></svg>;
-const IcoTerminal = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5" /><line x1="12" x2="20" y1="19" y2="19" /></svg>;
-const IcoCode = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6" /><polyline points="8 6 2 12 8 18" /></svg>;
-const IcoFileText = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /><path d="M14 2v4a2 2 0 0 0 2 2h4" /></svg>;
-const IcoPenTiny = <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>;
-const IcoTrash = <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18" /><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" /><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" /></svg>;
-const IcoUpload = <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" x2="12" y1="3" y2="15" /></svg>;
+const IcoClose = stroke(15, 24, 1.6, "M18 6 6 18M6 6l12 12");
+const IcoFolder = stroke(14, 24, 1.5, "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z");
+const IcoCopy = stroke(14, 24, 1.5, <><rect width="14" height="14" x="8" y="8" rx="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></>);
+const IcoCheck = stroke(14, 24, 1.8, <polyline points="20 6 9 17 4 12" />);
+const IcoTerminal = stroke(14, 24, 1.5, <><polyline points="4 17 10 11 4 5" /><line x1="12" x2="20" y1="19" y2="19" /></>);
+const IcoCode = stroke(14, 24, 1.5, <><polyline points="16 18 22 12 16 6" /><polyline points="8 6 2 12 8 18" /></>);
+const IcoFileText = stroke(14, 24, 1.5, <><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /><path d="M14 2v4a2 2 0 0 0 2 2h4" /></>);
+const IcoPenTiny = stroke(9, 24, 2.1, "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z");
+const IcoTrash = stroke(15, 24, 1.5, <><path d="M3 6h18" /><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" /><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" /></>);
+const IcoUpload = stroke(13, 24, 1.5, <><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" x2="12" y1="3" y2="15" /></>);
 function appIconFor(id: string) {
   if (id === "terminal") return IcoTerminal;
   return IcoCode;
@@ -193,7 +109,7 @@ function IconPicker({ pr, initials, activeBg }: { pr: Project; initials: string;
                   class={"pd-swatch" + (on ? " on" : "")}
                   style={{ background: hex }}
                   aria-label={"Color " + hex}
-                  aria-pressed={on ? "true" : "false"}
+                  aria-pressed={on}
                   disabled={p.iconBusy}
                   onClick={() => void saveIcon({ color: hex })}
                 >
@@ -293,9 +209,9 @@ export function ProjectStrip() {
   const [showIssues, setShowIssues] = useState(false);
   const openWith = apps.use();
   const local = installs.use();
-  const projectsList = useStore((s) => s.projects);
+  const projectsList = useStore("projects");
   const navChat = useStore((s) => s.nav.chat);
-  const chats = useStore((s) => s.chats);
+  const chats = useStore("chats");
   const bodyRef = useRef<HTMLDivElement>(null);
 
   const pr: Project = projOf(p.path) || { path: p.path, name: p.name };
@@ -354,7 +270,7 @@ export function ProjectStrip() {
     } catch {}
   };
 
-  if (showIssues) return <LazyIssues key={p.path} project={p.path} back={() => setShowIssues(false)} />;
+  if (showIssues) return <Issues key={p.path} project={p.path} back={() => setShowIssues(false)} />;
   const toggleIconPicker = () => {
     const next = !p.iconOpen;
     set({ iconOpen: next, iconErr: "" });
@@ -370,7 +286,7 @@ export function ProjectStrip() {
           id="pd-icon-btn"
           title="Change project icon"
           aria-label="Change project icon"
-          aria-expanded={p.iconOpen ? "true" : "false"}
+          aria-expanded={p.iconOpen}
           onClick={toggleIconPicker}
         >
           <ProjectBadgeMark badge={badge} size="xl" />
@@ -460,7 +376,7 @@ export function ProjectStrip() {
           </div>}
       </div>
       <div class="ps-settings"><div class="ps-line"><span class="ps-label">Issue tracking</span><span class="grow" /><button class="pd-btn sm" id="project-issues" onClick={() => setShowIssues(true)}>Issues ›</button></div></div>
-      <LazyProjectScripts project={p.path} chatId={scriptChatId} />
+      <ProjectScripts project={p.path} chatId={scriptChatId} />
       <div class="ps-settings">
           <div class="ps-line">
             <div id="pd-del-start" hidden={p.del}>
@@ -502,7 +418,7 @@ export function ProjectStrip() {
 
 export function ProjectPanel() {
   const p = pd.use(),
-    projects = useStore((s) => s.projects);
+    projects = useStore("projects");
   const inline = stripOpen.use(),
     active = p.open && !inline;
   useEffect(() => {
@@ -519,4 +435,3 @@ export function ProjectPanel() {
     </div>
   );
 }
-export const project = { open: openProject, close: closeProject, done: refreshRepository };

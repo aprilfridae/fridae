@@ -4,10 +4,10 @@
 //! occurs exactly once. Each failure drops that item only. Checks 5 and 6 (duplicates, near-copies, names and
 //! categories) need the Python side and run in `rbx learn apply`.
 
-use serde_json::{json, Value};
-
-use super::{char_len as chars, flat_ws, parse_json_object};
-use crate::agents::{sender_of, Sender};
+use crate::prelude::*;
+use crate::agents::{Sender, sender_of};
+use crate::store_util::flat_ws;
+use super::{char_len as chars, parse_json_object};
 
 /// At most this many items are kept from one review.
 pub const MAX_ITEMS: usize = 5;
@@ -31,20 +31,20 @@ pub struct Span {
 
 fn clip(s: &str, n: usize) -> String {
     let s = flat_ws(s);
-    if chars(&s) <= n { s } else { format!("{}…", s.chars().take(n.saturating_sub(1)).collect::<String>().trim_end()) }
+    if chars(&s) <= n { s } else { format!("{}…", clamp_chars(&s, n.saturating_sub(1)).trim_end()) }
 }
 
 /// The span of `log` from index `since` (the event after the last review): the user's own messages, and as context
 /// the messages and replies (with the `CONTEXT_BEFORE` messages and replies before it), tool steps as one line each.
 pub fn span_of(log: &[Value], since: usize) -> Span {
     let since = since.min(log.len());
-    let talk = |e: &Value| matches!(e["kind"].as_str(), Some("user" | "text"));
+    let talk = |e: &Value| matches!(e.str("kind"), Some("user" | "text"));
     let start = log[..since].iter().enumerate().rev().filter(|(_, e)| talk(e)).take(CONTEXT_BEFORE).last().map(|(i, _)| i).unwrap_or(since);
     let mut user = Vec::new();
     let mut lines = Vec::new();
     for (i, e) in log.iter().enumerate().skip(start) {
-        let text = e["text"].as_str().unwrap_or("").trim();
-        match e["kind"].as_str() {
+        let text = e.text("text").trim();
+        match e.str("kind") {
             Some("user") if !text.is_empty() => {
                 let who = sender_of(e);
                 let earlier = i < since;
@@ -52,7 +52,7 @@ pub fn span_of(log: &[Value], since: usize) -> Span {
                     Sender::You => {
                         // a turn that merged the user's words with others' (another chat's, the app's): only the
                         // typed part is the user's
-                        let own = e["typed"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(text);
+                        let own = e.filled("typed").unwrap_or(text);
                         if !earlier {
                             user.push(own.to_string());
                         }
@@ -64,11 +64,11 @@ pub fn span_of(log: &[Value], since: usize) -> Span {
             }
             Some("text") if !text.is_empty() => lines.push(format!("AI: {text}")),
             Some("tool") if i >= since => {
-                let label = e["label"].as_str().unwrap_or("").trim();
+                let label = e.text("label").trim();
                 if label.is_empty() {
                     continue;
                 }
-                match e["detail"].as_str().map(str::trim).filter(|d| !d.is_empty()) {
+                match e.filled("detail") {
                     Some(d) => lines.push(format!("  · step: {label} — {}", clip(d, STEP_DETAIL))),
                     None => lines.push(format!("  · step: {label}")),
                 }
@@ -80,7 +80,7 @@ pub fn span_of(log: &[Value], since: usize) -> Span {
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
-    v[k].as_str().unwrap_or("")
+    v.text(k)
 }
 
 /// The quote check: `because` stands in one of the user's own messages (`librarian::quote_found`: word for word after
@@ -112,7 +112,7 @@ fn caps_problem(item: &Value) -> Option<String> {
             }
         }
         "profile" => {
-            let op = item["op"].as_str().unwrap_or("add");
+            let op = item.str("op").unwrap_or("add");
             if !matches!(op, "add" | "replace" | "remove") {
                 return Some("A profile change is add, replace or remove.".into());
             }
@@ -149,7 +149,7 @@ fn caps_problem(item: &Value) -> Option<String> {
 
 /// Everything in an item that would be kept, for the safety scan.
 pub(crate) fn kept_text(item: &Value) -> String {
-    ["title", "name", "description", "text", "new"].iter().map(|k| s(item, k)).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n")
+    ["title", "name", "description", "text", "new"].iter().map(|k| s(item, k)).nonempty().joined("\n")
 }
 
 fn patch_problem(item: &Value, loaded: &[(String, String)], editable: &dyn Fn(&str) -> bool) -> Option<String> {

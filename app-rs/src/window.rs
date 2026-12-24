@@ -1,6 +1,5 @@
 //! The app's window (the `window` feature): the page in a native web view, its own top bar's presses, and the
 //! event loop. Without the feature the app is only ever headless (headless.rs).
-use super::*;
 
 use tao::{
     dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize},
@@ -9,6 +8,9 @@ use tao::{
     window::{Icon, ResizeDirection, Theme, Window, WindowBuilder},
 };
 use wry::{PageLoadEvent, WebContext, WebViewBuilder};
+
+use crate::prelude::*;
+use super::*;
 
 /* What reaches the event loop from elsewhere: the end (a developer's timer), or a press on the window's own bar,
    which the page draws on Windows in place of the system's title bar (`window.ipc.postMessage("win:...")`). */
@@ -37,7 +39,7 @@ pub(crate) enum Ui {
     SyncTray(bool),
 }
 
-static UI_PROXY: std::sync::OnceLock<std::sync::Mutex<Option<tao::event_loop::EventLoopProxy<Ui>>>> = std::sync::OnceLock::new();
+static UI_PROXY: OnceLock<Mutex<Option<tao::event_loop::EventLoopProxy<Ui>>>> = OnceLock::new();
 
 pub fn sync_background_mode(on: bool) {
     if let Some(lock) = UI_PROXY.get()
@@ -68,24 +70,24 @@ struct Place {
 const IN_POINTS: bool = cfg!(target_os = "macos");
 
 /// window.json, beside the web view's own data (`run`)
-fn place_file() -> std::path::PathBuf {
+fn place_file() -> PathBuf {
     if paths::packaged() { PATHS.home.join("window.json") } else { paths::work("window.json") }
 }
 
 /// The kept place, if there is one that makes sense (a size no smaller than the window allows, numbers that are numbers).
 /// Missing/null `x`/`y` (e.g. Wayland where global coordinates are unavailable) restores size and maximised state only.
 fn place_from(text: &str) -> Option<Place> {
-    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let v: Value = parse_json(text)?;
     let w = v["w"].as_f64()?;
     let h = v["h"].as_f64()?;
-    let max = v["max"].as_bool().unwrap_or(false);
+    let max = v.flag("max");
     let place = |n: f64| n.is_finite() && n.abs() <= 100_000.0;
     let size = |n: f64| n.is_finite() && (300.0..=100_000.0).contains(&n);
     if !size(w) || !size(h) {
         return None;
     }
     let (x, y, has_pos) = match (v.get("x"), v.get("y")) {
-        (None | Some(serde_json::Value::Null), None | Some(serde_json::Value::Null)) => (0.0, 0.0, false),
+        (None | Some(Value::Null), None | Some(Value::Null)) => (0.0, 0.0, false),
         (Some(vx), Some(vy)) => {
             let (x, y) = (vx.as_f64()?, vy.as_f64()?);
             if !place(x) || !place(y) {
@@ -100,9 +102,9 @@ fn place_from(text: &str) -> Option<Place> {
 
 fn place_text(p: &Place) -> String {
     if p.has_pos {
-        serde_json::json!({"x": p.x, "y": p.y, "w": p.w, "h": p.h, "max": p.max}).to_string()
+        json!({"x": p.x, "y": p.y, "w": p.w, "h": p.h, "max": p.max}).to_string()
     } else {
-        serde_json::json!({"w": p.w, "h": p.h, "max": p.max}).to_string()
+        json!({"w": p.w, "h": p.h, "max": p.max}).to_string()
     }
 }
 
@@ -124,22 +126,13 @@ fn matched_screen(p: &Place, screens: &[(f64, f64, f64, f64)]) -> Option<(f64, f
 /// Clamps restored place and size to the matched monitor so unplugging an external display never leaves an
 /// oversized window or unreachable titlebar.
 fn fit_to_screen(p: Place, screens: &[(f64, f64, f64, f64)]) -> Option<Place> {
-    if !p.has_pos {
-        let &(_, sy, sw, sh) = screens.first()?;
-        let top = if cfg!(target_os = "macos") && sy == 0.0 { sy + 24.0 } else { sy };
-        let usable_h = (sh - (top - sy)).max(480.0);
-        let w = p.w.min(sw).max(520.0_f64.min(sw));
-        let h = p.h.min(usable_h).max(480.0_f64.min(usable_h));
-        return Some(Place { x: 0.0, y: 0.0, w, h, max: p.max, has_pos: false });
-    }
-    let (sx, sy, sw, sh) = matched_screen(&p, screens)?;
+    let (sx, sy, sw, sh) = if p.has_pos { matched_screen(&p, screens)? } else { *screens.first()? };
     let top = if cfg!(target_os = "macos") && sy == 0.0 { sy + 24.0 } else { sy };
     let usable_h = (sh - (top - sy)).max(480.0);
     let w = p.w.min(sw).max(520.0_f64.min(sw));
     let h = p.h.min(usable_h).max(480.0_f64.min(usable_h));
-    let x = p.x.clamp(sx, (sx + sw - w).max(sx));
-    let y = p.y.clamp(top, (sy + sh - h).max(top));
-    Some(Place { x, y, w, h, max: p.max, has_pos: true })
+    let (x, y) = if p.has_pos { (p.x.clamp(sx, (sx + sw - w).max(sx)), p.y.clamp(top, (sy + sh - h).max(top))) } else { (0.0, 0.0) };
+    Some(Place { x, y, w, h, ..p })
 }
 
 /// The screens as `x, y, w, h`, in the units a place is kept in.
@@ -190,7 +183,7 @@ fn window_icon() -> Option<Icon> {
     Icon::from_rgba(img.into_raw(), w, h).ok()
 }
 
-fn find_browser() -> Option<std::path::PathBuf> {
+fn find_browser() -> Option<PathBuf> {
     let local = env::var("LOCALAPPDATA").unwrap_or_default();
     let windows = [
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".to_string(),
@@ -200,7 +193,7 @@ fn find_browser() -> Option<std::path::PathBuf> {
         format!(r"{local}\Google\Chrome\Application\chrome.exe"),
     ];
     let fixed: &[String] = if cfg!(windows) { &windows } else { &[] };
-    fixed.iter().map(std::path::PathBuf::from).find(|p| p.exists()).or_else(|| paths::BROWSERS.iter().find_map(|name| paths::which(name)))
+    fixed.iter().map(PathBuf::from).find(|p| p.exists()).or_else(|| paths::BROWSERS.iter().find_map(|name| paths::which(name)))
 }
 
 /// Set GLib's program name and GDK's WM_CLASS before GTK/tao initializes so Wayland compositors
@@ -217,7 +210,7 @@ fn set_linux_app_id() {
             }
             let p: *mut c_void = unsafe { libc::dlsym(lib, sym_name.as_ptr()) };
             if !p.is_null() {
-                let f: unsafe extern "C" fn(*const c_char) = unsafe { std::mem::transmute_copy(&p) };
+                let f: unsafe extern "C" fn(*const c_char) = unsafe { mem::transmute_copy(&p) };
                 unsafe { f(value.as_ptr()) };
             }
             unsafe { libc::dlclose(lib) };
@@ -455,14 +448,14 @@ pub fn run(url: String) {
             match find_browser() {
                 Some(browser) => {
                     let profile = paths::work("ui-profile");
-                    let _ = std::process::Command::new(browser)
+                    let _ = Command::new(browser)
                         .arg(format!("--app={url}"))
                         .arg("--window-size=1180,820")
                         .arg(format!("--user-data-dir={}", profile.display()))
                         .run_status();
                 }
                 None => {
-                    let _ = crate::paths::open_that(&url);
+                    let _ = paths::open_that(&url);
                     // until told to stop (Ctrl+C, or the system ending it), then closed as quitting does
                     crate::headless::sleep_until_stopped();
                 }
@@ -495,12 +488,12 @@ pub fn run(url: String) {
     if let Some(secs) = env::var("FRIDAE_QUIT_AFTER").ok().and_then(|v| v.parse::<u64>().ok()) {
         let proxy = event_loop.create_proxy();
         thread::spawn(move || {
-            thread::sleep(Duration::from_secs(secs));
+            sleep(Duration::from_secs(secs));
             let _ = proxy.send_event(Ui::Quit);
         });
     }
     // desktop alerts (alerts.rs): whether the window is in front, and what they ask of it
-    alerts::FOCUSED.store(window.is_focused(), std::sync::atomic::Ordering::Relaxed);
+    alerts::FOCUSED.store(window.is_focused(), Ordering::Relaxed);
     {
         let proxy = event_loop.create_proxy();
         alerts::set_window(move |ask| {
@@ -512,7 +505,7 @@ pub fn run(url: String) {
     }
     let mut was_max = window.is_maximized();
     let mut was_full = window.fullscreen().is_some();
-    *UI_PROXY.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner()) = Some(event_loop.create_proxy());
+    *lock(&UI_PROXY.get_or_init(|| Mutex::new(None))) = Some(event_loop.create_proxy());
     let mut tray = crate::tray::Tray::new(event_loop.create_proxy());
     let mut tray_inited = false;
     // the page's text size, which the Mac's window buttons follow
@@ -532,7 +525,7 @@ pub fn run(url: String) {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(Ui::Close) => {
                 if paths::background_mode_on() && (cfg!(target_os = "macos") || tray.active()) {
                     keep_place(&window, normal);
-                    alerts::FOCUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+                    alerts::FOCUSED.store(false, Ordering::Relaxed);
                     window.set_visible(false);
                 } else {
                     tray.sync(false);
@@ -606,7 +599,7 @@ pub fn run(url: String) {
                 window.set_focus();
             }
             Event::WindowEvent { event: WindowEvent::Focused(on), .. } => {
-                alerts::FOCUSED.store(on, std::sync::atomic::Ordering::Relaxed);
+                alerts::FOCUSED.store(on, Ordering::Relaxed);
                 #[cfg(target_os = "macos")]
                 place_mac_buttons(&window, zoom);
             }
@@ -708,7 +701,7 @@ fn mac_menu(proxy: tao::event_loop::EventLoopProxy<Ui>) {
     if let Some(list) = window.submenu() {
         app.setWindowsMenu(Some(&list));
     }
-    std::mem::forget(target);
+    mem::forget(target);
 }
 
 #[cfg(target_os = "macos")]
@@ -815,53 +808,34 @@ fn disable_wk_60fps_in_prefs_with_class(
 
     exception::catch(AssertUnwindSafe(|| unsafe {
         const KEY: &str = "PreferPageRenderingUpdatesNear60FPSEnabled";
-        let key_sel = sel!(key);
+        // the throttle's own entry in one of WebKit's lists of features
+        let throttle_in = |list: *mut AnyObject| -> Option<&AnyObject> {
+            let list = list.as_ref()?;
+            let count: usize = msg_send![list, count];
+            (0..count).find_map(|i| {
+                let feat: *mut AnyObject = msg_send![list, objectAtIndex: i];
+                let feat = feat.as_ref()?;
+                let has_key: Bool = msg_send![feat, respondsToSelector: sel!(key)];
+                let key: *mut NSString = if has_key.as_bool() { msg_send![feat, key] } else { return None };
+                (key.as_ref()?.to_string() == KEY).then_some(feat)
+            })
+        };
 
         let has_feats: Bool = msg_send![prefs_cls, respondsToSelector: sel!(_features)];
         let has_set_feat: Bool = msg_send![prefs, respondsToSelector: sel!(_setEnabled:forFeature:)];
         if has_feats.as_bool() && has_set_feat.as_bool() {
-            let list: *mut AnyObject = msg_send![prefs_cls, _features];
-            if !list.is_null() {
-                let count: usize = msg_send![&*list, count];
-                for i in 0..count {
-                    let feat: *mut AnyObject = msg_send![&*list, objectAtIndex: i];
-                    if feat.is_null() {
-                        continue;
-                    }
-                    let has_key: Bool = msg_send![&*feat, respondsToSelector: key_sel];
-                    if !has_key.as_bool() {
-                        continue;
-                    }
-                    let key: *mut NSString = msg_send![&*feat, key];
-                    if !key.is_null() && (&*key).to_string() == KEY {
-                        let _: () = msg_send![prefs, _setEnabled: Bool::NO, forFeature: &*feat];
-                        return true;
-                    }
-                }
+            if let Some(feat) = throttle_in(msg_send![prefs_cls, _features]) {
+                let _: () = msg_send![prefs, _setEnabled: Bool::NO, forFeature: feat];
+                return true;
             }
         }
 
         let has_exp: Bool = msg_send![prefs_cls, respondsToSelector: sel!(_experimentalFeatures)];
         let has_set_exp: Bool = msg_send![prefs, respondsToSelector: sel!(_setEnabled:forExperimentalFeature:)];
         if has_exp.as_bool() && has_set_exp.as_bool() {
-            let list: *mut AnyObject = msg_send![prefs_cls, _experimentalFeatures];
-            if !list.is_null() {
-                let count: usize = msg_send![&*list, count];
-                for i in 0..count {
-                    let feat: *mut AnyObject = msg_send![&*list, objectAtIndex: i];
-                    if feat.is_null() {
-                        continue;
-                    }
-                    let has_key: Bool = msg_send![&*feat, respondsToSelector: key_sel];
-                    if !has_key.as_bool() {
-                        continue;
-                    }
-                    let key: *mut NSString = msg_send![&*feat, key];
-                    if !key.is_null() && (&*key).to_string() == KEY {
-                        let _: () = msg_send![prefs, _setEnabled: Bool::NO, forExperimentalFeature: &*feat];
-                        return true;
-                    }
-                }
+            if let Some(feat) = throttle_in(msg_send![prefs_cls, _experimentalFeatures]) {
+                let _: () = msg_send![prefs, _setEnabled: Bool::NO, forExperimentalFeature: feat];
+                return true;
             }
         }
         false

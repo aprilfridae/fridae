@@ -443,9 +443,6 @@ def _sync_shadow(project, out_dir):
     rbxpaths.write_json(record_path, {"cleaner": CLEANER, "rojo": rojo, "files": now})
     return len(now), changed, rels
 
-def sync_shadow(project, out_dir):
-    return _sync_shadow(project, out_dir)[:2]
-
 # ------------------------------------------------------------------ Graphify runner
 def _graphify_env(out_dir):
     out_val = os.path.join(out_dir, "out")

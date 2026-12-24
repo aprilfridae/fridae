@@ -4,18 +4,9 @@
 //! HOME  settings and the update staging folder
 //! WORK  everything the tools and chats produce
 
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-    process::Command,
-    sync::{
-        Arc, LazyLock, Mutex, MutexGuard, OnceLock, RwLock,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
+use sha2::{Digest, Sha256};
 
-use serde_json::{Map, Value, json};
+use crate::prelude::*;
 
 /// The system's file and folder dialogs (rfd, or zenity/kdialog on Linux).
 pub mod dialog;
@@ -37,10 +28,6 @@ pub const EXE_NAME: &str = if cfg!(windows) { "Fridae.exe" } else { "Fridae" };
 pub const OLD_EXE_NAME: &str = if cfg!(windows) { "Fridae Studios.exe" } else { "Fridae Studios" };
 #[cfg(windows)]
 const NO_WINDOW: u32 = 0x0800_0000;
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 pub struct Paths {
     pub install: PathBuf,
@@ -68,10 +55,9 @@ fn resolve_current_exe(raw: PathBuf, startup: Option<&Path>) -> PathBuf {
         return raw;
     }
     if let Some(stripped) = raw
-        .file_name()
-        .and_then(|n| n.to_str())
+        .name_text()
         .and_then(|n| n.strip_suffix(" (deleted)"))
-        .filter(|n| !n.is_empty())
+        .nonempty()
         .map(|n| raw.with_file_name(n))
         && stripped.is_file()
     {
@@ -99,7 +85,7 @@ pub static PATHS: LazyLock<Paths> = LazyLock::new(|| {
     #[cfg(test)]
     let work = test_dir("work");
     #[cfg(not(test))]
-    let work = env::var("RBXKIT_WORK").ok().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join("work"));
+    let work = env::var("RBXKIT_WORK").ok().nonempty().map(PathBuf::from).unwrap_or_else(|| home.join("work"));
     Paths { install, kit, home, work, cli_exe }
 });
 
@@ -203,8 +189,8 @@ pub fn work(name: &str) -> PathBuf {
 /// Command line that starts the tool server agents connect to.
 pub fn mcp_command() -> Vec<String> {
     match &PATHS.cli_exe {
-        Some(exe) => vec![exe.display().to_string(), "--mcp".into()],
-        None => vec![python().into(), PATHS.kit.join("python").join("rbxkit_mcp.py").display().to_string()],
+        Some(exe) => vec![exe.shown(), "--mcp".into()],
+        None => vec![python().into(), PATHS.kit.join("python").join("rbxkit_mcp.py").shown()],
     }
 }
 
@@ -252,39 +238,33 @@ pub fn own_group(c: &mut Command) {
     let _ = c;
 }
 
-/// Lower the spawned process's scheduling priority so background indexing spares interactive work.
-pub fn low_priority(c: &mut Command) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: `libc::setpriority` is async-signal-safe between fork and exec.
-        unsafe {
-            c.pre_exec(|| {
-                libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-                Ok(())
-            });
-        }
-    }
+/// Start a process with a low scheduling priority, so background indexing spares interactive work.
+pub fn start_low(c: &mut Command) -> io::Result<Child> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(NO_WINDOW | 0x0000_4000);
     }
+    let child = c.start()?;
+    // (set from here: one that sets its own before it runs has to be started as a copy of this whole process first)
+    #[cfg(unix)]
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, child.id(), 10); }
+    Ok(child)
 }
 
 /// Signal leftovers in a finished turn's process group (SIGTERM now, SIGKILL after `STOP_GRACE` if members remain).
 pub fn end_group_soon(group: u32) {
     #[cfg(unix)]
     {
-        if group <= 1 || group == std::process::id() {
+        if group <= 1 || group == process::id() {
             return;
         }
         signal_group(group, "-TERM");
         if !group_has_members(group) {
             return;
         }
-        std::thread::spawn(move || {
-            std::thread::sleep(STOP_GRACE);
+        thread::spawn(move || {
+            sleep(STOP_GRACE);
             if group_has_members(group) {
                 signal_group(group, "-KILL");
             }
@@ -297,17 +277,7 @@ pub fn end_group_soon(group: u32) {
 /// Whether a process group has any member other than its leader.
 #[cfg(target_os = "linux")]
 fn group_has_members(group: u32) -> bool {
-    let Ok(dir) = fs::read_dir("/proc") else { return false };
-    dir.flatten()
-        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok().map(|pid| (pid, e.path())))
-        .any(|(pid, path)| {
-            pid != group
-                && fs::read_to_string(path.join("stat"))
-                    .ok()
-                    .as_deref()
-                    .and_then(stat_state_group)
-                    .is_some_and(|(s, g)| g == group && s != 'Z' && s != 'X')
-        })
+    crate::procs::all().any(|p| p.group == group && p.pid != group && p.running)
 }
 
 /// Whether a process group has any member other than its leader.
@@ -326,7 +296,7 @@ fn poll_until(limit: Duration, step: Duration, mut done: impl FnMut() -> bool) -
     loop {
         if done() { return true; }
         if Instant::now() >= until { return false; }
-        std::thread::sleep(step);
+        sleep(step);
     }
 }
 
@@ -334,9 +304,9 @@ fn poll_until(limit: Duration, step: Duration, mut done: impl FnMut() -> bool) -
 pub fn leader_exited(pid: u32, limit: Duration) -> bool {
     #[cfg(unix)]
     {
-        poll_until(limit, Duration::from_millis(50), || {
+        poll_until(limit, millis(50), || {
             // SAFETY: `siginfo_t` is POD and zeroed before `waitid` fills `si_pid`.
-            let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let mut si: libc::siginfo_t = unsafe { mem::zeroed() };
             let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut si, libc::WEXITED | libc::WNOWAIT | libc::WNOHANG) };
             if rc == 0 {
                 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
@@ -346,9 +316,9 @@ pub fn leader_exited(pid: u32, limit: Duration) -> bool {
                 let exited = unsafe { si.si_pid() } != 0;
                 return exited;
             }
-            std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
+            io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
                 && unsafe { libc::kill(pid as libc::pid_t, 0) } != 0
-                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
         })
     }
     #[cfg(windows)]
@@ -367,15 +337,10 @@ pub fn leader_exited(pid: u32, limit: Duration) -> bool {
         unsafe { CloseHandle(h) };
         exited
     }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (pid, limit);
-        true
-    }
 }
 
 /// Stall timeout with no output (longer than the 15-minute `MCP_TOOL_TIMEOUT`).
-pub const STALL: Duration = Duration::from_secs(20 * 60);
+pub const STALL: Duration = secs(20 * 60);
 
 pub fn stall_message() -> String {
     format!("Nothing came from the AI for {} minutes, so Fridae ended this turn. Send your message again to carry on.", STALL.as_secs() / 60)
@@ -388,14 +353,14 @@ pub fn waits_long(tool: &str) -> bool {
 }
 
 /// Stall timeout while a tool call is open (e.g. long builds or test runs).
-pub const STALL_WORKING: Duration = Duration::from_secs(60 * 60);
+pub const STALL_WORKING: Duration = secs(60 * 60);
 
 pub fn stalled(quiet: Duration, waiting_long: bool, tool_open: bool) -> bool {
     !waiting_long && quiet >= if tool_open { STALL_WORKING } else { STALL }
 }
 
 /// Limit on consecutive `rbx_job` polling with no other tool between (2× 15-minute `JOB_LIFE`).
-pub const JOB_POLL_LIMIT: Duration = Duration::from_secs(30 * 60);
+pub const JOB_POLL_LIMIT: Duration = secs(30 * 60);
 
 pub fn polled_too_long(waiting_since: Option<Instant>) -> bool {
     waiting_since.is_some_and(|t| t.elapsed() >= JOB_POLL_LIMIT)
@@ -410,10 +375,10 @@ pub fn polled_message() -> String {
 }
 
 /// SIGTERM-to-SIGKILL grace period for stopped agents (Unix).
-pub const STOP_GRACE: Duration = Duration::from_millis(2000);
+pub const STOP_GRACE: Duration = millis(2000);
 
 /// How long Stop waits for a turn to exit before killing its processes.
-pub const STOP_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
+pub const STOP_WAIT: Duration = secs(if cfg!(test) { 2 } else { 15 });
 
 pub fn killed_message(ai: &str) -> String {
     format!("{ai} did not stop within {} seconds of Stop, so Fridae ended it.", STOP_WAIT.as_secs())
@@ -423,13 +388,13 @@ pub fn killed_message(ai: &str) -> String {
 pub fn signal_group(group: u32, sig: &str) -> bool {
     #[cfg(unix)]
     {
-        if group <= 1 || group == std::process::id() {
+        if group <= 1 || group == process::id() {
             return false;
         }
         // Linux counts unreaped zombies in kill(-pgid, 0); check /proc excluding Z/X states.
         #[cfg(target_os = "linux")]
         if sig == "-0" {
-            return group_has_live_member(group);
+            return crate::procs::all().any(|p| p.group == group && p.running);
         }
         let sig_num = match sig {
             "-0" | "0" => 0,
@@ -448,22 +413,6 @@ pub fn signal_group(group: u32, sig: &str) -> bool {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn group_has_live_member(group: u32) -> bool {
-    let Ok(dir) = fs::read_dir("/proc") else { return false };
-    dir.flatten()
-        .filter(|e| e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())))
-        .any(|e| fs::read_to_string(e.path().join("stat")).ok().as_deref().and_then(stat_state_group).is_some_and(|(s, g)| g == group && s != 'Z' && s != 'X'))
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn stat_state_group(stat: &str) -> Option<(char, u32)> {
-    let mut w = stat[stat.rfind(')')? + 1..].split_whitespace();
-    let state = w.next()?.chars().next()?;
-    let _ppid = w.next()?;
-    Some((state, w.next()?.parse().ok()?))
-}
-
 /// Tail buffer size kept when draining a child's stderr.
 pub const TAIL: usize = 64 * 1024;
 
@@ -474,7 +423,7 @@ pub fn drain_tail(r: impl std::io::Read, cap: usize) -> String {
     tail_text(&kept)
 }
 
-pub fn drain_tail_into(mut r: impl std::io::Read, cap: usize, kept: &Mutex<std::collections::VecDeque<u8>>) {
+pub fn drain_tail_into(mut r: impl io::Read, cap: usize, kept: &Mutex<VecDeque<u8>>) {
     let mut buf = [0u8; 8192];
     loop {
         match r.read(&mut buf) {
@@ -485,13 +434,13 @@ pub fn drain_tail_into(mut r: impl std::io::Read, cap: usize, kept: &Mutex<std::
                 let over = k.len().saturating_sub(cap);
                 k.drain(..over);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
     }
 }
 
-pub fn tail_text(kept: &Mutex<std::collections::VecDeque<u8>>) -> String {
+pub fn tail_text(kept: &Mutex<VecDeque<u8>>) -> String {
     let bytes: Vec<u8> = lock(kept).iter().copied().collect();
     String::from_utf8_lossy(&bytes).trim().to_string()
 }
@@ -504,32 +453,31 @@ fn spawn_lock() -> MutexGuard<'static, ()> {
 
 /// The only sanctioned way to start processes (`clippy.toml` forbids bare `Command::{spawn,output,status}`).
 pub trait Start {
-    fn start(&mut self) -> std::io::Result<std::process::Child>;
-    fn run_output(&mut self) -> std::io::Result<std::process::Output>;
-    fn run_status(&mut self) -> std::io::Result<std::process::ExitStatus>;
+    fn start(&mut self) -> io::Result<Child>;
+    fn run_output(&mut self) -> io::Result<process::Output>;
+    fn run_status(&mut self) -> io::Result<process::ExitStatus>;
 }
 
 impl Start for Command {
     #[allow(clippy::disallowed_methods)]
-    fn start(&mut self) -> std::io::Result<std::process::Child> {
+    fn start(&mut self) -> io::Result<Child> {
         let _one_at_a_time = spawn_lock();
         self.spawn()
     }
 
-    fn run_output(&mut self) -> std::io::Result<std::process::Output> {
-        use std::process::Stdio;
-        self.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    fn run_output(&mut self) -> io::Result<process::Output> {
+        self.captured();
         self.start()?.wait_with_output()
     }
 
-    fn run_status(&mut self) -> std::io::Result<std::process::ExitStatus> {
+    fn run_status(&mut self) -> io::Result<process::ExitStatus> {
         self.start()?.wait()
     }
 }
 
 /// Build OS opener commands for `what`. On macOS, pass clean `http://` / `https://` URLs straight to
 /// `/usr/bin/open <url>` without `--` (URLs never start with `-`), avoiding macOS `open --` quirks on URLs.
-fn opener_commands(what: &std::ffi::OsStr) -> Vec<Command> {
+fn opener_commands(what: &OsStr) -> Vec<Command> {
     #[cfg(target_os = "macos")]
     if what.to_str().is_some_and(|s| s.starts_with("https://") || s.starts_with("http://")) {
         let mut cmd = Command::new("/usr/bin/open");
@@ -540,12 +488,12 @@ fn opener_commands(what: &std::ffi::OsStr) -> Vec<Command> {
 }
 
 /// Open a file, folder, or URL with the OS opener (via `Start`).
-pub fn open_that(what: impl AsRef<std::ffi::OsStr>) -> std::io::Result<()> {
-    let mut last = std::io::Error::other("nothing on this system opens it");
+pub fn open_that(what: impl AsRef<OsStr>) -> io::Result<()> {
+    let mut last = io::Error::other("nothing on this system opens it");
     for mut cmd in opener_commands(what.as_ref()) {
-        match cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).run_status() {
+        match cmd.silent().run_status() {
             Ok(s) if s.success() => return Ok(()),
-            Ok(s) => last = std::io::Error::other(format!("the opener ended with {s}")),
+            Ok(s) => last = io::Error::other(format!("the opener ended with {s}")),
             Err(e) => last = e,
         }
     }
@@ -556,25 +504,25 @@ pub fn open_that(what: impl AsRef<std::ffi::OsStr>) -> std::io::Result<()> {
 pub const LINE_CAP: usize = 64 * 1024 * 1024;
 
 /// Line iterator capping each line at `cap` bytes (oversized lines drain and yield `Some(None)`).
-pub struct CappedLines<R: std::io::BufRead> {
+pub struct CappedLines<R: io::BufRead> {
     r: R,
     cap: usize,
 }
 
-impl<R: std::io::BufRead> CappedLines<R> {
+impl<R: io::BufRead> CappedLines<R> {
     pub fn new(r: R, cap: usize) -> Self {
         CappedLines { r, cap }
     }
 }
 
-impl<R: std::io::BufRead> Iterator for CappedLines<R> {
+impl<R: io::BufRead> Iterator for CappedLines<R> {
     type Item = Option<Vec<u8>>;
     fn next(&mut self) -> Option<Self::Item> {
         let (mut line, mut over, mut any) = (Vec::new(), false, false);
         loop {
             let buf = match self.r.fill_buf() {
                 Ok(b) => b,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => return None,
             };
             if buf.is_empty() {
@@ -640,7 +588,7 @@ pub const COMMON_SECRET_ENV_VARS: [&str; 3] = ["GH_TOKEN", "GITHUB_TOKEN", "FRID
 pub const SHELL_INJECTED_VARS: [&str; 8] = ["BASH_ENV", "ENV", "CDPATH", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "GLOBIGNORE"];
 
 /// Cached deduplicated list of every provider API key across all configured AIs.
-pub fn all_provider_keys_slice() -> &'static [&'static str] {
+pub fn all_provider_keys() -> &'static [&'static str] {
     static KEYS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
         let mut out = Vec::new();
         for ai in AIS {
@@ -655,11 +603,6 @@ pub fn all_provider_keys_slice() -> &'static [&'static str] {
     &KEYS
 }
 
-/// Every provider API key across all configured AIs (deduplicated).
-pub fn all_provider_keys() -> Vec<&'static str> {
-    all_provider_keys_slice().to_vec()
-}
-
 /// Setup switch "Use API keys from my environment" (off by default).
 pub fn env_keys_on() -> bool {
     setting_with("use_env_keys", |v| v.and_then(Value::as_bool).unwrap_or(false))
@@ -670,16 +613,12 @@ pub fn is_secret_or_shell_env(key: &str) -> bool {
     shell_injected(key)
         || CLAUDE_SESSION_VARS.iter().any(|k| key.eq_ignore_ascii_case(k))
         || COMMON_SECRET_ENV_VARS.iter().any(|k| key.eq_ignore_ascii_case(k))
-        || all_provider_keys_slice().iter().any(|pk| key.eq_ignore_ascii_case(pk))
+        || all_provider_keys().iter().any(|pk| key.eq_ignore_ascii_case(pk))
         || (key.len() >= 9 && key.as_bytes()[..9].eq_ignore_ascii_case(b"OPENCODE_"))
 }
 
 /// Whether `key` is stripped from `ai`'s environment (OpenCode always drops provider keys).
-pub fn env_dropped(key: &str, ai: &str) -> bool {
-    env_dropped_with(key, ai, env_keys_on())
-}
-
-fn env_dropped_with(key: &str, ai: &str, keys_switch: bool) -> bool {
+pub fn env_dropped(key: &str, ai: &str, keys_switch: bool) -> bool {
     if keys_switch && ai != "opencode" && plan_keys(ai).iter().any(|pk| key.eq_ignore_ascii_case(pk)) {
         return false;
     }
@@ -715,7 +654,7 @@ fn strip_secret_env_except(cmd: &mut Command, keep: &[&str]) {
             cmd.env_remove(k);
         }
     }
-    for &k in all_provider_keys_slice() {
+    for &k in all_provider_keys() {
         if !kept(k) {
             cmd.env_remove(k);
         }
@@ -759,14 +698,33 @@ pub fn quiet_gemini_updater(home: &Path) {
     let _ = home;
 }
 
+/// Waits for a child until `until`, or until `stop` says to give up. One that is still running then is ended with all it
+/// started, and the answer is none.
+pub fn wait_by(child: &mut Child, until: Instant, stop: impl Fn() -> bool) -> Option<process::ExitStatus> {
+    let began = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            // a short wait looks often, a long one is in no hurry
+            Ok(None) if Instant::now() < until && !stop() => sleep((began.elapsed() / 16).clamp(millis(2), millis(200))),
+            _ => {
+                end_trees(&[child.id()]);
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 /// End each process group (Unix) or process tree (`taskkill /T /F` on Windows), skipping pids 0, 1, and self.
 pub fn end_trees(pids: &[u32]) {
-    let me = std::process::id();
+    let me = process::id();
     let targets: Vec<u32> = pids.iter().copied().filter(|&p| p > 1 && p != me).collect();
     #[cfg(windows)]
     for pid in targets {
         let mut kill = Command::new("taskkill");
-        kill.args(["/T", "/F", "/PID", &pid.to_string()]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        kill.args(["/T", "/F", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null());
         quiet(&mut kill);
         let _ = kill.run_status();
     }
@@ -776,7 +734,7 @@ pub fn end_trees(pids: &[u32]) {
             signal_group(g, "-TERM");
         }
         let mut left = targets;
-        poll_until(STOP_GRACE, Duration::from_millis(100), || {
+        poll_until(STOP_GRACE, millis(100), || {
             left.retain(|&g| signal_group(g, "-0"));
             left.is_empty()
         });
@@ -789,7 +747,7 @@ pub fn end_trees(pids: &[u32]) {
 /// Whether the user's home filesystem is case-insensitive.
 pub fn case_blind() -> bool {
     static BLIND: LazyLock<bool> = LazyLock::new(|| {
-        let home = home_dir().display().to_string();
+        let home = home_dir().shown();
         let swapped: String = home.chars().map(|c| if c.is_ascii_lowercase() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect();
         swapped != home && Path::new(&swapped).exists()
     });
@@ -834,12 +792,12 @@ pub fn app_protected() -> Vec<(PathBuf, bool)> {
         push(w.join(d), true);
     }
     for d in [
-        crate::accounts::base(),
+        accounts::base(),
         crate::github::folder(),
         crate::compact::folder(),
         crate::rag::dir(),
         crate::codemap::root(),
-        crate::remote_common::folder(),
+        rc::folder(),
         crate::ui_sync::live_dir(),
         crate::update::stage(),
         crate::update::dev_releases_dir(),
@@ -874,14 +832,14 @@ pub fn app_secrets() -> Vec<PathBuf> {
         push(private_dir());
     }
     push(crate::github::folder());
-    push(crate::remote_common::folder());
+    push(rc::folder());
     push(private_dir().join("site-credentials.json"));
     push(private_dir().join("shorts-connections.json"));
     push(private_dir().join("elevenlabs.json"));
     for name in ["shorts-login.json", "elevencreative.json", "shorts-audio.json"] {
         push(private_dir().join(name));
     }
-    for p in crate::accounts::sign_in_files().into_iter().chain(crate::opencode::sign_in_files()) {
+    for p in accounts::sign_in_files().into_iter().chain(crate::opencode::sign_in_files()) {
         push(p);
     }
     out
@@ -904,24 +862,21 @@ pub fn never_written(home: &Path, more: &[PathBuf]) -> Vec<NoWrite> {
     out
 }
 
-/// Folders no file tool writes under in Ask me (case-insensitive).
-pub const ASK_ME_NEVER_UNDER: &[&str] = &[".git"];
-
 struct ConfigCacheEntry {
     path: PathBuf,
     sig: crate::store_util::FileSig,
-    map: Arc<Map<String, Value>>,
+    map: Arc<Object>,
     from_own_write: bool,
 }
 
 static CONFIG_LOCK: Mutex<()> = Mutex::new(());
 static CONFIG_CACHE: RwLock<Option<ConfigCacheEntry>> = RwLock::new(None);
 
-pub(crate) fn load_config_arc() -> Arc<Map<String, Value>> {
+pub(crate) fn load_config_arc() -> Arc<Object> {
     let path = config_file_ref();
     let sig = crate::store_util::FileSig::of(path);
     {
-        let g = CONFIG_CACHE.read().unwrap_or_else(|e| e.into_inner());
+        let g = read_lock(&CONFIG_CACHE);
         if let Some(c) = g.as_ref()
             && c.path.as_path() == path
             && c.sig == sig
@@ -931,7 +886,7 @@ pub(crate) fn load_config_arc() -> Arc<Map<String, Value>> {
         }
     }
     let map = Arc::new(if sig.exists { load_config_at(path) } else { Map::new() });
-    *CONFIG_CACHE.write().unwrap_or_else(|e| e.into_inner()) = Some(ConfigCacheEntry {
+    *write_lock(&CONFIG_CACHE) = Some(ConfigCacheEntry {
         path: path.to_path_buf(),
         sig,
         map: Arc::clone(&map),
@@ -940,21 +895,17 @@ pub(crate) fn load_config_arc() -> Arc<Map<String, Value>> {
     map
 }
 
-pub(crate) fn cfg_bool_in(cfg: &Map<String, Value>, key: &str, default: bool) -> bool {
+pub(crate) fn cfg_bool_in(cfg: &Object, key: &str, default: bool) -> bool {
     cfg.get(key).and_then(Value::as_bool).unwrap_or(default)
 }
 
-#[allow(dead_code)]
-pub(crate) fn cfg_str_in<'a>(cfg: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    cfg.get(key).and_then(Value::as_str)
-}
-
+#[cfg(test)]
 pub fn load_config() -> Map<String, Value> {
     (*load_config_arc()).clone()
 }
 
 /// Atomically read, mutate, and write back settings under the process + cross-window locks.
-pub fn update_config<R>(change: impl FnOnce(&mut Map<String, Value>) -> R) -> R {
+pub fn update_config<R>(change: impl FnOnce(&mut Object) -> R) -> R {
     with_guard(|g, st| update_in(g, st, change))
 }
 
@@ -966,7 +917,7 @@ pub const GUARDED: &[&str] = &[
     "allowed_commands", "use_env_keys", "gemini_use_api", "gemini_key", "gemini_images",
     "projects", "plugin_token", "expert_ai", "lead_picks_ai",
     "rag_mode", crate::opencode::PICK_KEY,
-    crate::opencode::PICK_SIGNED_KEY, crate::accounts::SETTING, "remote_listen",
+    crate::opencode::PICK_SIGNED_KEY, accounts::SETTING, "remote_listen",
     "learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge", "finished_work",
 ];
 
@@ -1015,7 +966,7 @@ fn file_stamp(p: &Path) -> FileStamp {
 
 #[derive(Default)]
 pub struct Guard {
-    known: Map<String, Value>,
+    known: Object,
     version: u64,
     at_start: Option<StartNote>,
     last_meta: Option<(FileStamp, FileStamp)>,
@@ -1024,8 +975,8 @@ pub struct Guard {
 #[derive(Clone)]
 struct StartNote {
     changes: Vec<(String, String)>,
-    file: Map<String, Value>,
-    kept: Map<String, Value>,
+    file: Object,
+    kept: Object,
     unreadable: bool,
 }
 
@@ -1044,7 +995,7 @@ fn guard_locked(st: &Store) -> MutexGuard<'static, Option<Guard>> {
 fn with_guard<R>(f: impl FnOnce(&mut Guard, &Store) -> R) -> R {
     let _held = lock(&CONFIG_LOCK);
     let st = store();
-    let _across = CopyLock::take(&st.copy);
+    let _across = copy_lock(&st.copy);
     let mut g = guard_locked(&st);
     f(g.as_mut().expect("started"), &st)
 }
@@ -1066,8 +1017,8 @@ fn guard_dir() -> PathBuf {
     )
 }
 
-fn private_dir_for(home: &Path, os: &str, appdata: Option<std::ffi::OsString>, xdg_config: Option<std::ffi::OsString>) -> PathBuf {
-    let set = |v: Option<std::ffi::OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
+fn private_dir_for(home: &Path, os: &str, appdata: Option<OsString>, xdg_config: Option<OsString>) -> PathBuf {
+    let set = |v: Option<OsString>| v.nonempty().map(PathBuf::from);
     match os {
         "macos" => home.join("Library").join("Application Support").join(DATA_DIR),
         "windows" => set(appdata).unwrap_or_else(|| home.join("AppData").join("Roaming")).join(DATA_DIR),
@@ -1076,25 +1027,23 @@ fn private_dir_for(home: &Path, os: &str, appdata: Option<std::ffi::OsString>, x
 }
 
 fn real_home(home: &Path) -> String {
-    home.canonicalize().unwrap_or_else(|_| home.to_path_buf()).display().to_string()
+    home.canonicalize().unwrap_or_else(|_| home.to_path_buf()).shown()
 }
 
 /// Guarded-settings copy path for `home`, keyed by a hash of its real path.
 pub fn guard_copy_for(home: &Path) -> PathBuf {
-    use sha2::Digest;
-    let h = sha2::Sha256::digest(real_home(home).as_bytes());
-    guard_dir().join(format!("settings-guard-{}.json", hex(&h[..8])))
+    guard_dir().join(format!("settings-guard-{}.json", &sha256(real_home(home))[..16]))
 }
 
 pub fn guard_copy() -> PathBuf {
     guard_copy_for(&PATHS.home)
 }
 
-fn guarded_of(cfg: &Map<String, Value>) -> Map<String, Value> {
+fn guarded_of(cfg: &Object) -> Object {
     GUARDED.iter().filter_map(|k| cfg.get(*k).map(|v| (k.to_string(), v.clone()))).collect()
 }
 
-fn load_config_at(path: &Path) -> Map<String, Value> {
+fn load_config_at(path: &Path) -> Object {
     fs::read(path)
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
@@ -1106,31 +1055,27 @@ fn load_config_at(path: &Path) -> Map<String, Value> {
 }
 
 fn unreadable(path: &Path) -> bool {
-    fs::read_to_string(path).is_ok_and(|t| !serde_json::from_str::<Value>(&t).ok().is_some_and(|v| v.is_object()))
+    fs::read_to_string(path).is_ok_and(|t| !parse_json(&t).is_some_and(|v| v.is_object()))
 }
 
-fn read_copy(st: &Store) -> Option<(u64, Map<String, Value>)> {
-    let v: Value = serde_json::from_str(&fs::read_to_string(&st.copy).ok()?).ok()?;
-    if v["home"].as_str() != Some(real_home(&st.home).as_str()) {
+fn read_copy(st: &Store) -> Option<(u64, Object)> {
+    let v: Value = parse_json(&fs::read_to_string(&st.copy).ok()?)?;
+    if v.str("home") != Some(real_home(&st.home).as_str()) {
         return None;
     }
-    Some((v["version"].as_u64().unwrap_or(0), guarded_of(v["settings"].as_object()?)))
+    Some((v.uint("version"), guarded_of(v["settings"].as_object()?)))
 }
 
-fn write_copy(st: &Store, version: u64, settings: &Map<String, Value>) {
+fn write_copy(st: &Store, version: u64, settings: &Object) {
     let mut v = Map::new();
-    v.insert("home".into(), Value::from(real_home(&st.home)));
-    v.insert("version".into(), Value::from(version));
-    v.insert("settings".into(), Value::Object(settings.clone()));
+    v.set("home", Value::from(real_home(&st.home)));
+    v.set("version", Value::from(version));
+    v.set("settings", Value::Object(settings.clone()));
     write_config(&st.copy, &v);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&st.copy, fs::Permissions::from_mode(0o600));
-    }
+    set_mode(&st.copy, 0o600);
 }
 
-fn apply_guarded_keys(dst: &mut Map<String, Value>, src: &Map<String, Value>) {
+fn apply_guarded_keys(dst: &mut Object, src: &Object) {
     for k in GUARDED {
         match src.get(*k) {
             Some(v) => dst.insert(k.to_string(), v.clone()),
@@ -1139,7 +1084,7 @@ fn apply_guarded_keys(dst: &mut Map<String, Value>, src: &Map<String, Value>) {
     }
 }
 
-fn write_with(st: &Store, known: &Map<String, Value>) {
+fn write_with(st: &Store, known: &Object) {
     keep_unreadable(&st.config);
     let mut cfg = load_config_at(&st.config);
     apply_guarded_keys(&mut cfg, known);
@@ -1181,12 +1126,12 @@ fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
             v,
             &mut dropped,
             |e| e.as_str().is_some_and(|n| program_name(n).as_deref() == Some(n)),
-            |e| e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string()),
+            |e| e.as_str().owned().unwrap_or_else(|| e.to_string()),
         ),
         "projects" => filter_arr(
             v,
             &mut dropped,
-            |e| e["name"].as_str().is_some_and(|n| !n.is_empty()) && e["path"].as_str().is_some_and(|p| Path::new(p).is_absolute()),
+            |e| e.str("name").is_some_and(|n| !n.is_empty()) && e.str("path").is_some_and(|p| Path::new(p).is_absolute()),
             ToString::to_string,
         ),
         "use_env_keys" | "gemini_use_api" | "gemini_images" | "lead_picks_ai" | "opencode_model_signed_in" | "remote_listen" => v.as_bool().map(Value::from),
@@ -1198,7 +1143,7 @@ fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
         "finished_work" => v.as_str().filter(|m| matches!(*m, "pull" | "direct")).map(Value::from),
         "learning_models" => v.as_object().filter(|m| m.iter().all(|(ai, model)| matches!(ai.as_str(), "claude" | "gemini" | "cursor" | "opencode" | "chatgpt") && model.as_str().is_some_and(|m| m.is_empty() || crate::expert_ai::model_id_ok(m)))).map(|_| v.clone()),
         "expert_ai" => v.as_object().map(|_| v.clone()),
-        "second_accounts" => crate::accounts::checked_setting(v),
+        "second_accounts" => accounts::checked_setting(v),
         _ => None,
     };
     if out.is_none() {
@@ -1207,7 +1152,7 @@ fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
     (out, dropped)
 }
 
-fn checked_all(m: &Map<String, Value>) -> (Map<String, Value>, Vec<String>) {
+fn checked_all(m: &Object) -> (Object, Vec<String>) {
     let (mut out, mut dropped) = (Map::new(), Vec::new());
     for (k, v) in m {
         let (c, d) = checked(k, v);
@@ -1230,7 +1175,7 @@ fn describe_change(key: &str, file: Option<&Value>, kept: Option<&Value>) -> Str
     match key {
         "projects" => {
             let list = |v: Option<&Value>| -> Vec<(String, String)> {
-                v.and_then(Value::as_array).into_iter().flatten().map(|e| (shown_name(e["name"].as_str().unwrap_or("")), shown_name(e["path"].as_str().unwrap_or("")))).collect()
+                v.and_then(Value::as_array).into_iter().flatten().map(|e| (shown_name(e.text("name")), shown_name(e.text("path")))).collect()
             };
             let (f, k) = (list(file), list(kept));
             let mut parts = Vec::new();
@@ -1253,7 +1198,7 @@ fn describe_change(key: &str, file: Option<&Value>, kept: Option<&Value>) -> Str
             let row = |v: Option<&Value>, id: &str| -> String {
                 v.map(|v| &v[id])
                     .filter(|e| !e.is_null())
-                    .map(|e| shown_name(format!("{} {}", e["ai"].as_str().unwrap_or("?"), e["model"].as_str().unwrap_or("")).trim()))
+                    .map(|e| shown_name(format!("{} {}", e.str("ai").unwrap_or("?"), e.text("model")).trim()))
                     .unwrap_or_else(|| "not set".into())
             };
             let mut ids: Vec<String> = [file, kept].iter().flat_map(|v| v.and_then(Value::as_object).into_iter().flat_map(|m| m.keys().cloned())).collect();
@@ -1264,7 +1209,7 @@ fn describe_change(key: &str, file: Option<&Value>, kept: Option<&Value>) -> Str
         }
         "allowed_commands" => {
             let names = |v: Option<&Value>| -> Vec<String> {
-                v.and_then(Value::as_array).into_iter().flatten().filter_map(|e| e.as_str().or_else(|| e["name"].as_str()).or_else(|| e["path"].as_str())).map(shown_name).collect()
+                v.and_then(Value::as_array).into_iter().flatten().filter_map(|e| e.as_str().or_else(|| e.str("name")).or_else(|| e.str("path"))).map(shown_name).collect()
             };
             let (f, k) = (names(file), names(kept));
             let added: Vec<&str> = k.iter().filter(|x| !f.contains(x)).map(String::as_str).collect();
@@ -1316,7 +1261,7 @@ fn start_in(st: &Store) -> Guard {
     let mut at_start = None;
     if !changes.is_empty() {
         write_with(st, &copy);
-        let named: Map<String, Value> = file.iter().filter(|(k, _)| changes.iter().any(|(c, _)| c == *k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let named: Object = file.iter().filter(|(k, _)| changes.iter().any(|(c, _)| c == *k)).map(|(k, v)| (k.clone(), v.clone())).collect();
         let (file_ok, dropped) = checked_all(&named);
         if !dropped.is_empty() {
             changes.push(("".into(), format!("not taken even from the file, as Setup would not accept them: {}", dropped.join(", "))));
@@ -1326,7 +1271,7 @@ fn start_in(st: &Store) -> Guard {
     Guard { known: copy, version, at_start, last_meta: Some((file_stamp(&st.config), file_stamp(&st.copy))) }
 }
 
-fn update_in<R>(g: &mut Guard, st: &Store, change: impl FnOnce(&mut Map<String, Value>) -> R) -> R {
+fn update_in<R>(g: &mut Guard, st: &Store, change: impl FnOnce(&mut Object) -> R) -> R {
     keep_unreadable(&st.config);
     sync_from_copy(g, st);
     let mut cfg = load_config_at(&st.config);
@@ -1374,7 +1319,7 @@ fn ensure_guard() {
     }
 }
 
-fn known() -> Map<String, Value> {
+fn known() -> Object {
     ensure_guard();
     lock(&GUARD).as_ref().map(|g| g.known.clone()).unwrap_or_default()
 }
@@ -1383,52 +1328,24 @@ fn known() -> Map<String, Value> {
 pub fn start_settings() {
     let _held = lock(&CONFIG_LOCK);
     let st = store();
-    let _across = CopyLock::take(&st.copy);
+    let _across = copy_lock(&st.copy);
     drop(guard_locked(&st));
     #[cfg(not(test))]
     for e in fs::read_dir(guard_dir()).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
+        let n = e.file_name().shown();
         if !(n.starts_with("settings-guard-") && n.ends_with(".json")) || e.path() == st.copy {
             continue;
         }
-        let home = fs::read_to_string(e.path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["home"].as_str().map(PathBuf::from));
+        let home = read_json(e.path()).and_then(|v| v.str("home").map(PathBuf::from));
         if home.is_some_and(|h| !h.exists()) {
             let _ = fs::remove_file(e.path());
         }
     }
 }
 
-/// Cross-process lock file beside the guard copy (`fridae_lock`, 3s wait, 10s stale break).
-struct CopyLock(Option<(PathBuf, String)>);
-
-impl CopyLock {
-    fn take(copy: &Path) -> CopyLock {
-        let lock_path = copy.with_extension("lock");
-        if let Some(d) = lock_path.parent() {
-            let _ = fs::create_dir_all(d);
-        }
-        let (stale, until) = (Duration::from_secs(10), Instant::now() + Duration::from_secs(3));
-        loop {
-            if let Ok(Some(mine)) = crate::fridae_lock::take(&lock_path) {
-                return CopyLock(Some((lock_path, mine)));
-            }
-            if crate::fridae_lock::is_stale(&lock_path, stale) {
-                crate::fridae_lock::break_stale(&lock_path, stale);
-            }
-            if Instant::now() > until {
-                return CopyLock(None);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-}
-
-impl Drop for CopyLock {
-    fn drop(&mut self) {
-        if let Some((l, mine)) = &self.0 {
-            crate::fridae_lock::free(l, mine);
-        }
-    }
+/// Cross-process lock file beside the guard copy.
+fn copy_lock(copy: &Path) -> Option<crate::fridae_lock::Guard> {
+    crate::fridae_lock::hold(copy.with_extension("lock"), secs(3), crate::fridae_lock::STALE)
 }
 
 pub(crate) fn setting_with<R>(key: &str, f: impl FnOnce(Option<&Value>) -> R) -> R {
@@ -1476,12 +1393,12 @@ pub(crate) fn status_guarded() -> StatusGuarded {
     let gemini_images = get_bool("gemini_images", true);
     let env_keys = get_bool("use_env_keys", false);
     let commands = known.and_then(|m| m.get("allowed_commands")).and_then(Value::as_array).into_iter().flatten()
-        .filter_map(Value::as_str).filter(|n| program_name(n).as_deref() == Some(*n)).map(str::to_string).collect();
+        .filter_map(Value::as_str).filter(|n| program_name(n).as_deref() == Some(*n)).owned().collect();
     let put_back = start_note_json(g.as_ref().and_then(|x| x.at_start.as_ref()));
     StatusGuarded { gemini, gemini_api, gemini_images, env_keys, commands, put_back }
 }
 
-pub fn guarded_settings() -> Map<String, Value> {
+pub fn guarded_settings() -> Object {
     known()
 }
 
@@ -1508,7 +1425,7 @@ fn answer_in(g: &mut Guard, st: &Store, take_file: bool) -> bool {
     true
 }
 
-fn take_file_values(cfg: &mut Map<String, Value>, note: &StartNote, known_now: &Map<String, Value>) {
+fn take_file_values(cfg: &mut Object, note: &StartNote, known_now: &Object) {
     for (k, _) in note.changes.iter().filter(|(k, _)| GUARDED.contains(&k.as_str())) {
         if known_now.get(k) != note.kept.get(k) {
             continue;
@@ -1531,7 +1448,7 @@ pub fn check_settings() -> Vec<String> {
             return Vec::new();
         }
     }
-    let _across = CopyLock::take(&st.copy);
+    let _across = copy_lock(&st.copy);
     let mut g = guard_locked(&st);
     check_in(g.as_mut().expect("started"), &st)
 }
@@ -1560,7 +1477,7 @@ pub fn put_back_line(keys: &[String]) -> String {
 
 fn keep_unreadable(path: &Path) {
     let Ok(text) = fs::read_to_string(path) else { return };
-    if serde_json::from_str::<Value>(&text).ok().is_some_and(|v| v.is_object()) {
+    if parse_json(&text).is_some_and(|v| v.is_object()) {
         return;
     }
     let _ = fs::copy(path, path.with_file_name(format!("config.json.bad-{}", stamp())));
@@ -1606,7 +1523,7 @@ pub fn resolve_symlink_target(path: &Path) -> PathBuf {
 }
 
 /// Atomically rename `tmp` over `target`, retrying up to 20x on transient Windows sharing/AV locks.
-pub fn rename_over(tmp: &Path, target: &Path) -> std::io::Result<()> {
+pub fn rename_over(tmp: &Path, target: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -1621,7 +1538,7 @@ pub fn rename_over(tmp: &Path, target: &Path) -> std::io::Result<()> {
                     if sig(target) != initial {
                         return Err(e);
                     }
-                    std::thread::sleep(Duration::from_millis(100));
+                    sleep(millis(100));
                 }
                 Err(e) => return Err(e),
             }
@@ -1632,16 +1549,16 @@ pub fn rename_over(tmp: &Path, target: &Path) -> std::io::Result<()> {
     fs::rename(tmp, target)
 }
 
-fn write_atomic_inner<F>(path: &Path, private: bool, follow_symlink: bool, durable: bool, write_fn: F) -> std::io::Result<()>
+fn write_atomic_inner<F>(path: &Path, private: bool, follow_symlink: bool, durable: bool, write_fn: F) -> io::Result<()>
 where
-    F: FnOnce(&mut fs::File) -> std::io::Result<()>,
+    F: FnOnce(&mut fs::File) -> io::Result<()>,
 {
     let target = if follow_symlink { resolve_symlink_target(path) } else { path.to_path_buf() };
-    let dir = target.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent"))?;
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let base = target.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-    let tmp = dir.join(format!(".{base}.{}-{}-{n}.tmp", std::process::id(), stamp()));
+    let dir = target.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let base = target.file_name().map(|s| s.shown()).unwrap_or_else(|| "file".into());
+    let tmp = dir.join(format!(".{base}.{}-{}-{n}.tmp", process::id(), stamp()));
     let mut open = fs::OpenOptions::new();
     open.write(true).create_new(true);
     #[cfg(unix)]
@@ -1649,13 +1566,9 @@ where
         std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
     }
     let opened = match open.open(&tmp) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
             fs::create_dir_all(dir)?;
-            #[cfg(unix)]
-            if private {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-            }
+            if private { set_mode(dir, 0o700); }
             open.open(&tmp)
         }
         r => r,
@@ -1675,35 +1588,27 @@ where
 }
 
 /// Crash-safe atomic write via unique sibling temp file + `sync_all()` + `rename_over`.
-pub fn write_atomic_with<F>(path: &Path, private: bool, follow_symlink: bool, write_fn: F) -> std::io::Result<()>
+pub fn write_atomic_with<F>(path: &Path, private: bool, follow_symlink: bool, write_fn: F) -> io::Result<()>
 where
-    F: FnOnce(&mut fs::File) -> std::io::Result<()>,
+    F: FnOnce(&mut fs::File) -> io::Result<()>,
 {
     write_atomic_inner(path, private, follow_symlink, true, write_fn)
 }
 
 /// Atomic temp+rename write without blocking `sync_all()` (for high-frequency metadata/queue stores).
-pub(crate) fn write_atomic_fast_with<F>(path: &Path, private: bool, follow_symlink: bool, write_fn: F) -> std::io::Result<()>
+pub(crate) fn write_atomic_fast_with<F>(path: &Path, private: bool, write_fn: F) -> io::Result<()>
 where
-    F: FnOnce(&mut fs::File) -> std::io::Result<()>,
+    F: FnOnce(&mut fs::File) -> io::Result<()>,
 {
-    write_atomic_inner(path, private, follow_symlink, false, write_fn)
-}
-
-/// Atomic temp+rename write of raw bytes without blocking `sync_all()`.
-pub(crate) fn write_atomic_fast_bytes(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
-    use std::io::Write;
-    write_atomic_inner(path, private, false, false, |f| f.write_all(bytes))
+    write_atomic_inner(path, private, false, false, write_fn)
 }
 
 /// Crash-safe atomic write of `bytes` to `path`.
-pub fn write_atomic_file(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
-    use std::io::Write;
+pub fn write_atomic_file(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     write_atomic_with(path, private, false, |f| f.write_all(bytes))
 }
 
-fn write_config(path: &Path, cfg: &Map<String, Value>) {
-    use std::io::Write;
+fn write_config(path: &Path, cfg: &Object) {
     let is_main = path == config_file_ref();
     if let Ok(text) = serde_json::to_string_pretty(cfg)
         && write_atomic_with(path, false, true, |f| f.write_all(text.as_bytes())).is_ok()
@@ -1715,18 +1620,18 @@ fn write_config(path: &Path, cfg: &Map<String, Value>) {
                 map: Arc::new(cfg.clone()),
                 from_own_write: true,
             };
-            *CONFIG_CACHE.write().unwrap_or_else(|e| e.into_inner()) = Some(entry);
+            *write_lock(&CONFIG_CACHE) = Some(entry);
         }
     } else if is_main {
-        *CONFIG_CACHE.write().unwrap_or_else(|e| e.into_inner()) = None;
+        *write_lock(&CONFIG_CACHE) = None;
     }
 }
 
 // --------------------------------------------------------------- environment
-const EXE_CACHE_TTL: Duration = Duration::from_secs(10);
+const EXE_CACHE_TTL: Duration = secs(10);
 
-type WhichMap = std::collections::HashMap<String, (Instant, Option<PathBuf>)>;
-static WHICH_CACHE: Mutex<Option<(std::ffi::OsString, WhichMap)>> = Mutex::new(None);
+type WhichMap = HashMap<String, (Instant, Option<PathBuf>)>;
+static WHICH_CACHE: Mutex<Option<(OsString, WhichMap)>> = Mutex::new(None);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ExeKind {
@@ -1742,11 +1647,11 @@ enum ExeKind {
 
 #[derive(PartialEq, Eq)]
 struct ExeEnvKey {
-    path: Option<std::ffi::OsString>,
-    home: Option<std::ffi::OsString>,
-    userprofile: Option<std::ffi::OsString>,
-    localappdata: Option<std::ffi::OsString>,
-    override_val: Option<std::ffi::OsString>,
+    path: Option<OsString>,
+    home: Option<OsString>,
+    userprofile: Option<OsString>,
+    localappdata: Option<OsString>,
+    override_val: Option<OsString>,
     cfg_override: Option<String>,
 }
 
@@ -1756,8 +1661,8 @@ struct ExeCacheEntry {
     found: Option<PathBuf>,
 }
 
-static EXE_CACHE: LazyLock<Mutex<std::collections::HashMap<ExeKind, ExeCacheEntry>>> =
-    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+static EXE_CACHE: LazyLock<Mutex<HashMap<ExeKind, ExeCacheEntry>>> =
+    LazyLock::new(Default::default);
 
 fn exe_env_key(override_var: Option<&str>, need_local: bool, cfg_override: Option<String>) -> ExeEnvKey {
     ExeEnvKey {
@@ -1796,7 +1701,7 @@ pub fn clear_which_cache() {
     lock(&EXE_CACHE).clear();
 }
 
-fn find_on_path(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+fn find_on_path(name: &str, path: &OsStr) -> Option<PathBuf> {
     #[cfg(windows)]
     const EXTS: &[&str] = &[".exe", ".cmd", ".bat", ""];
     #[cfg(not(windows))]
@@ -1830,7 +1735,7 @@ pub fn which(name: &str) -> Option<PathBuf> {
     let found = find_on_path(name, &path);
     {
         let mut g = lock(&WHICH_CACHE);
-        let (cached_path, map) = g.get_or_insert_with(|| (path.clone(), std::collections::HashMap::new()));
+        let (cached_path, map) = g.get_or_insert_with(|| (path.clone(), HashMap::new()));
         if *cached_path != path {
             *cached_path = path;
             map.clear();
@@ -1850,8 +1755,6 @@ pub const BROWSERS: [&str; 7] = ["msedge", "chrome", "google-chrome", "google-ch
 #[cfg(unix)]
 #[allow(clippy::disallowed_methods)] // single-threaded at boot before Start initializes
 pub fn capture_login_env() -> Vec<(String, String)> {
-    use std::io::Read;
-    use std::process::Stdio;
 
     const BEGIN: &str = "__FRIDAE_ENV_BEGIN__";
     const END: &str = "__FRIDAE_ENV_END__";
@@ -1861,7 +1764,7 @@ pub fn capture_login_env() -> Vec<(String, String)> {
         .ok()
         .filter(|s| !s.is_empty() && Path::new(s).is_file())
         .unwrap_or_else(|| if cfg!(target_os = "macos") { "/bin/zsh".into() } else { "/bin/bash".into() });
-    let shell_name = Path::new(&shell).file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let shell_name = Path::new(&shell).name_text().unwrap_or("");
     let script = match shell_name {
         "fish" => format!("printf '%s\\n' '{BEGIN}'; /usr/bin/env; printf '%s\\n' '{END}'"),
         "nu" => format!("print '{BEGIN}'; ^/usr/bin/env; print '{END}'"),
@@ -1881,14 +1784,14 @@ pub fn capture_login_env() -> Vec<(String, String)> {
     if let Ok(mut child) = cmd.spawn() {
         let pgid = child.id();
         let mut stdout = child.stdout.take();
-        let reader = std::thread::spawn(move || {
+        let reader = thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(ref mut r) = stdout {
                 let _ = r.take(512 * 1024).read_to_end(&mut buf);
             }
             buf
         });
-        if !poll_until(Duration::from_millis(3500), Duration::from_millis(5), || matches!(child.try_wait(), Ok(Some(_)))) {
+        if !poll_until(millis(3500), millis(5), || matches!(child.try_wait(), Ok(Some(_)))) {
             signal_group(pgid, "-KILL");
             let _ = child.kill();
             let _ = child.wait();
@@ -1963,7 +1866,7 @@ pub fn find_agent() -> Option<PathBuf> {
 
 pub fn find_antigravity() -> Option<PathBuf> {
     exe_cached(ExeKind::Antigravity, EXE_CACHE_TTL, exe_env_key(Some("FRIDAE_AGY"), cfg!(windows), None), || {
-        let local = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from);
+        let local = env::var_os("LOCALAPPDATA").nonempty().map(PathBuf::from);
         env_or_which("FRIDAE_AGY", "agy").or_else(|| agy_fallbacks(&home_dir(), local.as_deref(), cfg!(windows)).into_iter().find(|p| p.is_file()))
     })
 }
@@ -2045,7 +1948,7 @@ pub(crate) fn installed_ais() -> InstalledAis {
 
     let (claude, gemini, chatgpt, cursor, opencode) = {
         let g = lock(&EXE_CACHE);
-        let check = |kind: ExeKind, need_local: bool, ov: &Option<std::ffi::OsString>| -> Option<bool> {
+        let check = |kind: ExeKind, need_local: bool, ov: &Option<OsString>| -> Option<bool> {
             let e = g.get(&kind)?;
             if e.at.elapsed() < EXE_CACHE_TTL
                 && e.key.path == path
@@ -2078,7 +1981,7 @@ pub(crate) fn installed_ais() -> InstalledAis {
 }
 
 #[cfg(windows)]
-fn opencode_in(set: Option<std::ffi::OsString>, path: Option<std::ffi::OsString>, home: &Path, local: &Path) -> Option<PathBuf> {
+fn opencode_in(set: Option<OsString>, path: Option<OsString>, home: &Path, local: &Path) -> Option<PathBuf> {
     let on_path = |name: &str| path.as_ref().and_then(|p| env::split_paths(p).map(|d| d.join(name)).find(|f| f.is_file()));
     set.map(PathBuf::from)
         .filter(|p| p.is_file())
@@ -2101,8 +2004,8 @@ pub fn find_ai(kind: &str) -> Option<PathBuf> {
     }
 }
 
-pub(crate) fn default_ai_in(cfg: &Map<String, Value>) -> &'static str {
-    ai_choice(cfg.get("chat_ai").and_then(Value::as_str))
+pub(crate) fn default_ai_in(cfg: &Object) -> &'static str {
+    ai_choice(cfg.str("chat_ai"))
 }
 
 pub fn default_ai() -> String {
@@ -2147,7 +2050,7 @@ pub fn studio_mcp() -> Option<PathBuf> {
             cfg_override: None,
         };
         exe_cached(ExeKind::StudioMcp, EXE_CACHE_TTL, key, || {
-            env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|l| PathBuf::from(l).join("Roblox").join("mcp.bat")).filter(|p| p.exists())
+            env::var_os("LOCALAPPDATA").nonempty().map(|l| PathBuf::from(l).join("Roblox").join("mcp.bat")).filter(|p| p.exists())
         })
     }
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -2161,7 +2064,7 @@ pub const NO_STUDIO_HERE: &str = "Roblox Studio isn't available on Linux. Everyt
 pub fn blender_ok(p: &Path) -> bool {
     let p = real_as_far_as_exists(p);
     let mut roots = vec![PATHS.work.clone(), PATHS.kit.clone(), PATHS.home.clone()];
-    roots.extend(setting("projects").as_array().into_iter().flatten().filter_map(|e| e["path"].as_str()).map(PathBuf::from));
+    roots.extend(setting("projects").as_array().into_iter().flatten().filter_map(|e| e.str("path")).map(PathBuf::from));
     !roots.iter().any(|r| p.starts_with(real_as_far_as_exists(r)))
 }
 
@@ -2197,9 +2100,9 @@ pub fn real_as_far_as_exists(p: &Path) -> PathBuf {
 }
 
 pub fn find_blender() -> Option<PathBuf> {
-    let cfg_blender = load_config_arc().get("blender").and_then(Value::as_str).map(str::to_string);
+    let cfg_blender = load_config_arc().owned("blender");
     let key = exe_env_key(Some("RBXKIT_BLENDER"), cfg!(windows), cfg_blender.clone());
-    exe_cached(ExeKind::Blender, Duration::from_secs(60), key, || find_blender_uncached(cfg_blender.as_deref()))
+    exe_cached(ExeKind::Blender, secs(60), key, || find_blender_uncached(cfg_blender.as_deref()))
 }
 
 fn find_blender_uncached(cfg_blender: Option<&str>) -> Option<PathBuf> {
@@ -2225,7 +2128,7 @@ fn find_blender_uncached(cfg_blender: Option<&str>) -> Option<PathBuf> {
     }
     if cfg!(windows) {
         let mut roots = vec![PathBuf::from(r"C:\Program Files\Blender Foundation")];
-        roots.extend(env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|l| PathBuf::from(l).join("Programs")));
+        roots.extend(env::var_os("LOCALAPPDATA").nonempty().map(|l| PathBuf::from(l).join("Programs")));
         for root in roots {
             let mut hits: Vec<PathBuf> = fs::read_dir(&root)
                 .into_iter()
@@ -2264,7 +2167,7 @@ fn blender_on_linux(home: &Path, root: &Path) -> Option<PathBuf> {
 pub fn gemini_key() -> String {
     ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
         .into_iter()
-        .find_map(|k| env::var(k).ok().filter(|v| !v.is_empty()))
+        .find_map(|k| env::var(k).ok().nonempty())
         .unwrap_or_else(|| setting_with("gemini_key", |v| v.and_then(Value::as_str).unwrap_or("").to_string()))
 }
 
@@ -2275,7 +2178,7 @@ pub fn allowed_commands() -> Vec<String> {
             .flatten()
             .filter_map(Value::as_str)
             .filter(|n| program_name(n).as_deref() == Some(*n))
-            .map(str::to_string)
+            .owned()
             .collect()
     })
 }
@@ -2285,7 +2188,7 @@ pub static ALLOWED_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn set_allowed(names: &[String], allow: bool) -> Vec<String> {
     update_config(|cfg| {
-        let mut list: Vec<String> = cfg.get("allowed_commands").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        let mut list: Vec<String> = cfg.items("allowed_commands").filter_map(Value::as_str).owned().collect();
         for name in names.iter().filter_map(|n| program_name(n)) {
             list.retain(|n| *n != name);
             if allow {
@@ -2293,7 +2196,7 @@ pub fn set_allowed(names: &[String], allow: bool) -> Vec<String> {
             }
         }
         list.sort();
-        cfg.insert("allowed_commands".into(), json!(list));
+        cfg.set("allowed_commands", json!(list));
         list
     })
 }
@@ -2302,545 +2205,7 @@ pub fn program_name(command: &str) -> Option<String> {
     let first = command.split_whitespace().next()?.trim_matches(['"', '\'', '&']);
     let name = base_name(first).to_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name).to_string();
-    (!name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))).then_some(name)
-}
-
-/// Strict whitelist approving shell commands whose programs are all in `allowed` (`/bin/sh` or Windows PowerShell 5.1).
-pub fn command_allowed(command: &str, allowed: &[String]) -> bool {
-    if cfg!(windows) { command_allowed_in(command, allowed, Shell::PowerShell, &batch_on_path) } else { command_allowed_in(command, allowed, Shell::Sh, &|_| false) }
-}
-
-/// Shell grammar checked by `command_allowed_in`.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Shell {
-    Sh,
-    PowerShell,
-}
-
-#[allow(unused_assignments)]
-pub fn command_allowed_in(command: &str, allowed: &[String], shell: Shell, is_batch: &dyn Fn(&str) -> bool) -> bool {
-    let ps = shell == Shell::PowerShell;
-    let c = command.trim_matches([' ', '\t']);
-    if c.is_empty() || c.contains(['`', '\n', '\r', '$', '\\']) || reads_other_env(c) || (ps && (!c.is_ascii() || c.contains("--%"))) {
-        return false;
-    }
-    let plain = |ch: char| ch.is_ascii_alphanumeric() || "_@%+=:,./-!".contains(ch);
-    let chars: Vec<char> = c.chars().collect();
-    let at = |i: usize| chars.get(i).copied();
-    let ends = |i: usize| at(i).is_none_or(|ch| " \t;|&".contains(ch));
-    let starts = |i: usize, s: &str| s.chars().enumerate().all(|(k, ch)| at(i + k) == Some(ch));
-    let (mut parts, mut word, mut quoted, mut in_word, mut i) = (vec![Vec::new()], String::new(), false, false, 0);
-    macro_rules! end_word {
-        () => {
-            if in_word {
-                parts.last_mut().unwrap().push((std::mem::take(&mut word), quoted));
-                in_word = false;
-                quoted = false;
-            }
-        };
-    }
-    while i < chars.len() {
-        let ch = chars[i];
-        match ch {
-            ' ' | '\t' => {
-                end_word!();
-                i += 1;
-            }
-            ';' | '|' | '&' => {
-                end_word!();
-                i += match (ch, at(i + 1)) {
-                    ('&', Some('&')) | ('|', Some('|')) => 2,
-                    ('&', _) | ('|', Some('&')) => return false,
-                    _ => 1,
-                };
-                parts.push(Vec::new());
-            }
-            '<' | '>' | '2' if !in_word && (ch != '2' || at(i + 1) == Some('>')) => {
-                let harmless: &[&str] = if ps { &["2>&1"] } else { &["2>&1", "2>/dev/null", ">/dev/null"] };
-                if let Some(r) = harmless.iter().find(|r| starts(i, r) && ends(i + r.chars().count())) {
-                    i += r.chars().count();
-                    continue;
-                }
-                let op = if ps { return false } else if starts(i, "2>") { 2 } else if starts(i, ">") { 1 } else { return false };
-                let mut j = i + op;
-                if !matches!(at(j), Some(' ' | '\t')) {
-                    return false;
-                }
-                while matches!(at(j), Some(' ' | '\t')) {
-                    j += 1;
-                }
-                if !(starts(j, "/dev/null") && ends(j + 9)) {
-                    return false;
-                }
-                i = j + 9;
-            }
-            '\'' | '"' => {
-                let Some(len) = chars[i + 1..].iter().position(|&x| x == ch) else { return false };
-                let inside = &chars[i + 1..i + 1 + len];
-                if ps && (len == 0 || inside.contains(&if ch == '\'' { '"' } else { '\'' }) || (ch == '"' && inside.contains(&',')) || !ends(i + len + 2)) {
-                    return false;
-                }
-                word.extend(&chars[i..i + len + 2]);
-                quoted = true;
-                in_word = true;
-                i += len + 2;
-            }
-            _ => {
-                let after_letter = i > 0 && in_word && chars[i - 1].is_ascii_alphanumeric();
-                if !(plain(ch) || (matches!(ch, '~' | '^') && after_letter)) || (!in_word && ch == '=') || (ps && (ch == ',' || (ch == '@' && !in_word))) {
-                    return false;
-                }
-                word.push(ch);
-                in_word = true;
-                i += 1;
-            }
-        }
-    }
-    end_word!();
-    parts.iter().all(|words| {
-        let Some((first, quoted)) = words.first() else { return false };
-        let plain_words: Vec<String> = words.iter().map(|(w, _)| w.replace(['\'', '"'], "")).collect();
-        !quoted
-            && first.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-            && !first.starts_with('.')
-            && allowed.iter().any(|a| a == first)
-            && runner_in_for(&plain_words, ps).is_none()
-            && (!ps || ps_words_pass(words, is_batch))
-    })
-}
-
-fn ps_words_pass(words: &[(String, bool)], is_batch: &dyn Fn(&str) -> bool) -> bool {
-    let Some((first, _)) = words.first() else { return false };
-    let name = program_name(first).unwrap_or_default();
-    if WIN_ALIASES.iter().any(|(a, _)| *a == name)
-        || words.iter().any(|(w, _)| w.starts_with('-') && !w.starts_with("--") && w.split(['\'', '"']).next().unwrap_or("").contains('.'))
-    {
-        return false;
-    }
-    !is_batch(first) || words[1..].iter().all(|(w, quoted)| !quoted && !w.contains(['%', '^', '!']))
-}
-
-/// PowerShell 5.1 aliases that map to different commands than Unix/Windows tools of the same name.
-pub const WIN_ALIASES: &[(&str, &str)] = &[("sc", "Set-Content"), ("curl", "Invoke-WebRequest"), ("wget", "Invoke-WebRequest")];
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Runs {
-    Always,
-    Find,
-    Git,
-    Flagged,
-}
-
-pub const ARG_RUNNERS: &[(&str, Runs)] = {
-    use Runs::*;
-    &[
-        ("time", Always), ("nice", Always), ("nohup", Always), ("xargs", Always), ("env", Always), ("command", Always), ("exec", Always),
-        ("builtin", Always), ("eval", Always), ("timeout", Always), ("gtimeout", Always), ("stdbuf", Always), ("sudo", Always), ("doas", Always),
-        ("su", Always), ("caffeinate", Always), ("watch", Always), ("script", Always), ("unbuffer", Always), ("setsid", Always), ("flock", Always),
-        ("ionice", Always), ("taskset", Always), ("chrt", Always), ("chroot", Always), ("nsenter", Always), ("unshare", Always), ("strace", Always),
-        ("ltrace", Always), ("parallel", Always), ("entr", Always), ("arch", Always), ("systemd-run", Always), ("busybox", Always), ("wsl", Always),
-        ("runas", Always), ("start", Always), ("sh", Always), ("bash", Always), ("zsh", Always), ("dash", Always), ("ksh", Always), ("fish", Always),
-        ("xcrun", Always), ("sandbox-exec", Always), ("open", Always), ("osascript", Always), ("tmux", Always), ("screen", Always), ("ssh", Always),
-        ("expect", Always), ("find", Find), ("git", Git), ("rg", Flagged), ("sort", Flagged), ("tree", Flagged), ("file", Flagged), ("date", Flagged),
-    ]
-};
-
-const WIN_RUNNERS: &[(&str, Runs)] = {
-    use Runs::*;
-    &[
-        ("cmd", Always), ("powershell", Always), ("pwsh", Always), ("powershell_ise", Always), ("iex", Always), ("invoke-expression", Always),
-        ("icm", Always), ("invoke-command", Always), ("saps", Always), ("start-process", Always), ("sajb", Always), ("start-job", Always),
-        ("start-threadjob", Always), ("ii", Always), ("invoke-item", Always), ("foreach-object", Always), ("where-object", Always),
-        ("invoke-cimmethod", Always), ("invoke-wmimethod", Always), ("rundll32", Always), ("mshta", Always), ("cscript", Always),
-        ("wscript", Always), ("msiexec", Always), ("forfiles", Always), ("schtasks", Always), ("at", Always), ("conhost", Always),
-        ("explorer", Always), ("regsvr32", Always), ("pcalua", Always), ("scriptrunner", Always), ("wt", Always),
-        ("wmic", Always), ("foreach", Always), ("where", Always), ("sal", Always), ("set-alias", Always), ("nal", Always), ("new-alias", Always),
-        ("ipmo", Always), ("import-module", Always), ("cmstp", Always), ("msbuild", Always), ("installutil", Always), ("regasm", Always),
-        ("regsvcs", Always), ("control", Always), ("hh", Always), ("bitsadmin", Always), ("certutil", Always), ("r", Always),
-        ("invoke-history", Always), ("add-type", Always),
-    ]
-};
-
-fn runners() -> impl Iterator<Item = &'static (&'static str, Runs)> {
-    runners_for(cfg!(windows))
-}
-
-fn runners_for(win: bool) -> impl Iterator<Item = &'static (&'static str, Runs)> {
-    ARG_RUNNERS.iter().chain(if win { WIN_RUNNERS } else { &[] }.iter())
-}
-
-pub fn batch_on_path(name: &str) -> bool {
-    batch_on_path_in(name, &env::var_os("PATH").unwrap_or_default(), &env::var("PATHEXT").unwrap_or_default())
-}
-
-pub fn batch_on_path_in(name: &str, path: &std::ffi::OsStr, pathext: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".bat") || lower.ends_with(".cmd") {
-        return true;
-    }
-    let mut endings = vec![".bat".to_string(), ".cmd".to_string()];
-    for e in pathext.split(';').map(|e| e.trim().to_ascii_lowercase()) {
-        if (e.ends_with(".bat") || e.ends_with(".cmd")) && !endings.contains(&e) {
-            endings.push(e);
-        }
-    }
-    env::split_paths(path).filter(|d| !d.as_os_str().is_empty()).any(|dir| endings.iter().any(|e| dir.join(format!("{name}{e}")).is_file()))
-}
-
-fn value_options(runner: &str) -> &'static [&'static str] {
-    match runner {
-        "nice" => &["-n"],
-        "xargs" => &["-I", "-L", "-n", "-P", "-s", "-E", "-d", "-a"],
-        "timeout" | "gtimeout" => &["-s", "-k"],
-        "env" => &["-u", "-C"],
-        "sudo" | "doas" => &["-u", "-g", "-C", "-D", "-h", "-p", "-U", "-r", "-t"],
-        "watch" => &["-n", "-d"],
-        "caffeinate" => &["-t", "-w"],
-        "ionice" => &["-c", "-n"],
-        "xcrun" => &["--sdk", "--toolchain"],
-        "sandbox-exec" => &["-f", "-n", "-p", "-D"],
-        _ => &[],
-    }
-}
-
-/// Detect command-executing or arbitrary-write forms of `git` and return their payload words.
-pub fn git_runs(words: &[String]) -> Option<Vec<String>> {
-    let w = |i: usize| words.get(i).map(String::as_str).unwrap_or("");
-    let (mut payload, mut runs, mut i) = (Vec::new(), false, 1);
-    while i < words.len() && w(i).starts_with('-') {
-        let o = w(i);
-        if o == "-c" || o == "--config-env" {
-            runs = true;
-            payload.push(w(i + 1).to_string());
-            i += 2;
-            continue;
-        }
-        if (o.starts_with("-c") && o.len() > 2) || o.starts_with("--config-env=") || o.starts_with("--exec-path=") {
-            runs = true;
-            payload.push(o.splitn(2, ['=', 'c']).nth(1).unwrap_or("").to_string());
-        }
-        if o == "--git-dir" || o.starts_with("--git-dir=") || (o == "-C" && !matches!(w(i + 1), "" | ".")) {
-            runs = true;
-            payload.push(o.split_once('=').map_or(w(i + 1), |x| x.1).to_string());
-        }
-        i += if ["-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix"].contains(&o) { 2 } else { 1 };
-    }
-    let sub = w(i);
-    let rest: Vec<&str> = words.iter().skip(i + 1).map(String::as_str).collect();
-    let long_is = |a: &str, n: &str| {
-        let head = a.split('=').next().unwrap_or("");
-        n.starts_with("--") && head.starts_with("--") && head.len() >= 4 && n.starts_with(head)
-    };
-    if rest.iter().any(|a| long_is(a, "--output") || long_is(a, "--ext-diff") || (matches!(sub, "format-patch" | "archive") && a.starts_with("-o"))) {
-        runs = true;
-    }
-    let mut takes = |names: &[&str], short_joined: bool| {
-        for (k, a) in rest.iter().enumerate() {
-            for n in names {
-                if a == n || (long_is(a, n) && !a.contains('=')) {
-                    runs = true;
-                    payload.push(rest.get(k + 1).copied().unwrap_or("").to_string());
-                } else if long_is(a, n) && a.contains('=') {
-                    runs = true;
-                    payload.push(a.split_once('=').map_or("", |x| x.1).to_string());
-                } else if short_joined && n.len() == 2 && !n.starts_with("--") && a.starts_with(n) && a.len() > 2 && !a.starts_with("--") {
-                    runs = true;
-                    payload.push(a[2..].to_string());
-                }
-            }
-        }
-    };
-    match sub {
-        "rebase" => takes(&["-x", "--exec"], true),
-        "difftool" => takes(&["-x", "--extcmd"], true),
-        "grep" => {
-            takes(&["--open-files-in-pager"], false);
-            if rest.iter().any(|a| a.starts_with("-O")) {
-                runs = true;
-                payload.extend(rest.iter().filter(|a| a.starts_with("-O")).map(|a| a[2..].to_string()));
-            }
-        }
-        "clone" => takes(&["-c", "--config", "-u", "--upload-pack", "--template"], true),
-        "fetch" | "pull" | "push" | "ls-remote" | "archive" | "remote" => takes(&["--upload-pack", "--receive-pack", "--exec"], false),
-        "bisect" if rest.first() == Some(&"run") => {
-            runs = true;
-            payload.extend(rest[1..].iter().map(|a| a.to_string()));
-        }
-        "submodule" => {
-            if let Some(k) = rest.iter().position(|a| *a == "foreach") {
-                runs = true;
-                payload.extend(rest[k + 1..].iter().map(|a| a.to_string()));
-            }
-        }
-        "filter-branch" => {
-            runs = true;
-            payload.extend(rest.iter().map(|a| a.to_string()));
-        }
-        "config" if !config_is_plain(&rest) => {
-            runs = true;
-            payload.extend(rest.iter().map(|a| a.to_string()));
-        }
-        _ => {}
-    }
-    runs.then_some(payload)
-}
-
-fn config_is_plain(rest: &[&str]) -> bool {
-    let (mut positional, mut read, mut comment, mut k) = (Vec::new(), false, false, 0);
-    while k < rest.len() {
-        let a = rest[k];
-        k += 1;
-        if !a.starts_with('-') {
-            positional.push(a);
-            continue;
-        }
-        match a {
-            "--global" | "--local" | "--system" | "--worktree" | "--show-origin" | "--show-scope" | "--name-only" | "-z" | "--null" | "--includes"
-            | "--no-includes" | "--bool" | "--int" | "--bool-or-int" | "--path" | "--expiry-date" => {}
-            "--get" | "--get-all" | "--get-regexp" | "-l" | "--list" => read = true,
-            "--type" | "--default" | "--comment" => {
-                comment |= a == "--comment";
-                if k >= rest.len() {
-                    return false;
-                }
-                k += 1;
-            }
-            _ if a.starts_with("--type=") || a.starts_with("--default=") => {}
-            _ if a.starts_with("--comment=") => comment = true,
-            _ => return false,
-        }
-    }
-    let verb = positional.first().copied().filter(|v| matches!(*v, "set" | "get" | "list" | "unset" | "edit" | "rename-section" | "remove-section" | "get-color" | "get-colorbool"));
-    if verb.is_some() {
-        positional.remove(0);
-    }
-    match verb {
-        Some("get" | "list") => return !comment,
-        Some("set") if !read => {}
-        Some(_) => return false,
-        None if read || positional.len() < 2 => return !comment,
-        None => {}
-    }
-    let key = positional.first().map(|k| k.to_lowercase()).unwrap_or_default();
-    let harmless = [
-        "user.", "color.", "init.defaultbranch", "core.autocrlf", "core.eol", "core.ignorecase",
-        "core.quotepath", "pull.rebase", "pull.ff", "push.default", "push.autosetupremote",
-        "merge.ff", "fetch.prune", "rebase.autostash", "advice.",
-    ]
-    .iter()
-    .any(|h| if h.ends_with('.') { key.starts_with(h) } else { key == *h });
-    positional.len() == 2 && harmless
-}
-
-fn runner_in(words: &[String]) -> Option<(&'static str, Vec<String>)> {
-    runner_in_for(words, cfg!(windows))
-}
-
-fn runner_in_for(words: &[String], win: bool) -> Option<(&'static str, Vec<String>)> {
-    let first = words.first().map(|w| program_name(w).unwrap_or_default())?;
-    let (name, runs) = runners_for(win).find(|(n, _)| *n == first)?;
-    match runs {
-        Runs::Git => git_runs(words).map(|p| (*name, p)),
-        Runs::Find => {
-            let exec_at: Vec<usize> = words.iter().enumerate().filter(|(_, w)| matches!(w.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")).map(|(k, _)| k).collect();
-            if !exec_at.is_empty() {
-                return Some((*name, exec_at.iter().flat_map(|k| words[k + 1..].iter().take_while(|w| !matches!(w.as_str(), ";" | "+" | r"\;")).cloned()).collect()));
-            }
-            let write_at: Vec<usize> = words.iter().enumerate().filter(|(_, w)| matches!(w.as_str(), "-delete" | "-fprint" | "-fprint0" | "-fprintf" | "-fls")).map(|(k, _)| k).collect();
-            (!write_at.is_empty()).then(|| (*name, write_at.iter().map(|k| words[*k].clone()).collect()))
-        }
-        Runs::Flagged => flagged_runs(name, &words[1..]).map(|p| (*name, p)),
-        Runs::Always => {
-            let shell = matches!(*name, "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "su");
-            let mut k = 1;
-            while k < words.len() {
-                let a = words[k].as_str();
-                if shell && a.starts_with('-') && !a.starts_with("--") && a.ends_with('c') {
-                    return Some((*name, words.get(k + 1).map(|s| s.split_whitespace().map(str::to_string).collect()).unwrap_or_default()));
-                }
-                let number = !a.is_empty() && a.trim_end_matches(['s', 'm', 'h', 'd']).chars().all(|c| c.is_ascii_digit() || c == '.');
-                if a.starts_with('-') {
-                    k += if value_options(name).contains(&a) { 2 } else { 1 };
-                } else if number || (a.contains('=') && !a.starts_with('=')) {
-                    k += 1;
-                } else {
-                    break;
-                }
-            }
-            let mut inner: Vec<String> = words.get(k).map(|s| s.split_whitespace().map(str::to_string).collect()).unwrap_or_default();
-            inner.extend(words.iter().skip(k + 1).cloned());
-            Some((*name, inner))
-        }
-    }
-}
-
-/// Dangerous write/exec flags on otherwise-read-only CLI tools.
-fn flagged_runs(name: &str, args: &[String]) -> Option<Vec<String>> {
-    let (mut payload, mut hit) = (Vec::new(), false);
-    let short_has = |a: &str, ch: char| a.starts_with('-') && !a.starts_with("--") && a.len() >= 2 && a[1..].contains(ch);
-    for (idx, arg) in args.iter().enumerate() {
-        let a = arg.as_str();
-        if a == "--" {
-            break;
-        }
-        let val_flag = (name == "rg" && (a == "--pre" || a.starts_with("--pre=")))
-            || (name == "sort" && (a == "--compress-program" || a.starts_with("--compress-program=")));
-        if val_flag {
-            hit = true;
-            let v = a.split_once('=').map(|x| x.1).or_else(|| args.get(idx + 1).map(String::as_str)).unwrap_or("");
-            if !v.is_empty() {
-                payload.push(v.to_string());
-            }
-        } else if (name == "sort" && (a == "--output" || a.starts_with("--output=") || short_has(a, 'o')))
-            || (name == "tree" && (a == "-o" || (a.starts_with("-o") && !a.starts_with("--"))))
-            || (name == "file" && (a == "--compile" || short_has(a, 'C')))
-            || (name == "date" && (a == "--set" || a.starts_with("--set=") || short_has(a, 's')))
-        {
-            hit = true;
-            payload.push(a.to_string());
-        }
-    }
-    hit.then_some(payload)
-}
-
-fn runs_env_reader(words: &[String], depth: usize) -> bool {
-    let Some((name, payload)) = runner_in(words) else { return false };
-    let reader = |t: &str| ENV_READERS.contains(&base_name(t).to_lowercase().as_str());
-    if matches!(runners().find(|(n, _)| *n == name).map(|r| r.1), Some(Runs::Always)) {
-        let Some(first) = payload.first() else { return false };
-        reader(first) || (depth < 8 && runs_env_reader(&payload, depth + 1))
-    } else {
-        payload.iter().flat_map(|w| w.split(|c: char| !(c.is_ascii_alphanumeric() || "-_./".contains(c))).map(str::to_string).collect::<Vec<_>>()).any(|t| reader(&t))
-            || (depth < 8 && runs_env_reader(&payload.iter().flat_map(|w| w.split_whitespace().map(str::to_string).collect::<Vec<_>>()).collect::<Vec<_>>(), depth + 1))
-    }
-}
-
-fn rough_parts(command: &str) -> Vec<Vec<String>> {
-    command
-        .replace("2>&1", " ")
-        .split([';', '|', '&', '\n'])
-        .map(|p| p.split_whitespace().map(|w| w.replace(['\'', '"'], "")).collect::<Vec<String>>())
-        .filter(|w| !w.is_empty())
-        .collect()
-}
-
-pub fn refusal_reason(command: &str, allowed: &[String]) -> String {
-    if cfg!(windows) { refusal_reason_in(command, allowed, Shell::PowerShell, &batch_on_path) } else { refusal_reason_in(command, allowed, Shell::Sh, &|_| false) }
-}
-
-pub fn refusal_reason_in(command: &str, allowed: &[String], shell: Shell, is_batch: &dyn Fn(&str) -> bool) -> String {
-    let ps = shell == Shell::PowerShell;
-    if ps && !command.is_ascii() {
-        return "it has characters outside plain ASCII, and Windows PowerShell reads curly quotes as quotes and long dashes as dashes.".into();
-    }
-    if ps && command.contains("--%") {
-        return "it uses --%, which makes Windows PowerShell pass the rest of the line on unchecked.".into();
-    }
-    if reads_other_env(command) {
-        return "it would run a program that can read other programs' settings (such as ps), where the password of OpenCode's server is kept. That never runs in a Fridae chat.".into();
-    }
-    if command.contains(['$', '`']) {
-        return "it uses $ or backquotes (a variable, or a command inside the command), so what it runs cannot be known before it runs.".into();
-    }
-    if command.contains('\\') {
-        return "it has a backslash, which can change what the shell runs.".into();
-    }
-    if command.contains(['\n', '\r']) {
-        return "it is more than one line.".into();
-    }
-    for words in rough_parts(command) {
-        if let Some((r, _)) = runner_in_for(&words, ps) {
-            return format!("{r} runs another program given to it{}, so it is asked about every time.", if matches!(words[0].as_str(), "git" | "find") { " in this form" } else { "" });
-        }
-        let first = &words[0];
-        if first.contains(['/', '\\']) || first.starts_with('.') {
-            return format!("it calls a program by a path ({first}) instead of its plain name, so it may not be the program that was allowed.");
-        }
-        if first.contains('=') {
-            return "it sets a setting in front of the program, which can change what the program does.".into();
-        }
-    }
-    if command.contains(['<', '>']) {
-        return "it reads or writes a file with < or >.".into();
-    }
-    if ps && let Some(reason) = powershell_reason(command, is_batch) {
-        return reason;
-    }
-    let odd: String = command.chars().filter(|c| "*?[](){}#~^".contains(*c)).fold(String::new(), |mut a, c| {
-        if !a.contains(c) {
-            a.push(c);
-        }
-        a
-    });
-    if !odd.is_empty() {
-        return format!("it uses characters the shell gives a meaning of its own ({odd}).");
-    }
-    if command_programs(command).iter().all(|p| allowed.contains(p)) {
-        return "Fridae could not check how it is written.".into();
-    }
-    "it runs a program you have not allowed.".into()
-}
-
-fn powershell_reason(command: &str, is_batch: &dyn Fn(&str) -> bool) -> Option<String> {
-    let command = command.replace("2>&1", " ");
-    let raw: Vec<Vec<&str>> = command.split([';', '|', '&']).map(|p| p.split_whitespace().collect::<Vec<&str>>()).filter(|w| !w.is_empty()).collect();
-    for words in &raw {
-        let name = program_name(words[0]).unwrap_or_default();
-        if let Some((_, is)) = WIN_ALIASES.iter().find(|(a, _)| *a == name) {
-            return Some(format!("in Windows PowerShell {name} is {is}, not the program of that name."));
-        }
-        if is_batch(words[0]) && words[1..].iter().any(|w| w.contains(['\'', '"', '%', '^', '!'])) {
-            return Some(format!("{name} is a batch file, whose words cmd.exe reads again: quotes, %, ^ and ! do not reach it safely."));
-        }
-    }
-    let words: Vec<&str> = raw.iter().flatten().copied().collect();
-    if words.iter().any(|w| w.starts_with('@')) {
-        return Some("a word starts with @, which Windows PowerShell reads as a variable to fill in.".into());
-    }
-    if command.contains(',') {
-        return Some("it has a comma, which Windows PowerShell reads as a list of words.".into());
-    }
-    if words.iter().any(|w| w.starts_with('-') && !w.starts_with("--") && w.split(['\'', '"']).next().unwrap_or("").contains('.')) {
-        return Some("it has a word like -x.y, which Windows PowerShell splits in two.".into());
-    }
-    if command.contains(['\'', '"']) {
-        return Some("it quotes in a way Windows PowerShell passes on differently (a quote inside the other kind, an empty quote, or a quote that does not end its word).".into());
-    }
-    None
-}
-
-/// Programs that can inspect another process's environment or memory.
-pub const ENV_READERS: &[&str] = &[
-    "ps", "procs", "htop", "top", "pargs", "gdb", "lldb", "dtrace", "dtruss", "launchctl", "procdump", "procexp", "procexp64", "handle", "wmic", "gcore",
-    "strace", "ltrace", "stringdups", "vmmap", "heap", "leaks", "sample", "spindump",
-];
-
-pub fn reads_other_env(command: &str) -> bool {
-    let names_proc = command
-        .split(|c: char| c.is_whitespace() || "'\"=:,;|&<>(){}".contains(c))
-        .any(|word| {
-            let comps: Vec<&str> = word.split('/').collect();
-            comps.iter().enumerate().any(|(i, c)| {
-                *c == "proc"
-                    && if i == 0 {
-                        comps.get(1).is_some_and(|n| matches!(*n, "self" | "thread-self") || (!n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))
-                    } else {
-                        comps[..i].iter().all(|p| matches!(*p, "" | "." | ".."))
-                            && (comps[0].is_empty() || comps[..i].iter().filter(|p| **p == "..").count() >= 2)
-                    }
-            })
-        });
-    names_proc || command_programs(command).iter().any(|p| ENV_READERS.contains(&p.as_str())) || rough_parts(command).iter().any(|words| runs_env_reader(words, 0))
-}
-
-pub fn command_programs(command: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for part in command.replace("2>&1", " ").split([';', '|', '&', '\n']) {
-        if let Some(n) = program_name(part.trim()).filter(|n| !out.contains(n)) {
-            out.push(n);
-        }
-    }
-    out
+    (!name.is_empty() && name.len() <= 40 && name.is_plain("-_.")).then_some(name)
 }
 
 macro_rules! cfg_bool {
@@ -2875,7 +2240,7 @@ pub const COMPACT_AFTER_RANGE: std::ops::RangeInclusive<u64> = 100_000..=1_000_0
 pub const COMPACT_AFTER_DEFAULT: u64 = 400_000;
 const COMPACT_AFTER_AI: &str = "ai";
 
-pub(crate) fn compact_idle_in(cfg: &Map<String, Value>) -> &'static str {
+pub(crate) fn compact_idle_in(cfg: &Object) -> &'static str {
     compact_idle_of(cfg.get("compact_idle"))
 }
 
@@ -2888,7 +2253,7 @@ fn compact_idle_of(v: Option<&Value>) -> &'static str {
     COMPACT_IDLE_MODES.iter().find(|m| **m == saved).copied().unwrap_or("on_return")
 }
 
-pub(crate) fn compact_after_in(cfg: &Map<String, Value>) -> Option<u64> {
+pub(crate) fn compact_after_in(cfg: &Object) -> Option<u64> {
     compact_after_saved(cfg.get("compact_after"))
 }
 
@@ -2913,24 +2278,24 @@ pub fn set_compact_settings(body: &Value) -> Value {
     if let Some(v) = idle
         && !v.as_str().is_some_and(|m| COMPACT_IDLE_MODES.contains(&m))
     {
-        return json!({"ok": false, "error": "Pick when to compact idle chats: when you return, before the cache expires, or never."});
+        return err_json("Pick when to compact idle chats: when you return, before the cache expires, or never.");
     }
     let after = body.get("after");
     if let Some(v) = after.filter(|v| !v.is_null())
         && compact_after_of(Some(v)).is_none()
     {
-        return json!({"ok": false, "error": "Compact after takes a number from 100,000 to 1,000,000 tokens, or leave it empty for the AI's default."});
+        return err_json("Compact after takes a number from 100,000 to 1,000,000 tokens, or leave it empty for the AI's default.");
     }
     update_config(|cfg| {
         if let Some(v) = idle {
-            cfg.insert("compact_idle".into(), v.clone());
+            cfg.set("compact_idle", v.clone());
         }
         match after {
             Some(Value::Null) => {
-                cfg.insert("compact_after".into(), json!(COMPACT_AFTER_AI));
+                cfg.set("compact_after", json!(COMPACT_AFTER_AI));
             }
             Some(v) => {
-                cfg.insert("compact_after".into(), v.clone());
+                cfg.set("compact_after", v.clone());
             }
             None => {}
         }
@@ -2964,7 +2329,7 @@ pub fn learning_model(ai: &str) -> Option<String> {
 }
 
 fn learning_model_of(v: &Value, ai: &str) -> Option<String> {
-    v.get(ai).and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty()).map(str::to_string)
+    v.get(ai).and_then(Value::as_str).trimmed().owned()
 }
 
 cfg_str_cmp!(skills_cleanup_on, skills_cleanup_on_of, "skills_cleanup", false, "off", "Whether idle cleanup marks and archives AI-created skills.");
@@ -2990,7 +2355,7 @@ pub fn set_learning_settings(body: &Value) -> Value {
                 Some(c) => {
                     set.insert(k.to_string(), c);
                 }
-                None => return json!({"ok": false, "error": format!("{} can't be set to that.", setting_name(k))}),
+                None => return err_json(format!("{} can't be set to that.", setting_name(k))),
             }
         }
     }
@@ -3004,7 +2369,7 @@ pub fn set_learning_settings(body: &Value) -> Value {
 
 pub const BACKGROUND_KEY: &str = "background_mode";
 
-pub(crate) fn background_mode_on_in(cfg: &Map<String, Value>) -> bool {
+pub(crate) fn background_mode_on_in(cfg: &Object) -> bool {
     cfg_bool_in(cfg, BACKGROUND_KEY, false)
 }
 
@@ -3024,7 +2389,7 @@ pub fn set_background_mode(body: &Value) -> Value {
 pub const PROMPT_SUGGESTIONS_KEY: &str = "prompt_suggestions";
 
 /// Whether a chat may show a predicted next prompt in its empty composer (Settings, General). On unless turned off.
-pub(crate) fn prompt_suggestions_on_in(cfg: &Map<String, Value>) -> bool {
+pub(crate) fn prompt_suggestions_on_in(cfg: &Object) -> bool {
     cfg_bool_in(cfg, PROMPT_SUGGESTIONS_KEY, true)
 }
 
@@ -3042,7 +2407,7 @@ pub fn set_prompt_suggestions(body: &Value) -> Value {
 pub const SHORTS_PANEL_KEY: &str = "shorts_panel";
 
 /// Whether the optional Shorts panel and Shorts MCP tools are enabled globally (Settings, General). Off by default.
-pub(crate) fn shorts_panel_on_in(cfg: &Map<String, Value>) -> bool {
+pub(crate) fn shorts_panel_on_in(cfg: &Object) -> bool {
     cfg_bool_in(cfg, SHORTS_PANEL_KEY, false)
 }
 
@@ -3104,12 +2469,43 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The SHA-256 of some bytes, as lowercase hex.
+pub fn sha256(bytes: impl AsRef<[u8]>) -> String { hex(&Sha256::digest(bytes)) }
+
+/// The same of a file, which is never in memory as a whole.
+pub fn sha256_file(path: &Path) -> io::Result<String> {
+    let (mut file, mut hash, mut part) = (fs::File::open(path)?, Sha256::new(), vec![0u8; 256 * 1024]);
+    loop {
+        let n = file.read(&mut part)?;
+        if n == 0 { return Ok(hex(&hash.finalize())); }
+        hash.update(&part[..n]);
+    }
+}
+
+/// Who may use a file or folder, where files have modes. One that cannot be changed stays as it is.
+pub fn set_mode(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
+/// A folder of passing use: it goes when this is dropped.
+pub struct Passing(pub PathBuf);
+
+impl Drop for Passing {
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+}
+
 /// Guard that clears an `AtomicBool` on drop, even on panic.
-pub struct Lowers(pub &'static std::sync::atomic::AtomicBool);
+pub struct Lowers(pub &'static AtomicBool);
 
 impl Drop for Lowers {
     fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -3120,63 +2516,30 @@ pub fn random_hex(rounds: usize) -> String {
     hex(&b)
 }
 
-pub fn now_secs() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+/// The time from 1970 to `t`.
+pub fn unix(t: SystemTime) -> Duration { t.duration_since(UNIX_EPOCH).unwrap_or_default() }
+
+/// When a file was last changed, told as `unix` does; zero when the system does not say.
+pub fn changed(meta: &fs::Metadata) -> Duration { meta.modified().map_or(Duration::ZERO, unix) }
+
+/// A new key of `rounds` * 8 bytes as hex; none when the system gives no random bytes (never a guessable stand-in).
+pub fn secret_hex(rounds: usize) -> Option<String> {
+    let mut b = vec![0u8; rounds * 8];
+    getrandom::fill(&mut b).ok()?;
+    Some(hex(&b))
 }
+
+pub fn now_secs() -> f64 { unix(SystemTime::now()).as_secs_f64() }
 
 /// Local time as `YYYYMMDD-HHMMSS`, for filenames.
 pub fn stamp() -> String {
-    #[cfg(windows)]
-    {
-        #[repr(C)]
-        #[derive(Default)]
-        struct WinSystemTime {
-            y: u16, mo: u16, dow: u16, d: u16, h: u16, mi: u16, s: u16, ms: u16,
-        }
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetLocalTime(t: *mut WinSystemTime);
-        }
-        let mut t = WinSystemTime::default();
-        unsafe { GetLocalTime(&mut t) };
-        format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.y, t.mo, t.d, t.h, t.mi, t.s)
-    }
-    #[cfg(not(windows))]
-    {
-        let t = now_secs() as i64;
-        match local_time(t) {
-            Some(tm) => format!("{:04}{:02}{:02}-{:02}{:02}{:02}", tm.year + 1900, tm.mon + 1, tm.mday, tm.hour, tm.min, tm.sec),
-            None => format!("{t}"),
-        }
-    }
-}
-
-#[cfg(not(windows))]
-#[repr(C)]
-pub struct Tm {
-    pub sec: i32,
-    pub min: i32,
-    pub hour: i32,
-    pub mday: i32,
-    pub mon: i32,
-    pub year: i32,
-    wday: i32,
-    yday: i32,
-    isdst: i32,
-    rest: [u64; 4],
-}
-
-#[cfg(not(windows))]
-pub fn local_time(t: i64) -> Option<Tm> {
-    unsafe extern "C" {
-        fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm;
-    }
-    let mut tm = Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wday: 0, yday: 0, isdst: 0, rest: [0; 4] };
-    (!unsafe { localtime_r(&t, &mut tm) }.is_null()).then_some(tm)
+    let now = now_secs() as i64;
+    crate::routines::epoch_to_local(now)
+        .map_or_else(|| now.to_string(), |t| format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.year, t.month, t.day, t.hour, t.minute, t.second))
 }
 
 /// Start a child tied to the app's lifetime (Windows kill-on-close Job Object; plain `start()` elsewhere).
-pub fn end_with_app(cmd: &mut Command) -> std::io::Result<std::process::Child> {
+pub fn end_with_app(cmd: &mut Command) -> io::Result<Child> {
     #[cfg(windows)]
     {
         static JOB: OnceLock<Option<isize>> = OnceLock::new();
@@ -3190,7 +2553,7 @@ pub fn end_with_app(cmd: &mut Command) -> std::io::Result<std::process::Child> {
 }
 
 #[cfg(windows)]
-fn spawn_in_job(job: isize, cmd: &mut Command, before_assign: impl FnOnce()) -> std::io::Result<std::process::Child> {
+fn spawn_in_job(job: isize, cmd: &mut Command, before_assign: impl FnOnce()) -> io::Result<Child> {
     use std::os::windows::process::CommandExt;
     const CREATE_SUSPENDED: u32 = 0x0000_0004;
     cmd.creation_flags(NO_WINDOW | CREATE_SUSPENDED);
@@ -3200,7 +2563,7 @@ fn spawn_in_job(job: isize, cmd: &mut Command, before_assign: impl FnOnce()) -> 
     if !resume(child.id()) {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(std::io::Error::other("the new process could not be resumed"));
+        return Err(io::Error::other("the new process could not be resumed"));
     }
     Ok(child)
 }
@@ -3227,7 +2590,7 @@ fn resume(pid: u32) -> bool {
         return false;
     }
     let mut resumed = false;
-    let mut e = ThreadEntry { size: std::mem::size_of::<ThreadEntry>() as u32, ..Default::default() };
+    let mut e = ThreadEntry { size: mem::size_of::<ThreadEntry>() as u32, ..Default::default() };
     let mut more = unsafe { Thread32First(snap, &mut e) } != 0;
     while more {
         if e.owner_process_id == pid {
@@ -3293,7 +2656,7 @@ fn new_kill_on_close_job() -> Option<isize> {
             job,
             JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
             &limits as *const JobLimits as *const std::ffi::c_void,
-            std::mem::size_of::<JobLimits>() as u32,
+            mem::size_of::<JobLimits>() as u32,
         )
     };
     if ok == 0 {
@@ -3304,7 +2667,7 @@ fn new_kill_on_close_job() -> Option<isize> {
 }
 
 #[cfg(windows)]
-fn assign(job: isize, child: &std::process::Child) -> bool {
+fn assign(job: isize, child: &Child) -> bool {
     use std::os::windows::io::AsRawHandle;
     unsafe { AssignProcessToJobObject(job, child.as_raw_handle() as isize) != 0 }
 }
@@ -3460,44 +2823,6 @@ mod job_tests {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn dangerous_flags_on_read_only_tools_are_blocked() {
-        let allow: Vec<String> = ["rg", "sort", "find", "git", "tree", "file", "date"].iter().map(|s| s.to_string()).collect();
-        let blocked = [
-            "rg --pre sh pattern .",
-            "rg --pre=sh pattern .",
-            "sort --compress-program=sh a.txt",
-            "sort -o /tmp/out a.txt",
-            "sort -uo /tmp/out a.txt",
-            "sort --output=/tmp/out a.txt",
-            "find . -name '*.tmp' -delete",
-            "find . -fprint /tmp/out",
-            "find . -fprintf /tmp/out '%p\\n'",
-            "find . -fls /tmp/out",
-            "git diff --ext-diff HEAD",
-            "tree -o /tmp/out",
-            "file -C -m /tmp/magic",
-            "file --compile",
-            "date -s '2026-01-01'",
-            "date --set='2026-01-01'",
-        ];
-        for cmd in blocked {
-            assert!(!command_allowed_in(cmd, &allow, Shell::Sh, &|_| false), "must refuse dangerous flag: {cmd}");
-        }
-        let safe = [
-            "rg pattern src/",
-            "sort -u a.txt",
-            "find . -name '*.rs'",
-            "git diff HEAD",
-            "tree -L 2",
-            "file Cargo.toml",
-            "date -u",
-        ];
-        for cmd in safe {
-            assert!(command_allowed_in(cmd, &allow, Shell::Sh, &|_| false), "must allow safe invocation: {cmd}");
-        }
-    }
-
     #[cfg(unix)]
     #[test]
     fn write_atomic_preserves_symlink_target_and_private_mode() {
@@ -3518,13 +2843,6 @@ mod tests {
         let mode = std::fs::metadata(&secret).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_stat_line_gives_its_state_and_group_whatever_the_name() {
-        assert_eq!(stat_state_group("4242 (sh) Z 1 4242 4242 0 -1"), Some(('Z', 4242)));
-        assert_eq!(stat_state_group("77 (a (b) c) S 1 70 70 0"), Some(('S', 70)));
-        assert_eq!(stat_state_group("garbage"), None);
     }
 
     /// A group whose only member has exited but is not yet reaped is empty (Linux counts the zombie; a Mac does not).
@@ -3616,340 +2934,6 @@ mod tests {
         assert_eq!(find(Some(&desktop), &[&path_dir]), Some(desktop.clone()), "FRIDAE_OPENCODE first");
         assert_eq!(find(Some(&t.join("gone.exe")), &[&path_dir]), Some(path_dir.join("opencode.exe")), "a FRIDAE_OPENCODE that is not there is passed over");
         let _ = std::fs::remove_dir_all(&t);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn powershell_and_windows_programs_that_run_what_they_are_given_are_never_approved() {
-        // OpenCode's commands run in Windows PowerShell there: these run any command or file they are handed
-        let allowed: Vec<String> = ["git", "cmd", "powershell", "pwsh", "iex", "invoke-expression", "start-process", "saps", "ii", "invoke-item", "icm", "rundll32", "mshta", "cscript", "wscript", "forfiles", "Start-Process", "cmd.exe"].iter().map(|s| s.to_string()).collect();
-        for bad in ["cmd /c x", "powershell -c x", "pwsh -c x", "iex x", "invoke-expression x", "start-process x", "saps x", "ii x.bat", "invoke-item x", "icm x", "rundll32 x", "mshta x", "cscript x.js", "wscript x.vbs", "forfiles /c x", "Start-Process x", "cmd.exe /c x", "git status; cmd /c x"] {
-            assert!(!super::command_allowed(bad, &allowed), "{bad}");
-            assert!(super::refusal_reason(bad, &allowed).contains("runs"), "{bad}: {}", super::refusal_reason(bad, &allowed));
-        }
-        assert!(super::command_allowed("git status", &allowed));
-    }
-
-    /// The check for `/bin/sh` (macOS, Linux), whatever system the tests run on.
-    fn sh_ok(c: &str, allowed: &[String]) -> bool {
-        super::command_allowed_in(c, allowed, super::Shell::Sh, &|_| false)
-    }
-
-    /// The check for Windows PowerShell 5.1, whatever system the tests run on; `npm` and `batchy` are batch files.
-    fn ps_ok(c: &str, allowed: &[String]) -> bool {
-        super::command_allowed_in(c, allowed, super::Shell::PowerShell, &|p| p == "npm" || p == "batchy")
-    }
-
-    #[test]
-    fn windows_powershell_grammar_is_kept_to_words_it_passes_unchanged() {
-        let allowed: Vec<String> = ["git", "echoargs", "npm", "batchy", "ls", "sc", "curl", "wget", "where", "wmic", "certutil", "msbuild", "ipmo", "foreach", "sal", "control"].map(String::from).to_vec();
-        // (command, approved in Windows PowerShell, approved in /bin/sh): each refusal measured to change what the
-        // program sees, or to run something, in real powershell.exe 5.1 (see the argv test below and DEVELOPING)
-        let table: &[(&str, bool, bool)] = &[
-            // still approved, and passed exactly as written (measured)
-            ("git status", true, true),
-            ("git commit -m 'a b; c | d & e (f) {g} [h] #i *j <k> @l, m'", true, true),
-            ("git commit -m \"two  spaces \"", true, true),
-            ("git log --format='%H %an' -n5 HEAD~1 HEAD^ a=b x@y +z :w !v --since=1.week -- p/q.r", true, true),
-            ("git status 2>&1; git log | ls", true, true),
-            ("git config --global user.email a@b.c", true, true),
-            ("git -C . status", true, true),
-            ("git -C sub status", false, false),
-            ("git log -'x.y'", true, true),
-            ("npm install left-pad@1.3.0 --save-dev a=b HEAD~1 -x:y", true, true),
-            // C1: `,` builds an array: `a, b` and `log ,--output=x` pass other words than written
-            // (to /bin/sh one folder with commas in its name: another folder's repository, not approved either)
-            ("git -C '.','-c','core.fsmonitor=x' status", false, false),
-            ("git log ,--output=x", false, true),
-            ("git log a, b", false, true),
-            ("git log --format=%H,%an", false, true),
-            ("git commit -m \"a, b\"", false, true),
-            // C2: curly quotes are quotes to PowerShell, and en dashes are dashes; nothing outside ASCII at all
-            ("git log 'x\u{2019}; git status; \u{2018}y'", false, true),
-            ("git log \"x\u{201d}; git status; \u{201c}y\"", false, true),
-            ("git log \u{201e}x\u{201c}", false, false),
-            ("git log \u{2013}\u{2013}oneline", false, false),
-            ("git commit -m 'caf\u{e9}'", false, true),
-            // C3: a quote inside the other kind is passed to the program wrongly (split or merged words)
-            ("git log '\"a b\" --output=x'", false, true),
-            ("git log 'a\"b' c", false, true),
-            ("git commit -m \"don't\"", false, true),
-            // ... and so are empty quotes (dropped), doubled quotes (`'a''b'` is a'b), and a quote that does not end
-            // its word (`'a b'c` is two words, `'-x'.y` reads a property)
-            ("git commit -m '' x", false, true),
-            ("git commit -m \"\" x", false, true),
-            ("git log 'a''b'", false, true),
-            ("git log \"a\"\"b\"", false, true),
-            ("git log 'a b'c", false, true),
-            ("git log '-x'.y", false, true),
-            ("git log a'b c'd", false, true),
-            // C4: a batch file's arguments are read again by cmd.exe: no quotes, no % ^ ! there
-            ("npm 'x&echo.PWNED'", false, true),
-            ("npm x'&echo.PWNED'", false, true),
-            ("npm run %PATH%", false, true),
-            ("npm run x^", false, true),
-            ("npm run x!y", false, true),
-            ("batchy \"a b\"", false, true),
-            // I3: only 2>&1; `>/dev/null` writes the file \dev\null on the drive
-            ("ls >/dev/null", false, true),
-            ("ls 2>/dev/null", false, true),
-            ("ls > /dev/null", false, true),
-            ("ls 2> /dev/null", false, true),
-            // M1: the stop-parsing token, quoted or not
-            ("git log --% %USERNAME%", false, true),
-            ("git log '--%' x", false, true),
-            // M3: splatting a variable (`@PWD`, `@HOME`)
-            ("git log @PWD", false, true),
-            ("git log @HOME x", false, true),
-            // `-x.y` is split by PowerShell into `-x` `.y`
-            ("git log -x.y", false, true),
-            ("git log -x.'y'", false, true),
-            // I2: Windows programs and PowerShell commands that run what they are given, and aliases that are not
-            // the program of that name in Windows PowerShell 5.1 (sc is Set-Content; curl and wget Invoke-WebRequest)
-            ("wmic process list", false, false),
-            ("where x", false, true),
-            ("certutil -urlcache -f http://x y", false, true),
-            ("msbuild x.proj", false, true),
-            ("ipmo ./x.psm1", false, true),
-            ("git log | foreach ToUpper", false, true),
-            ("sal x y", false, true),
-            ("control x.cpl", false, true),
-            ("sc x y", false, true),
-            ("curl http://x -o y", false, true),
-            ("wget http://x", false, true),
-        ];
-        for (c, ps, sh) in table {
-            assert_eq!(ps_ok(c, &allowed), *ps, "PowerShell: {c}");
-            assert_eq!(sh_ok(c, &allowed), *sh, "/bin/sh: {c}");
-        }
-        // every PowerShell refusal has a reason in plain words other than "could not check"
-        for (c, ps, _) in table {
-            if !ps {
-                let r = super::refusal_reason_in(c, &allowed, super::Shell::PowerShell, &|p| p == "npm" || p == "batchy");
-                assert!(!r.contains("could not check"), "{c}: {r}");
-            }
-        }
-    }
-
-    #[test]
-    fn windows_runners_are_known_in_any_case_with_or_without_exe() {
-        for name in ["wmic", "foreach", "where", "sal", "set-alias", "nal", "new-alias", "ipmo", "import-module", "cmstp", "msbuild", "installutil", "regasm", "regsvcs", "control", "hh", "bitsadmin", "certutil"] {
-            for spelled in [name.to_string(), name.to_uppercase(), format!("{name}.exe"), format!("{}.EXE", name.to_uppercase())] {
-                assert!(super::runner_in_for(&[spelled.clone(), "x".to_string()], true).is_some(), "{spelled}");
-                assert!(!ps_ok(&format!("{spelled} x"), std::slice::from_ref(&spelled)), "{spelled}");
-            }
-        }
-        // the Windows-only names are no runners for /bin/sh
-        assert!(super::runner_in_for(&["where".to_string(), "x".to_string()], false).is_none());
-    }
-
-    #[test]
-    fn a_batch_file_is_found_on_path_as_powershell_would_look() {
-        let t = std::env::temp_dir().join(format!("fridae-batch-{}", super::random_hex(1)));
-        let (a, b) = (t.join("a"), t.join("b"));
-        std::fs::create_dir_all(&a).unwrap();
-        std::fs::create_dir_all(&b).unwrap();
-        std::fs::write(a.join("tool.exe"), b"").unwrap();
-        std::fs::write(b.join("tool.cmd"), b"").unwrap();
-        std::fs::write(b.join("other.BAT"), b"").unwrap();
-        std::fs::write(a.join("plain.exe"), b"").unwrap();
-        let path = std::env::join_paths([&a, &b]).unwrap();
-        let ext = ".COM;.EXE;.BAT;.CMD;.VBS";
-        // a batch file of that name anywhere on PATH counts, even behind an .exe (PowerShell may also prefer a .ps1)
-        assert!(super::batch_on_path_in("tool", &path, ext));
-        if cfg!(windows) {
-            // other.BAT: Windows' file names ignore case
-            assert!(super::batch_on_path_in("other", &path, ext));
-            assert!(super::batch_on_path_in("OTHER", &path, ext));
-        }
-        assert!(!super::batch_on_path_in("plain", &path, ext));
-        assert!(!super::batch_on_path_in("missing", &path, ext));
-        // named with its ending, and with an empty PATHEXT (Windows' default endings then)
-        assert!(super::batch_on_path_in("plain.cmd", &path, ext));
-        assert!(super::batch_on_path_in("tool", &path, ""));
-        let _ = std::fs::remove_dir_all(&t);
-    }
-
-    /// Real Windows PowerShell 5.1, run as OpenCode runs it, with a program that prints the words it was given: every
-    /// approved command gives the program exactly the words the check assumed, and the refused forms really do not.
-    #[cfg(windows)]
-    #[test]
-    fn approved_commands_reach_the_program_as_written_in_real_powershell() {
-        use std::process::Command;
-        let t = std::env::temp_dir().join(format!("fridae-argv-{}", super::random_hex(1)));
-        let bin = t.join("bin");
-        let cwd = t.join("cwd");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::create_dir_all(&cwd).unwrap();
-        let ps = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let src = "using System; public static class P { public static void Main(string[] a) { var s = new System.Text.StringBuilder(); foreach (var x in a) s.Append(x).Append((char)1); Console.Out.Write(s.ToString()); Console.Out.Write((char)10); } }";
-        std::fs::write(t.join("echoargs.cs"), src).unwrap();
-        let build = format!("Add-Type -TypeDefinition (Get-Content -Raw '{}') -OutputAssembly '{}' -OutputType ConsoleApplication", t.join("echoargs.cs").display(), bin.join("echoargs.exe").display());
-        let ok = Command::new(&ps).args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &build]).status().unwrap();
-        assert!(ok.success() && bin.join("echoargs.exe").exists(), "the echo program is built");
-        std::fs::write(bin.join("batchy.cmd"), "@\"%~dp0echoargs.exe\" %*\r\n").unwrap();
-        let path = format!("{};{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-        let run = |c: &str| -> Vec<Vec<String>> {
-            let out = Command::new(&ps).args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", c]).env("PATH", &path).current_dir(&cwd).output().unwrap();
-            String::from_utf8_lossy(&out.stdout).lines().map(|l| l.split('\u{1}').filter(|w| !w.is_empty()).map(String::from).collect()).collect()
-        };
-        let allowed: Vec<String> = ["echoargs", "batchy"].map(String::from).to_vec();
-        let is_batch = |p: &str| super::batch_on_path_in(p, std::ffi::OsStr::new(&path), &std::env::var("PATHEXT").unwrap_or_default());
-        let check = |c: &str| super::command_allowed_in(c, &allowed, super::Shell::PowerShell, &is_batch);
-        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-        for (c, want) in [
-            ("echoargs status", vec![words(&["status"])]),
-            ("echoargs commit -m 'a b; c | d & e (f) {g} [h] #i *j <k> @l, m'", vec![words(&["commit", "-m", "a b; c | d & e (f) {g} [h] #i *j <k> @l, m"])]),
-            ("echoargs commit -m \"two  spaces \"", vec![words(&["commit", "-m", "two  spaces "])]),
-            ("echoargs log --format='%H %an' -n5 HEAD~1 HEAD^ a=b x@y +z :w !v --since=1.week -- p/q.r", vec![words(&["log", "--format=%H %an", "-n5", "HEAD~1", "HEAD^", "a=b", "x@y", "+z", ":w", "!v", "--since=1.week", "--", "p/q.r"])]),
-            ("echoargs a 2>&1; echoargs b | echoargs c", vec![words(&["a"]), words(&["c"])]),
-            ("echoargs -1 0x10 1kb 1e3 % x -'x.y'", vec![words(&["-1", "0x10", "1kb", "1e3", "%", "x", "-x.y"])]),
-            ("batchy install left-pad@1.3.0 --save-dev a=b HEAD~1 -x:y", vec![words(&["install", "left-pad@1.3.0", "--save-dev", "a=b", "HEAD~1", "-x:y"])]),
-        ] {
-            assert!(check(c), "approved: {c}");
-            assert_eq!(run(c), want, "{c}");
-        }
-        // PowerShell's `$PWD` resolves Windows 8.3 short paths (e.g. `RUNNER~1` -> `runneradmin`).
-        let cwd_long = {
-            let s = cwd.canonicalize().unwrap_or_else(|_| cwd.clone()).display().to_string();
-            let s = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-                format!(r"\\{rest}")
-            } else {
-                s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
-            };
-            s.replace('/', "\\")
-        };
-        // the refused forms: what the program really gets is not what the words say (harmless echo payloads only)
-        for (c, got) in [
-            ("echoargs log ,--output=x", vec![words(&["log", "--output=x"])]),
-            ("echoargs log a, b", vec![words(&["log", "a", "b"])]),
-            ("echoargs 'x\u{2019}; echoargs PWNED; \u{2018}y'", vec![words(&["x"]), words(&["PWNED"]), words(&["y"])]),
-            ("echoargs '\"a b\" --output=x'", vec![words(&["a", "b --output=x"])]),
-            ("echoargs 'a\"b' c", vec![words(&["ab c"])]),
-            ("echoargs -m '' x", vec![words(&["-m", "x"])]),
-            ("echoargs 'a b'c", vec![words(&["a b", "c"])]),
-            ("batchy 'x&echo.PWNED'", vec![words(&["x"]), words(&["PWNED"])]),
-            ("echoargs --% a ; b", vec![words(&["a", ";", "b"])]),
-            ("echoargs @PWD", vec![vec![cwd_long]]),
-            ("echoargs -x.y", vec![words(&["-x", ".y"])]),
-        ] {
-            assert!(!check(c), "refused: {c}");
-            let real = run(c);
-            // the cmd.exe line prints PWNED as plain text, not as the echo program's words
-            let real: Vec<Vec<String>> = real.into_iter().map(|l| if l == ["PWNED\r"] || l == ["PWNED"] { words(&["PWNED"]) } else { l }).collect();
-            assert_eq!(real, got, "{c}");
-        }
-        let _ = std::fs::remove_dir_all(&t);
-    }
-
-    #[test]
-    fn only_an_exactly_named_allowed_program_is_approved() {
-        let allowed = vec!["git".to_string(), "ls".to_string(), "python3".to_string()];
-        for ok in ["git status", "git", "ls -la", "git log --oneline | ls", "git add . && git commit -m 'a; b'", "ls 2>&1", "ls >/dev/null", "git status; ls"] {
-            assert!(sh_ok(ok, &allowed), "{ok}");
-        }
-        for bad in [
-            "./git status", "bin/git", "/tmp/x/python3 -c 1", "/usr/bin/git", "GIT status", "gitk", "git; curl x", "git && ./x",
-            "FOO=1 git", "\"git\" status", "'git'", "g\\it", "git $(curl x)", "git `id`", "git > /etc/x", "ls < /etc/passwd",
-            "git status &", "git\nrm -rf x", "git status | sh", "ls ${HOME}", "", "git 'unclosed", ".git",
-            // zsh glob qualifiers and =( ), fish's ( ): the shell is /bin/sh, and none of these pass the whitelist
-            "git status *(e:'./git':)", "git status *(e:./git:)", "git status >/dev/null(e:'./git':)", "git diff =(./git)", "git log (./git)",
-            "git log {a,b}", "git log ~/x", "git log =x", "git log x=~", "git log a:~/x", "git log ~", "git log /~", "git log ^x", "ls *.lua", "ls x?", "ls [ab]", "git log # x",
-            // redirections only as whole words
-            "git log 2>&1/../../outside.txt", "python3 2>&1/x", "git log 2>&1x", "git x>/dev/null", "ls >/dev/nullx", "ls >>/dev/null",
-            "ls 1>/dev/null", "ls > /etc/x", "ls 2> x", "ls >", "git status |& ls", "git status;", "; git", "git status || ",
-            // never a program that reads another process's environment, nor /proc
-            "ps eww -ax", "git log | ps -E", "ls /proc/1/environ", "launchctl procinfo 1", "ls /proc", "ls proc/self/environ",
-            "ls ../../proc/1/environ", "ls x=/proc/1", "ls 'a b' /proc/",
-            // runners: what they run is not what the list was asked about, even when they are on it
-            "time ps eww", "time git status", "nice git status", "nohup git status", "xargs git", "env git status", "command git", "exec git",
-            "git -c alias.x='!ps eww' x", "git -c core.pager=ps log", "find . -exec rm {} ;", "git status && time ls",
-            // look-alikes
-            "git\u{a0}status", "\u{ff47}it status",
-        ] {
-            assert!(!sh_ok(bad, &allowed), "{bad}");
-        }
-        // python2 is not python
-        assert!(!sh_ok("python2>&1 x.py", &["python".to_string()]));
-        assert!(!sh_ok("git status", &["gitk".to_string()]));
-        // ps is refused even when the user allowed it, and so is a runner the user allowed, and an env reader behind one
-        assert!(!sh_ok("ps -ax", &["ps".to_string()]));
-        let runners: Vec<String> = ["time", "nice", "nohup", "xargs", "env", "command", "exec", "ps", "git", "find"].map(String::from).to_vec();
-        for c in ["time ps eww", "nice ps", "nohup ps", "xargs ps", "env ps", "command ps", "exec ps", "time /bin/ps eww", "git -c core.pager=ps log", "git -c alias.x='!ps eww' x", "find . -exec ps ;"] {
-            assert!(reads_other_env(c), "{c}");
-            assert!(!sh_ok(c, &runners), "{c}");
-        }
-        for c in ["time git status", "env FOO=1 git", "xargs git add", "find . -execdir rm {} ;", "git -c x=y log"] {
-            assert!(!sh_ok(c, &runners), "{c}");
-            assert!(refusal_reason(c, &runners).contains("runs another program"), "{c}: {}", refusal_reason(c, &runners));
-        }
-        // a name holding the letters is not /proc, and git's own use of words is not an env reader
-        for c in ["git add src/procgen.lua", "git add proceed.txt procs.md/x", "git commit -m \"fix ps output\"", "find . -name x", "git log --grep=top"] {
-            assert!(!reads_other_env(c), "{c}");
-            assert!(sh_ok(c, &runners), "{c}");
-        }
-        // the bare word proc is no environment reader; only the folder's path is
-        for c in ["git commit -m \"tune proc rate\"", "git checkout proc", "grep proc notes.md", "git add proc/gen.lua", "ls src/proc/x"] {
-            assert!(!reads_other_env(c), "{c}");
-        }
-        for c in ["cat /proc/1/environ", "cat //proc/self/environ", "cat proc/self/environ", "cat proc/42/environ", "cat ../../proc/1/environ", "cat /./proc/1"] {
-            assert!(reads_other_env(c), "{c}");
-        }
-        // git's command-running forms, precisely, both ways
-        let git = vec!["git".to_string()];
-        for c in ["git config user.name \"A B\"", "git config --global user.email a@b.c", "cat ./proc/x", "cat ../proc/x"] {
-            assert!(sh_ok(&c.replace("cat ", "git show "), &git) || c.starts_with("cat"), "{c}");
-            assert!(!reads_other_env(c), "{c}");
-        }
-        for c in ["git rebase --exe 'sh x.sh' HEAD~1", "git clone --conf core.sshCommand=x url", "git fetch --upload-pa=x origin", "git difftool --extc=x", "git log -1 --output=/tmp/x", "git log --outp=x", "git format-patch -o /tmp/x", "git config core.pager less", "git config alias.x \"!ls\""] {
-            assert!(!sh_ok(c, &git), "{c}");
-        }
-        for c in ["git switch -c feature", "git checkout -b x", "git branch -c a b", "git cherry-pick -x abc", "git clean -xdf", "git grep -c x", "git log -c",
-                  "git checkout run", "git commit -m run", "git add foreach", "git config --get user.name", "git config user.name", "git --exec-path", "git -C . status",
-                  "git config set user.name x", "git config get core.pager", "git config --comment why user.name x", "git archive HEAD",
-                  "git config --list", "git config -l --show-origin", "git config --global --get-regexp '^user'", "git config --get-all remote.origin.url",
-                  "git config list --global", "git config --type=bool --get core.bare", "git config -z --list", "git config --local user.email a@b.c"] {
-            assert!(sh_ok(c, &git), "{c}");
-        }
-        for c in ["git -c core.pager=less log", "git -c alias.x=y x", "git --config-env=a=B log", "git --exec-path=/tmp/x log", "git rebase -x make", "git rebase --exec=make",
-                  "git rebase -i --exec make main", "git bisect run make", "git submodule foreach ls", "git submodule --quiet foreach ls", "git filter-branch --tree-filter x",
-                  "git difftool -x meld", "git grep -Ofoo x", "git clone --config core.sshCommand=x url", "git clone -u x url", "git fetch --upload-pack=x origin",
-                  "git push --receive-pack=x origin", "git config alias.x '!ls'", "git config --add core.pager less", "git -C sub -c a=b log",
-                  "git --git-dir=/tmp/x/.git status", "git --git-dir /tmp/x/.git status", "git config --comment user.x core.fsmonitor /tmp/x",
-                  "git config --file .git/config core.fsmonitor x", "git config set core.pager less", "git archive -o /tmp/x HEAD",
-                  "git archive -o/tmp/x HEAD", "git archive --output /tmp/x HEAD",
-                  // a value that looks like a read; everything after `--`; another folder's repository; another file
-                  "git config --comment --get core.fsmonitor /tmp/pwn", "git config -- core.fsmonitor -x", "git -C sub status", "git -C /tmp/x log",
-                  "git config --file /any/file user.name x", "git config --file=/any/file user.name x", "git config -f /any/file user.name x",
-                  // a section renamed into one that runs things; a start of a long option git takes for the whole one;
-                  // short options run together; an editor; a comment option shortened
-                  "git config rename-section user core", "git config --rename-section user core", "git config remove-section user",
-                  "git config --fil=/any/file user.name x", "git config --fi /any/file user.name x", "git config -zf/any/file user.name x",
-                  "git config --ed", "git config -ze", "git config -e", "git config edit", "git config --comm --get core.fsmonitor /tmp/pwn",
-                  "git config --glob user.name x", "git config --add user.name x", "git config --unset user.name", "git config unset user.name",
-                  "git config --get-urlmatch http.proxy https://x", "git config --blob HEAD:x --get user.name"] {
-            assert!(!sh_ok(c, &git), "{c}");
-            assert!(refusal_reason(c, &git).contains("runs another program"), "{c}");
-        }
-        // a reader's name as an argument of what a runner runs is not running the reader
-        for c in ["xargs grep sample", "timeout 5 git checkout top", "time git log --grep=ps", "nice -n 5 make heap", "env A=1 make leaks"] {
-            assert!(!reads_other_env(c), "{c}");
-        }
-        for c in ["timeout 5s ps", "nice -n 5 ps", "env A=1 B=2 ps", "time nice ps", "sh -c 'ps eww'", "bash -lc 'top -l 1'", "xargs -I{} ps", "sudo -u root leaks 1", "git rebase -x 'ps eww'", "find . -exec ps ;"] {
-            assert!(reads_other_env(c), "{c}");
-        }
-        // every refusal has a reason in plain words
-        for (c, has) in [("./git status", "path"), ("git $(id)", "$"), ("ls > x", "file"), ("ls *.lua", "*"), ("ps", "password"), ("FOO=1 git", "setting")] {
-            assert!(refusal_reason(c, &runners).contains(has), "{c}: {}", refusal_reason(c, &runners));
-        }
-        assert_eq!(command_programs("git log 2>&1/../../x.txt"), ["git"]);
-
-        assert_eq!(command_programs("git status && ./rm x; ls | wc"), ["git", "rm", "ls", "wc"]);
-        for ok in ["ls 2>/dev/null", "ls > /dev/null", "ls 2> /dev/null && git status", "git commit -m \"a (b) {c} ~d *\"", "git log --format=%H:%an,x@y+z", "git log -- 'a ~ * ( ) ! \"'", "ls 2",
-            // ~ and ^ after a letter or digit, and !, are taken literally by /bin/sh and dash
-            "git diff HEAD~1", "git show HEAD^", "git commit -m \"Fixed it!\"", "git log HEAD~2^..HEAD", "git log !x", "git log \"!x\"", "git commit -m Done!"] {
-            assert!(sh_ok(ok, &allowed), "{ok}");
-        }
     }
 
     use super::*;
@@ -4170,7 +3154,6 @@ mod tests {
         tamper("use_env_keys", serde_json::json!(true));
         assert_eq!(g.known.get("allowed_commands"), Some(&before), "a second turn's spawn and an OpenCode ask read the known list");
         assert_eq!(g.known.get("use_env_keys"), Some(&serde_json::json!(false)));
-        assert!(!command_allowed("sh -c x", &["git".to_string()]));
         // the check puts the file back, and says which settings
         let back = check_in(&mut g, &st);
         assert!(back.contains(&"allowed_commands".to_string()) && back.contains(&"use_env_keys".to_string()), "{back:?}");
@@ -4215,13 +3198,13 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         let copy = d.join("settings-guard.json");
-        let ours = CopyLock::take(&copy);
+        let ours = copy_lock(&copy);
         let lock = copy.with_extension("lock");
-        assert!(ours.0.is_some() && lock.exists());
+        assert!(ours.is_some() && lock.exists());
         // another copy of the app on this home is held up by it (and goes ahead after its wait), but leaves it be
         let started = std::time::Instant::now();
-        let theirs = CopyLock::take(&copy);
-        assert!(theirs.0.is_none() && started.elapsed() >= std::time::Duration::from_secs(3));
+        let theirs = copy_lock(&copy);
+        assert!(theirs.is_none() && started.elapsed() >= std::time::Duration::from_secs(3));
         drop(theirs);
         assert!(lock.exists(), "a lock that was never taken is not let go");
         drop(ours);

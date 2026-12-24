@@ -6,6 +6,8 @@ import { cell, store } from "../store";
 import { host } from "../host";
 import { machineOf } from "../remote/route";
 import { redraw } from "./fold";
+import { clockTime, dayMonth, daysAway } from "../util";
+import { remember, rememberedObject } from "../saved";
 
 export type Org = { unread?: boolean; snooze?: number; group?: string | null; root?: string | null };
 export type SecId = "pinned" | "active" | "working" | "snoozed" | "settled";
@@ -43,15 +45,11 @@ export function withOrgEvent(saved: any, e: any): any {
 
 /* Which sections and groups are folded: kept between visits. Snoozed and Settled start folded. */
 const SHUT_FIRST: Record<string, boolean> = { snoozed: true, settled: true };
-let folds: Record<string, boolean> = {};
-try {
-  const f = JSON.parse(localStorage.getItem("side-sections") || "{}");
-  if (f && typeof f === "object") folds = f;
-} catch {}
+const folds: Record<string, boolean> = rememberedObject("side-sections");
 export const secOpen = (key: string) => (key in folds ? folds[key] : !SHUT_FIRST[key]);
 export function setSecOpen(key: string, on: boolean) {
   if (on === !SHUT_FIRST[key]) delete folds[key]; else folds[key] = on;
-  try { localStorage.setItem("side-sections", JSON.stringify(folds)); } catch {}
+  remember("side-sections", folds);
 }
 export const settledAll = { on: false };
 
@@ -80,17 +78,15 @@ export function markRead(id: string | null) {
 }
 
 /* Wake times for chats already snoozed. */
-const at = (d: Date, h: number) => { d.setHours(h, 0, 0, 0); return d; };
-const clock = (d: Date) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const DAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 /** "5:10 PM" today, "Tomorrow 9:00", "Mon 9:00", else "Dec 28". */
 export function wakeLabel(until: number, now = new Date()): string {
-  const d = new Date(until * 1000), days = Math.round((at(new Date(d), 0).getTime() - at(new Date(now), 0).getTime()) / 864e5);
-  const hm = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?[AP]M$/i, "");
-  if (days <= 0) return clock(d);
+  const d = new Date(until * 1000), days = daysAway(d, now);
+  const time = clockTime(d), hm = time.replace(/\s?[AP]M$/i, "");
+  if (days <= 0) return time;
   if (days === 1) return "Tomorrow " + hm;
   if (days < 7) return DAY[d.getDay()] + " " + hm;
-  return d.toLocaleDateString([], { month: "short", day: "numeric" });
+  return dayMonth(d);
 }
 
 /* Settle: close a chat (it stays saved, under Settled). The rows leave at once and the close itself waits five

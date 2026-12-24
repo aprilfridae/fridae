@@ -1,23 +1,16 @@
 import { useState } from "preact/hooks";
 import type { Part } from "./chatStore";
 import { known, openLink, type Link } from "./appTools";
-import { findOpen } from "./Find";
+import { findOpen } from "./finder";
+import { stroke } from "../ui/icons";
+import { MarkedWords } from "../ui/MarkedWords";
 
 export type Past = { q: string; index: number; role: string; snippet: string; marks: [number, number][]; project: string | null; at: number; archived: boolean; some: boolean;
   around?: { role: string; text: string; match: boolean }[] };
 type PastLink = Link & { past: Past };
 
 export const isPastChats = (pt: Part) => Array.isArray(pt.links) && pt.links.some((l: any) => l?.past);
-const FOLD = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5l3 3-3 3" /></svg>;
-
-export function MarkedWords({ text, marks }: { text: string; marks: [number, number][] }) {
-  if (!marks?.length) return <>{text}</>;
-  const out: any[] = [];
-  let at = 0;
-  marks.forEach(([a, b], i) => { if (a > at) out.push(text.slice(at, a)); out.push(<mark key={i}>{text.slice(a, b)}</mark>); at = b; });
-  if (at < text.length) out.push(text.slice(at));
-  return <>{out}</>;
-}
+const FOLD = stroke(9, 9, 1.5, "M3 1.5l3 3-3 3");
 
 export function shortDate(secs: number) {
   if (!secs) return "";
@@ -54,7 +47,7 @@ export function PastChats({ pt, from }: { pt: Part; from: string }) {
   return (
     <div class={"app-tool past" + (open ? " open" : "")}>
       <img class="at-mark" src="/logo.png" alt="" width={12} height={12} />
-      <button class="step-t at-label" aria-expanded={open ? "true" : "false"} onClick={() => { pt.pcOpen = !open; redraw((x) => x + 1); }}>{label}{FOLD}</button>
+      <button class="step-t at-label" aria-expanded={open} onClick={() => { pt.pcOpen = !open; redraw((x) => x + 1); }}>{label}{FOLD}</button>
       {open && (
         <div class="step-more">
           <div class="pc-list">

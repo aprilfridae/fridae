@@ -2,12 +2,11 @@ import { useEffect, useState } from "preact/hooks";
 import { H } from "./host";
 import { api } from "../api";
 import { poke } from "./chatStore";
-import { cacheState, cannotCompact, compactNow, ctxOf, idleDue, keeps, meterOf, tokens, wakeAtExpiry } from "./compact";
+import { cacheState, cannotCompact, compactNow, ctxOf, idleDue, meterOf, tokens, wakeAtExpiry } from "./compact";
+import { stroke } from "../ui/icons";
 
 export const SHRINK = (
-  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width=".8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <path d="M8 1v5M5.5 3.5 8 6l2.5-2.5M2 8h12M8 15v-5m-2.5 2.5L8 10l2.5 2.5"/>
-  </svg>
+  stroke(16, 16, .8, "M8 1v5M5.5 3.5 8 6l2.5-2.5M2 8h12M8 15v-5m-2.5 2.5L8 10l2.5 2.5")
 );
 
 const used: Record<string, { at: number; asking: boolean; v: any }> = {};
@@ -48,12 +47,10 @@ function Meter({ p }: { p: any }) {
     <span class={"ctx-meter" + (m.tone ? " " + m.tone : "")} tabIndex={0} role="meter" aria-label={"Context: " + (m.pct !== null ? m.pct + "% used" : tokens(c.used) + " tokens used")}
       aria-valuemin={0} aria-valuemax={100} aria-valuenow={m.pct ?? undefined} title={details} aria-description={details}
       onMouseEnter={refresh} onFocus={refresh}>
-      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.02" stroke-linecap="round" aria-hidden="true">
-        <circle cx="10" cy="10" r="7.5" opacity=".24" />
+      {stroke(16, 20, 1.02, <><circle cx="10" cy="10" r="7.5" opacity=".24" />
         {m.pct === null ? <circle cx="10" cy="10" r="2" fill="currentColor" stroke="none" /> :
           <circle class="ctx-progress" cx="10" cy="10" r="7.5" transform="rotate(-90 10 10)"
-            pathLength="100" stroke-dasharray="100" stroke-dashoffset={100 - m.pct} />}
-      </svg>
+            pathLength="100" stroke-dasharray="100" stroke-dashoffset={100 - m.pct} />}</>)}
     </span>
   );
 }
@@ -78,7 +75,7 @@ export function CompactWake({ p }: { p: any }) {
 }
 
 export function compactSend(p: any): { label: string; tip: string } | null {
-  if (!idleDue(p) || keeps(p)) return null;
+  if (!idleDue(p)) return null;
   const c = ctxOf(p)!;
   return { label: "Compact and send", tip: "Summarize " + tokens(c.used) + " tokens of history, then send" };
 }

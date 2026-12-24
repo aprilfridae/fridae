@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "preact/hooks";
 import { defaultVoiceOptions, isCaramelVoice, tones, voiceList, voiceReady, type Voice } from "./model";
 import { playback, speak, stopVoice, tts } from "./voice";
+import { solid } from "../ui/icons";
 
 export function VoiceFields({ value, change, disabled, defaults }: {
   value: Voice; change(patch: Partial<Voice>): void; disabled?: boolean; defaults?: boolean;
@@ -36,9 +37,7 @@ export function Listen({ text, reply, options }: { text: string; reply?: object;
   return <>
     <button class={reply ? "linkish pr-listen" : "pill sm pr-listen"} type="button" aria-label={title} aria-pressed={!!active}
       title={here?.error || title} onClick={() => speak(owner, text.trim() || "Every sound has a shape. Let’s hear yours.", options)}>
-      <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
-        {active ? <rect x="3" y="3" width="10" height="10" rx="2" /> : <path d="M4 2.6Q4 1.4 5.1 2L14 7.3Q15 8 14 8.7L5.1 14Q4 14.6 4 13.4Z" />}
-      </svg>{title}
+      {solid(12, 16, <>{active ? <rect x="3" y="3" width="10" height="10" rx="2" /> : <path d="M4 2.6Q4 1.4 5.1 2L14 7.3Q15 8 14 8.7L5.1 14Q4 14.6 4 13.4Z" />}</>)}{title}
     </button>
     {here?.error && <small class="sub warn" role="alert">{here.error}</small>}
   </>;

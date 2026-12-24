@@ -1,7 +1,6 @@
-import { cssZoom } from "../util";
+import { clamp, cssZoom, still } from "../util";
 import { boxOf, grow, redraw, shrink } from "./fold";
 
-export const sideCalm = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 let sideEase: { anims: Animation[]; tidy(): void } | null = null;
 export const isEasing = () => !!sideEase;
 export const afterDraw: (() => void)[] = [];
@@ -44,7 +43,7 @@ export function easeList(key: string, open: boolean) {
   const gone = () => { if (!open) { shrink.delete(key); redraw.poke(); } };
   if (!box || !list) { gone(); return; }
   const inner = box.firstElementChild as HTMLElement | null;
-  if (sideCalm() || !box.animate || !inner) { gone(); return; }
+  if (still() || !box.animate || !inner) { gone(); return; }
   const lr = list.getBoundingClientRect(), s = cssZoom();
   const ratio = list.offsetWidth ? lr.width / list.offsetWidth : 1;
   const z = Math.abs(ratio - s) <= Math.abs(ratio - 1) ? s : 1;
@@ -53,7 +52,7 @@ export function easeList(key: string, open: boolean) {
   const full = box.offsetHeight, tall = Math.min(full, Math.max(0, seen));
   const g = gapless(box.parentElement!, box), { shut, wide } = g.frames(full);
   const timing: KeyframeAnimationOptions = {
-    duration: Math.round(Math.max(200, Math.min(320, 150 + tall * 0.35))),
+    duration: Math.round(clamp(150 + tall * 0.35, 200, 320)),
     easing: "cubic-bezier(0.33, 1, 0.68, 1)",
     fill: open ? "none" : "forwards",
   };
@@ -77,7 +76,7 @@ export function foldSide(key: string, shown: boolean, flip: () => void) {
   endEase();
   const node = boxOf(key);
   flip();
-  if (shown && node?.isConnected && !sideCalm()) { shrink.add(key); leaving.push(key); }
+  if (shown && node?.isConnected && !still()) { shrink.add(key); leaving.push(key); }
   else if (!shown) grow.add(key);
   redraw.poke();
 }

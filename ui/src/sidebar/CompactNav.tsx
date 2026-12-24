@@ -1,5 +1,13 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import "./compact.css";
+import { cell } from "../store";
+import { halt, listen } from "../util";
+
+/** The window has room for the desktop layout (layout.css): wider than 640 px, and not a phone's. On its side a phone is
+ * wider than that, so there the screen's short side decides. index.html asks the same before the first paint. */
+const roomy = () => document.body.offsetWidth > 640
+  && !(matchMedia("(pointer: coarse)").matches && Math.min(screen.width, screen.height) <= 500);
+export const desk = cell(typeof document !== "undefined" && document.documentElement.classList.contains("desk"));
 
 // The dock stays in #side while Settings, Usage and Agents supply their own nav.
 const destinations = [
@@ -17,20 +25,19 @@ export function CompactNav() {
     const measure = () => {
       const compact = document.body.offsetWidth <= 640;
       root.classList.toggle("compact-nav", compact);
-      // the two size classes layout.css lays every screen out by
-      root.dataset.w = compact ? "compact" : "regular";
-      root.dataset.h = document.body.offsetHeight <= 480 ? "compact" : "regular";
+      const wide = roomy(), stage = document.querySelector<HTMLElement>(".stage");
+      root.classList.toggle("desk", wide);
+      root.classList.toggle("short", wide && document.body.offsetHeight <= 480);
+      if (desk.get() !== wide) desk.set(wide);
       // how far the 3D map reaches under the sidebar
-      document.getElementById("allproj")?.style.setProperty("--lead", (compact ? 0 : document.querySelector<HTMLElement>(".stage")?.offsetLeft ?? 0) + "px");
+      document.getElementById("allproj")?.style.setProperty("--lead", (wide && stage?.offsetLeft || 0) + "px");
       root.style.setProperty("--window-h", document.body.offsetHeight + "px");
       if (!compact) setOpen(false);
     };
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(document.body);
-    const side = document.getElementById("side");
-    if (side) observer.observe(side);
-    return () => observer.disconnect();
+    for (const el of [document.body, document.getElementById("side")]) if (el) observer.observe(el);
+    return () => { observer.disconnect(); root.classList.remove("desk", "short"); };
   }, []);
   useLayoutEffect(() => {
     if (!open) return;
@@ -49,8 +56,7 @@ export function CompactNav() {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (document.querySelector(".menu.on, .sb-morph.open")) return;
       if (event.target instanceof Element && event.target.closest(".sf-nav")?.querySelector<HTMLInputElement>(".sb-search input")?.value) return;
-      event.preventDefault();
-      event.stopPropagation();
+      halt(event);
       close();
     };
     const choose = (event: MouseEvent) => {
@@ -59,13 +65,11 @@ export function CompactNav() {
       if (el.closest(".s-more, .t3-xp-btn")) return;
       if (el.closest(destinations) || (event.shiftKey && el.closest("#t3-new-chat"))) close();
     };
-    document.addEventListener("keydown", key, true);
-    document.addEventListener("click", choose, true);
+    const offs = [listen(document, "keydown", key, true), listen(document, "click", choose, true)];
     return () => {
       panes.forEach(pane => pane.inert = false);
       document.body.classList.remove("nav-open");
-      document.removeEventListener("keydown", key, true);
-      document.removeEventListener("click", choose, true);
+      offs.forEach((off) => off());
     };
   }, [open]);
   return <>

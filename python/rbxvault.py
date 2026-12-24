@@ -801,10 +801,6 @@ def _front_block_titles(fm_block, key):
         return out
     return []
 
-def front_titles(text, key):
-    m = _FM_RE.match(text or "")
-    return _front_block_titles(m.group(1), key) if m else []
-
 def supersession(text):
     m = _FM_RE.match(text or "")
     if not m:
@@ -1096,20 +1092,15 @@ def _parse_section_docs(shelf, title, path, rel, label_hint="", project=""):
                     "lesson": lesson, "labels": section_labels(labels, s["heading"], s["parents"]), "links": wikilinks(own), **sup})
     return out
 
-def skill_docs(project=None):
-    import rbxskills
-    return [{"shelf": "skills", "title": s["id"], "text": rbxskills.summary(s), "applies": s["applies"], "owner": s["owner"]}
-            for s in rbxskills.library(project)]
-
 def guide_files():
-    import rbxkit_mcp
+    import rbxtools
     out, seen, ref_dirs = [], set(), set()
-    for name, (rel, _) in rbxkit_mcp.KIT_GUIDES.items():
+    for name, (rel, _) in rbxtools.KIT_GUIDES.items():
         path = os.path.normpath(os.path.join(KIT, rel))
         if rel.endswith(".md") and os.path.isfile(path) and path not in seen:
             out.append((name, path))
             seen.add(path)
-    for name, (rel, _) in rbxkit_mcp.KIT_GUIDES.items():
+    for name, (rel, _) in rbxtools.KIT_GUIDES.items():
         refs = os.path.join(os.path.dirname(os.path.normpath(os.path.join(KIT, rel))), "references")
         if refs not in ref_dirs:
             ref_dirs.add(refs)
@@ -1274,8 +1265,8 @@ def snippet(text, terms, n=3, width=160):
 def _reader_text(d):
     text = read(d["path"] if os.path.isabs(d["path"]) else os.path.join(KIT, d["path"]))
     if d["shelf"] == "guides":
-        import rbxkit_mcp
-        return rbxkit_mcp.fill(text)
+        import rbxtools
+        return rbxtools.fill(text)
     return text
 
 def heading_arg(p, s):
@@ -1339,6 +1330,13 @@ def resolve(title, shelf, docs):
     raise KitError("No file called '%s'%s. Search first: rbx_vault action 'search'." % (
         title, "" if shelf in (None, "all") else " on the %s shelf" % shelf))
 
+def section_text(p, s):
+    """The words of one section (the file's description above its opening), and the headings inside it."""
+    body = p["body"][s["start"]:s["end"]].rstrip()
+    if not s["level"] and p["description"]:
+        body = "> " + p["description"] + "\n\n" + body.lstrip()
+    return body, [(x["level"], x["heading"]) for x in p["sections"] if s["start"] < x["start"] < s["end"]]
+
 def read_file_section(shelf, key, heading, docs):
     d = next(d for d in docs if d["shelf"] == shelf and d["title"] == key)
     text = _reader_text(d)
@@ -1350,11 +1348,7 @@ def read_file_section(shelf, key, heading, docs):
     s = find_section(p, heading or "") if heading is not None else (p["sections"][0] if p["sections"] else None)
     if s is None:
         raise KitError("No heading like '%s' in %s. Its sections:\n%s" % (heading, key, "\n".join(lines)))
-    body = p["body"][s["start"]:s["end"]].rstrip()
-    if not s["level"] and p["description"]:
-        body = "> " + p["description"] + "\n\n" + body.lstrip()
-    sub = [(x["level"], x["heading"]) for x in p["sections"] if s["start"] < x["start"] < s["end"]]
-    out = "%s › %s (%s)\n\n%s" % (head, s["heading"], size_text(s_size(p, s)), cap_text(body, sub, key, shelf))
+    out = "%s › %s (%s)\n\n%s" % (head, s["heading"], size_text(s_size(p, s)), cap_text(*section_text(p, s), key, shelf))
     return out + ("\n\n" + guide_excerpt_tag(key) if shelf == "guides" else "")
 
 def personal_match(q, d):

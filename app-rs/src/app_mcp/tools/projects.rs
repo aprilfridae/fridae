@@ -1,23 +1,25 @@
 //! project_list, project_read, project_create, project_update and project_delete (ports of T3's project tools, with
 //! Fridae's card where T3 refuses: below Full auto, and always for removing a project or adding an existing folder).
 
-use std::path::Path;
-
-use serde_json::{Map, Value, json};
-
-use super::{cursor_of, max_len, opt_bool, opt_choice, opt_int, opt_text, page, project_chip, reads, text, words, writes_environment};
+use crate::prelude::*;
 use crate::app_mcp::{
-    Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, chat_link, clean_ws, events, fail, obj_schema, project_id, project_link, prop_bool, prop_enum, prop_int, prop_str, prop_str_max, tool_def, trim_opt_str,
+    Call, Failure, Hints, Outcome, ToolDef, access, card::CardSpec, chat_link, events, fail, invalid,
+    obj_schema, project_id, project_link, prop_bool, prop_enum, prop_int, prop_str, prop_str_max, tool_def,
+    trim_opt_str,
 };
-use crate::{agents, projects};
+use crate::store_util::flat_ws;
+use super::{
+    cursor_of, max_len, opt_bool, opt_choice, opt_int, opt_text, page, project_chip, reads, text, words,
+    writes_environment,
+};
 
 pub fn defs() -> Vec<ToolDef> {
     vec![
-        tool_def("project_list", "List projects", "List projects. Pages can shift.", schema_list, Hints::READ, reads, labels_list, list),
-        tool_def("project_read", "Read a project", "Read one project: its folder, kind and chats.", schema_read, Hints::READ, reads, labels_read, read),
-        tool_def("project_create", "Add a project", "Register a project folder. `createWorkspaceRootIfMissing` creates it; a registered folder is rejected. No `workspaceRoot`: makes a new folder from `title` in your projects folder. A new folder gets a git repository with an empty first commit unless `git` is false; an existing folder in no repository gets one too. Its result confirms it.", schema_create, Hints::WRITE, writes_environment, labels_create, create),
-        tool_def("project_update", "Update a project", "Update one project's settings. Omitted fields are unchanged. Its result confirms it.", schema_update, Hints::WRITE, writes_environment, labels_update, update),
-        tool_def("project_delete", "Remove a project", "Delete one project. Nonempty needs `force: true`. Folder on disk stays. Its result confirms it.", schema_delete, Hints::WRITE, writes_environment, labels_delete, delete),
+        tool_def("project_list", "List projects", "List projects. Pages can shift.", schema_list, Hints::READ, reads, |_| words("List", "Listing", "Listed", "projects", "Listed", "project list", "project lists"), list),
+        tool_def("project_read", "Read a project", "Read one project: its folder, kind and chats.", schema_read, Hints::READ, reads, |_| words("Read", "Reading", "Read", "a project", "Read", "project", "projects"), read),
+        tool_def("project_create", "Add a project", "Register a project folder. `createWorkspaceRootIfMissing` creates it; a registered folder is rejected. No `workspaceRoot`: makes a new folder from `title` in your projects folder. A new folder gets a git repository with an empty first commit unless `git` is false; an existing folder in no repository gets one too. Its result confirms it.", schema_create, Hints::WRITE, writes_environment, |_| words("Add", "Adding", "Added", "a project", "Added", "project", "projects"), create),
+        tool_def("project_update", "Update a project", "Update one project's settings. Omitted fields are unchanged. Its result confirms it.", schema_update, Hints::WRITE, writes_environment, |_| words("Update", "Updating", "Updated", "a project", "Updated", "project", "projects"), update),
+        tool_def("project_delete", "Remove a project", "Delete one project. Nonempty needs `force: true`. Folder on disk stays. Its result confirms it.", schema_delete, Hints::WRITE, writes_environment, |_| words("Remove", "Removing", "Removed", "a project", "Removed", "project", "projects"), delete),
     ]
 }
 
@@ -42,30 +44,24 @@ fn schema_update() -> Value {
 }
 fn schema_delete() -> Value { obj_schema(&[("projectId", project_id_prop()), ("force", prop_bool(""))], &["projectId"]) }
 
-fn labels_list(_: &Map<String, Value>) -> (Labels, Summary) { words("List", "Listing", "Listed", "projects", "Listed", "project list", "project lists") }
-fn labels_read(_: &Map<String, Value>) -> (Labels, Summary) { words("Read", "Reading", "Read", "a project", "Read", "project", "projects") }
-fn labels_create(_: &Map<String, Value>) -> (Labels, Summary) { words("Add", "Adding", "Added", "a project", "Added", "project", "projects") }
-fn labels_update(_: &Map<String, Value>) -> (Labels, Summary) { words("Update", "Updating", "Updated", "a project", "Updated", "project", "projects") }
-fn labels_delete(_: &Map<String, Value>) -> (Labels, Summary) { words("Remove", "Removing", "Removed", "a project", "Removed", "project", "projects") }
-
 /// A project as agents see it, from `projects::describe`.
 fn item(d: &Value) -> Value {
-    let (path, name) = (d["path"].as_str().unwrap_or(""), d["name"].as_str().unwrap_or(""));
+    let (path, name) = (d.text("path"), d.text("name"));
     let id = project_id(path);
     json!({"projectId": id, "name": name, "path": path, "kind": if d["kind"] == "game" { "roblox" } else { "plain" }, "git": d["git"] == true, "link": project_link(&id, name)})
 }
 
 /// The folder of the project an id names (a project whose folder is gone is not listed, as on the page).
 pub(crate) fn path_of(id: &str) -> Option<String> {
-    projects::list().iter().filter_map(|p| p["path"].as_str()).find(|p| project_id(p) == id.trim()).map(str::to_string)
+    projects::list().iter().filter_map(|p| p.str("path")).find(|p| project_id(p) == id.trim()).owned()
 }
 
 pub(crate) fn not_found() -> Failure {
-    fail("invalid_request", "That project was not found. project_list names them.")
+    invalid("That project was not found. project_list names them.")
 }
 
-fn found(args: &Map<String, Value>) -> Result<String, Failure> {
-    let id = text(args, "projectId").ok_or_else(|| fail("invalid_request", "Pass projectId."))?;
+fn found(args: &Object) -> Result<String, Failure> {
+    let id = text(args, "projectId").ok_or_else(|| invalid("Pass projectId."))?;
     path_of(id).ok_or_else(not_found)
 }
 
@@ -80,14 +76,14 @@ fn chats_in(path: &str) -> Vec<Value> {
         .map(|a| json!({"chatId": a.id, "title": a.name(), "link": chat_link(&a.id, &a.name()), "open": true}))
         .collect();
     let saved = agents::history();
-    for c in saved.iter().filter(|c| c["project"].as_str().is_some_and(|p| projects::same(p, path))).take(SAVED_MOST) {
-        let (id, title) = (c["id"].as_str().unwrap_or(""), c["name"].as_str().unwrap_or("Chat"));
+    for c in saved.iter().filter(|c| c.str("project").is_some_and(|p| projects::same(p, path))).take(SAVED_MOST) {
+        let (id, title) = (c.text("id"), c.str("name").unwrap_or("Chat"));
         out.push(json!({"chatId": id, "title": title, "link": chat_link(id, title), "open": false}));
     }
     out
 }
 
-pub(super) fn list(_call: &Call, args: &Map<String, Value>) -> Outcome {
+pub(super) fn list(_call: &Call, args: &Object) -> Outcome {
     let limit = opt_int(args, "limit", 1, 100)?.unwrap_or(25) as usize;
     let all: Vec<Value> = projects::list().iter().map(item).collect();
     let (projects, next) = page(&all, cursor_of(args)?, limit);
@@ -95,10 +91,10 @@ pub(super) fn list(_call: &Call, args: &Map<String, Value>) -> Outcome {
 }
 
 fn chip_of(out: &Value) -> Value {
-    project_chip(out["projectId"].as_str().unwrap_or(""), out["name"].as_str().unwrap_or(""))
+    project_chip(out.text("projectId"), out.text("name"))
 }
 
-fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn read(call: &Call, args: &Object) -> Outcome {
     let path = found(args)?;
     let d = projects::describe(&path);
     let mut out = item(&d);
@@ -124,8 +120,8 @@ fn quote(s: &str) -> String {
     format!("\"{s}\"")
 }
 
-fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
-    let title = text(args, "title").ok_or_else(|| fail("invalid_request", "Pass a title."))?.to_string();
+fn create(call: &Call, args: &Object) -> Outcome {
+    let title = text(args, "title").ok_or_else(|| invalid("Pass a title."))?.to_string();
     max_len("title", &title, 80)?;
     let kind = opt_choice(args, "kind", &["roblox", "plain"])?;
     let git = opt_bool(args, "git")?.unwrap_or(true);
@@ -141,11 +137,11 @@ fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
         }
         Some(root) => {
             let dir = Path::new(&root);
-            if !dir.is_absolute() || !crate::paths::on_local_disk(&root) {
-                return Err(fail("invalid_request", "workspaceRoot must be a full path on a local disk."));
+            if !dir.is_absolute() || !paths::on_local_disk(&root) {
+                return Err(invalid("workspaceRoot must be a full path on a local disk."));
             }
             if projects::known(&root) {
-                return Err(fail("invalid_request", "That folder is already a project."));
+                return Err(invalid("That folder is already a project."));
             }
             if dir.is_dir() {
                 // an existing folder is always asked about: its files become the AIs' to work in
@@ -154,51 +150,51 @@ fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
                 projects::add(&root, kind.as_deref())
             } else if make_missing {
                 let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
-                    return Err(fail("invalid_request", "workspaceRoot must name a folder inside another."));
+                    return Err(invalid("workspaceRoot must name a folder inside another."));
                 };
-                let parent_str = parent.display().to_string();
-                if !crate::paths::on_local_disk(&parent_str) {
-                    return Err(fail("invalid_request", "workspaceRoot must name a folder on a local disk."));
+                let parent_str = parent.shown();
+                if !paths::on_local_disk(&parent_str) {
+                    return Err(invalid("workspaceRoot must name a folder on a local disk."));
                 }
-                let name = name.to_string_lossy().to_string();
+                let name = name.shown();
                 let card = CardSpec { title: "Make a project".into(), text: format!("Make a new project folder {} in {}.", quote(&name), parent.display()), allow: "Make it".into() };
                 // a new folder in the user's projects folders goes ahead in Full auto; one anywhere else an AI names is
                 // always asked about (it could be made anywhere the app may write)
-                let usual = [projects::default_parent(), projects::default_parent_plain()].iter().any(|p| projects::same(&p.display().to_string(), &parent.display().to_string()));
+                let usual = [projects::default_parent(), projects::default_parent_plain()].iter().any(|p| projects::same(&p.shown(), &parent.shown()));
                 access::environment_gate(call, &caller, card, !usual)?;
-                projects::create(&name, Some(&parent.display().to_string()), git, kind.as_deref())
+                projects::create(&name, Some(&parent.shown()), git, kind.as_deref())
             } else {
-                return Err(fail("invalid_request", "That folder does not exist. Pass createWorkspaceRootIfMissing: true to make it."));
+                return Err(invalid("That folder does not exist. Pass createWorkspaceRootIfMissing: true to make it."));
             }
         }
     };
-    let d = made.map_err(|e| fail("invalid_request", e))?;
-    let path = d["path"].as_str().unwrap_or("").to_string();
-    if projects::describe(&path)["name"].as_str() != Some(title.as_str()) {
+    let d = made.map_err(|e| invalid(e))?;
+    let path = d.text("path").to_string();
+    if projects::describe(&path).str("name") != Some(title.as_str()) {
         let _ = projects::rename(&path, &title);
     }
     let mut out = changed(call, &projects::describe(&path));
-    if let Some(note) = d["note"].as_str().filter(|n| !n.is_empty()) {
+    if let Some(note) = d.str("note").nonempty() {
         out["note"] = json!(note);
     }
     Ok(out)
 }
 
-fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn update(call: &Call, args: &Object) -> Outcome {
     let path = found(args)?;
-    let title = opt_text(args, "title")?.map(|t| clean_ws(&t));
+    let title = opt_text(args, "title")?.map(|t| flat_ws(&t));
     if title.as_deref() == Some("") {
-        return Err(fail("invalid_request", "Give the project a name."));
+        return Err(invalid("Give the project a name."));
     }
     if let Some(t) = &title {
         max_len("title", t, 80)?;
     }
     let kind = opt_choice(args, "kind", &["roblox", "plain", "auto"])?;
     if title.is_none() && kind.is_none() {
-        return Err(fail("invalid_request", "Pass title or kind."));
+        return Err(invalid("Pass title or kind."));
     }
     let caller = access::writing_caller(call.scope)?;
-    let old = projects::describe(&path)["name"].as_str().unwrap_or("").to_string();
+    let old = projects::describe(&path).text("name").to_string();
     let shown = title.clone().unwrap_or_else(|| old.clone());
     let rename_line = title.as_ref().map(|t| format!("Rename {} to {}. Its folder keeps its own name.", quote(&old), quote(t)));
     let kind_line = kind.as_ref().map(|k| match k.as_str() {
@@ -209,19 +205,19 @@ fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
         (Some(r), None) => CardSpec { title: "Rename project".into(), text: r, allow: "Rename it".into() },
         (None, Some(k)) => CardSpec { title: "Change project type".into(), text: k, allow: "Change it".into() },
         (Some(r), Some(k)) => CardSpec { title: "Update project".into(), text: format!("{r} {k}"), allow: "Change it".into() },
-        (None, None) => return Err(fail("invalid_request", "Pass title or kind.")),
+        (None, None) => return Err(invalid("Pass title or kind.")),
     };
     access::environment_gate(call, &caller, card, false)?;
     if let Some(t) = &title {
-        projects::rename(&path, t).map_err(|e| fail("invalid_request", e))?;
+        projects::rename(&path, t).map_err(|e| invalid(e))?;
     }
     if let Some(k) = &kind {
-        projects::set_kind(&path, k).map_err(|e| fail("invalid_request", e))?;
+        projects::set_kind(&path, k).map_err(|e| invalid(e))?;
     }
     Ok(changed(call, &projects::describe(&path)))
 }
 
-fn delete(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn delete(call: &Call, args: &Object) -> Outcome {
     let path = found(args)?;
     let force = opt_bool(args, "force")?.unwrap_or(false);
     let caller = access::writing_caller(call.scope)?;
@@ -229,9 +225,9 @@ fn delete(call: &Call, args: &Map<String, Value>) -> Outcome {
         return Err(fail("thread_not_sendable", "A chat is working in this project. Stop it first."));
     }
     if !force && !chats_in(&path).is_empty() {
-        return Err(fail("invalid_request", "This project has chats. Pass force: true to remove it anyway; its folder and chats stay."));
+        return Err(invalid("This project has chats. Pass force: true to remove it anyway; its folder and chats stay."));
     }
-    let name = projects::describe(&path)["name"].as_str().unwrap_or("").to_string();
+    let name = projects::describe(&path).text("name").to_string();
     let card = CardSpec { title: "Remove project".into(), text: format!("Take {} off your projects. The folder and its chats stay.", quote(&name)), allow: "Remove it".into() };
     access::environment_gate(call, &caller, card, true)?;
     // only off the list: the folder and its chats stay (never `projects::delete`)

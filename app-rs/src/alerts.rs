@@ -3,14 +3,7 @@
 //! user, the Dock icon bounces or the taskbar button flashes. Clicking a Mac notification brings the window forward
 //! and opens that chat. The setting `alerts` (on unless switched off) turns them off.
 
-use std::sync::{
-    Mutex, OnceLock,
-    atomic::{AtomicBool, Ordering},
-};
-
-use serde_json::{Value, json};
-
-use crate::paths;
+use crate::prelude::*;
 
 /// The setting's key in the settings file: on unless set to false.
 pub const KEY: &str = "alerts";
@@ -37,7 +30,7 @@ pub fn set_window(hook: impl Fn(WindowAsk) + Send + 'static) {
 
 fn ask_window(what: WindowAsk) {
     if let Some(h) = WINDOW.get() {
-        (h.lock().unwrap_or_else(|e| e.into_inner()))(what);
+        (lock(&h))(what);
     }
 }
 
@@ -79,7 +72,7 @@ pub fn words(outcome: &Outcome) -> Option<String> {
         Outcome::Done => Some("Finished".into()),
         Outcome::Failed => Some("Stopped: something went wrong".into()),
         Outcome::Needs(why) => {
-            let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+            let why = why.split_whitespace().joined(" ");
             let why = why.trim_end_matches('.');
             Some(if why.is_empty() || why.chars().count() > SHORT { "Needs you".into() } else { format!("Needs you: {why}") })
         }
@@ -113,7 +106,7 @@ pub fn test(chat: &str) -> Value {
 fn clicked(chat: &str) {
     ask_window(WindowAsk::Front);
     if !chat.is_empty() {
-        crate::agents::BUS.put("alert_open", json!({"chat": chat}));
+        agents::BUS.put("alert_open", json!({"chat": chat}));
     }
 }
 
@@ -125,13 +118,12 @@ fn notify(title: &str, body: &str, chat: &str) {
 /// Linux: `notify-send`, when the desktop has it.
 #[cfg(target_os = "linux")]
 fn notify(title: &str, body: &str, _chat: &str) {
-    use crate::paths::Start;
     let Some(exe) = paths::which("notify-send") else { return };
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = Command::new(exe);
     // (`--`: a title that starts with "-" is the title, never an option)
-    cmd.args(["-a", "fridae", "--", title, body]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    cmd.args(["-a", "fridae", "--", title, body]).silent();
     if let Ok(mut child) = cmd.start() {
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             let _ = child.wait();
         });
     }
@@ -169,25 +161,19 @@ fn win_toast_script() -> &'static str {
 
 #[cfg(windows)]
 fn notify(title: &str, body: &str, _chat: &str) {
-    use crate::paths::Start;
     let (title, body) = (title.to_string(), body.to_string());
-    std::thread::spawn(move || {
-        let mut cmd = std::process::Command::new("powershell.exe");
+    thread::spawn(move || {
+        let mut cmd = Command::new("powershell.exe");
         paths::quiet(&mut cmd);
         cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", win_toast_script()])
             .env("FRIDAE_ALERT_TITLE", &title)
             .env("FRIDAE_ALERT_BODY", &body)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .silent();
         if let Ok(mut child) = cmd.start() {
             let _ = child.wait();
         }
     });
 }
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn notify(_title: &str, _body: &str, _chat: &str) {}
 
 /// The Mac: UNUserNotificationCenter, spoken to through the Objective-C runtime. Only an app with a bundle identifier
 /// may use it (the packaged Fridae.app has one; a copy run from a build folder does not, and gets no notifications).

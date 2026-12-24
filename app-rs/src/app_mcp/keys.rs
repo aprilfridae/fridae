@@ -4,14 +4,10 @@
 //! live credential is held in memory alone (the role of T3's ProviderSessionManager) so a kept AI process can be
 //! handed the same key again, and is never written anywhere. App restart: all keys are new.
 
-use std::{
-    collections::HashMap,
-    sync::{LazyLock, Mutex},
-    time::{Duration, Instant, SystemTime},
-};
-
 use base64::Engine;
 use sha2::{Digest, Sha256};
+
+use crate::prelude::*;
 
 /// Who a key speaks for. Modes are never in it: they are read live from the chat on every call.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,7 +60,7 @@ impl Refusal {
 }
 
 /// A key unused this long is refused until its chat's next turn touches it.
-pub const IDLE: Duration = Duration::from_secs(24 * 3600);
+pub const IDLE: Duration = secs(24 * 3600);
 
 struct Record {
     scope: Scope,
@@ -80,7 +76,7 @@ struct Inner {
     live: HashMap<String, (Scope, String)>,
     /// Raw keys revoked lately (memory only, the newest `RETIRED` of them): a kept AI process holds its key until it
     /// is replaced, and anything it prints is still redacted.
-    retired: std::collections::VecDeque<String>,
+    retired: VecDeque<String>,
 }
 
 /// How many revoked keys are still redacted.
@@ -103,7 +99,7 @@ impl std::fmt::Debug for Registry {
 
 /// SHA-256 hex of a raw key: the only form of it the registry and the HTTP sessions keep.
 pub fn hash(raw: &str) -> String {
-    crate::paths::hex(&Sha256::digest(raw.as_bytes()))
+    paths::hex(&Sha256::digest(raw.as_bytes()))
 }
 
 fn real_clock() -> (Instant, SystemTime) {
@@ -123,8 +119,8 @@ impl Registry {
         Registry { clock, inner: Mutex::new(Inner::default()) }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        lock(&self.inner)
     }
 
     /// The chat's key: the same one while its chat, AI and subagent flag are unchanged, else the old one is revoked
@@ -143,7 +139,7 @@ impl Registry {
         }
         revoke_in(&mut inner, chat);
         let mut bytes = [0u8; 32];
-        crate::remote_common::random(&mut bytes);
+        rc::random(&mut bytes);
         let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
         let scope = Scope { chat: chat.to_string(), ai: ai.to_string(), subagent, namespace: super::uuid_v4() };
         inner.by_hash.insert(hash(&raw), Record { scope: scope.clone(), alive: now, expired: false });
@@ -202,14 +198,14 @@ impl Registry {
     }
 
     /// Every string in `v` redacted in place (see `redact`); true when anything changed.
-    pub fn redact_value(&self, v: &mut serde_json::Value) -> bool {
+    pub fn redact_value(&self, v: &mut Value) -> bool {
         let raws = self.raws();
         !raws.is_empty() && redact_value_with(&raws, v)
     }
 
     fn raws(&self) -> Vec<String> {
         let inner = self.lock();
-        inner.live.values().map(|(_, raw)| raw.clone()).chain(inner.retired.iter().cloned()).filter(|r| !r.is_empty()).collect()
+        inner.live.values().map(|(_, raw)| raw.clone()).chain(inner.retired.iter().cloned()).nonempty().collect()
     }
 
     #[cfg(test)]
@@ -243,8 +239,7 @@ fn redact_with(raws: &[String], text: &str) -> Option<String> {
     out
 }
 
-fn redact_value_with(raws: &[String], v: &mut serde_json::Value) -> bool {
-    use serde_json::Value;
+fn redact_value_with(raws: &[String], v: &mut Value) -> bool {
     match v {
         Value::String(s) => match redact_with(raws, s) {
             Some(r) => {

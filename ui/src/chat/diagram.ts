@@ -3,8 +3,8 @@
 import "./diagram.css";
 import { zoom } from "../review/zoom";
 import { relayout } from "./Timeline";
-import { still } from "./PullBar";
-import { copyText } from "./compose";
+import { copyText, still } from "../util";
+import { make } from "../ui/dom";
 
 type Pele = typeof import("pele");
 type Drawn = { node: SVGSVGElement; w: number; h: number } | { err: string };
@@ -105,19 +105,18 @@ function large(fig: HTMLElement, d: { node: SVGSVGElement; w: number; h: number 
 }
 
 function button(cls: string, label: string, icon: string) {
-  const b = document.createElement("button");
-  b.type = "button"; b.className = "icon " + cls; b.title = label; b.setAttribute("aria-label", label); b.innerHTML = icon;
+  const b = make("button", "icon " + cls);
+  b.type = "button"; b.title = label; b.setAttribute("aria-label", label); b.innerHTML = icon;
   return b;
 }
 
 function frame(pre: HTMLElement, src: string): HTMLElement {
-  const fig = document.createElement("div"), bar = document.createElement("div"), pic = document.createElement("button"), err = document.createElement("p");
-  fig.className = "dg wait"; fig.dataset.view = "code";
-  bar.className = "dg-bar";
+  const fig = make("div", "dg wait"), bar = make("div", "dg-bar"), pic = make("button", "dg-pic"), err = make("p", "dg-err");
+  fig.dataset.view = "code";
   const flip = button("dg-flip", "Show the code", I_CODE), copy = button("dg-copy", "Copy the diagram's code", I_COPY);
   bar.append(flip, copy);
-  pic.type = "button"; pic.className = "dg-pic"; pic.title = "Open larger"; pic.setAttribute("aria-label", "Diagram. Open larger.");
-  err.className = "dg-err"; err.setAttribute("role", "note");
+  pic.type = "button"; pic.title = "Open larger"; pic.setAttribute("aria-label", "Diagram. Open larger.");
+  err.setAttribute("role", "note");
   pre.replaceWith(fig);
   fig.append(bar, pic, pre, err);
   const view = (code: boolean) => {

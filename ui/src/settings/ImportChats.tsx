@@ -19,7 +19,7 @@ import { SearchBar } from "../sidebar/SearchBar";
 import { closeSetup } from "../windows";
 import { machineOf } from "../remote/route";
 import { Fold } from "./Fold";
-import { again, broke, button, ended, fresh, hint, landed, newest, opened, outcome, placeOf, plainly, plural, seen, tabsOf, type Job, type Listed, type Look, type Place, type Row, type Source } from "./importJob";
+import { again, broke, button, ended, fresh, hint, landed, names, newest, opened, outcome, placeOf, plainly, plural, seen, tabsOf, type Job, type Listed, type Look, type Place, type Row, type Source } from "./importJob";
 
 const URL = "/api/chat-import", FILE = "export";
 const PLACES: [Place, string][] = [["own", "Project per folder"], ["one", "One project"], ["none", "No project"]];
@@ -77,7 +77,7 @@ async function follow() {
 function Chat({ r, i, on, where, onTick }: { r: Row; i: number; on: boolean; where: string; onTick(e: MouseEvent): void }) {
   return (
     <li style={{ "--i": Math.min(i, 6) }}>
-      <button type="button" class="im-row" role="checkbox" aria-checked={on ? "true" : "false"} title={[r.origin, r.folder].filter(Boolean).join(" · ")} onClick={onTick}>
+      <button type="button" class="im-row" role="checkbox" aria-checked={on} title={[r.origin, r.folder].filter(Boolean).join(" · ")} onClick={onTick}>
         <span class="sh-box" aria-hidden="true">{on && Check}</span><b>{r.name}</b><small>{where}</small>
       </button>
     </li>
@@ -98,7 +98,7 @@ function Said({ job, list }: { job: Job; list?: Listed }) {
 
 function Chats({ id }: { id: string }) {
   const { looks, job } = page.use(), k = looks[id], list = k?.list, mine = job?.source === id ? job : null;
-  const projects = useStore((s) => s.projects).filter((p) => !machineOf(p.path));
+  const projects = useStore("projects").filter((p) => !machineOf(p.path));
   const [query, setQuery] = useState(""), [tab, setTab] = useState("all"), [picked, setPicked] = useState<Set<string>>(new Set()), last = useRef("");
   const [wish, setWish] = useState<Place>("own"), [one, setOne] = useState(""), [error, setError] = useState("");
   const rows = useMemo(() => fresh(list), [list]), folders = list?.folders || [], tabs = useMemo(() => tabsOf(rows, folders), [rows]);
@@ -193,8 +193,6 @@ function FromFile() {
   );
 }
 
-const several = (all: string[]) => all.join(", ").replace(/, ([^,]*)$/, " and $1");
-
 export function ImportChats({ onReady }: { onReady?: () => void }) {
   const { sources, why, job } = page.use(), running = !!job?.running, web = useStore((s) => !!s.status.web_mode);
   useEffect(() => { void begin(); return () => { if (!page.get().job?.running) put({ job: null }); }; }, []);
@@ -214,9 +212,9 @@ export function ImportChats({ onReady }: { onReady?: () => void }) {
     <Group id="set-import-chats" title="This computer" bare>
       <div class="sg">
         {here.map((s) => <App key={s.id} s={s} />)}
-        {!here.length && <SettingsRow title="No other AI apps found" desc={`fridae looks for ${several(gone)}.`} />}
+        {!here.length && <SettingsRow title="No other AI apps found" desc={`fridae looks for ${names(gone)}.`} />}
       </div>
-      {here.length > 0 && gone.length > 0 && <p class="st-note">Also reads {several(gone)} when {gone.length === 1 ? "it is" : "they are"} on this computer.</p>}
+      {here.length > 0 && gone.length > 0 && <p class="st-note">Also reads {names(gone)} when {gone.length === 1 ? "it is" : "they are"} on this computer.</p>}
     </Group>
     {!web && <FromFile />}
   </>;

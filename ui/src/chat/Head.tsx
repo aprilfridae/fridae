@@ -1,17 +1,16 @@
 import { useLayoutEffect, useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
-import { cssZoom } from "../util";
+import { clockTime, cssZoom, halt, listen } from "../util";
 import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { closePops, rowOf, modelOf } from "./compose";
 import { isHome, machineOf, nameOf } from "../remote/route";
 import { cell, useStore } from "../store";
-import { ChatJobs } from "./ChatJobs";
 import { archiveChat } from "../sidebar/ProjectMenu";
 import { PullBar } from "./PullBar";
 import { jumpToLatest, useLatest, scrollFromBar } from "./Timeline";
-import { FindBar, finder, findClose } from "./Find";
-import { ChangesSheet, changesShown, changesClose, changesToggle, changesPrefetch, sheet, peek, peekShown, SeeChanges } from "../changes/Changes";
+import { FindBar, finder, findClose } from "./finder";
+import { ChangesSheet, changesShown, changesClose, changesToggle, changesPrefetch, sheet, peek, peekShown, SeeChanges } from "../changes/state";
 import { ContextTop } from "./Context";
 import { ovMode } from "../overview/mode";
 import { lib } from "../promos/lib";
@@ -19,7 +18,7 @@ import { connections } from "../promos/data";
 import { shortsAccount } from "../promos/library";
 import { shortsCrumb, ShortsTools } from "../promos/ShortsTools";
 import { Skyline } from "../project/Skyline";
-import { Chevron, ChangesIcon } from "../ui/icons";
+import { ChangesIcon, Chevron, stroke } from "../ui/icons";
 import { askDeleteChat } from "../sidebar/DeleteChat";
 import { exportChat } from "./convo";
 import { Stars } from "./Twinkle";
@@ -28,12 +27,16 @@ import { ProjectBadgeMark } from "../ui/projectIcon";
 import { pal } from "../palette/state";
 import { FeedbackText, feedbackClass, type Feedback } from "./Feedback";
 
-import { ProjectStrip, stripOpen, closeProject, openProject } from "../project/Project";
-import { RunningServersPill } from "../project/ProjectScripts";
+import { ProjectStrip, stripOpen, closeProject, openProject } from "../project/strip";
+import { RunningServersPill } from "../project/scripts";
+import { later } from "../ui/later";
+import { make } from "../ui/dom";
 
 // Keep the current drawer through pointerdown. The click swaps its body in place.
 const headerTriggers = "#b-proj, #b-chat-settings, #chat-changes";
 
+const ChatJobs = later(() => import("./ChatJobs").then((m) => m.ChatJobs));
+const showJobs = () => ChatJobs.first(() => stripOpen.set("jobs"));
 function toggleStrip(which: "chat" | "project" = "project") {
   if (stripOpen.get() === which) {
     closeProject();
@@ -59,11 +62,10 @@ export function closeTopNote() { clearTimeout(noteT); if (topNote.get()) topNote
 const barTaken = () => stripOpen.get() || changesShown(sheet.get()) || !!(finder.get().open && H.current) || pal.get().open;
 export function showTopNote(text: string, more?: HTMLElement): boolean {
   const bar = document.querySelector<HTMLElement>('.headfold[data-keep="headout"]'), b = document.body.classList;
-  if (H.view !== "chat" || !bar?.offsetParent || b.contains("setup") || b.contains("usage") || b.contains("routines") || barTaken()) return false;
+  if (H.view !== "chat" || !bar?.offsetParent || b.contains("setup") || b.contains("usage") || barTaken()) return false;
   /* the drawer hugs the words as the message box's message does: one line up to about 52ch, then they wrap */
-  const probe = document.createElement("div"), msg = probe.appendChild(document.createElement("div"));
-  probe.className = "top-note"; msg.className = feedbackClass(text); msg.textContent = text;
-  if (more) msg.appendChild(document.createElement("span")).appendChild(more.cloneNode(true));
+  const probe = make("div", "top-note"), msg = probe.appendChild(make("div", feedbackClass(text), text));
+  if (more) msg.appendChild(make("span")).appendChild(more.cloneNode(true));
   probe.style.cssText = "position:absolute;left:0;top:0;width:max-content;visibility:hidden;pointer-events:none";
   bar.appendChild(probe);
   const note = { text, more, w: Math.ceil(probe.getBoundingClientRect().width / cssZoom()) };
@@ -84,8 +86,8 @@ export function TopBar() {
   const mode = ovMode.use(),
     actOpen = stripOpen.use(),
     csOpen = changesShown(sheet.use());
-  const nav = useStore((s) => s.nav),
-    projectsList = useStore((s) => s.projects);
+  const nav = useStore("nav"),
+    projectsList = useStore("projects");
   const view = H.view,
     curProj = H.curProj,
     page = H.isPage(view),
@@ -176,13 +178,13 @@ function metaOf(p: any): string {
   if (!p) text = "";
   else if (H.isHelper(p)) { const m = H.memberOf(p.id), sw = m && H.SW[m.status]; text = [p.runsOn || H.aiName(H.chatAi(p)), sw && !(p.busy && m.status === "working") ? sw.word : H.xpState(p)[0]].join(" · "); }
   else if (p.busy) text = "";
-  else if (live) text = "Overnight until " + new Date(p.overnight * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  else if (live) text = "Overnight until " + clockTime(new Date(p.overnight * 1000));
   else if (p.last === "Needs you" || p.last === "Stopped") text = p.last;
   else if (p.last === "Needs attention") text = "Stopped with an error";
   return text;
 }
 
-const ARROW = <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 1.5v7M1.5 5.5 5 9l3.5-3.5" /></svg>;
+const ARROW = stroke(10, 10, 1.6, "M5 1.5v7M1.5 5.5 5 9l3.5-3.5");
 function Latest({ busy }: { busy: boolean }) {
   return (
     <div class={"hf-latest" + (busy ? " busy" : "")}>
@@ -194,16 +196,7 @@ function Latest({ busy }: { busy: boolean }) {
   );
 }
 
-export function ChatActions({
-  p,
-  label, onFinish, onDelete, panel = false,
-}: {
-  panel?: boolean;
-  onFinish?: () => void;
-  onDelete?: () => void;
-  p: any;
-  label: string;
-}) {
+function ChatActions({ p, label }: { p: any; label: string }) {
   const [editing, edit] = useState(false),
     [error, setError] = useState(""),
     [saving, save] = useState(false);
@@ -228,7 +221,6 @@ export function ChatActions({
       if (!r || r.ok === false) throw Error();
       p.name = name;
       poke();
-      onFinish?.();
       edit(false);
     } catch {
       setError("Couldn’t rename this chat. Try again.");
@@ -246,8 +238,7 @@ export function ChatActions({
         }}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
+            halt(e);
             edit(false);
           }
         }}
@@ -285,43 +276,41 @@ export function ChatActions({
       </button>
   );
   const actions = <>
-      {panel && regular && <button class="pd-btn quiet" id="chat-jobs-open" onClick={() => stripOpen.set("jobs")}>
+      {regular && <button class="pd-btn quiet" id="chat-jobs-open" onClick={showJobs}>
         <ActionIcon path="M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v5l3 2" />Scheduled jobs{Chevron}
       </button>}
       {p.started && (
         <button
           class="pd-btn quiet"
           onClick={() => {
-            (onFinish || closeProject)();
+            closeProject();
             void exportChat(p);
           }}
         >
-          {panel && <ActionIcon path="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" />}Export Markdown{panel && Chevron}
+          <ActionIcon path="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" />Export Markdown{Chevron}
         </button>
       )}
       {regular && !p.busy && !machineOf(p.id) && (
         <button
           class="pd-btn quiet"
           onClick={() => {
-            (onFinish || closeProject)();
-            void archiveChat(p.id, p.name).then(() => onFinish?.());
+            closeProject();
+            void archiveChat(p.id, p.name);
           }}
         >
-          {panel && <ActionIcon path="M3 4h18v5H3zM5 9v11h14V9M10 13h4" />}{panel ? "Archive chat" : "Archive"}{panel && Chevron}
+          <ActionIcon path="M3 4h18v5H3zM5 9v11h14V9M10 13h4" />Archive chat{Chevron}
         </button>
       )}
         <button
           class="pd-btn quiet ps-danger"
           onClick={() => {
-            (onFinish || closeProject)();
-            if (onDelete) onDelete(); else askDeleteChat(p.id);
+            closeProject();
+            askDeleteChat(p.id);
           }}
         >
-          {panel && <ActionIcon path="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" />}{H.isHelper(p) ? "Delete expert" : "Delete chat"}{panel && Chevron}
+          <ActionIcon path="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" />{H.isHelper(p) ? "Delete expert" : "Delete chat"}{Chevron}
         </button>
   </>;
-  if (!panel) return <div class="ps-line"><span class="ps-label">Current chat</span>{nameButton}
-    {label && <small id="chat-meta">{label}</small>}<span class="grow" />{actions}</div>;
   const ai = H.chatAi(p);
   return (
     <>
@@ -338,7 +327,7 @@ export function ChatActions({
 }
 
 function ActionIcon({ path }: { path: string }) {
-  return <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={path}/></svg>;
+  return stroke(17, 24, 1.6, path);
 }
 
 function ChatSettings({ children }: { children: import("preact").ComponentChildren }) {
@@ -367,13 +356,12 @@ export function ChatHead() {
     pk = peekShown(peek.use()),
     latest = useLatest();
   useEffect(() => {
-    const showJobs = () => {
+    const jobs = () => {
       if (!p || H.view !== "chat") return H.sayTop("Open a chat to schedule jobs.");
       changesClose();
-      stripOpen.set("jobs");
+      showJobs();
     };
-    window.addEventListener("fridae-chat-jobs", showJobs);
-    return () => window.removeEventListener("fridae-chat-jobs", showJobs);
+    return listen(window, "fridae-chat-jobs", jobs);
   }, [p]);
   /* one of the bar's own drawers, or another view, sends the message back up for good */
   const taken = actOpen || cs || !!(fo && H.current) || palOpen || H.view !== "chat";
@@ -398,11 +386,7 @@ export function ChatHead() {
         ) : (
           <ChatSettings>
             {p ? (
-                <ChatActions panel
-                  key={p.id}
-                  p={p}
-                  label={label}
-                />
+                <ChatActions key={p.id} p={p} label={label} />
             ) : <p class="cd-note">Start a chat to see its settings.</p>}
           </ChatSettings>
         ),

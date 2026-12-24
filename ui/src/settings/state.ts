@@ -15,13 +15,12 @@ const TARGETS: Record<string, string> = {
 };
 export const resolvePage = (id: string) => LEGACY[id] || id;
 
-const onShow: Record<string, (() => void)[]> = {}, onOpen: ((page: string, asked: boolean) => void)[] = [], onAny: (() => void)[] = [];
+const onShow: Record<string, (() => void)[]> = {}, onOpen: ((page: string, asked: boolean) => void)[] = [];
 export function whenShown(pages: string[], f: () => void) {
   pages.forEach((raw) => { const p = resolvePage(raw), list = (onShow[p] ||= []); if (!list.includes(f)) list.push(f); });
   if (shown(...pages)) queueMicrotask(f);
 }
 export const whenOpened = (f: (page: string, asked: boolean) => void) => { onOpen.push(f); };
-export const whenPageChanges = (f: () => void) => { onAny.push(f); };
 export function shown(...pages: string[]) {
   const s = store.get().settings;
   return s.open && pages.some((p) => resolvePage(p) === resolvePage(s.page));
@@ -30,7 +29,6 @@ export function showPage(raw: string, target?: string) {
   let name = resolvePage(raw);
   if (!PAGES.some((p) => p.id === name)) name = "general";
   store.set({ settings: { ...store.get().settings, page: name, target: target || TARGETS[raw] } });
-  onAny.forEach((f) => f());
   (onShow[name] || []).forEach((f) => f());
 }
 export function openSettings(page?: string) {

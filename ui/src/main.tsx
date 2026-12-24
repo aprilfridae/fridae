@@ -1,10 +1,10 @@
 /* Entry bundle: core chat & sidebar load immediately; secondary screens split into lazy /chunks/* modules. */
 import "./base.css";
 import { render, type ComponentType } from "preact";
-import { useEffect, useState } from "preact/hooks";
-import { Asks } from "./remote/Pair";
+import { Asks } from "./remote/Asks";
 import { bootApp } from "./app/events";
-import { store, useStore, type State } from "./store";
+import { store, useStore } from "./store";
+import { laterWhen } from "./ui/later";
 import { host, setHost } from "./host";
 import * as ai from "./ai";
 import { zoom } from "./review/zoom";
@@ -13,7 +13,6 @@ import { skCount, skOpen } from "./settings/skills-data";
 import { Sidebar, SideOver } from "./sidebar/Sidebar";
 import * as windows from "./windows";
 import { loadUsage, loadUsageSoon } from "./usage/usage";
-import { loadRoutines, loadRoutinesSoon } from "./routines/routines";
 import { installCopyClean } from "./util";
 /* All screen stylesheets live here so esbuild emits one consolidated /app.css without unloaded chunk styles. */
 import "./review/review.css";
@@ -35,7 +34,7 @@ import { ChatMain, TopBar, chat } from "./chat/index";
 import { onEngine } from "./promos/engine";
 import { upsert } from "./promos/lib";
 import { openShort } from "./promos/library";
-import { ProjectPanel, project } from "./project/Project";
+import { pd, project, stripOpen } from "./project/strip";
 import { WindowBar, setUpFrame } from "./ui/WindowBar";
 import { api } from "./api";
 import { pal } from "./palette/state";
@@ -45,54 +44,25 @@ import { boxStatus, start as startRemote, withHistory, withProjects } from "./re
 
 let ovMod: { stats?: () => any; kstats?: (w?: boolean, h?: string) => any } = {};
 
-function gatedLazy<P extends Record<string, any>>(pickOpen: (s: State) => boolean, load: () => Promise<ComponentType<P>>, keepMounted = false): ComponentType<P> {
-  let Cached: ComponentType<P> | null = null, pending: Promise<ComponentType<P>> | null = null;
-  return function LazyScreen(props: P) {
-    const active = useStore(pickOpen), [Comp, setComp] = useState<ComponentType<P> | null>(() => Cached);
-    useEffect(() => {
-      if (!active || Cached) return;
-      let alive = true;
-      pending = pending || load().then((c) => (Cached = c));
-      void pending.then((c) => { if (alive) setComp(() => c); }, () => {
-        pending = null;
-        try { const k = "fridae_chunk_reload"; if (Date.now() - Number(sessionStorage.getItem(k) || "0") > 5000) { sessionStorage.setItem(k, String(Date.now())); location.reload(); } } catch {}
-      });
-      return () => { alive = false; };
-    }, [active]);
-    return Comp && (active || keepMounted) ? <Comp {...props} /> : null;
-  };
-}
-
 const newProject = {
   open() { host.loadProjects(); setTimeout(() => (document.getElementById("np-name") as HTMLInputElement | null)?.focus(), 0); },
 };
 
-let PaletteCached: ComponentType<any> | null = null, palettePending: Promise<ComponentType<any>> | null = null;
-function LazyPalette() {
-  const open = pal.use().open, [Comp, setComp] = useState<ComponentType<any> | null>(() => PaletteCached);
-  useEffect(() => {
-    if (!open || PaletteCached) return;
-    let alive = true;
-    palettePending = palettePending || import("./palette/Palette").then((m) => {
-      PaletteCached = m.Palette;
-      const cur = pal.get();
-      if (cur.open) pal.set({ ...cur, n: cur.n + 1 });
-      return m.Palette;
-    });
-    void palettePending.then((c) => { if (alive) setComp(() => c); }, () => { palettePending = null; });
-    return () => { alive = false; };
-  }, [open]);
-  return Comp ? <Comp /> : null;
-}
+const LazyPalette = laterWhen(() => pal.use().open, () => import("./palette/Palette").then((m) => {
+  const cur = pal.get();
+  if (cur.open) pal.set({ ...cur, n: cur.n + 1 });
+  return m.Palette;
+}), true);
 
 const screens: Record<string, ComponentType<any>> = {
-  sidebar: Sidebar, "side-over": SideOver, chat: ChatMain, "chat-top": TopBar, project: ProjectPanel, "win-bar": WindowBar,
-  lightbox: gatedLazy((s) => !!s.light, () => import("./review/Lightbox").then((m) => m.Lightbox), true),
-  newproj: gatedLazy((s) => s.nav.view === "newproj", () => import("./project/NewProject").then((m) => m.NewProject)),
-  settings: gatedLazy((s) => s.settings.open, () => import("./settings/Settings").then((m) => m.Settings)),
-  usage: gatedLazy((s) => s.usageOpen, () => import("./usage/UsageWindow").then((m) => m.UsageWindow)),
-  promos: gatedLazy((s) => s.nav.view === "promos", () => import("./promos/Promos").then((m) => m.Promos)),
-  overview: gatedLazy((s) => s.nav.view === "all", async () => {
+  sidebar: Sidebar, "side-over": SideOver, chat: ChatMain, "chat-top": TopBar, "win-bar": WindowBar,
+  project: laterWhen(() => { const open = pd.use().open, strip = stripOpen.use(); return open && !strip; }, () => import("./project/Project").then((m) => m.ProjectPanel)),
+  lightbox: laterWhen(() => useStore((s) => !!s.light), () => import("./review/Lightbox").then((m) => m.Lightbox), true),
+  newproj: laterWhen(() => useStore((s) => s.nav.view === "newproj"), () => import("./project/NewProject").then((m) => m.NewProject)),
+  settings: laterWhen(() => useStore((s) => s.settings.open), () => import("./settings/Settings").then((m) => m.Settings)),
+  usage: laterWhen(() => useStore("usageOpen"), () => import("./usage/UsageWindow").then((m) => m.UsageWindow)),
+  promos: laterWhen(() => useStore((s) => s.nav.view === "promos"), () => import("./promos/Promos").then((m) => m.Promos)),
+  overview: laterWhen(() => useStore((s) => s.nav.view === "all"), async () => {
     const [ov, g, k] = await Promise.all([import("./overview/Overview"), import("./overview/graph"), import("./overview/Knowledge")]);
     ovMod = { stats: g.stats, kstats: k.kstats };
     return ov.Overview;
@@ -117,7 +87,7 @@ w.fridae = {
   mount, store, zoom, setHost, ai, windows, chat, command: runCommand, promos: promosProxy, project, newProject, api,
   overview: { stats: () => ovMod.stats?.() ?? null, knowledge: (where?: boolean, how?: string) => ovMod.kstats?.(where, how) ?? null },
   settings: { open: openSettings, close: closeSettings, show: showPage, rag: () => import("./settings/Rag").then((m) => m.loadRag()) },
-  usage: { load: loadUsage, soon: loadUsageSoon }, routines: { load: loadRoutines, soon: loadRoutinesSoon }, skills: { open: skOpen, count: skCount },
+  usage: { load: loadUsage, soon: loadUsageSoon }, skills: { open: skOpen, count: skCount },
   remote: { start: startRemote, withProjects, withHistory, boxStatus, machineOf: remoteRoute.machineOf, bare: remoteRoute.bare, homeOf: remoteRoute.homeOf, isHome: remoteRoute.isHome, at: remoteRoute.at },
 };
 
@@ -133,6 +103,6 @@ setInterval(() => { if (!document.hidden) loadUsage(); }, 60000);
 
 import "./chat/fileCard.css";
 import "./ui/coffee.css";
-/* Last, so its margins and window sizes hold on every screen. */
+/* After every screen's own styles above, so its margins hold on them. */
 import "./layout.css";
 import "./chat/audioCard";

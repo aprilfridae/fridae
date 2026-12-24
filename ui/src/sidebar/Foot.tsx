@@ -6,9 +6,9 @@ import { H } from "../chat/host";
 import { host } from "../host";
 import { installs } from "../settings/catalog";
 import { shortsEnabled } from "../promos/model";
-import { closeRoutines, closeSetup, closeUsage, openRoutines, openSetup, openUsage } from "../windows";
+import { closeSetup, closeUsage, openSetup, openUsage } from "../windows";
 import { goScreen } from "../screen";
-import { AgentIcon, KnowledgeIcon } from "../ui/icons";
+import { KnowledgeIcon } from "../ui/icons";
 
 const ChatIcon = <svg aria-hidden="true" width="16" height="16" viewBox="6 6 88 88" fill="currentColor"><path d="m77.801 11.199h-55.602c-6.8008 0-12.199 5.5-12.199 12.199v34.199c0 6.6992 5.5 12.199 12.199 12.199l5.8008 0.003906-1.6992 14.199c-0.60156 3.6992 3.5 6.1016 6.5 3.8984l18.5-18.199h26.5c6.8008 0 12.199-5.5 12.199-12.199v-34.102c0-6.7969-5.5-12.199-12.199-12.199zm-49.102 35.301c-3.3008 0-6-2.6992-6-6s2.6992-6 6-6 6.1016 2.6992 6.1016 6-2.8008 6-6.1016 6zm21.301 0c-3.3008 0-6-2.6992-6-6s2.6992-6 6-6 6.1016 2.6992 6.1016 6c-0.10156 3.3008-2.8008 6-6.1016 6zm21.301 0c-3.3008 0-6-2.6992-6-6s2.6992-6 6-6 6.1016 2.6992 6.1016 6c-0.10156 3.3008-2.8008 6-6.1016 6z" /></svg>;
 const UsageIcon = <svg aria-hidden="true" width="16" height="16" viewBox="5 5 90 90" fill="currentColor"><path fill-rule="evenodd" d="M30.55,60.926h15.2c0.467,0,0.851,0.166,1.149,0.5c0.334,0.301,0.5,0.684,0.5,1.15 v23.65c0,0.465-0.166,0.85-0.5,1.148c-0.299,0.334-0.683,0.5-1.149,0.5h-15.2c-0.467,0-0.866-0.166-1.199-0.5 c-0.334-0.299-0.5-0.684-0.5-1.148v-23.65c0-0.467,0.166-0.85,0.5-1.15C29.684,61.092,30.083,60.926,30.55,60.926z M5,35.727 c0-0.434,0.167-0.801,0.5-1.102c0.3-0.332,0.684-0.5,1.149-0.5h15.201c0.467,0,0.866,0.168,1.199,0.5 c0.301,0.301,0.45,0.668,0.45,1.102v50.5c0,0.465-0.149,0.85-0.45,1.148c-0.333,0.334-0.732,0.5-1.199,0.5H6.649 c-0.466,0-0.85-0.166-1.149-0.5C5.167,87.076,5,86.691,5,86.227V35.727z M54.25,12.125H69.5c0.467,0,0.851,0.168,1.149,0.5 c0.334,0.268,0.5,0.635,0.5,1.102v72.5c0,0.465-0.166,0.85-0.5,1.148c-0.299,0.334-0.683,0.5-1.149,0.5H54.25 c-0.433,0-0.816-0.166-1.149-0.5c-0.301-0.299-0.451-0.684-0.451-1.148v-72.5c0-0.467,0.15-0.834,0.451-1.102 C53.434,12.293,53.817,12.125,54.25,12.125z M76.55,35.727c0-0.434,0.15-0.801,0.45-1.102c0.3-0.332,0.684-0.5,1.149-0.5h15.25 c0.434,0,0.817,0.168,1.15,0.5c0.301,0.301,0.45,0.668,0.45,1.102v50.5c0,0.465-0.149,0.85-0.45,1.148 c-0.333,0.334-0.717,0.5-1.15,0.5h-15.25c-0.466,0-0.85-0.166-1.149-0.5c-0.3-0.299-0.45-0.684-0.45-1.148V35.727z" /></svg>;
@@ -16,7 +16,7 @@ const SetupIcon = <svg aria-hidden="true" width="16" height="16" viewBox="1 1 98
 const PromosIcon = <svg aria-hidden="true" width="16" height="16" viewBox="8.33 8.33 83.34 83.34" fill="currentColor"><path fill-rule="evenodd" d="m63.336 13.543c3.4453 0 6.2227-0.003907 8.4609 0.17969 2.2773 0.18359 4.2773 0.58203 6.1289 1.5234 2.9414 1.5 5.3281 3.8867 6.8281 6.8281 0.94141 1.8516 1.3398 3.8516 1.5234 6.1289 0.18359 2.2383 0.17969 5.0156 0.17969 8.4609v26.672c0 3.4453 0.003907 6.2227-0.17969 8.4609-0.18359 2.2773-0.58203 4.2773-1.5234 6.1289-1.5 2.9414-3.8867 5.3281-6.8281 6.8281-1.8516 0.94141-3.8516 1.3398-6.1289 1.5234-2.2383 0.18359-5.0156 0.17969-8.4609 0.17969h-26.672c-3.4453 0-6.2227 0.003907-8.4609-0.17969-2.2773-0.18359-4.2773-0.58203-6.1289-1.5234-2.9414-1.5-5.3281-3.8867-6.8281-6.8281-0.94141-1.8516-1.3398-3.8516-1.5234-6.1289-0.18359-2.2383-0.17969-5.0156-0.17969-8.4609v-26.672c0-3.4453-0.003907-6.2227 0.17969-8.4609 0.18359-2.2773 0.58203-4.2773 1.5234-6.1289 1.5-2.9414 3.8867-5.3281 6.8281-6.8281 1.8516-0.94141 3.8516-1.3398 6.1289-1.5234 2.2383-0.18359 5.0156-0.17969 8.4609-0.17969zm-19.883 21.184c-1.207 0.085938-2.3164 0.69141-3.0391 1.6602-0.83203 1.1094-0.83203 3.0977-0.83203 7.0742v13.078c0 3.9766 0 5.9648 0.83203 7.0742 0.72266 0.96875 1.832 1.5742 3.0391 1.6602 1.3828 0.10156 3.0547-0.97656 6.3984-3.1289l10.176-6.5391c2.9023-1.8633 4.3555-2.7969 4.8555-3.9805 0.44141-1.0391 0.44141-2.2109 0-3.25-0.5-1.1836-1.9531-2.1172-4.8555-3.9805l-10.176-6.5391c-3.3438-2.1523-5.0156-3.2305-6.3984-3.1289z" /></svg>;
 
 function Update() {
-  const u = useStore((s) => s.status?.update || null) || {}, polls = useStore((s) => s.polls);
+  const u = useStore((s) => s.status?.update || null) || {}, polls = useStore("polls");
   const [sure, setSure] = useState(false), [going, setGoing] = useState(false);
   const t = useRef(0), tip = useRef<string | undefined>(undefined), said = useRef("");
   const ready = u.status === "ready", busy = u.status === "downloading";
@@ -41,7 +41,7 @@ const NavBtn = ({ id, label, title, active, show = true, onClick, children }: {
 }) => (
   <button
     class={(active ? "on" : "") + (show ? "" : " gone")} id={id} aria-label={label} title={title}
-    aria-pressed={active ? "true" : "false"} aria-hidden={show ? undefined : "true"} tabIndex={show ? undefined : -1}
+    aria-pressed={active} aria-hidden={show ? undefined : "true"} tabIndex={show ? undefined : -1}
     onClick={onClick}
   >
     {children}
@@ -50,12 +50,12 @@ const NavBtn = ({ id, label, title, active, show = true, onClick, children }: {
 
 export function Foot() {
   const welcome = useStore((s) => !!(s.status as any)?.first_run);
-  const off = useStore((s) => s.notConnected), usage = useStore((s) => s.usageOpen);
-  const setup = useStore((s) => s.settings.open), routines = useStore((s) => s.routinesOpen);
+  const off = useStore("notConnected"), usage = useStore("usageOpen");
+  const setup = useStore((s) => s.settings.open);
   const view = useStore((s) => s.nav.view), available = installs.use().shorts === "on", shorts = useStore(s => available && shortsEnabled(s.status, s.projects.find(p => p.path === (s.nav.proj ?? s.nav.home))));
   const said = off ? `Not connected: ${off.join(", ")}. Press to see how to fix it.` : undefined;
   const foot = useRef<HTMLDivElement>(null), seg = useRef<HTMLElement>(null);
-  const here = setup ? "setup" : usage ? "usage" : routines ? "routines" : view === "promos" ? "promos" : view === "all" ? "all" : "chat";
+  const here = setup ? "setup" : usage ? "usage" : view === "promos" ? "promos" : view === "all" ? "all" : "chat";
 
   useEffect(() => {
     requestAnimationFrame(() => H.slideMark(seg.current));
@@ -77,7 +77,7 @@ export function Foot() {
     return () => ro.disconnect();
   }, []);
 
-  const toPage = (v: string) => goScreen(() => { closeSetup(); closeUsage(); closeRoutines(); if (view !== v) host.setView(v); });
+  const toPage = (v: string) => goScreen(() => { closeSetup(); closeUsage(); if (view !== v) host.setView(v); });
   return (
     <div class="side-foot" ref={foot}>
       <Update />

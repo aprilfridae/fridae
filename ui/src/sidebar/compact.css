@@ -30,4 +30,5 @@ html.compact-nav {
   body.nav-open :is(#side, .modal > .st-nav) { translate: none; visibility: inherit; transition-delay: 0s; }
   body.nav-open .brand span { display: inline; }
   .stage > #top, .modal .st-main > :is(.st-head, .top) { padding-left: 52px; }
+  .main > .dock { padding-inline: 12px; }
 }

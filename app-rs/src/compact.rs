@@ -1,15 +1,11 @@
 //! Chat hand-over compaction and lightweight no-tool writer runs (summaries, Librarian answers,
 //! skill advice, and commit messages) with secret masking, strict timeouts, and cancellation.
 
-use crate::{paths, usage};
-use regex::Regex;
-use serde_json::Value;
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-    sync::{Arc, LazyLock, atomic::{AtomicBool, Ordering}, mpsc},
-    time::{Duration, Instant},
-};
+use crate::prelude::*;
+use crate::usage;
+
+#[cfg(test)]
+use {regex::Regex, std::sync::LazyLock};
 
 #[cfg(test)]
 pub const MODELS: [&str; 3] = crate::opencode::WRITERS;
@@ -17,7 +13,7 @@ pub const MODELS: [&str; 3] = crate::opencode::WRITERS;
 /// Wall-clock time budgets for a writer run.
 pub struct Limits { pub all: Duration, pub one: Duration, pub reserve: Duration }
 
-pub const LIMITS: Limits = Limits { all: Duration::from_secs(120), one: Duration::from_secs(45), reserve: Duration::from_secs(30) };
+pub const LIMITS: Limits = Limits { all: secs(120), one: secs(45), reserve: secs(30) };
 pub const SUMMARY_MAX: usize = 2_600;
 const INPUT_CAP: usize = 120_000;
 const INPUT_HEAD: usize = 20_000;
@@ -39,7 +35,7 @@ pub fn older_text(lines: &[String]) -> String {
     let lines: Vec<String> = lines.iter().map(|l| {
         let n = l.chars().count();
         if n <= LINE_CAP { return l.clone(); }
-        let head: String = l.chars().take(LINE_CAP / 2).collect();
+        let head = clamp_chars(&l, LINE_CAP / 2);
         let tail: String = l.chars().skip(n - LINE_CAP / 2).collect();
         format!("{head} [... a part of this message is left out here ...] {tail}")
     }).collect();
@@ -61,12 +57,12 @@ pub fn mask(text: &str) -> String { mask_with(text, &known_secrets()) }
 pub(crate) fn known_secrets() -> Vec<String> {
     let mut out = Vec::new();
     let config = paths::load_config_arc();
-    for key in ["gemini_key", "plugin_token"] { out.extend(config.get(key).and_then(Value::as_str).map(str::to_string)); }
+    for key in ["gemini_key", "plugin_token"] { out.extend(config.owned(key)); }
     if let Some(tok) = crate::github::read_token() { out.push(tok); }
     let named = ["claude", "cursor", "gemini", "chatgpt", "opencode"].iter()
         .flat_map(|ai| paths::plan_keys(ai).iter().copied())
         .chain(["GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"]);
-    for name in named { out.extend(std::env::var(name).ok()); }
+    for name in named { out.extend(env::var(name).ok()); }
     out.retain(|s| s.trim().chars().count() >= 8);
     out
 }
@@ -120,15 +116,13 @@ fn mask_for_sharing_with(text: &str, home: &str, user: &str) -> String {
 }
 
 fn mask_with(text: &str, secrets: &[String]) -> String {
-    static PEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----").unwrap());
-    static COOKIE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"_\|WARNING:-DO-NOT-SHARE-THIS[^\s"']*"#).unwrap());
-    static SHAPES: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\b(?:sk-[A-Za-z0-9_-]{12,}|[sr]k_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[a-z]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})").unwrap()
-    });
-    static BEARER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(bearer|basic)(\s+)([A-Za-z0-9._~+/=-]{12,})").unwrap());
-    static NAMED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|key|cookie|auth)[A-Za-z0-9_]*)(["']?\s*[:=]\s*["']?)([^\s"',;&]{8,})"#).unwrap());
-    static HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[0-9a-fA-F]{32,}").unwrap());
-    static RUNS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9+/_-]{40,}={0,2}").unwrap());
+    static PEM: Pattern = Pattern::new(r"-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----");
+    static COOKIE: Pattern = Pattern::new(r#"_\|WARNING:-DO-NOT-SHARE-THIS[^\s"']*"#);
+    static SHAPES: Pattern = Pattern::new(r"\b(?:sk-[A-Za-z0-9_-]{12,}|[sr]k_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[a-z]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})");
+    static BEARER: Pattern = Pattern::new(r"(?i)\b(bearer|basic)(\s+)([A-Za-z0-9._~+/=-]{12,})");
+    static NAMED: Pattern = Pattern::new(r#"(?i)([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|key|cookie|auth)[A-Za-z0-9_]*)(["']?\s*[:=]\s*["']?)([^\s"',;&]{8,})"#);
+    static HEX: Pattern = Pattern::new(r"[0-9a-fA-F]{32,}");
+    static RUNS: Pattern = Pattern::new(r"[A-Za-z0-9+/_-]{40,}={0,2}");
     let mut out = text.to_string();
     for s in secrets { out = out.replace(s.trim(), MASK); }
     let out = PEM.replace_all(&out, MASK);
@@ -214,7 +208,7 @@ pub fn tidy(text: &str, max: usize) -> String {
     let joined = kept.join("\n");
     let text = joined.trim();
     if text.chars().count() <= max { return text.into(); }
-    let cut: String = text.chars().take(max.saturating_sub(2)).collect();
+    let cut = clamp_chars(text, max.saturating_sub(2));
     let cut = cut.rfind(char::is_whitespace).map_or(cut.as_str(), |i| &cut[..i]);
     format!("{} …", cut.trim_end())
 }
@@ -239,8 +233,8 @@ fn model_name(model: &str) -> String {
     let name = model.split('#').next().unwrap_or(model);
     let name = name.rsplit('/').next().unwrap_or(name);
     let mut words: Vec<String> = Vec::new();
-    let is_num = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
-    for w in name.split('-').filter(|w| !w.is_empty()) {
+    let is_num = |s: &str| !s.is_empty() && s.is_digits();
+    for w in name.split('-').nonempty() {
         let word = match w {
             "deepseek" => "DeepSeek".into(),
             "glm" => "GLM".into(),
@@ -307,13 +301,13 @@ fn first_kept(tries: Vec<Try>, limits: &Limits, stop: &dyn Fn() -> bool, startin
         starting(&t);
         let (cancel, (tx, rx)) = (Arc::new(AtomicBool::new(false)), mpsc::channel());
         let (run, flag) = (t.run, cancel.clone());
-        std::thread::spawn(move || { let _ = tx.send(run(flag)); });
+        thread::spawn(move || { let _ = tx.send(run(flag)); });
         let began = Instant::now();
         let answer = loop {
             let left = wait.saturating_sub(began.elapsed());
             if stop() { out.stopped = true; break None; }
             if left.is_zero() { break None; }
-            match rx.recv_timeout(left.min(Duration::from_millis(100))) {
+            match rx.recv_timeout(left.min(millis(100))) {
                 Ok(r) => break Some(r),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break Some(Err("It ended without an answer.".into())),
@@ -330,7 +324,7 @@ fn first_kept(tries: Vec<Try>, limits: &Limits, stop: &dyn Fn() -> bool, startin
             }
             Some(Err(f)) => { server_down |= f.server; out.failed.push((t.model, f.why)); }
             None => {
-                cancel.store(true, Ordering::SeqCst);
+                cancel.set(true);
                 if out.stopped { return out; }
                 out.failed.push((t.model, "It took too long.".into()));
             }
@@ -360,7 +354,6 @@ impl Means {
 
 fn claude_allowed(keys_on: bool) -> bool { !keys_on }
 
-#[cfg_attr(test, allow(dead_code))]
 fn means() -> Means {
     Means {
         plan: crate::opencode::writers(),
@@ -441,7 +434,7 @@ pub fn summary(older: &str, writers: Vec<Try>, stop: &dyn Fn() -> bool, starting
     };
     let mut out = first_written(writers, &LIMITS, stop, &|t| starting(&writer_name(t.ai, &t.model)));
     if let Some(s) = out.summary.as_mut() { s.text = mask(&s.text); }
-    for (model, why) in &out.failed { eprintln!("summary: {model} did not write it: {}", why.chars().take(300).collect::<String>()); }
+    for (model, why) in &out.failed { eprintln!("summary: {model} did not write it: {}", clamp_chars(&why, 300)); }
     if let Some(s) = &out.summary { eprintln!("summary: written by {} ({})", s.model, s.ai); }
     out
 }
@@ -452,8 +445,8 @@ pub const OWN_PROMPT: &str = "Stop working on the task for a moment. This conver
 fn claude_finish_cmd(mut cmd: Command, account: Option<&str>, folder: &Path) -> Option<Command> {
     cmd.current_dir(folder);
     paths::child_env(&mut cmd, "claude");
-    if let Some(home) = crate::agents::claude_home() { cmd.env("HOME", home); }
-    crate::accounts::env_of(&mut cmd, "claude", account).then_some(cmd)
+    if let Some(home) = agents::claude_home() { cmd.env("HOME", home); }
+    accounts::env_of(&mut cmd, "claude", account).then_some(cmd)
 }
 
 /// Build a forked no-tool Claude Code command to summarize an existing session.
@@ -465,22 +458,16 @@ pub fn own_claude_command(exe: &Path, account: Option<&str>, session: &str, mode
 }
 
 /// Run a one-off writer command with stdin `input`, time limit, cancellation, and output parser `read`.
-pub fn own_writes(cmd: Command, input: String, limit: Duration, cancel: &AtomicBool, read: &dyn Fn(&str) -> Result<(String, usage::Turn), String>) -> Wrote {
-    match crate::signin::run_fed(cmd, limit, Some(input), "writer", &|| cancel.load(Ordering::SeqCst) || crate::agents::shutting()) {
+pub fn own_writes(cmd: Command, input: String, limit: Duration, cancel: &AtomicBool, read: &dyn Fn(&str) -> Result<(String, usage::Turn)>) -> Wrote {
+    match crate::signin::run_fed(cmd, limit, Some(input), "writer", &|| cancel.get() || agents::shutting()) {
         Some((out, _, true)) => Ok(read(&out)?),
-        Some((out, err, false)) => Err(read(&out).err().unwrap_or_else(|| err.trim().chars().take(300).collect()).into()),
+        Some((out, err, false)) => Err(read(&out).err().unwrap_or_else(|| clamp_chars(err.trim(), 300)).into()),
         None => Err("It took too long, was told to give up, or could not be started.".into()),
     }
 }
 
-#[allow(dead_code)]
-pub const LIBRARIAN_LIMITS: Limits = Limits { all: Duration::from_secs(45), one: Duration::from_secs(25), reserve: Duration::from_secs(0) };
-#[allow(dead_code)]
-pub const LIBRARIAN_CHECK_LIMITS: Limits = Limits { all: Duration::from_secs(15), one: Duration::from_secs(15), reserve: Duration::from_secs(0) };
-#[cfg_attr(test, allow(dead_code))]
-pub const ADVICE_LIMITS: Limits = Limits { all: Duration::from_secs(240), one: Duration::from_secs(120), reserve: Duration::from_secs(60) };
-#[cfg_attr(test, allow(dead_code))]
-pub const COMMIT_LIMITS: Limits = Limits { all: Duration::from_secs(60), one: Duration::from_secs(30), reserve: Duration::from_secs(20) };
+pub const ADVICE_LIMITS: Limits = Limits { all: secs(240), one: secs(120), reserve: secs(60) };
+pub const COMMIT_LIMITS: Limits = Limits { all: secs(60), one: secs(30), reserve: secs(20) };
 
 #[cfg_attr(test, allow(unused_variables))]
 fn run_once_kept(target: &str, prompt: &str, advice_plan: bool, live_limits: &Limits, stop: &dyn Fn() -> bool, log_tag: Option<&str>, log_win: bool) -> Outcome {
@@ -504,18 +491,12 @@ fn run_once_kept(target: &str, prompt: &str, advice_plan: bool, live_limits: &Li
     };
     let out = first_kept(tries(target, (1, None), prompt, &means, limits), limits, stop, &|_| {}, &|text| text.trim().into());
     if let Some(tag) = log_tag {
-        for (model, why) in &out.failed { eprintln!("{tag}: {model} did not answer: {}", why.chars().take(300).collect::<String>()); }
+        for (model, why) in &out.failed { eprintln!("{tag}: {model} did not answer: {}", clamp_chars(&why, 300)); }
         if log_win && let Some(s) = &out.summary { eprintln!("{tag}: written by {} ({})", s.model, s.ai); }
     }
     out
 }
 
-/// Answer a swarm Librarian knowledge question on the OpenCode plan.
-#[allow(dead_code)]
-pub fn librarian_answer(prompt: &str, stop: &dyn Fn() -> bool) -> Outcome { run_once_kept("opencode", prompt, false, &LIBRARIAN_LIMITS, stop, Some("librarian answer"), false) }
-/// Verify whether quoted passages support a Librarian answer.
-#[allow(dead_code)]
-pub fn librarian_check(prompt: &str, stop: &dyn Fn() -> bool) -> Outcome { run_once_kept("opencode", prompt, false, &LIBRARIAN_CHECK_LIMITS, stop, Some("librarian check"), false) }
 /// Generate a keep/replace/merge recommendation for overlapping skills using only free OpenCode models.
 pub fn skill_advice(prompt: &str, stop: &dyn Fn() -> bool) -> Outcome { run_once_kept("opencode", prompt, true, &ADVICE_LIMITS, stop, Some("skill advice"), true) }
 /// Generate a commit message from a masked diff prompt.
@@ -531,13 +512,13 @@ pub fn claude_command(exe: &Path, account: Option<&str>, folder: &Path, model: O
 }
 
 /// Parse Claude Code `--output-format json` result event into text and turn usage.
-pub fn claude_answer(printed: &str) -> Result<(String, usage::Turn), String> {
+pub fn claude_answer(printed: &str) -> Result<(String, usage::Turn)> {
     let v: Value = serde_json::from_str(printed.trim()).map_err(|_| "Claude Code's answer could not be read.".to_string())?;
     let result = match &v {
         Value::Array(all) => all.iter().rev().find(|e| e["type"] == "result").cloned().unwrap_or(Value::Null),
         other => other.clone(),
     };
-    let text = result["result"].as_str().unwrap_or("").trim().to_string();
+    let text = result.text("result").trim().to_string();
     if result["is_error"] == true || result["type"] != "result" {
         return Err(if text.is_empty() { "Claude Code answered with an error.".into() } else { text });
     }
@@ -546,7 +527,7 @@ pub fn claude_answer(printed: &str) -> Result<(String, usage::Turn), String> {
 
 fn claude_writes(exe: &Path, account: Option<String>, prompt: String, limit: Duration, cancel: &AtomicBool) -> Wrote {
     let folder = folder();
-    let _ = std::fs::create_dir_all(&folder);
+    let _ = fs::create_dir_all(&folder);
     let cmd = claude_command(exe, account.as_deref(), &folder, Some(CLAUDE_MODEL)).ok_or("The account's folder is not there.")?;
     own_writes(cmd, prompt, limit, cancel, &claude_answer)
 }
@@ -997,15 +978,6 @@ mod tests {
             assert_eq!(secret_name(name).is_some(), name == "cookies", "{name}");
         }
         assert_eq!((secret_name("DB_PASSWORD"), secret_name("pwd"), secret_name("api_key")), (Some(true), Some(true), Some(false)));
-    }
-
-    #[test]
-    fn the_librarians_answers_keep_their_brackets() {
-        let answer = "Use a table: `local spawns = {[1] = a, [2] = b}`\n[{\"part\": 1, \"supported\": true}]";
-        STAND_IN.with(|s| *s.borrow_mut() = Some((writes(answer), LIMITS)));
-        assert_eq!(librarian_answer("q", &|| false).summary.map(|s| s.text).as_deref(), Some(answer));
-        STAND_IN.with(|s| *s.borrow_mut() = Some((writes(answer), LIMITS)));
-        assert_eq!(librarian_check("q", &|| false).summary.map(|s| s.text).as_deref(), Some(answer));
     }
 
     #[test]
