@@ -5,11 +5,20 @@ import { TabShape, drawerPaths, drawerRadius } from "./tab";
 import { stroke } from "../ui/icons";
 import { clamp, listen, still } from "../util";
 import { remember, remembered } from "../saved";
+import { onPhone, phone } from "../phone/mode";
+import { Drop } from "../phone/Drop";
+import { usePull } from "../phone/touch";
 
 export const TAB_W = 148, TAB_H = 16, STIFF = 380, DAMP = 30, SWAP_FADE = 140;
-const TOP = 48, FOOT_W = 64, FOOT_H = 16, SHEET_STIFF = 580, SHEET_DAMP = 48.2;
+const FOOT_W = 64, FOOT_H = 16, SHEET_STIFF = 580, SHEET_DAMP = 48.2;
 
 const noHover = () => typeof matchMedia === "function" && matchMedia("(hover: none)").matches;
+/* The room beside a drawer. On a phone its walls stand over the message box's: that and the curve at either side. */
+const beside = (wide: number) => {
+  if (!onPhone()) return 32;
+  const box = document.querySelector<HTMLElement>(".main > .dock > .composer")?.offsetWidth;
+  return box ? Math.max(0, wide - box - 24) : 0;
+};
 export const setClipPath = (el: HTMLElement, cut: string) => { el.style.clipPath = cut; (el.style as any).webkitClipPath = cut; };
 export function stepSpring(
   s: { w: number; h: number; vw: number; vh: number; p?: number; vp?: number },
@@ -36,6 +45,7 @@ function withFoot(w: number, h: number, at: { dx: number; dy?: number; k: number
 export type Drawer = {
   w: number; h: number | "fit"; body: any; most?: number; least?: number; lockWidth?: boolean; fill?: boolean; dim?: boolean;
   noFoot?: boolean; clip?: boolean; dismiss?(): void; stay?: string;
+  /** a name for what is in it. On a phone it covers the screen then (phone/Drop.tsx) */ whole?: string;
 } | null;
 
 const reaches = new Map<HTMLElement, number>();
@@ -72,6 +82,8 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
   const tab = useRef<HTMLButtonElement>(null), box = useRef<HTMLDivElement>(null), dimEl = useRef<HTMLDivElement>(null);
   const sayEl = useRef<HTMLSpanElement>(null), foot = useRef<HTMLButtonElement>(null), leaveBox = useRef<HTMLDivElement>(null);
   const menu = useRef(false);
+  const whole = phone.use() && drawer?.whole ? drawer : null;
+  if (whole) drawer = null;
 
   const ps = pal.use(), P = palView.Body;
   if (ps.open && ps.host === keep && P) drawer = { w: 660, h: "fit", most: 560, fill: true, dim: true, dismiss: () => closePalette(true), body: <P drawer /> };
@@ -84,7 +96,7 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
   const live = useRef<Drawer>(null); live.current = drawer || null;
   const leavingRef = useRef<{ d: NonNullable<Drawer>; at: number; op: number; dim: number } | null>(null), [, redraw] = useState(0);
   const drawn = useRef<Drawer>(null), opNow = useRef(0), dimNow = useRef(0), watch = useRef<any>(null), arrived = useRef(false), side = useRef(0);
-  const layout = useRef({ left: 0, right: 0, top: 0, bottom: 0, width: 800, height: 0, dockTop: 0, ready: false });
+  const layout = useRef({ left: 0, right: 0, top: 0, bottom: 0, width: 800, height: 0, dockTop: 0, over: 48, ready: false });
   const fitH = useRef(200), fitDirty = useRef(true), lockedW = useRef(0), glassBottom = useRef(-1);
 
   const measureLayout = () => {
@@ -93,7 +105,7 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
     const b = el.getBoundingClientRect();
     if (b.width <= 0) return;
     const dock = main.querySelector(":scope > .dock") as HTMLElement | null;
-    layout.current = { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height, dockTop: dock ? dock.getBoundingClientRect().top : main.getBoundingClientRect().bottom, ready: true };
+    layout.current = { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height, dockTop: dock ? dock.getBoundingClientRect().top : main.getBoundingClientRect().bottom, over: -(glass.current?.offsetTop ?? -48), ready: true };
   };
   const room = () => { if (!layout.current.ready) measureLayout(); return Math.max(120, layout.current.dockTop - (layout.current.bottom - 1) - 14); };
   const applyKid = (kid: HTMLElement | null, d: Drawer, targetW: number) => {
@@ -115,9 +127,9 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
     const d = live.current, W = layout.current.width || 800;
     if (!d) {
       const p = sayRef.current || (!hideTab && (outRef.current || hov.current || keys.current || noHover())) ? 1 : 0;
-      return { w: sayRef.current && sayEl.current ? clamp(sayEl.current.offsetWidth + 44, TAB_W, W - 32) : TAB_W, h: TAB_H, p };
+      return { w: sayRef.current && sayEl.current ? clamp(sayEl.current.offsetWidth + 44, TAB_W, W - beside(W)) : TAB_W, h: TAB_H, p };
     }
-    const tw = clamp(d.w, TAB_W, W - 32);
+    const tw = clamp(d.w, TAB_W, W - beside(W));
     if (d.lockWidth) lockedW.current = tw;
     let h = d.h as number;
     if (d.h === "fit") {
@@ -150,7 +162,7 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
       if (sd === 0 || (side.current && sd !== side.current)) arrived.current = true; else side.current = sd;
     }
     const there = !!kind && arrived.current, k = there ? 1 : clamp((dh - TAB_H) / Math.max(1, peak.current - TAB_H));
-    if (live.current) menu.current = !!live.current.dismiss && !live.current.noFoot;
+    if (live.current) menu.current = !!live.current.dismiss && !live.current.noFoot && !onPhone(); // there a finger sends it back up
     const f = menu.current && dw >= FOOT_W + 60 ? clamp((k - 0.6) / 0.4) * outP : 0, r = drawerRadius(dw, dh);
     const p = withFoot(dw, dh, { dx: x, k: outP }, f);
     edge.current?.setAttribute("d", `M0 0.5H${x}L${p.line.slice(1)}H${w.toFixed(2)}`);
@@ -161,8 +173,8 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
       ? Math.max(glassBottom.current, rawBottom, live.current ? Math.ceil(t.h + FOOT_H + 2) : 0)
       : rawBottom;
     if (glassBottom.current !== needBottom) { glassBottom.current = needBottom; g.style.bottom = -needBottom + "px"; }
-    const gEdge = withFoot(dw, dh, { dx: x, dy: TOP + h - 1, k: outP }, f);
-    setClipPath(g, `path('M0 ${(TOP + h - 0.5).toFixed(2)}H${x}L${gEdge.line.slice(1)}H${w.toFixed(2)}V0H0Z')`);
+    const top = b.over, gEdge = withFoot(dw, dh, { dx: x, dy: top + h - 1, k: outP }, f);
+    setClipPath(g, `path('M0 ${(top + h - 0.5).toFixed(2)}H${x}L${gEdge.line.slice(1)}H${w.toFixed(2)}V0H0Z')`);
     if (foot.current) {
       const hidden = f <= 0.6;
       Object.assign(foot.current.style, { left: (x + (dw - FOOT_W) / 2) + "px", top: `calc(100% + ${(oh - 1.5).toFixed(2)}px)`, height: (FOOT_H * f).toFixed(2) + "px", opacity: String(Math.max(0, (f - 0.4) / 0.6)), pointerEvents: hidden ? "none" : "auto" });
@@ -256,7 +268,7 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
       if (!el?.offsetParent) { set(false); return; }
       if (!layout.current.ready) measureLayout();
       const b = layout.current, s = size.current, footY = b.bottom + (s.p > 0.3 ? Math.max(TAB_H, s.h) * s.p + 4 : 0);
-      set(ev.clientX >= b.left && ev.clientX <= b.right && ev.clientY >= b.top - TOP && ev.clientY <= footY);
+      set(ev.clientX >= b.left && ev.clientX <= b.right && ev.clientY >= b.top - b.over && ev.clientY <= footY);
     };
     const away = () => set(false);
     const offs = [listen(document, "pointermove", move, { passive: true }), listen(document.documentElement, "mouseleave", away), listen(window, "blur", away)];
@@ -296,6 +308,16 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
   useEffect(() => () => { watched.current?.ro.disconnect(); watched.current = null; }, []);
   useEffect(() => { runRef.current(); }, [out]);
 
+  /* a phone's small ones (a line of news, Find) go back up with the finger */
+  usePull(box, open && !!drawer?.dismiss, {
+    by(px) {
+      cancelAnimationFrame(raf.current); running.current = false;
+      Object.assign(size.current, { h: Math.max(TAB_H * 0.6, want().h - px), vh: 0, vw: 0 });
+      drawRef.current();
+    },
+    done: (away) => { if (away) live.current?.dismiss?.(); else runRef.current(); },
+  }, true);
+
   const fold = () => {
     const v = !out; outRef.current = v; setOut(v); setMoving(true);
     clearTimeout(foldT.current); foldT.current = window.setTimeout(() => setMoving(false), 320);
@@ -322,6 +344,7 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
       </button>}
       <button class="hf-foot" ref={foot} tabIndex={-1} inert aria-hidden="true" aria-label="Close" title="Close" onClick={() => live.current?.dismiss?.()}>{UP}</button>
       {lv && <div key={"lv:" + bodyKey(lv.d.body.type)} class={"hf-drawer" + (lv.d.fill ? " fill" : "")} ref={leaveBox} inert>{lv.d.body}</div>}
+      <Drop open={!!whole} shut={() => whole?.dismiss?.()} kind={whole?.whole}>{whole?.body}</Drop>
       {body && <div key={bodyId} class={"hf-drawer" + (now?.fill ? " fill" : "")} ref={box} inert={!drawer}>{body}</div>}
     </div>
   );

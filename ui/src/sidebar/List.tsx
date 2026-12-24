@@ -13,18 +13,30 @@ import { ProjectBadgeMark } from "../ui/projectIcon";
 import { ExpertRowView, FewRowView, MoreRowView, SecRowView, ThreadCardRowView } from "./rows";
 import { markRead, settling } from "./org";
 import { halt, listen, noSlash } from "../util";
+import { onPhone, phone } from "../phone/mode";
+import { items, showsChat } from "../phone/nav";
+import { fullName, saidOf } from "../phone/said";
+import { useRowTouch } from "../phone/touch";
 
 const navNow = () => store.get().nav;
 
 function draw(r: Row): any {
   switch (r.t) {
-    case "card": return <ThreadCardRowView key={r.key} {...r} />;
+    case "card": return onPhone() ? <ThreadCardRowView key={r.key} {...r} on={r.id === navNow().chat} name={fullName(r.id, r.name)} said={saidOf(r)} /> : <ThreadCardRowView key={r.key} {...r} />;
     case "expert": return <ExpertRowView key={r.key} {...r} />;
     case "more": return <MoreRowView key={r.key} {...r} />;
     case "sec": return <SecRowView key={r.key} {...r} />;
     case "few": return <FewRowView key={r.key} {...r} />;
     case "box": return <div key={r.key} class={r.cls} id={r.domId || undefined} role="group" aria-label={r.label} inert={r.inert}><div class="s-in">{r.rows.map(draw)}</div></div>;
   }
+}
+
+/* On a phone what is at work comes before what is not: that is what it is taken out for. */
+export function workFirst(rows: Row[]): Row[] {
+  const at = rows.findIndex((r) => r.t === "sec" && r.id === "active"), work = rows.filter((r) => (r.t === "sec" || r.t === "box") && r.id === "working");
+  if (at < 0 || !work.length) return rows;
+  const rest = rows.filter((r) => !work.includes(r)), out = [...rest.slice(0, at), ...work, ...rest.slice(at)];
+  return out.map((r, i) => (r.t === "sec" && r.first !== (i === 0) ? { ...r, first: i === 0 } : r));
 }
 
 export function List() {
@@ -36,12 +48,15 @@ export function List() {
   const inModal = useStore((s) => s.settings.open || s.usageOpen);
   const scope = projectScope.use(), query = sidebarSearch.use();
   const list = useRef<HTMLElement>(null), pill = useRef<HTMLDivElement>(null), front = useRef<string | null>(null);
-  redraw.use(); settling.use();
+  redraw.use(); settling.use(); items.use();
+  /* on a phone the list fills the screen: the chat it marks is the one last opened, and none is being read */
+  const small = phone.use(), reading = !small || showsChat();
+  useRowTouch(list);
 
   /* the chat in front is read; and a snoozed chat comes back when its time passes, with nothing else to redraw it */
-  useEffect(() => { if (nav.view === "chat") markRead(nav.chat); }, [nav.chat, nav.view, saved]);
+  useEffect(() => { if (nav.view === "chat" && reading) markRead(nav.chat); }, [nav.chat, nav.view, saved, reading]);
   useEffect(() => {
-    const off = listen(document, "visibilitychange", () => { const n = navNow(); if (n.view === "chat") markRead(n.chat); });
+    const off = listen(document, "visibilitychange", () => { const n = navNow(); if (n.view === "chat" && (!onPhone() || showsChat())) markRead(n.chat); });
     const tick = window.setInterval(() => redraw.poke(), 30000);
     return () => { off(); clearInterval(tick); };
   }, []);
@@ -60,7 +75,8 @@ export function List() {
   if (grow.size && list.current) endEase();
   const at = document.activeElement as HTMLElement | null;
   const had = list.current && at && list.current.contains(at) ? at.dataset.k || "" : "";
-  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, here, defaultAi, scope, query });
+  /* a phone's list stays as it is under the chat that opens from it: there is no chat beside it to leave something to */
+  const all = rowsOf({ nav: small ? { ...nav, chat: null, view: "list" } : nav, chats, projects, review, reviewDone, saved, teams, ais, machines, here, defaultAi, scope, query }), rows = small ? workFirst(all) : all;
 
   useLayoutEffect(() => {
     const el = list.current;
@@ -110,6 +126,7 @@ export function List() {
 
   const context = (ev: MouseEvent) => {
     ev.preventDefault();
+    if (onPhone()) return; // a hold opens it (phone/touch.ts)
     const row = (ev.target as Element).closest<HTMLElement>("[data-k]");
     if (!row) return;
     openRowMenu(row.dataset.k || "", ev.button === 2 || ev.clientX || ev.clientY ? { x: ev.clientX, y: ev.clientY } : row);

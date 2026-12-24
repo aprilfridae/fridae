@@ -1,5 +1,7 @@
 import type { ComponentChildren, RefObject } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useBack } from "../phone/nav";
+import { usePull } from "../phone/touch";
 import { shortsOpen } from "./library";
 import { stroke } from "../ui/icons";
 import { clamp, halt, still } from "../util";
@@ -280,6 +282,11 @@ export function Focus({ id, root, step, notice, children }: Props) {
     const [motion] = playerMotion(d, busy ? undefined : rect, true);
     motion.finished.then(finish, finish);
   };
+  /* a phone's back, or a finger that pulls it down: from its details to the player, from there to the shelf */
+  const stage = useRef<HTMLDivElement>(null), put = (px: number, ms = 0) => { const el = stage.current; if (el) { el.style.transition = ms ? `translate ${ms}ms ${enter.easing}` : "none"; el.style.translate = px ? `0 ${px}px` : ""; } };
+  useBack(true, close);
+  useBack(details, () => showDetails(false));
+  usePull(ref, true, { by: put, done: (away) => { if (away && !details) { close(); return; } put(0, still() ? 0 : 220); if (away) showDetails(false); } });
   const keyboard = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.isComposing) return;
     if (e.key === "Escape") {
@@ -296,7 +303,7 @@ export function Focus({ id, root, step, notice, children }: Props) {
       onCancel={e => { e.preventDefault(); details ? showDetails(false) : close(); }} onKeyDown={keyboard}
       onClick={e => { if (e.target === e.currentTarget) close(); }}>
       <div class="sh-dim" aria-hidden="true" />
-      <div class="sh-stage">
+      <div class="sh-stage" ref={stage}>
         <div class="sh-surface" aria-hidden="true" />
         {children(details, showDetails, close)}
         {step && <>

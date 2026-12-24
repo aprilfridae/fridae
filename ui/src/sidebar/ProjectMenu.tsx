@@ -15,6 +15,8 @@ import { openProject } from "../project/strip";
 import { moveChat, moveTargets } from "./moveChat";
 import { stroke } from "../ui/icons";
 import { moveProjectBox } from "./ProjectBar";
+import { onPhone, phone } from "../phone/mode";
+import { leaveChat, leftChat } from "../phone/nav";
 
 type At = Element | { x: number; y: number };
 /** Project, chat, expert or no project. A chat can open the group or move panel. */
@@ -62,7 +64,7 @@ export function chatOf(id: string): { id: string; name: string; busy: boolean; o
   return saved ? { id, name: saved.name || "Chat", busy: false, open: false } : null;
 }
 
-const pinnedIds = (): string[] => (store.get().saved as any).pinned || [];
+export const pinnedIds = (): string[] => (store.get().saved as any).pinned || [];
 const busyOps = new Set<string>();
 
 async function runChatOp(key: string, endpoint: string, body: unknown, failMsg: string, okMsg?: string) {
@@ -71,7 +73,8 @@ async function runChatOp(key: string, endpoint: string, body: unknown, failMsg: 
   try {
     let r: any;
     try { r = await api(endpoint, body); } catch { r = null; }
-    if (!r?.ok) { host.sayTop(r?.error || failMsg); return; }
+    if (!r?.ok) { leaveChat(""); host.sayTop(r?.error || failMsg); return; }
+    leftChat();
     await host.reloadSaved();
     if (okMsg) host.sayTop(okMsg);
   } finally {
@@ -80,42 +83,20 @@ async function runChatOp(key: string, endpoint: string, body: unknown, failMsg: 
 }
 
 export const archiveChat = (id: string, name: string) =>
-  runChatOp("arch:" + id, "/api/chat-archive", { id }, "Could not archive the chat.", `“${name}” is archived. To open it again or put it back, go to Settings › Chats.`);
+  runChatOp("arch:" + id, "/api/chat-archive", { id }, "Could not archive the chat.", `“${name}” is archived. To open it again or put it back, go to Settings › Memory › Saved chats.`);
+
+export const pinChat = (id: string, on: boolean) =>
+  runChatOp("pin:" + id, "/api/chat-pin", { id, on }, on ? "Could not pin the chat." : "Could not unpin the chat.");
 
 async function moveToBox(path: string, box: string, label: string) {
   const row = await moveProjectBox(path, box, label) && projRow(path);
   if (row) { row.focus({ preventScroll: true }); row.scrollIntoView({ block: "nearest" }); }
 }
 
-export function ProjectMenu() {
-  const m = menu.use(), ref = useRef<HTMLDivElement>(null), openWith = apps.use();
-
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || !m.on) return;
-    const z = cssZoom(), at = m.at as any, r = at.getBoundingClientRect ? at.getBoundingClientRect() : null;
-    const left = r ? r.left / z : at.x / z;
-    el.style.left = clamp(left, 8, innerWidth / z - el.offsetWidth - 8) + "px";
-    el.style.top = clamp((r ? r.bottom + 4 : at.y) / z, 8, innerHeight / z - el.offsetHeight - 8) + "px";
-    el.querySelector<HTMLElement>("[data-first], button")?.focus();
-  }, [m.n]);
-
-  useEffect(() => {
-    const away = (ev: MouseEvent) => { const t = ev.target as Element; if (menu.get().on && !t.closest("#proj-menu, .p-more")) closeMenu(false); };
-    const shut = () => closeMenu(false);
-    const offs = [listen(document, "mousedown", away), listen(window, "blur resize", shut)];
-    return () => offs.forEach((off) => off());
-  }, []);
-
-  const keys = (ev: KeyboardEvent) => {
-    const items = [...ref.current!.querySelectorAll<HTMLElement>("button, input")], i = items.indexOf(document.activeElement as HTMLElement);
-    if (ev.key === "Escape" || ev.key === "Tab") { ev.preventDefault(); if (ev.key === "Escape") ev.stopPropagation(); closeMenu(true); return; }
-    /* Let the group name field handle typing. Up and Down move to nearby items. */
-    if ((ev.target as Element).matches("input") && ev.key !== "ArrowDown" && ev.key !== "ArrowUp") { ev.stopPropagation(); return; }
-    if (!items.length) return;
-    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") { ev.preventDefault(); items[(i + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }
-    else if (ev.key === "Home" || ev.key === "End") { ev.preventDefault(); items[ev.key === "Home" ? 0 : items.length - 1].focus(); }
-  };
+/** What can be done with the thing `menu` is about: the rows of the menu at the pointer, or on a phone of the tray that
+ *  grows out of the bar at the foot of the screen (ProjectBar). */
+export function MenuRows() {
+  const m = menu.use(), openWith = apps.use(), small = phone.use();
 
   const path = m.path;
   const item = (text: string, run: () => void, cls?: string) => (
@@ -169,9 +150,9 @@ export function ProjectMenu() {
     body = (
       <>
         {m.kind === "none" && item("New chat", () => host.newChat(path))}
-        {c && item("Open", () => host.openChatById(path))}
+        {c && !small && item("Open", () => host.openChatById(path))}
         {chat && c!.open && item("Rename", () => renameChat(path))}
-        {mine && item(pinned ? "Unpin" : "Pin to top", () => { void runChatOp("pin:" + path, "/api/chat-pin", { id: path, on: !pinned }, pinned ? "Could not unpin the chat." : "Could not pin the chat."); back(); })}
+        {mine && item(pinned ? "Unpin" : "Pin to top", () => { void pinChat(path, !pinned); back(); })}
         {org && item(unread ? "Mark read" : "Mark unread", () => { void setUnread(path, !unread); back(); })}
         {(mine || (here && !c!.busy)) && <hr />}
         {mine && item(c!.busy ? "Stop and settle" : "Settle", () => settleChats([path]))}
@@ -193,8 +174,8 @@ export function ProjectMenu() {
         <hr />
         {item("Rename", () => renameProject(path))}
         {item("Change icon…", () => openProject({ path, pickIcon: true }))}
-        {local && item("Open folder", () => { void api("/api/project", { action: "open", path, what: "folder" }); projRow(path)?.focus(); })}
-        {local && openWith.map((a) => item("Open in " + a.name, () => { openIn(path, a.id); projRow(path)?.focus(); }))}
+        {local && !small && item("Open folder", () => { void api("/api/project", { action: "open", path, what: "folder" }); projRow(path)?.focus(); })}
+        {local && !small && openWith.map((a) => item("Open in " + a.name, () => { openIn(path, a.id); projRow(path)?.focus(); }))}
         <hr />
         {BOXES.filter(([b]) => b !== here).map(([b, label]) => item("Move to " + label, () => void moveToBox(path, b, label)))}
         {pr?.box_set && item("Let its files decide", () => void moveToBox(path, "auto", "where its files put it"))}
@@ -204,9 +185,44 @@ export function ProjectMenu() {
     );
   }
 
+  return body || null;
+}
+
+export function ProjectMenu() {
+  const m = menu.use(), ref = useRef<HTMLDivElement>(null), small = phone.use();
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || !m.on) return;
+    const z = cssZoom(), at = m.at as any, r = at.getBoundingClientRect ? at.getBoundingClientRect() : null;
+    const left = r ? r.left / z : at.x / z;
+    el.style.left = clamp(left, 8, innerWidth / z - el.offsetWidth - 8) + "px";
+    el.style.top = clamp((r ? r.bottom + 4 : at.y) / z, 8, innerHeight / z - el.offsetHeight - 8) + "px";
+    el.querySelector<HTMLElement>("[data-first], button")?.focus();
+  }, [m.n]);
+
+  useEffect(() => {
+    const away = (ev: MouseEvent) => { const t = ev.target as Element; if (menu.get().on && !t.closest("#proj-menu, .p-more")) closeMenu(false); };
+    /* a phone's keyboard, up for a group's name, changes the size of its page */
+    const shut = () => { if (!onPhone()) closeMenu(false); };
+    const offs = [listen(document, "mousedown", away), listen(window, "blur resize", shut)];
+    return () => offs.forEach((off) => off());
+  }, []);
+
+  const keys = (ev: KeyboardEvent) => {
+    const items = [...ref.current!.querySelectorAll<HTMLElement>("button, input")], i = items.indexOf(document.activeElement as HTMLElement);
+    if (ev.key === "Escape" || ev.key === "Tab") { ev.preventDefault(); if (ev.key === "Escape") ev.stopPropagation(); closeMenu(true); return; }
+    /* Let the group name field handle typing. Up and Down move to nearby items. */
+    if ((ev.target as Element).matches("input") && ev.key !== "ArrowDown" && ev.key !== "ArrowUp") { ev.stopPropagation(); return; }
+    if (!items.length) return;
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") { ev.preventDefault(); items[(i + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }
+    else if (ev.key === "Home" || ev.key === "End") { ev.preventDefault(); items[ev.key === "Home" ? 0 : items.length - 1].focus(); }
+  };
+
+  if (small) return null;
   return (
     <div class={"menu ctx" + (m.on ? " on" : "")} id="proj-menu" ref={ref} role="menu" aria-label={m.name} onKeyDown={keys}>
-      {body}
+      <MenuRows />
     </div>
   );
 }

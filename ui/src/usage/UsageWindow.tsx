@@ -1,6 +1,6 @@
 /* Stats: AI usage (unified across all computers: deduplicated Accounts quota bars + Activity chart) and Socials
    (how posted shorts did on each connected account, Socials.tsx) behind one rail. */
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useStore } from "../store";
 import { host } from "../host";
 import { aiName, caps } from "../ai";
@@ -15,9 +15,10 @@ import { SlideTabs } from "../ui/SlideTabs";
 import { navListKey, useNavSlide } from "../ui/slide";
 import { Chevron, stroke } from "../ui/icons";
 import { ago, fmtTokens } from "../util";
+import { phone } from "../phone/mode";
 import { aiColor, Days, LimitWindows, ShareBar, useNow } from "./Charts";
 import { checkedLine, formatResetsIn, mergeLimitAccounts, overallLeft, type LimitSource, type MergedAccount } from "./limits";
-import { emptySum, loadAllRemoteUsage, loadUsage, mergeUsageRecords, newTokens, remoteUsageCache, setUsageMetric, setUsageWindow, summarizeWindow, usageAis, usageId, usageMetric, usagePick, usageUnavailable, usageWindow, type UsageMetric, type WindowDays } from "./usage";
+import { emptySum, loadAllRemoteUsage, loadUsage, mergeUsageRecords, newTokens, remoteUsageCache, setUsageMetric, setUsageWindow, summarizeWindow, usageAis, usageId, usageMetric, usagePick, usageRail, usageUnavailable, usageWindow, type UsageMetric, type WindowDays } from "./usage";
 import { installs } from "../settings/catalog";
 import { connections } from "../promos/data";
 import { loadPromos } from "../promos/lib";
@@ -71,7 +72,7 @@ export function UsageWindow() {
   const status = useStore("status"), ais = useStore("ais"), usage = useStore("usage");
   const projects = useStore("projects"), machines = useStore("machines"), hereName = useStore("here") || HERE;
   const open = useStore("usageOpen"), now = useNow(open), remCache = remoteUsageCache.use();
-  const unavailable = usageUnavailable.use();
+  const unavailable = usageUnavailable.use(), small = phone.use();
   const pick = usagePick.use(), winDays = usageWindow.use(), metric: UsageMetric = usageMetric.use() === "turns" ? "turns" : "new";
   const [busy, setBusy] = useState(false), [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const navWrap = useRef<HTMLDivElement>(null), navPill = useRef<HTMLSpanElement>(null);
@@ -92,7 +93,12 @@ export function UsageWindow() {
   useEffect(() => { if (open && shorts) { void loadSocialStats(); void loadPromos(); } }, [open, shorts]);
 
   useNavSlide(navWrap, navPill, "button.on", here, { open, freshKey: list.join(",") });
-  useEffect(() => { if (open) host.panelOpened(document.querySelector("#us-list button.on") as HTMLElement); }, [open]);
+  useLayoutEffect(() => {
+    if (!open || !small) return;
+    usageRail.set([{ id: "all", name: "All AIs" }, ...list.map((id) => ({ id, name: aiName(id), icon: <AiLogo ai={id} size={15} /> })),
+      ...(shorts ? [{ id: SOCIAL, name: "All socials" }, ...PLATFORMS.map((p) => ({ id: socialPick(p), name: platformName(p), icon: <PlatformIcon id={p} size={14} /> }))] : [])]);
+  }, [open, small, list.join(","), shorts]);
+  useEffect(() => { if (open && !small) host.panelOpened(document.querySelector("#us-list button.on") as HTMLElement); }, [open]);
   if (!open) return null;
 
   const again = async () => {
@@ -133,9 +139,15 @@ export function UsageWindow() {
   const todayTip = [`${todaySum.turns} ${todaySum.turns === 1 ? "turn" : "turns"}`, `${fmtTokens(todaySum.input)} fresh in`, `${fmtTokens(todaySum.output)} written`, todaySum.cached ? `${fmtTokens(todaySum.cached)} cached` : "", todaySum.cost > 0 ? `About $${todaySum.cost.toFixed(2)} at API prices` : ""].filter(Boolean).join(" · ");
   const winTip = [win.activeDays ? `${fmtTokens(Math.round(avgDailyNew))}/active day` : "No activity yet", `${win.activeDays}/${winDays} active days`, win.chats ? `${win.chats} ${win.chats === 1 ? "chat" : "chats"}` : "", cachePct !== "–" ? "Cache hit " + cachePct : ""].filter(Boolean).join(" · ");
 
+  const windowPick = <SlideTabs<string> id="us-win-seg" cls="compact us-win-seg" label="Time window" value={String(winDays)} onChange={(v) => setUsageWindow(Number(v) as WindowDays)} items={WIN_TABS} />;
+  const refresh = (
+    <button type="button" class={"icon" + (busy ? " busy" : "")} id="us-refresh" aria-label="Check again" title={refreshTitle} onClick={again}>
+      {stroke(14, 16, 1.5, <><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" /><path d="M13.5 2.5v3h-3" /></>)}
+    </button>
+  );
   return (
     <>
-      <nav class="st-nav us-nav" aria-label="Stats sections">
+      {!small && <nav class="st-nav us-nav" aria-label="Stats sections">
         <div class="side-head" data-drag><SideHead /></div>
         <div class="st-nav-in" id="us-list">
           <div class="us-nav-wrap" ref={navWrap} onKeyDown={navListKey(navWrap, "[data-u]")}>
@@ -155,22 +167,21 @@ export function UsageWindow() {
           </div>
         </div>
         <Grip />
-      </nav>
+      </nav>}
       <div class="st-main us-main">
-        <header class="st-head" data-drag>
+        {!small && <header class="st-head" data-drag>
           <nav aria-label="Stats breadcrumb"><ol class="st-crumb"><li>Stats</li><li aria-hidden="true" class="st-sep">{Chevron}</li><li aria-current="page">{title}</li></ol></nav>
           <div class="us-tools">
             <span class="st-head-note" id="us-checked" title={!social && syncedNames.length > 1 ? "Synced across " + syncedNames.join(", ") : undefined}>{social ? socialChecked() : newest ? "Checked " + ago(newest) : ""}</span>
             <span class="grow" />
-            <SlideTabs<string> id="us-win-seg" cls="compact us-win-seg" label="Time window" value={String(winDays)} onChange={(v) => setUsageWindow(Number(v) as WindowDays)} items={WIN_TABS} />
-            <button type="button" class={"icon" + (busy ? " busy" : "")} id="us-refresh" aria-label="Check again" title={refreshTitle} onClick={again}>
-              {stroke(14, 16, 1.5, <><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" /><path d="M13.5 2.5v3h-3" /></>)}
-            </button>
+            {windowPick}
+            {refresh}
           </div>
-        </header>
+        </header>}
         <div class="su-body" id="us-body"><div class="st-page us-page">
+          {small && social && <div class="us-phone-win">{windowPick}{refresh}</div>}
           {social ? <SocialsBody platform={pickPlatform(here)} winDays={winDays} /> : <>
-          <Group id="us-sec-accts" title="Accounts" titleId="us-h-limits" act={accountsAside ? <span class="us-sec-aside">{accountsAside}</span> : undefined}>
+          <Group id="us-sec-accts" title="Accounts" titleId="us-h-limits" act={small ? <><span class="us-sec-aside">{newest ? ago(newest) : ""}</span>{refresh}</> : accountsAside ? <span class="us-sec-aside">{accountsAside}</span> : undefined}>
             <MorphPane k={here} cls="us-accts-pane">
               {visibleAccounts.length > 0 ? visibleAccounts.map((acc) => (
                 <AccountRow key={acc.key} acc={acc} showAi={here === "all"} expanded={!!expanded[acc.key]} onToggle={() => setExpanded((p) => ({ ...p, [acc.key]: !p[acc.key] }))} now={now} />
@@ -179,7 +190,7 @@ export function UsageWindow() {
               </p>}
             </MorphPane>
           </Group>
-          <Group id="us-sec-activity" title="Activity" titleId="us-h-days" act={<SlideTabs<UsageMetric> id="us-metric-seg" cls="compact us-metric-seg" label="Activity metric" value={metric} onChange={setUsageMetric} items={METRIC_TABS} />}>
+          <Group id="us-sec-activity" title="Activity" titleId="us-h-days" act={<>{small && windowPick}<SlideTabs<UsageMetric> id="us-metric-seg" cls="compact us-metric-seg" label="Activity metric" value={metric} onChange={setUsageMetric} items={METRIC_TABS} /></>}>
             {unavailable && hasUsage && <p class="us-empty coffee-inline" role="status">Refresh failed. Showing previously loaded activity.</p>}
             {hasUsage && <div class="us-summary">
               <Stat label="Today" value={metric === "turns" ? String(todaySum.turns) : mergedUsage.first ? "…" : tokenCount(todaySum)} tip={todayTip} />

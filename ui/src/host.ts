@@ -12,7 +12,7 @@ export type Host = {
   showProject(path: string, tab?: string): void;
   newChat(path: string): void;
   openChat(id: string): void;
-  openChatById(id: string): void;
+  openChatById(id: string): void | Promise<void>;
   openSaved(id: string, tab?: string): Promise<void>;
   hydrateSnapshot(id: string, snapshot: any[]): void;
   chatMoved(id: string, project: any): void;

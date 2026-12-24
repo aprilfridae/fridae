@@ -17,7 +17,7 @@ import {
   typed, wayName, type ModelRow,
 } from "./compose";
 import { FileTile } from "./Rows";
-import { relayout, scrollFromBar } from "./Timeline";
+import { relayout, scrollFromBar, useLatest } from "./Timeline";
 import { pointerMoved, useSlideOn } from "../ui/slide";
 import { MachineChip, MachineMenu } from "../remote/Machines";
 import { TreeChip, TreeMenu } from "./Tree";
@@ -44,9 +44,15 @@ import { openRoutines, openSetup } from "../windows";
 import { speakReplyIfWanted, stopVoice, toggleVoice, toggleVoiceMode, toggleVoiceSpeak, voice } from "./voice";
 import { ShortsChips, StyleMenu, VoiceMenu } from "./ShortsMenus";
 import { solid, stroke } from "../ui/icons";
-import { halt, listen } from "../util";
+import { halt, listen, still } from "../util";
+import { Latest } from "./Head";
+import { phone } from "../phone/mode";
+import { useBack } from "../phone/nav";
+import { Drop, DropHead, DropMark } from "../phone/Drop";
+import { AddMark, ComputerMark, OptionsMark, StyleMark, TreeMark, VoiceMark } from "../phone/marks";
 
 const byId = (id: string) => document.getElementById(id);
+const closeSlash = () => { slash.on = false; slash.stash = false; poke(); };
 export const effortWord = (id: string) => wayName(id);
 const EFFORT_TIPS: Record<string, string> = {
   low: "Quick answers, least thinking", medium: "Some thinking", high: "Thinks things through (the usual choice)",
@@ -187,7 +193,7 @@ export const Picker = keep(function PickerBody({ p }: { p: any }) {
   const q = find.ai === ai ? find.q : "", words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const shown = list.filter((r) => words.every((w) => (r.id + " " + r.name).toLowerCase().includes(w)));
   let group = "";
-  const rail = useRef<HTMLDivElement>(null);
+  const rail = useRef<HTMLDivElement>(null), touch = phone.use();
   useLayoutEffect(() => {
     const wrap = rail.current!;
     const active = wrap.querySelector<HTMLElement>('[aria-checked="true"]');
@@ -249,15 +255,15 @@ export const Picker = keep(function PickerBody({ p }: { p: any }) {
             {selected.length >= 2 ? (
               <span class="pk-multi-hint">{selected.length} selected · <button type="button" class="linkish" onClick={stopComparing}>Clear</button></span>
             ) : (
-              <span class="pk-multi-hint">Shift+click models to run side-by-side in separate worktrees</span>
+              <span class="pk-multi-hint">{!touch ? "Shift+click models to run side-by-side in separate worktrees" : comparing ? "Pick two or more" : ""}</span>
             )}
           </div>
         )}
         <div class="model-menu" id="model-menu" role="listbox" aria-label="Model">
-          <label class="mfind">
+          {(!touch || list.length > 8) && <label class="mfind">
             {stroke(16, 16, 1.5, <><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></>)}
             <input type="search" placeholder={"Search " + (ais.find(([id]) => id === ai)?.[1] || H.aiName(ai)) + " models"} aria-label="Search models" value={q} onInput={(e) => setFind({ ai, q: e.currentTarget.value })} />
-          </label>
+          </label>}
           <div class="mlist" key={ai}>
             {!list.length && <p class="m-empty">Its model list has not arrived yet.</p>}
             {list.length > 0 && !shown.length && <p class="m-empty">No model matches.</p>}
@@ -422,7 +428,8 @@ function QuotesTray({ quotes }: { quotes: ReplyQuote[] }) {
 export function Dock() {
   useTick();
   const followUp = useStore("followUp"), p = H.agents.get(H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
-  const v = voice.use();
+  const v = voice.use(), small = phone.use();
+  const [writing, setWriting] = useState(false), rest = useRef(0);
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
   const inlinePaste = useRef(false);
   const wasBusyRef = useRef<{ id: string; busy: boolean }>({ id: "", busy: false });
@@ -499,6 +506,11 @@ export function Dock() {
       C.box = null;
     };
   }, []);
+  const [picking, setPicking] = useState(false);
+  useEffect(() => { setPicking(false); }, [H.current]);
+  useEffect(() => (picking ? listen(document.getElementById("scroll"), "pointerdown", () => setPicking(false), { passive: true }) : undefined), [picking]);
+  /* on a phone the chips are one row to slide along: the pressed one comes into view whole */
+  useEffect(() => { if (small && C.pop) document.querySelector('.c-picks [aria-expanded="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: still() ? "auto" : "smooth" }); }, [C.pop, multiTargets().length]);
   useEffect(() => { const m = C.pop === "model" && byId("model-menu"); if (m) showRow(m.querySelector(".mlist"), m.querySelector('.mlist [aria-selected="true"]')); }, [C.pop]);
 
   const { ai, chosen, eff } = choiceFor(p), cur = rowOf(ai, chosen);
@@ -511,7 +523,8 @@ export function Dock() {
   }, [p?.id, p?.started, H.current, H.curProj, H.draftOn, H.view]);
   const quotes = quotesOf();
   const something = !!text().trim() || quotes.length > 0 || C.pending.length > 0, stop = busy && !something, vn = V.use();
-  const canDictate = !v.on && v.phase !== "transcribing";
+  /* a phone on the home network opens the page without https, and there a browser gives no microphone */
+  const canDictate = !v.on && v.phase !== "transcribing" && !(small && !navigator.mediaDevices);
   const mic = canDictate && !something && !C.pending.length;
   const draftMic = canDictate && !mic && !vn.on;
   // Measure only after the hidden textarea is back in layout.
@@ -565,7 +578,7 @@ export function Dock() {
     if (slash.on && hits.length && !e.isComposing) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); slash.sel = (slash.sel + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length; poke(); return; }
       if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickSlash(hits[slash.sel]); return; }
-      if (e.key === "Escape") { halt(e); slash.on = false; slash.stash = false; poke(); return; }
+      if (e.key === "Escape") { halt(e); closeSlash(); return; }
     }
     if (e.key === "Escape" && closeBtw(p)) { halt(e); return; }
     const mod = MAC ? e.metaKey : e.ctrlKey;
@@ -578,6 +591,8 @@ export function Dock() {
     if (e.key === "Enter" && mod && e.shiftKey && !e.altKey && p?.q?.items?.length && !p.q.paused) { e.preventDefault(); void steerOldestQueued(p); return; }
     if (e.key === "ArrowUp" && e.altKey && !mod && !e.shiftKey && box.current?.selectionStart === 0 && box.current.selectionEnd === 0 && p?.q?.items?.length) { e.preventDefault(); void editNewestQueued(p); return; }
     if (e.key === "Enter" && mod && !e.shiftKey && !e.altKey && busy && something) { e.preventDefault(); send(followUp !== "steer"); return; }
+    /* a phone's keyboard has no Shift+Enter: its Enter starts a new line and the button sends */
+    if (small && e.key === "Enter" && !mod) return;
     if (e.key === "Enter" && !e.shiftKey && !mod) { e.preventDefault(); if (!copying) send(); }
   };
 
@@ -608,7 +623,8 @@ export function Dock() {
     note(pastedTextNotice(pastedFile.name, plan.reason, MAC));
   };
 
-  const pop = (name: string) => (ev: Event) => { ev.stopPropagation(); togglePop(name); };
+  /* a phone's keyboard makes room for a menu: nothing is typed in one */
+  const pop = (name: string) => (ev: Event) => { ev.stopPropagation(); if (small) C.box?.blur(); togglePop(name); };
   const chose = () => { closePops(); byId("add")?.focus(); };
   /* the project this box writes to: a Shorts project adds its Voice and Style picks to the bar */
   const shortsProj = projectOf(p);
@@ -618,8 +634,9 @@ export function Dock() {
   const menu = (which: string) => {
     if (which === "add") return (
       <div class="menu" id="add-menu" role="menu" aria-label="Add files">
+        {small && !busy && <button class="opt" id="add-command" role="menuitem" onClick={() => { closePops(); setText("/", true); slash.on = true; slash.sel = 0; typed(); }}><span class="tick" /><span><b>Commands and skills</b><small>Or type / in the message.</small></span></button>}
         <button class="opt" id="attach" role="menuitem" onClick={() => { chose(); file.current!.click(); }}><span class="tick" /><span><b>Attach files</b></span></button>
-        <button class="opt" id="add-clips" role="menuitem" disabled={!!boxMachine()} onClick={async () => { chose(); const r = await api("/api/pick-files", { kind: "clips" }); if (C.box) addClips(r.paths || []); }}><span class="tick" /><span><b>Video clips</b><small>{boxMachine() ? `Only for chats on this ${HERE}.` : "Used where they are, not copied."}</small></span></button>
+        {!small && <button class="opt" id="add-clips" role="menuitem" disabled={!!boxMachine()} onClick={async () => { chose(); const r = await api("/api/pick-files", { kind: "clips" }); if (C.box) addClips(r.paths || []); }}><span class="tick" /><span><b>Video clips</b><small>{boxMachine() ? `Only for chats on this ${HERE}.` : "Used where they are, not copied."}</small></span></button>}
       </div>
     );
     if (which === "machine") return <MachineMenu p={p} />;
@@ -636,14 +653,23 @@ export function Dock() {
     return null;
   };
 
+  /* On a phone the box is one line while a chat is read. It opens to show what it runs on when it is written in, when
+     one of its menus is open, and for a chat that has not started. After a menu it stays open, with what was picked in
+     view, until the chat is touched. */
+  const short = small && !writing && !picking && !something && !C.pop && !vn.on && !!p?.started, latest = useLatest();
+  useEffect(() => { if (small && popOn) setPicking(true); }, [popOn]); // whichever chip opened it
+  useBack(small && popOn, closePops);
+  useBack(small && hits.length > 0, closeSlash);
+  const hold = (e: MouseEvent) => { if (small && !(e.target as Element).closest("textarea, input")) e.preventDefault(); };
+  const add = <span class="pick p-add"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title={`Add images, documents or video clips. You can also paste them or drop them on the window. Long text becomes a .txt file; ${MAC ? "⌘⇧V" : "Ctrl+Shift+V"} pastes it inline.`} onClick={pop("add")}>{stroke(16, 16, 1.5, "M8 3.5v9M3.5 8h9")}</button></span>;
   return (
     <div class="dock" ref={dock}>
       <ExpertBar h={p} />
-      <div class="composer" hidden={helper}>
+      <div class={"composer" + (short ? " short" : "")} hidden={helper} onMouseDown={hold}>
         <div class="cm-glass" aria-hidden="true" />
         <div class="c-bar" onWheel={scrollFromBar}>
           <span class="c-picks">
-            <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title={`Add images, documents or video clips. You can also paste them or drop them on the window. Long text becomes a .txt file; ${MAC ? "⌘⇧V" : "Ctrl+Shift+V"} pastes it inline.`} onClick={pop("add")}>{stroke(16, 16, 1.5, "M8 3.5v9M3.5 8h9")}</button></span>
+            {!small && add}
             <MachineChip p={p} />
             <TreeChip p={p} />
             <span class="pick">
@@ -708,21 +734,23 @@ export function Dock() {
         )}
         <QuotesTray quotes={quotes} />
         <div class={"c-write" + (vn.on ? " voice" : "")}>
+          {small && add}
           {vn.on && <VoiceDraft v={vn} />}
-          <textarea id="box" ref={box} rows={1} autofocus
+          <textarea id="box" ref={box} rows={1} autofocus={!small}
+            onFocus={() => { clearTimeout(rest.current); setWriting(true); }}
             aria-label={btwActive ? "Ask a side question" : undefined}
-            placeholder={btwActive ? (p.btw.draftQuote ? "Ask about the highlighted text…" : "Ask a side question…") : sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : "Ask anything."}
+            placeholder={btwActive ? (p.btw.draftQuote ? "Ask about the highlighted text…" : "Ask a side question…") : sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works${small ? "" : ` (${modKey} to queue)`}.` : `Add to it while it works${small ? "" : ` (${modKey} to steer)`}.`) : "Ask anything."}
             aria-description={!btwActive && sug ? `Suggested next message: ${sug}. Press Tab to use it.` : undefined}
             onInput={() => { slash.on = true; slash.stash = false; slash.sel = 0; typed(); }}
             onKeyUp={(e) => { if (e.key === "v" || e.key === "V") inlinePaste.current = false; if (slash.on && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) typed(); }}
             onClick={() => { if (slash.on) typed(); }}
             onPaste={onPaste}
-            onBlur={() => { inlinePaste.current = false; if (slash.on) { slash.on = false; slash.stash = false; poke(); } }}
+            onBlur={() => { inlinePaste.current = false; rest.current = window.setTimeout(() => setWriting(false), 120); if (slash.on) closeSlash(); }}
             onKeyDown={onKey} />
           {!btwActive && sug && (
             <span class="c-ghost" key={sug} aria-hidden="true">
               <span class="c-ghost-t">{sug}</span>
-              <button type="button" class="sb-kbd c-ghost-k" tabIndex={-1} title="Use this as your message (Tab). Esc hides it." onMouseDown={(ev) => ev.preventDefault()} onClick={() => { acceptSuggestion(p); poke(); }}>Tab</button>
+              <button type="button" class="sb-kbd c-ghost-k" tabIndex={-1} title="Use this as your message (Tab). Esc hides it." onMouseDown={(ev) => ev.preventDefault()} onClick={() => { acceptSuggestion(p); poke(); }}>{small ? "Use" : "Tab"}</button>
             </span>
           )}
           {!btwActive && busy && something && !/^\/(compact$|btw\b)/i.test(text().trim()) && (
@@ -761,7 +789,7 @@ export function Dock() {
             <button type="button" class="v-stop" onClick={() => stopVoice()}>Done</button>
           </div>
         </Sprout>
-        <Sprout open={hits.length > 0} id="slash-wrap" kind={SLASH.test(text()) ? "slash" : "at"}>
+        <Sprout open={hits.length > 0} id="slash-wrap" kind={SLASH.test(text()) ? "slash" : "at"} shut={closeSlash}>
           <div class="slash on" role="listbox" aria-label={slash.stash ? "Stashed prompts" : SLASH.test(text()) ? "Commands and skills" : "Files and notes"} onMouseDown={(ev) => ev.preventDefault()}>
             <div class="sl-list" ref={slashList}>
               <div class="slide-hi" ref={slashPill} aria-hidden="true" />
@@ -779,7 +807,8 @@ export function Dock() {
             <div class="how">Up and Down to choose · Enter to pick · Esc to close</div>
           </div>
         </Sprout>
-        <ComposerPopup key={p?.id || ""} blocked={hits.length > 0} kind={popOn ? C.pop : ""}>
+        {small && <Sprout open={latest && !popOn && !btwActive && !hits.length && !vn.on && !v.on} id="latest-wrap" cls="latest-sprout" kind="latest"><Latest busy={busy} /></Sprout>}
+        <ComposerPopup key={p?.id || ""} blocked={hits.length > 0} kind={popOn ? C.pop : ""} head={(k) => <PopHead kind={k} p={p} />}>
           {popOn && <div class="pop-in" key={C.pop}>{menu(C.pop)}</div>}
         </ComposerPopup>
       </div>
@@ -787,9 +816,27 @@ export function Dock() {
   );
 }
 
+/* What a menu is, over the menu itself, where it covers a phone's screen. */
+function PopHead({ kind, p }: { kind: string; p: any }) {
+  if (kind === "model") {
+    const { ai, chosen, eff } = choiceFor(pickerChat(p)), name = rowOf(ai, chosen)?.name;
+    return <DropHead mark={<DropMark><AiLogo ai={ai} size={24} /></DropMark>} title={name ? modelParts(ai, name)[1] : H.aiName(ai)} sub={[name && H.aiName(ai), eff?.on && effortWord(eff.on) + " effort"].filter(Boolean).join(" · ")} />;
+  }
+  const [mark, title, sub] = HEADS[kind] || HEADS.mode;
+  return <DropHead mark={<DropMark>{mark}</DropMark>} title={title} sub={sub} />;
+}
+const HEADS: Record<string, [any, string, string]> = {
+  add: [AddMark, "Add", "To your next message"],
+  mode: [OptionsMark, "Turn options", "For your next messages"],
+  machine: [ComputerMark, "Computer", "Where this chat runs"],
+  tree: [TreeMark, "Workspace", "Where this chat works"],
+  "sh-voice": [VoiceMark, "Voice", "Who reads the shorts"],
+  "sh-style": [StyleMark, "Style", "How the shorts look"],
+};
+
 // Keep a single Sprout mounted so a rejected switch retargets the picker in place.
-function ComposerPopup({ blocked, kind, children }: { blocked: boolean; kind: string; children: any }) {
-  const target = useRef<HTMLSpanElement>(null);
+function ComposerPopup({ blocked, kind, head, children }: { blocked: boolean; kind: string; head: (kind: string) => any; children: any }) {
+  const target = useRef<HTMLSpanElement>(null), small = phone.use();
   const [message, setMessage] = useState<Feedback | null>(null);
   useLayoutEffect(() => {
     return listen(target.current, "feedback", (e: CustomEvent<Feedback>) => setMessage(e.detail));
@@ -804,8 +851,9 @@ function ComposerPopup({ blocked, kind, children }: { blocked: boolean; kind: st
   const feedback = !kind && !!message && !blocked;
   return <>
     <span hidden data-composer-feedback ref={target} />
-    <Sprout open={!!kind || feedback} id="pop-wrap" cls={feedback ? "pop feedback" : "pop"} kind={kind || "feedback"}>
-      {kind ? children : message && <FeedbackText text={message.text} more={message.more} />}
+    {small && <Drop open={!!kind} shut={closePops} id="pop-wrap" cls="pop" kind={kind}><div class="sky-panel">{kind && head(kind)}{children}</div></Drop>}
+    <Sprout open={(!!kind && !small) || feedback} id={small ? undefined : "pop-wrap"} cls={feedback ? "pop feedback" : "pop"} kind={(!small && kind) || "feedback"}>
+      {kind && !small ? children : message && <FeedbackText text={message.text} more={message.more} />}
     </Sprout>
   </>;
 }

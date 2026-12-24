@@ -215,6 +215,50 @@ CSS variables; no component library, no CSS framework. `app.css` is loaded after
 that moves now wins over a rule of the same weight left in `index.html`: move the rules that go together (a media
 query's part for that screen too), and leave what other screens share where it is.
 
+### On a phone (`ui/src/phone/`)
+
+A phone shows the app's own parts at the width of its screen: the sidebar's list fills it, what the right side would
+show opens over it, and the search field and the dock share one bar under the thumb. **Don't draw a phone version of
+something.** Take the real component, give it what a finger needs, and let `phone.css` say where it goes and how big it
+is. That file sets places and sizes only, no surface, outline or colour.
+
+`mode.ts` decides (640px wide or less, or a phone on its side; never the desktop app's own window, which keeps its
+layout and `CompactNav`), sets `html.phone`, and keeps `--ph-h`/`--ph-y` at the part of the screen the keyboard leaves
+free. In a component `phone.use()` says whether it is on one, elsewhere `onPhone()`.
+
+- `nav.ts` - where you are: one of the dock's places (Chats, Shorts, 3D Map, Stats, Settings), screens stacked on it (a
+  chat, New project, a page of Settings), and at most one thing over them. Each screen and each thing over it is one
+  step in the browser's history, so the phone's back undoes exactly one. Whatever opens over a screen (a drop-down, a
+  dialog, a picture) calls `useBack(open, close)`. Tested in
+  `ui/tests/phoneNav.test.ts`.
+- `link.ts` - joins that to the app. `phoneHost` wraps `host`, so `host.openChat(id)` from anywhere also shows the
+  chat's screen; `link.enter` sets what the app has open behind the screen in front. The map and Shorts are drawn on
+  `.stage`, as a chat is, so only one of them is there at a time.
+- `Console.tsx` - the bar at the foot: what the place in front can do (`ProjectBar up`, Settings' search, tabs for the
+  map, Stats and Shorts) over the dock and New chat. It is the sidebar's capsule (`#sb-morph`).
+- `Drop.tsx` - every menu a button opens. It drops from the top edge and covers the screen, with a plain arrow at its
+  foot that sends it back up. It is in the browser's top layer (`popover`), so it can stand in the component that opens
+  it. A drawer of the top bar becomes one with `whole: "a name"` (`Head.tsx`), a menu of the message box by itself
+  (`ComposerPopup`), a tray through `ProjectBar`. Start its contents with `DropHead`, and let it scroll as one page: no
+  list in it has a scroll box of its own. A new menu goes in one too; only what helps while typing (the `/` and `@`
+  lists, side questions) stays by the keyboard.
+- The desktop's pull tabs are not drawn on a phone. What opens or closes something there is an arrow without a shape
+  around it: under a drop-down, and at the chat's edge for a swarm's board.
+- `Phone.tsx` - the places and the movement between them and the screens. When a chat comes up, `join` lets the message
+  box take the bar's place: the box stays still and changes height (`--rise`), and only what is in it changes. That
+  works because both have the same sides, foot, corners and round button. Change one and you change the other. The width
+  is 800px at most, and lists, pages and drawers keep to it on a phone on its side.
+- `touch.ts` - on a chat in the list: a hold for its menu, a swipe for Settle. `usePull` sends away what lies over the
+  page with the finger, down or up; a list in it scrolls first, and at its end only a real pull counts, not a flick.
+  `useFlick` does the same for a dialog or a note, movement included. Tested in `ui/tests/phonePull.test.ts`.
+- `gestures.ts` - the page's own: down from a top bar pulls its menu out (`hand` passes the finger on to `Drop`), right
+  on a screen goes back (`slide` in `Phone.tsx`), along tabs the highlight comes along, sideways on what they show turns
+  to the next (`PAGES`), and left on a chat brings in its swarm's board (`boardPull`). One finger does one of them. What
+  scrolls sideways under it comes first, and the outer 20px are the phone's. `picture.ts` - an opened picture.
+- `said.ts` - the line a card has in the list. "Jump to latest" grows out of the message box, where the thumb is.
+- Targets are 44px, or 36 to 40 with room around them; Enter starts a new line; nothing takes the keyboard by itself
+  (`focusBox` does nothing); what would open a window on the computer is not offered.
+
 ### The chat (`ui/src/chat/`)
 
 The bar over the tabs, the bar above the conversation, the conversation and the message box. `index.html` keeps two

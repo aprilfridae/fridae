@@ -149,8 +149,7 @@ body:is(.setup, .usage, .promos-side) .sb-dim { display: none; }
 .pm-all-btn:hover { background: var(--hover); color: var(--text); }
 .pm-all-btn.on { background: var(--press); color: var(--text); border-color: var(--outline); }
 .pm-all-btn svg { flex: none; opacity: 0.85; }
-.pm-all-btn > span:not(.pm-chk) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pm-all-btn .pm-chk { color: var(--text); }
+.pm-all-btn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pm-add-pill { min-width: 0; height: 30px; padding: 0 8px; border-radius: var(--r-s); display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 12.5px; font-weight: 500; line-height: 1; white-space: nowrap; color: var(--dim); border: 1px solid var(--outline); background: var(--hover); transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
 .pm-add-pill:hover { background: var(--press); color: var(--text); border-color: var(--outline); }
 
@@ -163,7 +162,6 @@ body:is(.setup, .usage, .promos-side) .sb-dim { display: none; }
 .pm-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pm-where { flex: none; max-width: 78px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--faint); }
 .pm-row-wrap:hover .pm-where, .pm-row-wrap:focus-within .pm-where { display: none; }
-.pm-chk { flex: none; display: grid; place-items: center; color: var(--dim); }
 .pm-more { flex: none; width: 24px; height: 24px; margin-right: 4px; border-radius: calc(var(--r-s) * 0.75); display: none; place-items: center; color: var(--dim); transition: background-color 120ms ease, color 120ms ease; }
 .pm-row-wrap:hover .pm-more, .pm-row-wrap:focus-within .pm-more { display: grid; }
 .pm-more:hover { background: var(--press); color: var(--text); }

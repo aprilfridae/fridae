@@ -21,6 +21,7 @@ import {
   reloadReview, reloadSaved, runState, rvAnswered, savePlace, say, sayTop, select, setView, showAll,
   showDraft, showNewProject, showProject, sideToStore } from "./nav";
 import { listen } from "../util";
+import { phoneHost, startPhone } from "../phone/link";
 
 function overviewNote(e: any) {
   if (!e.agent || (e.kind !== "tool" && e.kind !== "user")) return;
@@ -321,22 +322,7 @@ export function bootApp() {
   const f = fridaeApp();
   Object.assign(hooks, { paintNeeds, openSetup, openChatById, setView, closeOverlays: () => closeWindows(true) });
 
-  f.chat.init({
-    agents: app.agents, rvAll: app.rvAll, SW, STAGE_NAMES,
-    get current() { return app.current; }, get curProj() { return app.curProj; }, get view() { return app.view; },
-    get status() { return boxStatus(); }, get projects() { return app.projects; }, get saved() { return app.saved; },
-    get AIS() { return boxAis(); }, get bootMark() { return app.bootMark; }, get draftOn() { return app.draftOn; },
-    setDraftAi: (id: string) => { app.draftAi = id; }, tied: (p: any) => { delete app.wantProj[p.id]; },
-    select, showDraft, showProject, ensureChat, setView, openProject, openChatById, openSaved,
-    loadHistory, loadReview, loadProjects, refresh, openWaiting, reviewAnswered: rvAnswered,
-    paintProject, paintNeeds, helloNeeds, say, sayTop, slideMark, isHelper, isHome, isPage, isGameProj,
-    projectChats, thingOf, prName, aiName, chatAi, caps, modeKept, leadsRun, runState,
-    runActive, stageName, xpState, splitExpert, memberOf, bdName, chatKnown,
-    frontProj: () => (isPage(app.view) || !app.curProj ? null : (app.projects.projects || []).find((x: any) => x.path === app.curProj) || { path: app.curProj, name: prName(app.curProj) }),
-    startStep, plainProj, parentFor, allowed, allowCommands,
-  });
-
-  f.setHost({
+  const shown = phoneHost({
     refresh, panelOpened, panelClosed, closePops, closeProject, loadProjects, say, sayTop, allowCommands,
     reloadSaved, setScale, showAll, showNewProject, setView, showProject, openChatById, openSaved,
     hydrateSnapshot, openWaiting, projectRenamed, projectDeleted, remoteEvents,
@@ -359,8 +345,25 @@ export function bootApp() {
     setTheme: (next: { id: string; mode: string }) => { setTheme(next); f.store.set({ theme: { ...themeChoice } }); },
     themes: () => ({ THEMES, ORDER: THEME_ORDER, colors: themeColors }),
   });
+  f.chat.init({
+    agents: app.agents, rvAll: app.rvAll, SW, STAGE_NAMES,
+    get current() { return app.current; }, get curProj() { return app.curProj; }, get view() { return app.view; },
+    get status() { return boxStatus(); }, get projects() { return app.projects; }, get saved() { return app.saved; },
+    get AIS() { return boxAis(); }, get bootMark() { return app.bootMark; }, get draftOn() { return app.draftOn; },
+    setDraftAi: (id: string) => { app.draftAi = id; }, tied: (p: any) => { delete app.wantProj[p.id]; },
+    select, showDraft, showProject: shown.showProject, ensureChat, setView: shown.setView, openProject, openChatById: shown.openChatById, openSaved: shown.openSaved,
+    loadHistory, loadReview, loadProjects, refresh, openWaiting: shown.openWaiting, reviewAnswered: rvAnswered,
+    paintProject, paintNeeds, helloNeeds, say, sayTop, slideMark, isHelper, isHome, isPage, isGameProj,
+    projectChats, thingOf, prName, aiName, chatAi, caps, modeKept, leadsRun, runState,
+    runActive, stageName, xpState, splitExpert, memberOf, bdName, chatKnown,
+    frontProj: () => (isPage(app.view) || !app.curProj ? null : (app.projects.projects || []).find((x: any) => x.path === app.curProj) || { path: app.curProj, name: prName(app.curProj) }),
+    startStep, plainProj, parentFor, allowed, allowCommands,
+  });
+
+  f.setHost(shown);
 
   f.store.set({ theme: { ...themeChoice } });
+  startPhone();
   for (const [name, id] of MOUNTS) f.mount(name, docEl(id));
   setScale(app.scale);
   bindBoardAndGlobalListeners();

@@ -2,7 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0b0b0c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="fridae">
+<link rel="apple-touch-icon" href="/logo.png">
 <title>fridae</title>
 <link rel="icon" type="image/png" href="/logo.png">
 <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
@@ -15,7 +20,7 @@ window.firstAnswers = Object.fromEntries(["/api/status", "/api/projects", "/api/
 </script>
 <link rel="modulepreload" href="app.js">
 <!-- PRELOAD_CHUNKS:START -->
-<link rel="modulepreload" href="chunks/chunk-LELK6YTQ.js">
+<link rel="modulepreload" href="chunks/chunk-U4Y3FAB3.js">
 <!-- PRELOAD_CHUNKS:END -->
 <style>
 @font-face { font-family: "Geist"; src: url("/fonts/Geist-Variable.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
@@ -156,6 +161,7 @@ function applyTheme(skipRemote) {
   root.style.colorScheme = dark ? "dark" : "light";
   root.dataset.appearance = app; root.dataset.theme = themeChoice.id;
   if (window.__fridaeTransparent) root.dataset.transparent = "1";
+  if (THEMES[themeChoice.id]) document.querySelector("meta[name=theme-color]")?.setAttribute("content", themeColors(themeChoice.id, app).canvas);
   refreshInkRgb();
   window.dispatchEvent(new Event("themechange"));
   if (!skipRemote) {

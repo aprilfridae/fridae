@@ -72,8 +72,10 @@ export const FewRowView = memo(function FewRowView({ n }: Omit<FewRow, "t" | "ke
 });
 
 export const ThreadCardRowView = memo(function ThreadCardRowView({
-  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, wake, sec, act: canAct, branch,
-}: Omit<ThreadCardRow, "t" | "key" | "projectPath" | "updated" | "pinned">) {
+  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, wake, sec, act: canAct, branch, said,
+}: Omit<ThreadCardRow, "t" | "key" | "projectPath" | "updated" | "pinned"> & {
+  /** on a phone: what it is doing or how its answer begins ("" for neither); a swipe uncovers its Settle (phone/touch.ts) */ said?: string;
+}) {
   const many = count === 1 ? "expert" : count + " experts";
   const toggleExperts = (ev: Event) => {
     ev.stopPropagation();
@@ -81,6 +83,7 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
   };
   return (
     <div class="s-chat t3-card-wrap">
+      {said !== undefined && canAct && <span class="t3-pull" aria-hidden="true">{CHECK}<span>{live ? "Stop and settle" : "Settle"}</span></span>}
       <button
         type="button"
         class={"s-row t3-card" + (on ? " on" : "") + (saved ? " saved" : "") + (unread ? " is-unread" : "") + (sec === "settled" || sec === "snoozed" ? " quiet" : "") + (canAct ? " can-act" : "")}
@@ -95,7 +98,8 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
             {wake ? <span class="t3-wake">{CLOCK}<span>{wake}</span></span> : age && !asking && <span class="t3-age">{age}</span>}
           </span>
         </div>
-        {canAct && (
+        {said && <span class="t3-said">{said}</span>}
+        {canAct && said === undefined && (
           <span
             class="t3-act" role="button" tabIndex={-1} title={live ? "Stop and settle. Drag down to settle several." : "Settle. Drag down to settle several."} aria-label={`Settle ${name}`}
             onPointerDown={(ev) => settlePress(ev, id)} onClick={(ev) => { ev.stopPropagation(); ev.preventDefault(); }}

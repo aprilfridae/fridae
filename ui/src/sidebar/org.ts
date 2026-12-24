@@ -8,6 +8,8 @@ import { machineOf } from "../remote/route";
 import { redraw } from "./fold";
 import { clockTime, dayMonth, daysAway } from "../util";
 import { remember, rememberedObject } from "../saved";
+import { onPhone } from "../phone/mode";
+import { fullName } from "../phone/said";
 
 export type Org = { unread?: boolean; snooze?: number; group?: string | null; root?: string | null };
 export type SecId = "pinned" | "active" | "working" | "snoozed" | "settled";
@@ -127,7 +129,7 @@ export function settleChats(ids: string[]) {
   const open = ids.filter((id) => !pending.includes(id) && s.chats.some((c) => c.id === id));
   if (!open.length) return;
   clearTimeout(settleTimer);
-  const names = open.map((id) => s.chats.find((c) => c.id === id)?.name || "Chat");
+  const names = open.map((id) => { const name = s.chats.find((c) => c.id === id)?.name || "Chat"; return onPhone() ? fullName(id, name) : name; });
   settling.set({ ids: [...pending, ...open], names: [...(cur.done ? [] : cur.names), ...names], n: cur.n + 1, done: false });
   redraw.poke();
   settleTimer = window.setTimeout(commit, UNDO_MS);
@@ -145,6 +147,8 @@ export function holdSettle(on: boolean) {
   clearTimeout(settleTimer);
   if (!on) settleTimer = window.setTimeout(commit, UNDO_MS);
 }
+/** Flicked away on a phone: what it says is done now. */
+export const settleNow = () => { clearTimeout(settleTimer); commit(); };
 window.addEventListener("pagehide", commit);
 
 /** Every hand-made group's name in use, for "Add to group…". */

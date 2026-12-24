@@ -35,7 +35,12 @@ export function goScreen(change: () => void) {
   const from = where();
   inside = true;
   try { change(); } finally { inside = false; }
-  if (!ready || still() || ORDER[where()] === ORDER[from]) return;
+  if (ORDER[where()] !== ORDER[from]) playRows(() => activeList(where()));
+}
+
+/** Lets the rows of the list that just came up rise in one after the other. */
+export function playRows(find: () => HTMLElement | null) {
+  if (!ready || still()) return;
   const root = document.documentElement;
   cancelAnimationFrame(pendingRaf);
   clearTimeout(done);
@@ -49,7 +54,7 @@ export function goScreen(change: () => void) {
   let tries = 12;
   const waitList = () => {
     pendingRaf = 0;
-    const list = activeList(where());
+    const list = find();
     if ((listVisible(list) && (numberList(list) > 0 || list.childElementCount > 0)) || --tries <= 0) start();
     else pendingRaf = requestAnimationFrame(waitList);
   };

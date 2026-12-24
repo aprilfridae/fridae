@@ -1,0 +1,535 @@
+/* A phone's page. Its look is the app's own: every part is drawn by the stylesheet of the screen it comes from, and this
+   file only says where it goes and how big it is under a finger. Nothing here gets a surface, an outline or a colour.
+   Sizes: 44px for what is pressed (36 or 40 with room around it), 16px for names and what is typed, 13px for the rest. */
+
+/* how far the box at the foot reaches above its own top while it takes another's height (Phone.tsx, join) */
+@property --rise { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --more-l { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --more-r { syntax: "<length>"; inherits: false; initial-value: 0px; }
+
+html.phone {
+  --h-s: 36px; --h-m: 40px; --h-l: 48px; --side-col: 0px;
+  --ph-t: env(safe-area-inset-top, 0px); --ph-b: max(env(safe-area-inset-bottom, 0px), 12px);
+  --ph-l: calc(12px + env(safe-area-inset-left, 0px)); --ph-r: calc(12px + env(safe-area-inset-right, 0px));
+  --top-h: calc(48px + var(--ph-t)); --sky-h: calc(52px + var(--ph-t)); --bar-h: 103px; --foot: calc(var(--bar-h) + var(--ph-b) + 16px);
+  overscroll-behavior: none; -webkit-text-size-adjust: 100%;
+}
+html.phone.ph-keys { --ph-b: 8px; --bar-h: 48px; }
+html.phone:has(.ph-foot > .upd:not([hidden])) { --bar-h: 155px; }
+html.phone, html.phone body { height: 100%; }
+html.phone body { position: fixed; inset: 0 0 auto 0; width: 100%; height: var(--ph-h, 100dvh); top: var(--ph-y, 0px); overflow: hidden; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+html.phone button { touch-action: manipulation; }
+/* a tap leaves its button "hovered" until the next one */
+html.phone :is(.chip, .c-add, .icon, .pname, .opt, .switch, .pk-m, .pk-er, .pk-ai, .pm-row-wrap, .pm-more, .pa-act, .s-more, .sb-btn, .jl, .st-menu button, .us-row, .g-row, .sf-fold-head, .sf-jump):hover:not(:active, .on, [aria-expanded="true"], [aria-checked="true"], [aria-selected="true"]) { background-color: transparent; }
+html.phone :is(input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select) { font-size: 16px !important; } /* anything less and iOS zooms in on it */
+html.phone input { text-overflow: ellipsis; }
+
+/* --- layers: the places, and the screens that open over them --- */
+html.phone .app { display: block; height: 100%; }
+html.phone :is(#side, .side-grip, #nav-toggle) { display: none; }
+html.phone :is(.ph-root, .ph-sky, .stage, .modal) { position: absolute; inset: 0; visibility: hidden; pointer-events: none; background: var(--bg); overflow: hidden; transition: none; }
+html.phone :is(.ph-root, .ph-sky, .stage, .modal):not(.ph-front) { translate: -300vw 0; } /* and out of view, so what moves on them rests */
+html.phone :is(.ph-root, .ph-sky, .stage, .modal).ph-front { visibility: visible; pointer-events: auto; }
+html.phone .ph-root { z-index: 10; }
+html.phone :is(#ud, .stage) { z-index: 11; }
+html.phone .ph-sky { z-index: 15; bottom: auto; height: var(--sky-h); background: none; }
+html.phone .ph-sky.ph-front { pointer-events: none; }
+html.phone .stage { grid-template: var(--top-h) minmax(0, 1fr) / minmax(0, 1fr); }
+html.phone .stage.ph-join { overflow: visible; }
+html.phone body:is(.setup, .usage) .stage { content-visibility: visible; }
+html.phone .modal { display: block; }
+/* a screen slides in whole: what rises by itself when a wide window changes panels holds still in it. The dock's places
+   (the map, Stats, the lists) don't slide, and keep that */
+html.phone[data-slide] body .stage:not(.ph-place) :is(.main > .scroll-frame, .main > .dock, #newproj),
+html.phone[data-slide] body .stage:not(.ph-place) > .top > :is(nav, .st-crumb, .ps-tools),
+html.phone[data-slide] #sd > .st-main > .su-body,
+html.phone[data-slide] #sd .st-head > :is(nav, .icon) { opacity: 1; transform: none; animation: none; }
+html.phone .modal > .st-main { height: 100%; }
+.ph-tab { position: absolute; inset: var(--sky-h) 0 0; visibility: hidden; }
+.ph-tab.on { visibility: inherit; }
+
+/* the starry bar. The colour is under its own drawing, never seen: it is the one the phone's status bar takes (Phone.tsx, tint) */
+.ph-sky .sky { background-color: color-mix(in oklab, color-mix(in oklab, var(--sky-a), var(--sky-b)) 66%, var(--side-bg)); }
+.ph-sky .side-top { height: 100%; padding: var(--ph-t) 0 0; }
+html.phone .brand { gap: 9px; font-size: 16px; }
+html.phone .brand span { display: inline; }
+html.phone .brand img { width: 22px; height: 22px; }
+
+/* --- lists: the chats, Settings' pages --- */
+html.phone :is(.ph-tab > *, #us-body) { -webkit-overflow-scrolling: touch; overscroll-behavior: contain; scrollbar-width: none; -webkit-mask-image: linear-gradient(transparent, #000 12px); mask-image: linear-gradient(transparent, #000 12px); }
+.ph-tab > :is(.side-list, .st-nav-in) { height: 100%; padding: 8px max(calc(var(--ph-r) - 2px), calc(50% - 402px)) var(--foot) max(calc(var(--ph-l) - 2px), calc(50% - 402px)); }
+.ph-tab > .p-rename { -webkit-mask-image: none; mask-image: none; font-size: 16px; }
+html.phone .s-more { min-height: 36px; padding: 4px 10px; gap: 9px; font-size: 13px; }
+html.phone .s-sec-h:not(.first) { margin-top: 6px; }
+html.phone .s-few { padding-left: 28px; }
+html.phone .side-list > .slide-hi.side-hi { border-radius: var(--r-m); }
+html.phone .s-chat > .s-row.t3-card { gap: 6px; padding: 12px; border-radius: var(--r-m); }
+html.phone .s-chat > .s-row.t3-card:not(.on):hover { background: transparent; }
+html.phone .s-chat > .s-row.t3-card:active { background: var(--side-hover); }
+html.phone .t3-title { font-size: 15.5px; line-height: 21px; }
+html.phone .t3-meta { min-height: 21px; gap: 7px; }
+html.phone :is(.t3-age, .t3-needs, .t3-wake) { font-size: 13px; line-height: 18px; }
+html.phone .s-row .s-ask { width: 7px; height: 7px; }
+.t3-said { min-width: 0; margin-top: -2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; line-height: 19px; color: var(--side-dim); }
+html.phone :is(.t3-proj-name, .t3-host) { font-size: 13px; line-height: 18px; }
+html.phone .t3-context { gap: 3px 12px; }
+html.phone :is(.t3-proj, .t3-host) { gap: 6px; }
+html.phone .t3-proj > .t3-badge { width: 18px; height: 18px; border-radius: 5px; font-size: 9px; }
+html.phone .t3-xp-btn { position: relative; height: 24px; padding: 0 8px; font-size: 13px; }
+html.phone .t3-xp-btn::after { content: ""; position: absolute; inset: -10px; }
+html.phone .s-row.sx { min-height: 52px; }
+html.phone .s-row.sx b { font-size: 14.5px; }
+html.phone .s-row.sx small { font-size: 13px; }
+/* Settle, uncovered by a swipe: it grows to the room the card leaves */
+.t3-pull { position: absolute; inset: 0 0 0 auto; width: max(0px, var(--pull, 0px) - 8px); display: grid; place-content: center; justify-items: center; gap: 3px; overflow: hidden; border: 1px solid var(--outline); border-radius: var(--r-m); font-size: 12px; line-height: 15px; font-weight: 500; text-align: center; color: var(--side-ink); visibility: hidden; }
+.t3-pull > span { width: 62px; }
+.pulled > .t3-pull { visibility: visible; }
+.easing-back > .t3-pull { visibility: visible; transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+.easing-back:not(.pulled) > .t3-pull { visibility: hidden; transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s 200ms; }
+.t3-pull svg { width: 20px; height: 20px; }
+.far > .t3-pull { background: var(--press); }
+html.phone .t3-empty { padding: 22vh 32px 0; }
+html.phone .t3-empty-msg { font-size: 15px; }
+html.phone .t3-empty .pill { height: 40px; padding: 0 18px; font-size: 14px; }
+
+html.phone .st-groups { gap: 18px; }
+html.phone .st-group h3 { padding: 0 12px 2px; font-size: 13px; line-height: 18px; }
+html.phone .st-menu button { height: 46px; gap: 13px; padding: 0 12px; border-radius: 10px; font-size: 16px; }
+html.phone .ph-tab .st-nav-in .slide-hi { border-radius: 10px; }
+html.phone .st-menu button > svg { width: 19px; height: 19px; }
+html.phone #su-nav .sf-results button { height: auto; min-height: 56px; }
+html.phone #su-nav .sf-results small { font-size: 13px; }
+
+/* --- the bar at the foot --- */
+.ph-foot { position: absolute; z-index: 20; inset: auto 0 0; display: grid; gap: 10px; padding: 0 var(--ph-r) var(--ph-b) var(--ph-l); pointer-events: none; }
+.ph-shade { position: absolute; z-index: 17; inset: auto 0 0; height: calc(var(--foot) + 14px); pointer-events: none; background: linear-gradient(to top, var(--bg) 42%, transparent); }
+.ph-foot > * { pointer-events: auto; width: 100%; max-width: 800px; margin-inline: auto; }
+.ph-foot > .upd { width: auto; height: 42px; padding: 0 22px; font-size: 14.5px; }
+.ph-bar { border-radius: var(--r-l); }
+.ph-tools { min-height: 47px; border-bottom: 1px solid var(--line); animation: fade var(--t-mid) ease; }
+html.phone .sb-bar { min-height: 46px; padding: 0 5px 0 12px; gap: 8px; }
+html.phone .sb-search { height: 46px; gap: 10px; padding: 0; }
+html.phone .sb-search-ico svg { width: 17px; height: 17px; }
+html.phone .sb-search-clear { width: 36px; height: 36px; font-size: 20px; }
+html.phone :is(.sb-btn, .sb-act-hi) { width: 44px; height: 36px; }
+html.phone .sb-btn svg { width: 19px; height: 19px; }
+html.phone .sb-btn .t3-badge { width: 22px; height: 22px; border-radius: 6px; font-size: 10.5px; }
+html.phone .ph-tools > .wg-tabs { margin: 0; padding: 5px; border: 0; border-radius: 0; background: none; }
+/* tabs that run on past an edge fade out there. With nothing more to scroll to there is no timeline, and no fade */
+@supports (animation-timeline: scroll()) {
+  html.phone .ph-tools > .wg-tabs { -webkit-mask-image: linear-gradient(90deg, transparent, #000 var(--more-l) calc(100% - var(--more-r)), transparent); mask-image: linear-gradient(90deg, transparent, #000 var(--more-l) calc(100% - var(--more-r)), transparent); animation: ph-more linear both; animation-timeline: scroll(self inline); }
+}
+@keyframes ph-more { 0% { --more-l: 0px; --more-r: 28px; } 12%, 88% { --more-l: 28px; --more-r: 28px; } 100% { --more-l: 28px; --more-r: 0px; } }
+.ph-tools > .wg-tabs > .wg-tab { flex: 1 0 auto; height: 36px; min-width: 60px; padding: 0 11px; border-radius: 10px; font-size: 14.5px; }
+.ph-tools .wg-tab-hi { top: 5px; bottom: 5px; border-radius: 10px; }
+.us-tab { display: inline-flex; align-items: center; gap: 8px; }
+.us-tab svg { flex: none; }
+.ph-dock { display: flex; align-items: center; gap: 6px; padding: 5px 7px 5px 5px; }
+.ph-dock > .foot-seg { padding: 0; border: 0; border-radius: 12px; background: none; }
+.ph-dock > .foot-seg button { position: relative; grid-template-rows: 20px 13px; place-content: center; gap: 2px; height: 44px; border-radius: 11px; font-size: 10.5px; line-height: 13px; font-weight: 500; }
+.ph-dock .slide-mark { border-radius: 11px; }
+.ph-dock > .foot-seg button svg { align-self: center; width: 18px; height: 18px; }
+.ph-dock button > :is(.s-ask, .dot) { position: absolute; top: 5px; left: calc(50% + 10px); width: 7px; height: 7px; border-radius: 50%; }
+.ph-dock button > .s-ask { background: var(--main); }
+.ph-new { width: 40px; height: 40px; }
+.ph-new::after { content: ""; position: absolute; inset: -4px; }
+html.ph-keys .ph-dock { display: none; }
+html.ph-keys .ph-tools { border-bottom-color: transparent; }
+/* what the message box takes over while it comes up: the glass and the outline (Phone.tsx, join) */
+.ph-ghost.ph-ghost { z-index: 60; }
+.ph-ghost .ph-bar { background: none; border-color: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.ph-ghost .ph-tools { border-color: transparent; }
+
+/* the menus of the lists */
+html.phone .pm-top-row { gap: 8px; padding-bottom: 8px; margin-bottom: 6px; }
+html.phone :is(.pm-all-btn, .pm-add-pill) { height: 42px; border-radius: 10px; font-size: 15px; gap: 8px; }
+html.phone .pm-all-btn svg { width: 17px; height: 17px; }
+html.phone .pm-list { max-height: none; }
+html.phone .pm-row-wrap { border-radius: 10px; }
+html.phone .pm-row { height: 48px; padding: 0 10px 0 12px; gap: 12px; font-size: 16px; }
+html.phone .pm-row > .t3-badge { width: 24px; height: 24px; border-radius: 7px; font-size: 11px; }
+html.phone .pm-where, html.phone .pm-row-wrap:is(:hover, :focus-within) .pm-where { display: block; max-width: 130px; font-size: 13px; }
+html.phone .pm-more { display: grid; width: 44px; height: 44px; margin: 0; }
+html.phone .pm-more svg { width: 16px; height: 16px; }
+html.phone .pm-hint { display: none; }
+html.phone .nc-head { padding: 4px 8px 10px; gap: 12px; font-size: 15px; }
+html.phone .nc-head > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html.phone .nc-head small { flex: none; font-size: 13px; }
+html.phone .nc-head:has(+ .menu) { padding: 6px 12px 8px; }
+html.phone .nc-proj-grid { gap: 8px; max-height: none; padding: 0 0 2px; } /* a long tray scrolls as a whole */
+html.phone .nc-proj-pill { height: 46px; padding: 0 12px; gap: 10px; border-radius: 10px; font-size: 15px; }
+html.phone .nc-proj-pill > .t3-badge { width: 22px; height: 22px; border-radius: 6px; font-size: 10.5px; }
+html.phone .pa-head { gap: 6px; padding: 0 4px 8px 0; }
+html.phone .pa-back { width: 44px; height: 44px; }
+html.phone .pa-title { gap: 10px; font-size: 16px; }
+html.phone .pa-title > .t3-badge { width: 24px; height: 24px; border-radius: 7px; font-size: 11px; }
+html.phone .pa-rename-inp { height: 40px; padding: 0 10px; border-radius: 10px; }
+html.phone .pa-act { height: 46px; padding: 0 12px; gap: 14px; border-radius: 10px; font-size: 15.5px; }
+html.phone .pa-act svg { width: 17px; height: 17px; }
+html.phone .pa-label { padding: 2px 12px 8px; font-size: 13px; }
+html.phone .pa-cat-seg { margin: 0 8px 4px; padding: 3px; }
+html.phone .pa-cat-seg button { height: 38px; font-size: 14px; }
+html.phone .menu.ctx { position: static; width: auto; max-height: none; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; transform: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+html.phone .menu.ctx button { height: 46px; padding: 0 12px; border-radius: 10px; font-size: 15.5px; }
+html.phone .menu.ctx button:not(:active):hover { background: none; }
+html.phone .menu.ctx hr { margin: 6px 12px; }
+html.phone .menu.ctx .menu-sub { padding: 0 12px 6px; font-size: 13px; }
+html.phone .menu.ctx .menu-in { width: calc(100% - 16px); height: 44px; margin: 4px 8px; padding: 0 12px; border-radius: 10px; }
+
+/* a line about something that just happened, over the bar or at the foot of a page */
+.ph-notes { position: fixed; z-index: 62; inset: var(--ph-y, 0px) 0 auto; display: grid; align-items: end; width: 100%; max-width: none; height: var(--ph-h, 100dvh); max-height: none; margin: 0; border: 0; color: inherit; background: none; overflow: hidden; padding: 0 var(--ph-r) calc(var(--ph-b) + 4px) var(--ph-l); pointer-events: none; }
+.ph-notes.over { padding-bottom: calc(var(--bar-h) + var(--ph-b) + 10px); }
+html.phone .side-undo { position: relative; inset: auto; min-height: 50px; padding: 0 6px 0 16px; font-size: 14.5px; }
+html.phone .side-undo.note { padding: 12px 16px; }
+html.phone .side-undo-b { height: 40px; padding: 0 12px; font-size: 14.5px; }
+
+/* --- what a button opens: it drops from the top edge and covers the screen, down to an arrow at its foot (Drop.tsx) --- */
+.ph-drop { position: fixed; z-index: 80; inset: var(--ph-y, 0px) 0 auto; width: 100%; max-width: none; height: var(--ph-h, 100dvh); max-height: none; margin: 0; padding: 0; border: 0; overflow: hidden; color: var(--text); background: none; font: 400 14px/1.5 var(--sans); text-align: left; pointer-events: none; --drop-foot: calc(32px + var(--ph-b)); --drop-top: calc(var(--ph-t) + 10px); --drop-bg: var(--bg); }
+.ph-drop.on { pointer-events: auto; }
+.ph-drop::backdrop { display: none; }
+.drop-dim { position: absolute; inset: 0; background: var(--bg); opacity: 0; }
+/* the line along its edge shows while it moves: at rest it is just under the screen */
+.drop-panel { outline: 0; position: absolute; inset: 0 0 -1px; border-bottom: 1px solid var(--fold-line); background: var(--drop-bg); will-change: transform; }
+.drop-still { position: absolute; inset: 0; }
+.drop-still::before { content: ""; position: absolute; z-index: 1; inset: 0 0 auto; height: var(--drop-top); pointer-events: none; background: linear-gradient(var(--drop-bg) var(--ph-t), transparent); } /* and under the phone's clock */
+.drop-clip { position: absolute; inset: 0 0 var(--drop-foot); overflow: hidden; }
+.drop-clip::after { content: ""; position: absolute; inset: auto 0 0; height: 16px; pointer-events: none; background: linear-gradient(to top, var(--drop-bg), transparent); } /* what scrolls on fades out over the arrow */
+.drop-in { position: absolute; inset: 0; overflow: hidden auto; overscroll-behavior: none; -webkit-overflow-scrolling: touch; scrollbar-width: none; animation: fade var(--t-mid) ease; }
+.drop-in::-webkit-scrollbar { display: none; }
+.drop-up { position: absolute; bottom: 0; left: calc(50% - 90px); display: grid; justify-items: center; align-content: start; width: 180px; height: calc(var(--drop-foot) + 8px); padding-top: 12px; color: var(--text); }
+html.phone .drop-in > .sky-panel { box-sizing: border-box; max-width: calc(800px + var(--ph-l) + var(--ph-r)); min-height: 100%; max-height: none; margin: 0 auto; padding: calc(var(--ph-t) + 4px) max(0px, calc(var(--ph-r) - 12px)) 18px max(0px, calc(var(--ph-l) - 12px)); overflow: visible; }
+.ph-drop .sky-title { max-width: calc(76% - 52px); }
+.ph-drop .sky-title h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 25px; }
+.ph-drop .sky-art canvas { -webkit-mask-image: linear-gradient(90deg, transparent 60%, black 91%, transparent); mask-image: linear-gradient(90deg, transparent 60%, black 91%, transparent); }
+/* their rows have the whole width, and the height of a thumb */
+.ph-drop :is(.pop-in, .pop-in > *) { width: 100%; max-width: none; }
+#pop-wrap.ph-drop .menu, .ph-drop .menu, html.phone .ph-drop .composer .picker { position: static; width: 100%; max-height: none; padding: 0 12px; overflow: visible; }
+html.phone .ph-drop.pop .menu:not(.picker) { padding: 0; }
+html.phone .ph-drop .menu :is(.opt, .switch) { width: 100%; min-height: 54px; padding: 8px 12px; }
+html.phone .ph-drop :is(.opt b, .menu .switch .swl) { font-size: 16px; }
+html.phone .ph-drop .menu hr { margin: 6px 12px; }
+html.phone .ph-drop .chat-settings .ps-name > span { -webkit-line-clamp: 3; }
+.ph-drop .chat-settings .sky-title { max-width: calc(66% - 52px); } /* its pencil stands clear of the moon */
+.ph-drop .chat-jobs > strong:first-child { display: none; }
+html.phone .ph-drop .sh-sure { font-size: 16px; line-height: 23px; }
+html.phone .ph-drop .sh-sure .pill { height: 44px; padding: 0 20px; font-size: 15px; }
+html.phone .ph-drop .pill.sm { height: 36px; padding: 0 14px; font-size: 14px; }
+html.phone .ph-drop .sv-play { width: 36px; height: 36px; }
+html.phone .ph-drop .gm-more { width: 40px; height: 40px; }
+html.phone .ph-drop :is(.gm-rules > div, .gm-from, .gm-err, .gm-how, .sv-none) { font-size: 13.5px; }
+.ph-drop .mc-q { padding: 2px 12px 10px; }
+html.phone .ph-drop .menu.ctx button { min-height: 50px; height: auto; font-size: 16px; }
+html.phone .ph-drop :is(.pm-row, .pa-act, .nc-proj-pill) { height: 52px; font-size: 16px; color: var(--text); }
+/* a menu scrolls as one page: no list in it scrolls in a box of its own */
+#pop-wrap.ph-drop :is(.mlist, .sv-list, .gm-list), html.phone .ph-drop .cd-split .cd-scroll { max-height: none; overflow: visible; }
+/* of a long list of models the AIs, the search and the effort stay in view */
+.ph-drop #settings-panel :is(.pk-ais, .mfind, .pk-effort) { position: sticky; z-index: 2; background: var(--drop-bg); }
+.ph-drop #settings-panel .pk-ais { top: var(--drop-top); margin: 0 0 6px; box-shadow: 0 -12px 0 var(--drop-bg); }
+.ph-drop #settings-panel .mfind { top: calc(var(--drop-top) + var(--pk-ais, 58px)); box-shadow: 0 0 0 12px var(--drop-bg); clip-path: inset(-8px -12px 0); }
+.ph-drop #settings-panel .pk-effort { bottom: 0; padding-bottom: 14px; }
+html.ph-keys .ph-drop #settings-panel .pk-effort { position: static; }
+/* on a phone on its side the AIs and the effort stand beside the list */
+@container composer (width > 520px) {
+  .ph-drop #settings-panel.picker { grid-template: auto / 52px minmax(0, 1fr) 190px; }
+  .ph-drop #settings-panel.own { grid-template: auto / 52px minmax(0, 1fr); }
+  .ph-drop #settings-panel :is(.pk-ais, .pk-effort) { grid-row: 1; align-self: start; top: var(--drop-top); bottom: auto; }
+  .ph-drop #settings-panel .pk-effort { grid-column: 3; border: 0; }
+  .ph-drop #settings-panel:not(.own) > .pk-models { border-right: 1px solid var(--line); }
+  .ph-drop #settings-panel .pk-ai { flex: none; height: 44px; }
+  .ph-drop #settings-panel .mfind { top: var(--drop-top); }
+  .ph-drop #settings-panel .pk-er-list { flex-flow: column; padding: 6px 4px; }
+  .ph-drop #settings-panel .pk-er { flex: none; width: 100%; height: 38px; padding: 0 8px; }
+}
+html.phone .ph-drop .pk-m { min-height: 50px; }
+html.phone .ph-drop .chat-settings:has(.chat-jobs) { padding-inline: max(12px, var(--ph-r)); overflow: visible; max-height: none; }
+.ph-drop .sb-view { padding: 0 12px; }
+.ph-drop .sb-view > .sky-heading { margin: 0 -12px; }
+.ph-drop .sb-view > .sf-search { margin: 0 0 10px; }
+.ph-drop .pd-btn.quiet:not(.chat-setting-actions *) { min-height: 44px; padding: 0 12px; font-size: 14.5px; }
+
+/* where a finger that slides along tabs is */
+html.phone :is(.wg-tab, .foot-seg button, .pk-ai, .pk-er, .pa-cat-seg button).ph-at { color: var(--text); }
+html.phone :is(.foot-seg, .pk-ais, .pa-cat-seg) { touch-action: pan-y; }
+
+/* --- the bar over a screen --- */
+html.phone .stage > .top, html.phone .st-head { height: var(--top-h); gap: 4px; padding: var(--ph-t) calc(var(--ph-r) - 8px) 0 calc(var(--ph-l) - 8px); }
+.ph-back { flex: none; margin-right: -5px; color: var(--text); }
+html.phone .st-crumb { gap: 10px; font-size: 15px; }
+html.phone .st-crumb.settings-crumbs { flex: 1; gap: 2px; margin: 0; }
+html.phone .settings-crumbs .pname { min-height: 40px; }
+html.phone .settings-crumbs #b-proj { min-width: 0; padding: 0 7px; }
+html.phone .settings-crumbs #b-proj:not(:only-child) > span:last-child { display: none; } /* its badge is enough beside a chat's name */
+html.phone .settings-crumbs #b-proj .t3-badge { width: 22px; height: 22px; border-radius: 6px; font-size: 10.5px; }
+html.phone #b-chat-settings { flex: 0 1 auto; min-width: 0; padding: 0 8px; }
+html.phone .stage > .top > .grow { flex: 0 0 0; }
+html.phone .ps-tools :is(.icon, .ctx-btn, .ctx-meter) { width: 40px; height: 40px; }
+html.phone .ps-tools .icon svg { width: 19px; height: 19px; }
+html.phone .main:has(> .headfold), html.phone :is(#promos, #newproj, #allproj) { margin-top: calc(-1 * var(--top-h)); }
+html.phone .main > .headfold { margin-top: var(--top-h); }
+html.phone .hf-glass { top: calc(-1 * var(--top-h)); }
+html.phone body:is(.promos, .newproj) .stage > .top::after, html.phone .stage:not(:has(.headfold)) > .top::after { top: calc(var(--top-h) - 1px); }
+html.phone .stage.ph-place > .top { display: none; } /* the map and Shorts are places of the dock, under the starry bar */
+
+/* its drawers */
+html.phone .sky-heading { min-height: 88px; }
+html.phone :is(.sky-heading h2, .sky-heading .pd-title, .chat-settings .ps-name) { font-size: 20px; }
+html.phone .chat-settings .ps-name > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-align: left; line-height: 25px; }
+html.phone .sky-sub { font-size: 13.5px; }
+html.phone .chat-setting-mark { width: 44px; height: 44px; }
+.chat-setting-actions .pd-btn small { margin-left: auto; font-size: 13px; font-weight: 400; color: var(--dim); }
+.chat-setting-actions .pd-btn small + svg:last-child { margin-left: 0; }
+html.phone .sky-panel :is(.pd-btn, .pd-branch-btn) { min-height: 40px; font-size: 14.5px; }
+html.phone .project-strip :is(#pd-folder, [data-app]) { display: none; } /* these open on the computer */
+html.phone .project-strip .ps-line { flex-wrap: nowrap; }
+html.phone .chat-settings .chat-setting-actions .pd-btn { min-height: 50px; gap: 14px; font-size: 15.5px; }
+html.phone .find-bar { width: 100%; }
+html.phone .cd-acts, html.phone .cd-fhw:is(:hover, :focus-within, .held) .cd-acts { max-width: none; opacity: 1; padding: 0 0 6px; }
+html.phone .cd-act { height: 36px; padding: 0 12px; font-size: 13.5px; }
+html.phone .cd-files button { height: 40px; font-size: 14.5px; }
+html.phone .cd-pick select { height: 36px; }
+html.phone .cd-fh { height: 44px; font-size: 14.5px; }
+html.phone .repo-file { min-height: 42px; }
+html.phone .repo-tree { max-height: min(44vh, 320px); }
+html.phone .cd-split .cd-files { max-height: min(36vh, 250px); }
+html.phone .project-strip.issues .wg-tab { flex: 1 1 auto; }
+
+/* --- the conversation --- */
+html.phone .body { height: 100%; }
+html.phone .scroll-frame > .scroll { padding: calc(var(--top-h) + 14px) calc(var(--ph-r) + 6px) calc(var(--dock-h, 80px) + 34px) calc(var(--ph-l) + 6px); overscroll-behavior: contain; }
+html.phone #scroll .col { font-size: 16px; line-height: 1.55; }
+html.phone .you > div { max-width: 86%; }
+html.phone .hello { padding-top: 6px; }
+html.phone .hello .sigil { width: 28px; height: 28px; }
+html.phone .hello h1 { font-size: 21px; }
+html.phone .hello .lede { font-size: 15.5px; }
+html.phone .ask .pill { min-height: 40px; padding: 0 16px; font-size: 14.5px; }
+html.phone .ask h4 { font-size: 16px; }
+html.phone .ask p { font-size: 14.5px; }
+.ph-mine { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 26px -8px 0; }
+.ph-mine > .s-sec-h { margin: 0; pointer-events: none; }
+.ph-mine .t3-proj { display: none; } /* they are all of the project the page is about */
+html.phone .turn-acts.shown { height: 40px; bottom: -40px; gap: 18px; }
+html.phone .turn:has(> .turn-acts.shown) { margin-bottom: 46px; }
+html.phone .turn-acts.shown .linkish { min-height: 40px; font-size: 13.5px; }
+html.phone .turn > .turn-acts:not(.shown) { display: none; } /* they come with a pointer, and a tap is not one */
+
+html.phone .html-bar { padding: 6px 6px 6px 14px; }
+html.phone .html-bar span { font-size: 13px; }
+html.phone .html-bar .pill.sm { height: 34px; padding: 0 11px; font-size: 13px; }
+
+/* what can be done with selected words: in a row, for a thumb */
+html.phone .sel-bar { flex-direction: row; padding: 3px; border-radius: 14px; transform-origin: center top; }
+html.phone .sel-btn { width: 48px; height: 40px; border-radius: 11px; }
+html.phone .sel-btn svg { width: 18px; height: 18px; }
+html.phone .sel-btn:active { background: var(--press); }
+html.phone .sel-sep { width: 1px; height: 18px; }
+html.phone .sel-hi { display: none; }
+
+/* a swarm's board: over the chat, from the side */
+html.phone .board { position: absolute; z-index: 30; inset: 0 0 0 auto; }
+html.phone .bd-panel { grid-template-columns: minmax(0, 1fr); padding-right: env(safe-area-inset-right, 0px); }
+html.phone .bd-rail::after { content: ""; position: absolute; inset: -8px -6px -8px -18px; }
+html.phone .bd-rail svg { width: 15px; height: 15px; stroke-width: 1.2; }
+html.phone .bd-head b { font-size: 16px; }
+html.phone :is(.bd-head small, .bd-meta, .bd-from, .bd-meta time, .bd-hint) { font-size: 13px; }
+html.phone .bd-m { height: 34px; padding: 0 12px; font-size: 13.5px; }
+html.phone .bd-filter .seg button { height: 32px; padding: 0 14px; font-size: 14px; }
+html.phone .bd-text { font-size: 15px; }
+html.phone .bd-post { padding: 10px 12px var(--ph-b); }
+html.phone .bd-box { padding: 4px 5px 4px 14px; }
+html.phone .bd-box textarea { min-height: 40px; padding: 8px 0; }
+html.phone .bd-box .send { width: 40px; height: 40px; }
+html.phone .bd-opt { min-height: 44px; }
+
+/* a question from the AI */
+html.phone .ask.q-card { padding: 14px; font-size: 14.5px; }
+html.phone .ask.q-card h4 { margin-bottom: 4px; font-size: 16px; line-height: 22px; }
+html.phone .ask.q-card .why { margin-bottom: 12px; font-size: 14.5px; }
+html.phone .q-body { max-height: none; }
+html.phone .q-opts { gap: 8px; }
+html.phone .q-opt { grid-template-columns: minmax(0, 1fr); gap: 1px; min-height: 46px; max-height: none; padding: 9px 14px; border-radius: 10px; }
+html.phone .q-opt small { display: block; font-size: 13px; line-height: 18px; white-space: normal; } /* in a narrow panel a pointer shows it */
+html.phone .q-opt:active { background: var(--press); }
+html.phone .q-opt b { font-size: 15.5px; }
+html.phone .q-opt .pickd { font-size: 12px; line-height: 20px; }
+html.phone .q-other { gap: 8px; margin-top: 8px; }
+html.phone .q-other input { height: 46px; padding: 0 14px; border-radius: 10px; }
+html.phone .ask.q-card .q-other .pill { height: 46px; padding: 0 18px; font-size: 15px; }
+html.phone .q-foot { margin-bottom: -8px; padding-top: 4px; }
+html.phone .q-foot .linkish { min-height: 40px; font-size: 14.5px; }
+
+/* --- the message box --- */
+html.phone .main > .dock { padding: 0 var(--ph-r) var(--ph-b) var(--ph-l); }
+html.phone .main > .dock::before { content: ""; position: absolute; z-index: -1; inset: -30px 0 0; pointer-events: none; background: linear-gradient(to top, var(--bg) 42%, transparent); }
+html.phone .composer::after, html.phone .composer::before, html.phone .composer > .cm-glass { top: calc(-1px - var(--rise)); }
+html.phone .c-bar { display: grid; grid-template: 1fr / minmax(0, 1fr); padding: 0; transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease; }
+html.phone .composer.short .c-bar { grid-template-rows: 0fr; opacity: 0; visibility: hidden; transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 120ms ease, visibility 0s 200ms; }
+html.phone .c-picks { flex-wrap: nowrap; gap: 2px; min-height: 0; padding: 0 24px 0 7px; overflow: auto hidden; scroll-padding: 0 24px 0 7px; scrollbar-width: none; overscroll-behavior-x: contain; -webkit-mask-image: linear-gradient(90deg, transparent, #000 8px calc(100% - 22px), transparent); mask-image: linear-gradient(90deg, transparent, #000 8px calc(100% - 22px), transparent); }
+html.phone .c-picks::-webkit-scrollbar { display: none; }
+html.phone .c-picks > .pick { padding-top: 6px; }
+html.phone .composer .chip { flex: none; height: 36px; padding: 0 10px; gap: 7px; border-radius: 10px; font-size: 14.5px; }
+html.phone .chip .m-eff { font-size: 13px; }
+html.phone #now { display: none; }
+html.phone .c-write { gap: 2px; padding: 7px; }
+html.phone .composer:not(.short) .c-write { padding-top: 3px; }
+html.phone .c-add { width: 40px; height: 40px; border-radius: 10px; }
+html.phone .c-add svg { width: 18px; height: 18px; }
+html.phone textarea#box { min-height: 40px; max-height: 34vh; padding: 8px 6px; line-height: 24px; }
+html.phone textarea#box::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } /* on two lines it would open the box */
+html.phone .c-ghost { left: 55px; top: 7px; max-width: calc(100% - 55px - var(--c-ghost-end, 56px)); height: 40px; }
+html.phone .composer:not(.short) .c-ghost { top: 3px; }
+html.phone .c-ghost-k { position: relative; padding: 3px 10px; border-radius: 7px; font-size: 13px; }
+html.phone .c-ghost-k::after { content: ""; position: absolute; inset: -8px; }
+html.phone .c-alt-send { height: 40px; padding: 0 14px; font-size: 14.5px; }
+html.phone .atts { flex-wrap: nowrap; overflow-x: auto; padding: 10px 12px 2px; }
+html.phone .att:not(.doc) button { opacity: 1; top: 3px; right: 3px; width: 18px; height: 18px; }
+html.phone .att:not(.doc) button::after { content: ""; position: absolute; inset: -4px -4px -14px -14px; }
+html.phone .cq-btn { position: relative; width: 28px; height: 28px; }
+html.phone .cq-btn::after { content: ""; position: absolute; inset: -8px -2px; }
+html.phone .btw-card { width: var(--sp-room); }
+html.phone .btw-title { font-size: 15px; }
+html.phone .btw-sub { visibility: hidden; }
+html.phone .btw-head { align-items: center; }
+html.phone .btw-head .linkish { min-height: 36px; padding: 0 6px; font-size: 13.5px; }
+html.phone .btw-x { width: 36px; height: 36px; margin-right: -4px; }
+html.phone :is(.btw-q, .btw-empty) { font-size: 14px; }
+html.phone .btw-a { font-size: 15px; }
+
+/* what grows out of it, up to the bar over the screen at most */
+html.phone .composer { --ph-room: calc(var(--window-h) - var(--top-h) - var(--dock-h, 68px)); }
+html.phone .btw-list { max-height: min(420px, calc(var(--ph-room) - 72px)); }
+html.phone .sprout .hf-latest { height: 40px; padding: 0 10px; }
+html.phone .sprout .hf-latest .jl { height: 40px; min-width: 124px; font-size: 13.5px; }
+html.phone .sprout.pop .menu:not(.picker) { width: var(--sp-room); padding: 6px 0; }
+html.phone .menu .opt, html.phone .menu .switch { min-height: 46px; padding: 6px 12px; border-radius: 10px; }
+html.phone :is(.opt b, .menu .switch .swl) { font-size: 15.5px; line-height: 21px; }
+html.phone :is(.menu .switch, .opt) small { font-size: 13px; }
+html.phone .opt .tick svg { width: 14px; height: 14px; }
+html.phone .menu .mc-q { font-size: 13.5px; }
+html.phone .composer .picker, html.phone .composer .picker.own { height: auto; max-height: min(520px, calc(var(--ph-room) - 10px)); padding: 6px 0 4px; }
+html.phone .composer .pk-ais { gap: 0; padding: 4px; overflow: visible; }
+html.phone .composer .pk-ai { flex: 1 1 0; min-width: 0; height: 50px; padding: 0; gap: 3px; align-content: center; border-radius: 10px; }
+html.phone .composer .pk-ai .ai-logo { display: block; }
+html.phone .composer .pk-provider { font-size: 10px; line-height: 13px; color: var(--dim); }
+html.phone .composer .pk-ai[aria-checked="true"] .pk-provider { color: var(--text); }
+html.phone .pk-slide { border-radius: 10px; }
+html.phone :is(#model-menu, .model-menu) .mfind input { height: 36px; padding-left: 28px; }
+html.phone :is(#model-menu, .model-menu) .mfind svg { top: 10px; }
+html.phone .pk-m { min-height: 44px; padding: 4px 10px; gap: 12px; border-radius: 10px; }
+html.phone .pk-m-t b { font-size: 15.5px; }
+html.phone :is(.pk-m, .pk-er) .tick svg { width: 14px; height: 14px; }
+html.phone .pk-eh { font-size: 14.5px; }
+html.phone .pk-eh em { font-size: 13px; }
+html.phone .composer .pk-effort { max-height: none; }
+html.phone .composer .pk-er-list { flex-wrap: nowrap; gap: 0; }
+html.phone .composer .pk-er-list .pk-er { flex: 1 1 0; height: 40px; padding: 0 2px; border-radius: 10px; font-size: 14px; }
+html.phone .pk-cmp { height: 34px; padding: 0 13px; font-size: 13.5px; }
+html.phone .pk-multi-hint { font-size: 13px; }
+html.phone .pk-multi-hint .linkish { padding: 8px 6px; margin: -8px -6px; }
+html.phone .c-multi { margin: 4px 10px; padding: 5px 10px 5px 5px; border-radius: 10px; }
+html.phone .c-multi-chip { height: 32px; padding: 0 0 0 8px; font-size: 13px; }
+html.phone .c-multi-chip button { position: relative; width: 26px; height: 30px; margin-left: -5px; }
+html.phone .c-multi-chip button::after { content: ""; position: absolute; inset: -6px -2px -6px -6px; }
+html.phone .c-multi-clear { min-height: 36px; font-size: 13px; }
+html.phone .slash { width: var(--sp-room); min-width: 0; max-width: none; }
+html.phone .slash .how { display: none; }
+html.phone .slash .sl-list { display: block; max-height: min(400px, calc(var(--ph-room) - 26px)); }
+html.phone .slash .sl-list > button { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; min-height: 54px; padding: 8px 12px; border-radius: 10px; }
+html.phone .slash .sl-list code { max-width: 100%; font-size: 15px; line-height: 20px; }
+html.phone .slash .sl-list button > span { -webkit-line-clamp: 1; font-size: 13px; line-height: 18px; }
+html.phone .composer-feedback { font-size: 14.5px; }
+
+/* --- Settings' pages, Stats, the map, New project --- */
+html.phone .su-body { scrollbar-gutter: auto; }
+html.phone #sd .su-body { margin-top: calc(-1 * var(--top-h)); }
+html.phone #sd .st-page { padding: calc(var(--top-h) + 20px) var(--ph-r) calc(var(--ph-b) + 32px) var(--ph-l); gap: 24px; }
+html.phone #ud { top: var(--sky-h); }
+html.phone #us-body { margin-top: 0; }
+html.phone #ud .us-page { padding: 16px var(--ph-r) var(--foot) var(--ph-l); gap: 24px; }
+html.phone :is(#sd .st-page, #ud .us-page) { max-width: calc(800px + var(--ph-l) + var(--ph-r)); } /* as wide as the bar at the foot */
+html.phone .modal .st-sec-head { align-items: center; }
+html.phone .modal .st-sec-head h2 { font-size: 12px; }
+html.phone .modal .st-sec-act { gap: 8px; }
+html.phone :is(.modal, #allproj, #promos) .pill { height: 36px; padding: 0 14px; font-size: 14px; }
+html.phone :is(.modal, #allproj, #promos) .pill.sm { height: 34px; padding: 0 12px; font-size: 13.5px; }
+html.phone .wg-tab { height: 36px; font-size: 14.5px; }
+html.phone .wg-tabs.compact .wg-tab { height: 32px; padding: 0 10px; font-size: 13px; }
+html.phone #sd .sr-ctl .wg-tabs.compact .wg-tab { padding: 0 8.5px; }
+html.phone .wg-tab::before { content: ""; position: absolute; inset: -5px 0; }
+html.phone #sd .sr-in { min-height: 56px; }
+html.phone .sr-text h3, html.phone .sf-main .sf-jump, html.phone .sf-fold > .sf-fold-head { font-size: 15.5px; min-height: 0; }
+html.phone .sf-main .sf-jump, html.phone .sf-fold > .sf-fold-head { min-height: 56px; }
+html.phone .sr-text > p { font-size: 13px; }
+html.phone #sd .sr-ctl > .wg-tabs:not(.compact) { margin: 0; }
+html.phone #sd .sr-ctl:has(> .wg-tabs:not(.compact)) { flex: 1 0 100%; } /* on a line of their own, under what they are about */
+html.phone #sd .sf-skill .sf-fold-head small { max-width: 60%; font-size: 13px; white-space: nowrap; }
+html.phone #set-side-width { display: none; } /* there is no sidebar beside anything */
+html.phone :is(.menu, .modal) .switch .track, html.phone input[type=checkbox].sw { width: 44px; height: 26px; }
+html.phone :is(.menu, .modal) .switch .knob { width: 20px; height: 20px; top: 3px; left: 3px; }
+html.phone :is(.menu, .modal) .switch[aria-checked="true"] .knob { transform: translateX(18px); }
+html.phone input[type=checkbox].sw { padding: 3px; }
+html.phone input[type=checkbox].sw::after { width: 20px; height: 20px; }
+html.phone input[type=checkbox].sw:checked::after { translate: 18px 0; }
+html.phone .us-who { font-size: 15px; line-height: 21px; }
+html.phone .us-sub { font-size: 13px; line-height: 18px; }
+html.phone .us-pct { font-size: 14px; }
+html.phone .us-row :is(.us-mark, .us-av) { display: grid; }
+html.phone .us-row { gap: 10px; }
+html.phone #us-refresh { width: 36px; height: 36px; margin: -8px -6px -8px 0; }
+.us-phone-win { display: flex; align-items: center; justify-content: space-between; }
+html.phone .stage.ph-place > :is(#allproj, #promos, #newproj) { grid-row: 1 / 3; margin-top: 0; }
+html.phone #allproj { height: 100%; }
+html.phone .ov-fold { display: none; }
+html.phone .o-key { left: var(--ph-l); bottom: calc(var(--foot) - 2px); }
+html.phone .o-key p { max-width: calc(100vw - 24px); font-size: 13.5px; }
+html.phone .kn-chip { left: calc(var(--ph-l) + 44px); bottom: calc(var(--foot) - 2px); }
+html.phone .kn-panel { top: calc(var(--sky-h) + 8px); bottom: calc(var(--foot) - 4px); }
+html.phone .ov-about-wrap { padding: calc(var(--sky-h) + 16px) var(--ph-r) var(--foot) var(--ph-l); }
+html.phone #promos { padding: calc(var(--sky-h) + 12px) var(--ph-r) var(--foot) var(--ph-l); }
+html.phone #newproj { padding: calc(var(--top-h) + 20px) var(--ph-r) calc(var(--ph-b) + 32px) var(--ph-l); }
+html.phone .np-make .keyrow { flex-direction: column; gap: 10px; }
+html.phone .np-make .keyrow :is(input, .pill) { flex: none; width: 100%; }
+html.phone .np-make .keyrow .pill { font-size: 15.5px; font-weight: 600; }
+html.phone #newproj :is(.sub, .np-on-l) { font-size: 14px; }
+html.phone #newproj .where { word-break: normal; overflow-wrap: anywhere; }
+html.phone #newproj .linkish { min-height: 36px; font-size: 14.5px; }
+html.phone #newproj .switch { gap: 12px; min-height: 40px; font-size: 14.5px; }
+html.phone #newproj .switch .track { width: 44px; height: 26px; }
+html.phone #newproj .switch .knob { width: 20px; height: 20px; }
+html.phone #newproj .switch[aria-checked="true"] .knob { transform: translateX(18px); }
+
+html.phone .ob .ob-row .pill { height: 40px; min-width: 92px; font-size: 14px; }
+html.phone #ob-close { width: 40px; height: 40px; }
+html.phone .ob-link { min-height: 40px; font-size: 14px; }
+html.phone .veil { z-index: 65; }
+html.phone .drawer { z-index: 66; }
+
+/* --- a question the app asks before it deletes something: by the thumb --- */
+html.phone .dlg-wrap:not([hidden]) { align-items: end; padding: 0 var(--ph-r) var(--ph-b) var(--ph-l); z-index: 70; }
+html.phone .dlg { width: 100%; max-width: 560px; border-radius: var(--r-l); }
+html.phone .dlg h2 { font-size: 17px; }
+html.phone .dlg .sub { font-size: 14.5px; }
+html.phone .dlg .act { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+html.phone .dlg .act .pill { width: 100%; height: 44px; font-size: 15px; }
+
+/* the narrowest phones */
+@media (max-width: 350px) {
+  html.phone .composer .pk-provider { display: none; }
+  html.phone .composer .pk-ai { height: 44px; }
+  .ph-drop { --pk-ais: 52px; }
+  html.phone .sky-panel .wg-tab { padding: 0 4px; font-size: 13px; }
+}
+/* on its side: the two rows of the bar side by side */
+@media (max-height: 460px) {
+  html.phone { --bar-h: 56px; }
+  .ph-bar { display: flex; flex-wrap: wrap; align-items: center; }
+  .ph-bar > .ph-tools { display: contents; }
+  .ph-bar :is(.sb-bar, .ph-tools > .wg-tabs) { flex: 1 1 200px; min-width: 0; }
+  .ph-bar > .ph-dock { flex: 0 0 380px; }
+  html.phone .composer .pk-er-list { overflow-y: auto; }
+  html.phone .composer .pk-er-list .pk-er { flex: none; height: 38px; padding: 0 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html.phone .c-bar, html.phone .composer.short .c-bar, .easing-back > .t3-pull { transition: none; }
+  :is(.ph-root, .ph-sky, .ph-foot) * { transition: none !important; }
+}

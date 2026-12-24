@@ -1,3 +1,5 @@
+import { phone } from "../phone/mode";
+import { ProjectChats } from "../phone/ProjectChats";
 import { useStore } from "../store";
 import { shortsEnabled } from "../promos/model";
 import { Listen } from "../promos/VoiceControls";
@@ -419,6 +421,7 @@ function You({ row }: { row: Row }) {
 function Needs() { useTick(); return <>{H.helloNeeds().map(([ok, name, what]: [boolean, string, string]) => <div class="c-row"><span class={"dot" + (ok ? " ok" : "")} /><div><b>{name}</b><small>{what}</small></div></div>)}</>; }
 function Hello({ row }: { row: Row }) {
   useTick();
+  const small = phone.use();
   const p = row.p, dt = p?.draft ? draftTargetFor(p.key) : null, m = p?.draft ? (dt ? dt.to : machineOf(p.key)) : "";
   const lede = p?.draft && p?.project && (dt || m) ? `A new chat for ${p.project.name} on ${nameOf(m)}.` : row.lede || "Say it in plain words. I show you what I made before calling it done.";
   return (
@@ -427,6 +430,7 @@ function Hello({ row }: { row: Row }) {
       <p class="lede">{lede}</p>
       <div class="hello-needs"><Needs /></div>
       <StartCard p={row.p} />
+      {small && p?.project?.path && <ProjectChats path={p.project.path} />}
     </div>
   );
 }

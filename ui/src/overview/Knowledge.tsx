@@ -12,6 +12,8 @@ import { Lens, stroke, X } from "../ui/icons";
 import { setMode, noteFind, noteFindClose } from "./mode";
 import "../palette/palette.css";
 import { halt, listen, quiet } from "../util";
+import { useBack } from "../phone/nav";
+import { useFlick } from "../phone/touch";
 
 let current: KnowledgeMap | null = null, onMap: Int32Array | null = null;
 export function kstats(where?: boolean, how?: string) {
@@ -134,6 +136,8 @@ function Panel({ map, i, go, close, reload, machine = "" }: { map: KnowledgeMap;
     close(); reload();
   };
 
+  useBack(true, close);
+  useFlick(box, !editing, close);
   return (
     <aside class="kn-panel" ref={box} aria-label={"The note " + note.title}>
       <header class="kn-head">

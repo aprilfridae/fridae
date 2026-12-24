@@ -215,7 +215,7 @@ function List({ tl }: { tl: Tl }) {
   const rowTop = (el: HTMLElement, sc: HTMLElement) =>
     el.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop;
   const anchorRow = useRef<Row | null>(null), anchorTop = useRef<number | null>(null);
-  const seenColH = useRef(-1), seenScH = useRef(-1), seenMaxTop = useRef(-1), shrinkAt = useRef(0), seenSnapSeq = useRef(tl.snapSeq || 0);
+  const seenColH = useRef(-1), seenScH = useRef(-1), seenW = useRef(-1), seenMaxTop = useRef(-1), shrinkAt = useRef(0), seenSnapSeq = useRef(tl.snapSeq || 0);
   const leaveRef = useRef<() => void>(() => {});
   const stopFollow = () => {
     if (followRaf.current) {
@@ -330,7 +330,7 @@ function List({ tl }: { tl: Tl }) {
       const wy = rowTop(wel, sc);
       tl.follow = false; tl.anchor = { row: wanted.row, dy: wy - sc.scrollTop };
       anchorRow.current = wanted.row; anchorTop.current = wy;
-      seenColH.current = c.offsetHeight; seenScH.current = sc.clientHeight;
+      seenColH.current = c.offsetHeight; seenScH.current = sc.clientHeight; seenW.current = sc.clientWidth;
       seenMaxTop.current = Math.max(0, sc.scrollHeight - sc.clientHeight);
       if (--wanted.left <= 0) want.current = null;
       setAway(true); return;
@@ -438,6 +438,7 @@ function List({ tl }: { tl: Tl }) {
     }
     seenColH.current = c.offsetHeight;
     seenScH.current = sc.clientHeight;
+    seenW.current = sc.clientWidth;
     seenMaxTop.current = maxTopNow;
     setAway(!tl.follow);
   };
@@ -499,7 +500,10 @@ function List({ tl }: { tl: Tl }) {
       if (shrankMax) shrinkAt.current = performance.now();
       const recentShrink = shrinkAt.current > 0 && performance.now() - shrinkAt.current < 180;
       const recentUp = userLeftAt.current > 0 && performance.now() - userLeftAt.current < 300;
-      const bottomClamp = tl.follow && !recentUp && (gap <= 2 || ((grewView || shrankMax || recentShrink) && gap <= 4));
+      /* the view itself has another width (a phone was turned, a window resized): the browser moved the scroll, not the
+         reader, and the end is found again once the rows have been measured */
+      const turned = seenW.current > 0 && sc.clientWidth !== seenW.current;
+      const bottomClamp = tl.follow && !recentUp && (turned || gap <= 2 || ((grewView || shrankMax || recentShrink) && gap <= 4));
       if (followRaf.current) {
         ours.current = -1;
         if (bottomClamp) {
@@ -648,9 +652,10 @@ function List({ tl }: { tl: Tl }) {
   for (let i = cur.a; i <= cur.b; i++) if (rows[i]) out.push(<RowView key={rows[i].id} row={rows[i]} />);
   return (
     <div class="col" ref={col}>
-      {n > ALL && <div key="top" aria-hidden="true" style={{ height: (cur.top + bias.current) + "px" }} />}
+      {/* no transition: with less motion asked for every change would take 1ms, and what is measured right after it be the old */}
+      {n > ALL && <div key="top" aria-hidden="true" style={{ height: (cur.top + bias.current) + "px", transition: "none" }} />}
       {out}
-      {cur.b < n - 1 && <div key="bot" aria-hidden="true" style={{ height: cur.bot + "px" }} />}
+      {cur.b < n - 1 && <div key="bot" aria-hidden="true" style={{ height: cur.bot + "px", transition: "none" }} />}
     </div>
   );
 }

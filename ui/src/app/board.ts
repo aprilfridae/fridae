@@ -7,6 +7,8 @@ import { sideDrawerPaths } from "../chat/tab";
 import { clamp, clockTime, halt, still } from "../util";
 import { remember, remembered } from "../saved";
 import { esc } from "../chat/highlight";
+import { onPhone } from "../phone/mode";
+import { sheetClosed, sheetOpened } from "../phone/nav";
 
 export function teamsToStore() {
   const teams: Record<string, any> = {};
@@ -95,7 +97,8 @@ const bdSpring = {
 function bdWant() {
   const bodyEl = document.querySelector(".body") as HTMLElement | null;
   const H = Math.max(TAB_W, bodyEl?.clientHeight || 500);
-  const panelW = bdNarrow ? clamp(Math.round((bodyEl?.clientWidth || 900) * 0.42), 240, 300) : 340;
+  const W = bodyEl?.clientWidth || 900; // on a phone it lies over the chat, and leaves a strip of it to press
+  const panelW = onPhone() ? Math.min(W - 40, 420) : bdNarrow ? clamp(Math.round(W * 0.42), 240, 300) : 340;
   const u = docEl("bd-unread") as HTMLElement | null;
   const badgeW = u && !u.hidden ? Math.max(16, Math.ceil(Math.max(u.offsetWidth, u.scrollWidth) || (u.textContent || "").length * 7 + 6)) : 0;
   const tabW = badgeW ? Math.max(24, badgeW + 8) : TAB_H, open = bdNarrow ? bdNarrowOpen : !bdShut;
@@ -115,7 +118,7 @@ function bdDraw(t = bdMetrics) {
     if (sd === 0 || (s.side && sd !== s.side)) s.arrived = true;
     else s.side = sd;
   }
-  const there = t.open && s.arrived, k = there ? 1 : clamp((dw - t.tabW) / Math.max(1, s.peak - t.tabW)), f = clamp((k - 0.6) / 0.4);
+  const there = t.open && s.arrived, k = there ? 1 : clamp((dw - t.tabW) / Math.max(1, s.peak - t.tabW)), small = onPhone(), f = small ? 0 : clamp((k - 0.6) / 0.4);
   const boxW = Math.max(t.boxW, Math.ceil(dw + BD_FOOT_W + 4));
   const p = sideDrawerPaths(dw, dh, t.H, boxW, { h: BD_FOOT_H, w: BD_FOOT_W, f });
   board.style.width = (!t.open && k < 0.01 ? 0 : Math.max(0, dw - t.tabW * (1 - k))).toFixed(2) + "px";
@@ -124,11 +127,13 @@ function bdDraw(t = bdMetrics) {
   for (const id of ["bd-glass", "bd-clip"]) {
     const node = docEl(id) as HTMLElement | null;
     if (!node) continue;
+    if (id === "bd-glass") node.style.opacity = small ? String(clamp(k * 6)) : ""; // a phone's handle is only its arrow
     if (dimsChanged) node.style.width = boxW + "px";
     setClipPath(node, cut);
   }
   const edge = docEl("bd-edge") as unknown as SVGSVGElement | null, path = docEl("bd-edge-path") as unknown as SVGPathElement | null;
   if (edge && path) {
+    edge.style.opacity = small ? String(clamp(k * 6)) : "";
     if (dimsChanged) { edge.setAttribute("width", String(boxW)); edge.setAttribute("height", String(t.H)); edge.setAttribute("viewBox", `0 0 ${boxW} ${t.H}`); }
     path.setAttribute("d", p.line);
   }
@@ -448,19 +453,38 @@ export function paintBoard(animate = false) {
   paintPost();
 }
 
+let bdStep = 0;
 function bdOpen(on: boolean) {
   if (bdNarrow) bdNarrowOpen = on;
   else { bdShut = !on; remember("board-shut", on ? "0" : "1"); }
+  if (onPhone()) { if (on) bdStep = sheetOpened(() => bdOpen(false)); else sheetClosed(bdStep); }
   paintBoard(true);
   if (on) {
     docEl("bd-panel")?.removeAttribute("inert");
     const log = docEl("bd-log"); if (log) log.scrollTop = log.scrollHeight;
-    docEl("bd-say")?.focus({ preventScroll: true });
+    if (!onPhone()) docEl("bd-say")?.focus({ preventScroll: true });
   } else {
     const rail = docEl("bd-rail");
     rail?.removeAttribute("inert"); rail?.focus({ preventScroll: true });
   }
 }
+
+/** A finger that brings a phone's board in or sends it off (phone/gestures.ts). */
+export const boardPull = {
+  ready: () => { const b = docEl("board"); return !!b && !b.hidden; },
+  open: () => bdMetrics.open,
+  by(d: number) {
+    const s = bdSpring, t = bdMetrics;
+    cancelAnimationFrame(s.raf); s.raf = 0; s.running = false; s.arrived = false; s.side = 0;
+    s.w = clamp((t.open ? t.panelW : t.tabW) - d, t.tabW, t.panelW);
+    s.h = Math.min(TAB_W, t.H) + (t.H - Math.min(TAB_W, t.H)) * clamp((s.w - t.tabW) / Math.max(1, t.panelW - t.tabW) * 1.6);
+    bdDraw();
+  },
+  done(d: number, speed: number) {
+    const was = bdMetrics.open, way = was ? 1 : -1, go = d * way > 0 && (speed * way > 0.3 || (speed * way > -0.2 && d * way > 110));
+    if (go) bdOpen(!was); else bdSync(true);
+  },
+};
 
 export const overPage = () => hasOpenModal() || !!document.querySelector(".dlg-wrap:not([hidden]), #light.on, .pal[aria-modal=true]");
 export const takesFiles = () => app.view === "chat" && !overPage();
@@ -498,6 +522,7 @@ export function bindBoardAndGlobalListeners() {
   onClick("bd-rail", () => bdOpen(true));
   onClick("bd-foot", () => bdOpen(false));
   onClick("bd-shut", () => bdOpen(false));
+  document.addEventListener("pointerdown", (e) => { if (bdNarrowOpen && onPhone() && !docEl("board").contains(e.target as Node)) bdOpen(false); }, true);
   onClick("bd-send", () => void bdPost());
   onClick("veil", () => hooks.closeOverlays());
   onClick("bd-seg", (e) => { const b = (e.target as Element).closest("button") as HTMLButtonElement | null; if (b) setFilter(b.dataset.f || "all"); });

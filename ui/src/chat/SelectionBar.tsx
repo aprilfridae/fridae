@@ -7,6 +7,7 @@ import { openBtwWithQuote } from "./Btw";
 import { stroke } from "../ui/icons";
 import "./selectionBar.css";
 import { clamp, listen, still } from "../util";
+import { onPhone } from "../phone/mode";
 
 type Picked = { text: string; rowKey?: string; col: HTMLElement; range: Range; canAsk: boolean };
 
@@ -107,6 +108,7 @@ export function SelectionBar({ p }: { p?: any }) {
   const hide = (immediate = false) => {
     if (raf.current) { cancelAnimationFrame(raf.current); raf.current = 0; }
     if (scrollRaf.current) { cancelAnimationFrame(scrollRaf.current); scrollRaf.current = 0; }
+    if (!immediate && (leavingRef.current || !shownRef.current)) return; // already on its way out: leave its timer alone
     if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = 0; }
     setHoverIdx(null);
     if (immediate) {
@@ -115,7 +117,6 @@ export function SelectionBar({ p }: { p?: any }) {
       setShown(null);
       return;
     }
-    if (leavingRef.current || !shownRef.current) return;
     leavingRef.current = true;
     setLeaving(true);
     leaveTimer.current = window.setTimeout(() => {
@@ -139,7 +140,8 @@ export function SelectionBar({ p }: { p?: any }) {
     setShown(picked);
   };
 
-  /** Anchors the vertical rail in the left margin aligned with the start line of the selection. */
+  /** Anchors the vertical rail in the left margin aligned with the start line of the selection. A phone has no margin:
+   *  there it lies in a row under the selection's last line, clear of the phone's own handles and menu. */
   const place = (el: HTMLDivElement, picked: Picked): boolean => {
     const start = startRectOf(picked.range);
     const sc = document.getElementById("scroll");
@@ -150,6 +152,13 @@ export function SelectionBar({ p }: { p?: any }) {
 
     const bw = el.offsetWidth || 34;
     const bh = el.offsetHeight || 65;
+    if (onPhone()) {
+      const end = Array.from(picked.range.getClientRects()).filter((r) => r.width > 0).pop() || start;
+      const foot = document.querySelector(".main > .dock")?.getBoundingClientRect().top ?? sr.bottom;
+      el.style.left = Math.round(clamp((end.left + end.right - bw) / 2, sr.left + 12, sr.right - bw - 12)) + "px";
+      el.style.top = Math.round(Math.min(end.bottom + 22, foot - bh - 10)) + "px";
+      return end.bottom > sr.top + 48 && start.top < foot;
+    }
     const gap = 12;
     const minLeft = sr.left + 8;
     const left = Math.max(minLeft, colRect.left - bw - gap);
@@ -256,7 +265,7 @@ export function SelectionBar({ p }: { p?: any }) {
       ref={barRef}
       class={"sel-bar" + (leaving ? " leaving" : "")}
       role="toolbar"
-      aria-orientation="vertical"
+      aria-orientation={onPhone() ? "horizontal" : "vertical"}
       aria-label="Selection actions"
       onMouseLeave={() => setHoverIdx(null)}
     >

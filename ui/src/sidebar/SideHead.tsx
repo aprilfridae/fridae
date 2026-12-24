@@ -2,34 +2,38 @@
    name centred between back and forward, over a small night sky in the theme's accent colour that slowly twinkles.
    On a windowed Mac the system's close, minimise and full screen buttons sit at the bar's left, so there the logo and name
    stay in the middle and back and forward follow the name, all on one line with the window's buttons.
-   In fullscreen, CSS places Back before the brand without replacing either button. */
+   In fullscreen, CSS places Back before the brand without replacing either button.
+   On a phone it is the top of every tab, as wide as the screen and without the arrows: a phone has a back of its own. */
 import { Brand } from "../ui/Brand";
 import { macFrame } from "../ui/WindowBar";
 import { back, forward, useHistory } from "./history";
 import { stroke } from "../ui/icons";
 
 // Fixed star field (seeded, so it never jumps between reloads): three layers that twinkle out of step.
-function field(seed: number, n: number, big: number) {
+function field(seed: number, n: number, big: number, wide = 480) {
   let s = seed;
   const r = () => ((s = (s * 16807) % 2147483647) / 2147483647);
   const out: string[] = [];
   for (let i = 0; i < n; i++) {
-    const x = Math.round(r() * 480), y = Math.round(Math.pow(r(), 1.2) * 44), a = (0.35 + r() * 0.65).toFixed(2);
+    const x = Math.round(r() * wide), y = Math.round(Math.pow(r(), 1.2) * 44), a = (0.35 + r() * 0.65).toFixed(2);
     out.push(`${x}px ${y}px 0 ${i < big ? "0.5px" : "0"} color-mix(in srgb, var(--sky-star) ${Math.round(+a * 100)}%, transparent)`);
   }
   return out.join(",");
 }
 const LAYERS = [field(7, 34, 3), field(101, 28, 2), field(4099, 12, 4)];
+const WIDE = [field(7, 68, 6, 960), field(101, 56, 4, 960), field(4099, 24, 8, 960)];
 
-function Sky() {
+function Sky({ layers = LAYERS }: { layers?: string[] }) {
   return (
     <div class="sky" aria-hidden="true">
-      {LAYERS.map((shadow, i) => <i key={i} class={"sky-s sky-s" + i} style={{ boxShadow: shadow }} />)}
+      {layers.map((shadow, i) => <i key={i} class={"sky-s sky-s" + i} style={{ boxShadow: shadow }} />)}
     </div>
   );
 }
 
 const Arrow = (d: string) => stroke(15, 16, 1.5, d);
+
+export const PhoneHead = () => <div class="side-top"><Sky layers={WIDE} /><Brand /></div>;
 
 export function SideHead() {
   const { canBack, canForward } = useHistory();

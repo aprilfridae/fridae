@@ -1,3 +1,4 @@
+import { onPhone } from "../phone/mode";
 // Only index labels and synonyms. Account names, paths, keys and notes stay out of search.
 export type Hit = { page: string; target: string; title: string };
 type Entry = [id: string, title: string, keywords: string];
@@ -83,6 +84,7 @@ export function searchSettings(query: string, web?: boolean): Hit[] {
     for (const [target, title, aliases] of items) {
       if (web && (target === "set-alert" || target === "set-background" || target === "set-import-export")) continue;
       if (web === false && target === "set-web-signout") continue;
+      if (onPhone() && target === "set-side-width") continue; // there is no sidebar beside anything
       const name = words(title), full = name + " " + aliases;
       if (!parts.every(part => (part.length <= 2 ? full.split(" ").some(word => word.startsWith(part)) : full.includes(part)))) continue;
       matches.push({ page, target, title, rank: page === q ? -1 : name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : 3 });
