@@ -33,3 +33,17 @@ test("the page asks before its first paint what CompactNav asks afterwards", () 
   assert.ok(first);
   assert.equal(same(later), same(first));
 });
+
+test("in a Mac window the forward arrow ends as far from the edge as the close button starts", () => {
+  const px = (file: string, find: RegExp) => {
+    const at = readFileSync(file, "utf8").match(find)?.[1];
+    assert.ok(at, `${file} no longer has ${find}`);
+    return Number(at);
+  };
+  const close = px("app-rs/src/window.rs", /const X: f64 = ([\d.]+);/);
+  const beside = px("ui/src/sidebar/sidebar.css", /\.side-top\.mac > \.sh-nav \{[^}]*padding-right: ([\d.]+)px/);
+  const button = px("ui/src/sidebar/sidebar.css", /\.sh-btn \{[^}]*\bwidth: ([\d.]+)px/);
+  const arrow = px("ui/src/sidebar/SideHead.tsx", /const Arrow = .*stroke\(([\d.]+), 16, 1\.5,/);
+  const tip = ((12.5 + 1.5 / 2) / 16) * arrow; // where its point is on the 16 by 16 drawing, with half its line
+  assert.ok(Math.abs(beside + (button - arrow) / 2 + arrow - tip - close) < 0.5);
+});

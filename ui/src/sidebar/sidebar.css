@@ -288,13 +288,16 @@ html:not(.compact-nav) .side-head > .side-top > .sky { right: 1px; }
 .sh-btn { flex: none; width: 28px; height: 28px; color: var(--side-dim); -webkit-app-region: no-drag; }
 .sh-btn:hover { color: var(--side-ink); }
 .sh-btn:disabled { opacity: 0.36; pointer-events: none; }
-/* Only windowed Macs need space for the traffic lights. Fullscreen uses the
-   normal flex layout, with both arrows participating as direct flex items. */
-body:not(.win-full) .side-top.mac { display: grid; grid-template-columns: minmax(78px, 1fr) auto minmax(max-content, 1fr); gap: 0; padding: 0; container: macbar / inline-size; }
+/* Only windowed Macs need space for the traffic lights. The arrows go to the other end, where the forward one's tip is as
+   far from the edge as the close button is from the window's (16 px, window.rs): 7 px beside its button and 9 inside it.
+   The logo and name are in the middle of what is left between the two. The 84 px are where the lights end (76 px) and
+   the room the back arrow has inside its own button, so both gaps look the same.
+   Fullscreen uses the normal flex layout, with both arrows participating as direct flex items. */
+body:not(.win-full) .side-top.mac { display: grid; grid-template-columns: 84px 1fr auto; gap: 0; padding: 0; container: macbar / inline-size; }
 body:not(.win-full) .side-head > .side-top.mac { padding-right: 1px; }
-body:not(.win-full) .side-top.mac > .brand { padding: 0 8px; }
-body:not(.win-full) .side-top.mac > .sh-nav { display: flex; align-items: center; gap: 2px; justify-self: start; padding-right: 10px; }
-@container macbar (width < 247px) { .side-top.mac > .brand > span { display: none; } }
+body:not(.win-full) .side-top.mac > .brand { justify-self: center; padding: 0; }
+body:not(.win-full) .side-top.mac > .sh-nav { display: flex; align-items: center; gap: 2px; padding-right: 7px; }
+@container macbar (width < 235px) { .side-top.mac > .brand > span { display: none; } }
 body.win-full .sh-lights { display: none; }
 body.win-full .sh-nav { display: contents; }
 body.win-full .sh-nav > :first-child { order: -1; }
