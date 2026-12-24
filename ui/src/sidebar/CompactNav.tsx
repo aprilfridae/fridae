@@ -25,18 +25,16 @@ export function CompactNav() {
     const measure = () => {
       const compact = document.body.offsetWidth <= 640;
       root.classList.toggle("compact-nav", compact);
-      const wide = roomy(), stage = document.querySelector<HTMLElement>(".stage");
+      const wide = roomy();
       root.classList.toggle("desk", wide);
       root.classList.toggle("short", wide && document.body.offsetHeight <= 480);
       if (desk.get() !== wide) desk.set(wide);
-      // how far the 3D map reaches under the sidebar
-      document.getElementById("allproj")?.style.setProperty("--lead", (wide && stage?.offsetLeft || 0) + "px");
       root.style.setProperty("--window-h", document.body.offsetHeight + "px");
       if (!compact) setOpen(false);
     };
     measure();
     const observer = new ResizeObserver(measure);
-    for (const el of [document.body, document.getElementById("side")]) if (el) observer.observe(el);
+    observer.observe(document.body);
     return () => { observer.disconnect(); root.classList.remove("desk", "short"); };
   }, []);
   useLayoutEffect(() => {

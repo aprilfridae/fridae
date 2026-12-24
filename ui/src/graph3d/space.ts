@@ -301,7 +301,7 @@ export class Space {
   }
 
   distFor(r: number) {
-    const v = this.camera.fov * Math.PI / 360, hz = Math.atan(Math.tan(v) * this.camera.aspect * (1 - this.lead() / Math.max(1, this.host.clientWidth)));
+    const v = this.camera.fov * Math.PI / 360, hz = Math.atan(Math.tan(v) * this.camera.aspect);
     return Math.max(30, r / Math.sin(Math.min(v, hz)) * 1.18);
   }
   bounds() {
@@ -348,11 +348,9 @@ export class Space {
     this.inset = k === 1 ? this.insetTo : this.inset + d * k;
     this.view(); return this.inset !== this.insetTo;
   }
-  private lead() { return Math.max(0, -this.host.offsetLeft); }
   private view() {
     const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight);
-    const off = this.inset - this.lead();
-    if (off) this.camera.setViewOffset(w, h, off / 2, 0, w, h); else this.camera.clearViewOffset();
+    if (this.inset) this.camera.setViewOffset(w, h, this.inset / 2, 0, w, h); else this.camera.clearViewOffset();
     this.camera.updateProjectionMatrix();
   }
 

@@ -106,12 +106,11 @@ Where things live:
   and `panelClosed`, which its project panel shares (that one inerts the whole page, foot too). The old page's own
   callers go through `fridae.windows`.
 - `ui/src/layout.css` - where things sit when the window has room, after Apple's layout guidelines: the shared margin and
-  the one 760px column, the floating sidebar with its navigation first, the 3D map running under it, and what a window
-  480px high or less gives up. All of it is behind `html.desk`, which `sidebar/CompactNav.tsx` keeps: the window is
-  wider than 640px and not a phone's (`index.html` asks the same before the first paint). Phones and narrow windows keep
-  their own layout, and `ui/tests/layout.test.ts` fails on a rule outside that switch. Two numbers hold it together: the
-  sidebar's top row is 30px high, so its middle is 24px down, where the Mac app puts the window's buttons
-  (`place_mac_buttons`), and the navigation's outline starts on the header line's row of pixels.
+  the one 760px column, the sidebar with its navigation first, and what a window 480px high or less gives up. All of it
+  is behind `html.desk`, which `sidebar/CompactNav.tsx` keeps: the window is wider than 640px and not a phone's
+  (`index.html` asks the same before the first paint). Phones and narrow windows keep their own layout, and
+  `ui/tests/layout.test.ts` fails on a rule outside that switch. The navigation's outline starts on the header line's row
+  of pixels, and it has the corners of Settings' tabs, not a pill's.
 - `ui/src/api.ts` - `api(path, body)`, the same call to the app's server the old page makes. `ui/src/util.ts`: `ago`,
   `fmtTokens`, `post`. `ui/src/ai.ts`: the AIs and signing in to them (the words and the presses), used by Settings
   and, through `fridae.ai`, by the old page's model picker.

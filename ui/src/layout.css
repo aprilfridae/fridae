@@ -9,9 +9,6 @@
 :root:where(.desk) {
   --margin: 24px;    /* from a pane's edge to what is in it */
   --measure: 760px;  /* the one column: chat, message box, Settings, Stats */
-  --pane: 8px;       /* the sidebar floats this far inside the window */
-  --mark-h: 30px;    /* puts its middle 24 px down, level with the page's header and a Mac's window buttons */
-  --pane-top: calc(var(--mark-h) + var(--foot-h, 52px)); /* the sidebar's name and navigation */
 }
 :root:where(.desk.short) { --margin: 16px; }
 
@@ -40,42 +37,24 @@
   :is(#sd, #ud, #ov-about-view) .st-sec > :is(.sub, .act, .st-note) { padding-inline: calc(var(--row-inset, 16px) + 1px); }
   .us-main .us-page { gap: 28px; }
 
-  /* ---------- sidebar: a pane of its own, navigation first ---------- */
-  .side { z-index: 6; margin: var(--pane) 0 var(--pane) var(--pane); border: 1px solid var(--side-line); border-radius: 18px; }
-  .side > .mark, .modal > .st-nav > .side-head { position: relative; height: var(--mark-h); }
-  :is(.side > .mark, .modal > .st-nav > .side-head) .sky { border-radius: 17px 17px 0 0; }
-  /* the window can still be moved by its very top edge */
-  :is(.side > .mark, .modal > .st-nav > .side-head)::before { content: ""; position: absolute; inset: calc(-1px - var(--pane)) -1px 100% calc(-1px - var(--pane)); }
-  .side-foot { padding: 8px 10px 10px; }
+  /* ---------- sidebar: navigation first ---------- */
+  /* The bar of buttons has the shape of Settings' tabs, not a pill, and the search box under it the same corners.
+     Its outline takes the header line's row of pixels, as the search box did. */
+  .side-foot { margin-top: -1px; padding: 0 10px 8px; }
   .side-foot > .foot-row { order: -1; }
-  .side-body-wrap { border-radius: 0 0 17px 17px; }
-  .pr-side { top: var(--pane-top); bottom: 0; }
-  /* Settings and Stats lay their own name and list over the same pane, on the same pixels: the sidebar's are switched
-     off behind them. Between the two the sidebar's navigation shows, and takes the press. */
-  .modal > .st-nav { margin: calc(var(--pane) + 1px) 1px calc(var(--pane) + 1px) calc(var(--pane) + 1px); pointer-events: none; }
+  .foot-seg, .upd, :is(.side, .st-nav) .sb-morph { border-radius: var(--r-s); }
+  .foot-seg :is(button, .slide-mark) { border-radius: calc(var(--r-s) * 0.75); }
+  .side > .side-body-wrap { margin-top: 0; }
+  .pr-side { top: calc(47px + var(--foot-h, 42px)); bottom: 0; }
+  /* Settings and Stats lay their own name and list over the sidebar's. Between the two its navigation shows, and takes the press. */
+  .modal > .st-nav { margin-bottom: 0; pointer-events: none; }
   .modal > .st-nav > * { pointer-events: auto; }
-  .modal > .st-nav > .side-head { margin-bottom: var(--foot-h, 52px); }
-  .modal > .st-nav > .side-head > .side-top { padding-right: 10px; }
-  body:not(.win-full) .modal > .st-nav > .side-head > .side-top.mac { padding-right: 0; }
-  .modal > .st-nav > .side-head > .side-top > .sky { right: 0; }
-  .modal > .st-nav > .side-grip { right: -6px; bottom: 0; }
-  .side-grip::after { top: 18px; bottom: 18px; } /* the line you drag ends where the corners begin */
+  .modal > .st-nav > .side-head { margin-bottom: var(--foot-h, 42px); }
+  .modal > .st-nav > .side-grip { bottom: 0; }
   /* headings, rows and chats start on one line */
   .st-nav-in { padding: 4px 10px 24px; }
+  .modal > .st-nav > .st-nav-in { padding-right: 11px; } /* the sidebar's own column is 1px narrower, by its line */
   .st-group h3 { padding: 0 10px; }
-
-  /* ---------- the 3D map fills the window, and the sidebar floats over it ---------- */
-  .app { position: relative; }
-  body.all .stage :is(#allproj, .ov, .o-graph) { overflow: visible; }
-  #allproj .g3 { left: calc(-1 * var(--lead, 0px)); }
-  body.all:not(.setup):not(.usage) .side { background: color-mix(in srgb, var(--side-bg) var(--glass-opacity), transparent); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); }
-}
-
-/* A see-through window shows the desktop behind the sidebar. The gap round the sidebar belongs to the page. */
-html:where(.desk)[data-transparent="1"] {
-  body:is(:not(.all), .setup, .usage) #side { overflow: visible; }
-  body:is(:not(.all), .setup, .usage) #side::after { content: ""; position: absolute; z-index: -1; inset: -1px; border-radius: 18px; pointer-events: none; box-shadow: 0 0 0 20px var(--bg); clip-path: inset(calc(-1 * var(--pane)) 0 calc(-1 * var(--pane)) calc(-1 * var(--pane))); }
-  body.all:not(.setup):not(.usage) { background: var(--bg); }
 }
 
 /* ---------- a short window: what you read gets the room ---------- */
