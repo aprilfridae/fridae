@@ -38,18 +38,19 @@
   .us-main .us-page { gap: 28px; }
 
   /* ---------- sidebar: navigation first ---------- */
-  /* The bar of buttons has the shape of Settings' tabs, not a pill, and the search box under it the same corners.
-     Its outline takes the header line's row of pixels, as the search box did. */
+  /* The bar of buttons has the shape of Settings' tabs, not a pill, and the search box under it the same corners and
+     height (38px). Its outline takes the header line's row of pixels, as the search box did. */
   .side-foot { margin-top: -1px; padding: 0 10px 8px; }
   .side-foot > .foot-row { order: -1; }
   .foot-seg, .upd, :is(.side, .st-nav) .sb-morph { border-radius: var(--r-s); }
   .foot-seg :is(button, .slide-mark) { border-radius: calc(var(--r-s) * 0.75); }
+  .foot-seg button { height: 32px; }
   .side > .side-body-wrap { margin-top: 0; }
-  .pr-side { top: calc(47px + var(--foot-h, 42px)); bottom: 0; }
+  .pr-side { top: calc(47px + var(--foot-h, 46px)); bottom: 0; }
   /* Settings and Stats lay their own name and list over the sidebar's. Between the two its navigation shows, and takes the press. */
   .modal > .st-nav { margin-bottom: 0; pointer-events: none; }
   .modal > .st-nav > * { pointer-events: auto; }
-  .modal > .st-nav > .side-head { margin-bottom: var(--foot-h, 42px); }
+  .modal > .st-nav > .side-head { margin-bottom: var(--foot-h, 46px); }
   .modal > .st-nav > .side-grip { bottom: 0; }
   /* headings, rows and chats start on one line */
   .st-nav-in { padding: 4px 10px 24px; }
@@ -81,7 +82,8 @@
     .icon { min-width: 44px; min-height: 44px; }
     .pname, #b-proj, #b-chat-settings, .s-more { min-height: 44px; }
     .chip { min-width: 44px; justify-content: center; }
-    .foot-seg button, .st-menu button { min-height: 44px; }
+    .foot-seg button { min-height: 46px; }
+    .st-menu button { min-height: 44px; }
     .sb-bar { min-height: 50px; }
     .side-list { padding-top: 64px; }
     .sb-search { height: 44px; }
