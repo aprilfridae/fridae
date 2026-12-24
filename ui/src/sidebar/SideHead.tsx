@@ -9,22 +9,26 @@ import { back, forward, useHistory } from "./history";
 import { stroke } from "../ui/icons";
 
 // Fixed star field (seeded, so it never jumps between reloads): three layers that twinkle out of step.
-function field(seed: number, n: number, big: number) {
+function field(seed: number, n: number, big: number, from = 0, deep = 44) {
   let s = seed;
   const r = () => ((s = (s * 16807) % 2147483647) / 2147483647);
   const out: string[] = [];
   for (let i = 0; i < n; i++) {
-    const x = Math.round(r() * 480), y = Math.round(Math.pow(r(), 1.2) * 44), a = (0.35 + r() * 0.65).toFixed(2);
+    const x = Math.round(r() * 480), y = from + Math.round(Math.pow(r(), 1.2) * deep), a = (0.35 + r() * 0.65).toFixed(2);
     out.push(`${x}px ${y}px 0 ${i < big ? "0.5px" : "0"} color-mix(in srgb, var(--sky-star) ${Math.round(+a * 100)}%, transparent)`);
   }
   return out.join(",");
 }
 const LAYERS = [field(7, 34, 3), field(101, 28, 2), field(4099, 12, 4)];
+// The stars further down, for where the sky runs on behind the panel buttons (layout.css). None is large: beside an icon
+// it would look like a badge.
+const LOW = [field(31, 24, 0, 42, 40), field(733, 18, 0, 42, 40)];
 
 function Sky() {
   return (
     <div class="sky" aria-hidden="true">
       {LAYERS.map((shadow, i) => <i key={i} class={"sky-s sky-s" + i} style={{ boxShadow: shadow }} />)}
+      {LOW.map((shadow, i) => <i key={"low" + i} class={"sky-s low sky-s" + i} style={{ boxShadow: shadow }} />)}
     </div>
   );
 }

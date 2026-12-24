@@ -9,6 +9,7 @@
 :root:where(.desk) {
   --margin: 24px;    /* from a pane's edge to what is in it */
   --measure: 760px;  /* the one column: chat, message box, Settings, Stats */
+  --nav-h: 38px;     /* the panel buttons, as high as the search box under them */
 }
 :root:where(.desk.short) { --margin: 16px; }
 
@@ -38,19 +39,27 @@
   .us-main .us-page { gap: 28px; }
 
   /* ---------- sidebar: navigation first ---------- */
-  /* The panel buttons are only their icons, as high as the search box under them (38px): no box and no line. The open
-     panel's icon is bright, the others are grey. */
-  .side-foot { margin-top: -1px; padding: 0 10px 8px; }
+  /* The panel buttons are only their icons: no box and no line. The open panel's is bright, the others are grey. */
+  .side-foot { position: relative; margin-top: -1px; padding: 0 10px 8px; }
   .side-foot > .foot-row { order: -1; }
   .foot-seg { gap: 0; padding: 0; border: 0; border-radius: 0; background: none; }
   .foot-seg .slide-mark { display: none; }
-  .foot-seg button { height: 38px; border-radius: var(--r-s); color: var(--icon); }
+  .foot-seg button { height: var(--nav-h); border-radius: var(--r-s); color: var(--icon); }
   .foot-seg button.gone { margin-left: 0; }
   .foot-seg button:is(.on, :active):not(:disabled) { background: none; }
   .foot-seg button:active svg { scale: 0.92; }
   .foot-seg button:focus-visible { outline-offset: -4px; }
   .upd, :is(.side, .st-nav) .sb-morph { border-radius: var(--r-s); }
   .foot-seg button svg { width: min(20px, 100% - 6px); height: auto; aspect-ratio: 1; } /* as big as the logo above, smaller only where five buttons share a narrow sidebar */
+  /* The starry sky behind the name comes down behind them and is gone by the end of their row. There is one for every page:
+     Settings and Stats lay their name over the sidebar's. */
+  .side > .mark .sky {
+    bottom: calc(1px - var(--nav-h)); visibility: visible;
+    --sky-out: linear-gradient(to bottom, #000 0, rgb(0 0 0 / 0.94) 34%, rgb(0 0 0 / 0.72) 55%, rgb(0 0 0 / 0.36) 76%, rgb(0 0 0 / 0.1) 92%, transparent 100%);
+    -webkit-mask-image: var(--sky-out); mask-image: var(--sky-out);
+  }
+  .sky-s.low { display: block; }
+  .modal > .st-nav > .side-head .sky { display: none; }
   .side > .side-body-wrap { margin-top: 0; }
   .pr-side { top: calc(47px + var(--foot-h, 46px)); bottom: 0; }
   /* Settings and Stats lay their own name and list over the sidebar's. Between the two its navigation shows, and takes the press. */
@@ -83,12 +92,11 @@
 
 /* ---------- a tablet: 44 px to press ---------- */
 @media (pointer: coarse) {
-  :root:where(.desk) { --h-s: 44px; --h-m: 44px; }
+  :root:where(.desk) { --h-s: 44px; --h-m: 44px; --nav-h: 52px; }
   :where(html.desk) {
     .icon { min-width: 44px; min-height: 44px; }
     .pname, #b-proj, #b-chat-settings, .s-more { min-height: 44px; }
     .chip { min-width: 44px; justify-content: center; }
-    .foot-seg button { min-height: 52px; }
     .foot-seg button svg { width: min(24px, 100% - 6px); }
     .st-menu button { min-height: 44px; }
     .sb-bar { min-height: 50px; }
