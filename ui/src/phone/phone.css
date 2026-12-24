@@ -183,20 +183,21 @@ html.phone .side-undo { position: relative; inset: auto; min-height: 50px; paddi
 html.phone .side-undo.note { padding: 12px 16px; }
 html.phone .side-undo-b { height: 40px; padding: 0 12px; font-size: 14.5px; }
 
-/* --- what a button opens: it drops from the top edge and covers the screen (Drop.tsx) --- */
-.ph-drop { position: fixed; z-index: 80; inset: var(--ph-y, 0px) 0 auto; width: 100%; max-width: none; height: var(--ph-h, 100dvh); max-height: none; margin: 0; padding: 0; border: 0; overflow: hidden; color: var(--text); background: none; font: 400 14px/1.5 var(--sans); text-align: left; pointer-events: none; --drop-foot: calc(24px + var(--ph-b)); --drop-bg: var(--bg); }
+/* --- what a button opens: it drops from the top edge and covers the screen, down to an arrow at its foot (Drop.tsx) --- */
+.ph-drop { position: fixed; z-index: 80; inset: var(--ph-y, 0px) 0 auto; width: 100%; max-width: none; height: var(--ph-h, 100dvh); max-height: none; margin: 0; padding: 0; border: 0; overflow: hidden; color: var(--text); background: none; font: 400 14px/1.5 var(--sans); text-align: left; pointer-events: none; --drop-foot: calc(32px + var(--ph-b)); --drop-top: calc(var(--ph-t) + 10px); --drop-bg: var(--bg); }
 .ph-drop.on { pointer-events: auto; }
 .ph-drop::backdrop { display: none; }
 .drop-dim { position: absolute; inset: 0; background: var(--bg); opacity: 0; }
-.drop-panel { outline: 0; position: absolute; inset: 0 0 var(--drop-foot); will-change: transform; }
-html.phone .ph-drop .hf-glass { top: 0; bottom: -24px; background: var(--bg); -webkit-backdrop-filter: none; backdrop-filter: none; } /* nothing shows through what is read */
-.drop-clip, .drop-still { position: absolute; inset: 0; }
-.drop-clip { overflow: hidden; }
+/* the line along its edge shows while it moves: at rest it is just under the screen */
+.drop-panel { outline: 0; position: absolute; inset: 0 0 -1px; border-bottom: 1px solid var(--fold-line); background: var(--drop-bg); will-change: transform; }
+.drop-still { position: absolute; inset: 0; }
+.drop-still::before { content: ""; position: absolute; z-index: 1; inset: 0 0 auto; height: var(--drop-top); pointer-events: none; background: linear-gradient(var(--drop-bg) var(--ph-t), transparent); } /* and under the phone's clock */
+.drop-clip { position: absolute; inset: 0 0 var(--drop-foot); overflow: hidden; }
+.drop-clip::after { content: ""; position: absolute; inset: auto 0 0; height: 16px; pointer-events: none; background: linear-gradient(to top, var(--drop-bg), transparent); } /* what scrolls on fades out over the arrow */
 .drop-in { position: absolute; inset: 0; overflow: hidden auto; overscroll-behavior: none; -webkit-overflow-scrolling: touch; scrollbar-width: none; animation: fade var(--t-mid) ease; }
 .drop-in::-webkit-scrollbar { display: none; }
-.ph-drop .hf-foot { top: calc(100% - 1px); left: calc(50% - 46px); width: 92px; height: 24px; opacity: 1; pointer-events: auto; color: var(--text); }
-.ph-drop .hf-foot::after { content: ""; position: absolute; inset: -14px -140px -24px; }
-.drop-in > .sky-panel { box-sizing: border-box; max-width: calc(800px + var(--ph-l) + var(--ph-r)); min-height: 100%; max-height: none; margin: 0 auto; padding: calc(var(--ph-t) + 4px) max(0px, calc(var(--ph-r) - 12px)) 18px max(0px, calc(var(--ph-l) - 12px)); overflow: visible; }
+.drop-up { position: absolute; bottom: 0; left: calc(50% - 90px); display: grid; justify-items: center; align-content: start; width: 180px; height: calc(var(--drop-foot) + 8px); padding-top: 12px; color: var(--text); }
+html.phone .drop-in > .sky-panel { box-sizing: border-box; max-width: calc(800px + var(--ph-l) + var(--ph-r)); min-height: 100%; max-height: none; margin: 0 auto; padding: calc(var(--ph-t) + 4px) max(0px, calc(var(--ph-r) - 12px)) 18px max(0px, calc(var(--ph-l) - 12px)); overflow: visible; }
 .ph-drop .sky-title { max-width: calc(76% - 52px); }
 .ph-drop .sky-title h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 25px; }
 .ph-drop .sky-art canvas { -webkit-mask-image: linear-gradient(90deg, transparent 60%, black 91%, transparent); mask-image: linear-gradient(90deg, transparent 60%, black 91%, transparent); }
@@ -212,12 +213,34 @@ html.phone .ph-drop .chat-settings .ps-name > span { -webkit-line-clamp: 3; }
 .ph-drop .chat-jobs > strong:first-child { display: none; }
 html.phone .ph-drop .sh-sure { font-size: 16px; line-height: 23px; }
 html.phone .ph-drop .sh-sure .pill { height: 44px; padding: 0 20px; font-size: 15px; }
+html.phone .ph-drop .pill.sm { height: 36px; padding: 0 14px; font-size: 14px; }
+html.phone .ph-drop .sv-play { width: 36px; height: 36px; }
+html.phone .ph-drop .gm-more { width: 40px; height: 40px; }
+html.phone .ph-drop :is(.gm-rules > div, .gm-from, .gm-err, .gm-how, .sv-none) { font-size: 13.5px; }
 .ph-drop .mc-q { padding: 2px 12px 10px; }
 html.phone .ph-drop .menu.ctx button { min-height: 50px; height: auto; font-size: 16px; }
 html.phone .ph-drop :is(.pm-row, .pa-act, .nc-proj-pill) { height: 52px; font-size: 16px; color: var(--text); }
-html.phone .ph-drop .pk-ais { position: sticky; z-index: 2; top: 0; margin: 0 0 6px; background: var(--drop-bg); }
+/* a menu scrolls as one page: no list in it scrolls in a box of its own */
+#pop-wrap.ph-drop :is(.mlist, .sv-list, .gm-list), html.phone .ph-drop .cd-split .cd-scroll { max-height: none; overflow: visible; }
+/* of a long list of models the AIs, the search and the effort stay in view */
+.ph-drop #settings-panel :is(.pk-ais, .mfind, .pk-effort) { position: sticky; z-index: 2; background: var(--drop-bg); }
+.ph-drop #settings-panel .pk-ais { top: var(--drop-top); margin: 0 0 6px; box-shadow: 0 -12px 0 var(--drop-bg); }
+.ph-drop #settings-panel .mfind { top: calc(var(--drop-top) + var(--pk-ais, 58px)); box-shadow: 0 0 0 12px var(--drop-bg); clip-path: inset(-8px -12px 0); }
+.ph-drop #settings-panel .pk-effort { bottom: 0; padding-bottom: 14px; }
+html.ph-keys .ph-drop #settings-panel .pk-effort { position: static; }
+/* on a phone on its side the AIs and the effort stand beside the list */
+@container composer (width > 520px) {
+  .ph-drop #settings-panel.picker { grid-template: auto / 52px minmax(0, 1fr) 190px; }
+  .ph-drop #settings-panel.own { grid-template: auto / 52px minmax(0, 1fr); }
+  .ph-drop #settings-panel :is(.pk-ais, .pk-effort) { grid-row: 1; align-self: start; top: var(--drop-top); bottom: auto; }
+  .ph-drop #settings-panel .pk-effort { grid-column: 3; border: 0; }
+  .ph-drop #settings-panel:not(.own) > .pk-models { border-right: 1px solid var(--line); }
+  .ph-drop #settings-panel .pk-ai { flex: none; height: 44px; }
+  .ph-drop #settings-panel .mfind { top: var(--drop-top); }
+  .ph-drop #settings-panel .pk-er-list { flex-flow: column; padding: 6px 4px; }
+  .ph-drop #settings-panel .pk-er { flex: none; width: 100%; height: 38px; padding: 0 8px; }
+}
 html.phone .ph-drop .pk-m { min-height: 50px; }
-html.phone .ph-drop .pk-effort { position: sticky; z-index: 2; bottom: 0; padding-bottom: 14px; background: var(--drop-bg); }
 html.phone .ph-drop .chat-settings:has(.chat-jobs) { padding-inline: max(12px, var(--ph-r)); overflow: visible; max-height: none; }
 .ph-drop .sb-view { padding: 0 12px; }
 .ph-drop .sb-view > .sky-heading { margin: 0 -12px; }
@@ -305,8 +328,8 @@ html.phone .sel-hi { display: none; }
 /* a swarm's board: over the chat, from the side */
 html.phone .board { position: absolute; z-index: 30; inset: 0 0 0 auto; }
 html.phone .bd-panel { grid-template-columns: minmax(0, 1fr); padding-right: env(safe-area-inset-right, 0px); }
-html.phone .bd-foot { overflow: visible; }
-html.phone :is(.bd-rail, .bd-foot)::after { content: ""; position: absolute; inset: -8px -6px -8px -18px; }
+html.phone .bd-rail::after { content: ""; position: absolute; inset: -8px -6px -8px -18px; }
+html.phone .bd-rail svg { width: 15px; height: 15px; stroke-width: 1.2; }
 html.phone .bd-head b { font-size: 16px; }
 html.phone :is(.bd-head small, .bd-meta, .bd-from, .bd-meta time, .bd-hint) { font-size: 13px; }
 html.phone .bd-m { height: 34px; padding: 0 12px; font-size: 13.5px; }
@@ -493,6 +516,7 @@ html.phone .dlg .act .pill { width: 100%; height: 44px; font-size: 15px; }
 @media (max-width: 350px) {
   html.phone .composer .pk-provider { display: none; }
   html.phone .composer .pk-ai { height: 44px; }
+  .ph-drop { --pk-ais: 52px; }
   html.phone .sky-panel .wg-tab { padding: 0 4px; font-size: 13px; }
 }
 /* on its side: the two rows of the bar side by side */

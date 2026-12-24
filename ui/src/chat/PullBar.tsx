@@ -162,7 +162,7 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
       if (sd === 0 || (side.current && sd !== side.current)) arrived.current = true; else side.current = sd;
     }
     const there = !!kind && arrived.current, k = there ? 1 : clamp((dh - TAB_H) / Math.max(1, peak.current - TAB_H));
-    if (live.current) menu.current = !!live.current.dismiss && !live.current.noFoot;
+    if (live.current) menu.current = !!live.current.dismiss && !live.current.noFoot && !onPhone(); // there a finger sends it back up
     const f = menu.current && dw >= FOOT_W + 60 ? clamp((k - 0.6) / 0.4) * outP : 0, r = drawerRadius(dw, dh);
     const p = withFoot(dw, dh, { dx: x, k: outP }, f);
     edge.current?.setAttribute("d", `M0 0.5H${x}L${p.line.slice(1)}H${w.toFixed(2)}`);

@@ -236,11 +236,14 @@ free. In a component `phone.use()` says whether it is on one, elsewhere `onPhone
   `.stage`, as a chat is, so only one of them is there at a time.
 - `Console.tsx` - the bar at the foot: what the place in front can do (`ProjectBar up`, Settings' search, tabs for the
   map, Stats and Shorts) over the dock and New chat. It is the sidebar's capsule (`#sb-morph`).
-- `Drop.tsx` - every menu a button opens. It drops from the top edge, covers the screen and hangs the drawers' pull tab
-  over its foot. It is in the browser's top layer (`popover`), so it can stand in the component that opens it. A drawer
-  of the top bar becomes one with `whole: "a name"` (`Head.tsx`), a menu of the message box by itself
-  (`ComposerPopup`), a tray through `ProjectBar`. Start its contents with `DropHead`. A new menu goes in one too; only
-  what helps while typing (the `/` and `@` lists, side questions) stays by the keyboard.
+- `Drop.tsx` - every menu a button opens. It drops from the top edge and covers the screen, with a plain arrow at its
+  foot that sends it back up. It is in the browser's top layer (`popover`), so it can stand in the component that opens
+  it. A drawer of the top bar becomes one with `whole: "a name"` (`Head.tsx`), a menu of the message box by itself
+  (`ComposerPopup`), a tray through `ProjectBar`. Start its contents with `DropHead`, and let it scroll as one page: no
+  list in it has a scroll box of its own. A new menu goes in one too; only what helps while typing (the `/` and `@`
+  lists, side questions) stays by the keyboard.
+- The desktop's pull tabs are not drawn on a phone. What opens or closes something there is an arrow without a shape
+  around it: under a drop-down, and at the chat's edge for a swarm's board.
 - `Phone.tsx` - the places and the movement between them and the screens. When a chat comes up, `join` lets the message
   box take the bar's place: the box stays still and changes height (`--rise`), and only what is in it changes. That
   works because both have the same sides, foot, corners and round button. Change one and you change the other. The width

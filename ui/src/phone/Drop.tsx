@@ -1,19 +1,17 @@
-/* A phone's drop-down. Every menu that a button opens comes down from the top edge and covers the screen, and hangs its
-   pull tab (the one the desktop's drawers have) over the foot of it. The whole of it moves with the finger: the tab, or
-   the menu itself once there is no more of it to scroll, flicks it back up; and pulled down out of a top bar
-   (gestures.ts) it starts in the hand. It lies in the browser's top layer, so where it is written decides nothing about
-   what it covers, and the styles of the menu in it stay as they are. */
+/* A phone's drop-down. Every menu that a button opens comes down from the top edge and covers the screen, with an arrow
+   at its foot. Its edge moves with the finger: from the arrow, or from the menu itself once there is no more of it to
+   scroll, it is flicked back up; and pulled down out of a top bar (gestures.ts) it starts in the hand. It lies in the
+   browser's top layer, so where it is written decides nothing about what it covers, and the styles of the menu in it
+   stay as they are. */
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { drawerPaths } from "../chat/tab";
-import { setClipPath } from "../chat/PullBar";
 import { Skyline } from "../project/Skyline";
 import { clamp, halt, still } from "../util";
 import { stroke } from "../ui/icons";
 import { hand, usePull } from "./touch";
 
-const TAB_W = 92, TAB_H = 24, OPEN = 23, CLOSE = 27; // the last two: how quickly it settles, 1/s
-const UP = stroke(13, 9, 1.4, "M2 5.5l2.5-2.5L7 5.5");
+const OPEN = 23, CLOSE = 27; // how quickly it settles, 1/s
+const UP = stroke(24, 24, 2, "M5 15.5l7-7 7 7");
 
 /** What a menu is, over what it offers: the starry heading of the chat's and the project's settings. */
 export const DropHead = ({ mark, title, sub }: { mark: ComponentChildren; title: ComponentChildren; sub?: ComponentChildren }) => (
@@ -27,7 +25,6 @@ export const DropMark = ({ children }: { children: ComponentChildren }) => <span
 /** `kind` names what is in it: when that changes while it is down, the new contents come in in place. */
 export function Drop({ open, shut, id, cls, kind = "", children }: { open: boolean; shut: () => void; id?: string; cls?: string; kind?: string; children: ComponentChildren }) {
   const root = useRef<HTMLDivElement>(null), panel = useRef<HTMLDivElement>(null), dim = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null);
-  const glass = useRef<HTMLDivElement>(null), edge = useRef<SVGPathElement>(null);
   const s = useRef({ y: 0, v: 0, raf: 0, tall: 0 }), live = useRef(open), from = useRef<HTMLElement | null>(null), kept = useRef<{ kind: string; node: ComponentChildren }>({ kind, node: children });
   const [shown, setShown] = useState(open);
   live.current = open;
@@ -36,12 +33,11 @@ export function Drop({ open, shut, id, cls, kind = "", children }: { open: boole
 
   const put = () => {
     const { y, tall } = s.current;
-    /* nothing in it, or under it, takes a press while it moves past: a second tap on what opened it does nothing */
-    const pass = y < -40 ? "none" : "";
-    if (panel.current) { panel.current.style.transform = y < 0 ? `translate3d(0, ${y.toFixed(2)}px, 0)` : ""; panel.current.style.pointerEvents = pass; }
-    /* what is in it stands still, as in the desktop's drawers: the edge with the tab uncovers it, and covers it again */
+    /* nothing in it takes a press while it moves past: a second tap on what opened it does nothing */
+    if (panel.current) { panel.current.style.transform = y < 0 ? `translate3d(0, ${y.toFixed(2)}px, 0)` : ""; panel.current.style.pointerEvents = y < -40 ? "none" : ""; }
+    /* what is in it stands still, as in the desktop's drawers: its edge uncovers it, and covers it again */
     if (inner.current) inner.current.style.transform = y < 0 ? `translate3d(0, ${(-y).toFixed(2)}px, 0)` : "";
-    if (dim.current) { dim.current.style.opacity = clamp(1 + y / Math.max(1, tall)).toFixed(3); dim.current.style.pointerEvents = pass; }
+    if (dim.current) dim.current.style.opacity = clamp(1 + y / Math.max(1, tall)).toFixed(3);
   };
   const hold = () => { cancelAnimationFrame(s.current.raf); s.current.raf = 0; s.current.v = 0; };
   /* A critically damped spring takes it on from wherever the finger, or the last movement, left it. It never overshoots. */
@@ -79,7 +75,7 @@ export function Drop({ open, shut, id, cls, kind = "", children }: { open: boole
       from.current = at && at !== document.body && !at.matches("input, textarea") ? at : null;
       el.showPopover?.();
       if (!el.contains(document.activeElement)) panel.current?.focus({ preventScroll: true });
-      S.y = -(S.tall = el.offsetHeight); S.v = 0; put();
+      S.y = -(S.tall = el.offsetHeight + 1); S.v = 0; put(); // and the line along its edge
     }
     if (open && hand.held) {
       /* its lower edge is where the finger is */
@@ -90,21 +86,12 @@ export function Drop({ open, shut, id, cls, kind = "", children }: { open: boole
   }, [open, shown]);
   useEffect(() => () => cancelAnimationFrame(s.current.raf), []);
 
-  /* the lower edge, with the tab hanging from it */
+  /* turned on its side, or the keyboard came: how far it goes to be out of sight */
   useLayoutEffect(() => {
-    const el = root.current, box = panel.current;
-    if (!shown || !el || !box) return;
-    const draw = () => {
-      const w = box.offsetWidth, h = box.offsetHeight, x = (w - TAB_W) / 2;
-      if (!w || !h) return;
-      const line = (dy: number) => `H${x}` + drawerPaths(TAB_W, TAB_H, { dx: x, dy }).line.replace(/^M[^C]*/, "") + `H${w}`;
-      edge.current!.setAttribute("d", "M0 0.5" + line(0));
-      setClipPath(glass.current!, `path('M0 0V${h - 0.5}${line(h - 1)}V0Z')`);
-      if (s.current.tall) s.current.tall = el.offsetHeight;
-    };
-    draw();
-    const ro = new ResizeObserver(draw);
-    ro.observe(box);
+    const el = root.current;
+    if (!shown || !el) return;
+    const ro = new ResizeObserver(() => { if (s.current.tall) s.current.tall = el.offsetHeight + 1; });
+    ro.observe(el);
     return () => ro.disconnect();
   }, [shown]);
 
@@ -125,12 +112,10 @@ export function Drop({ open, shut, id, cls, kind = "", children }: { open: boole
   if (!shown) return null;
   return (
     <div class={"ph-drop" + (cls ? " " + cls : "") + (open ? " on" : "")} id={id} ref={root} popover="manual">
-      <div class="drop-dim" ref={dim} aria-hidden="true" onClick={shut} />
+      <div class="drop-dim" ref={dim} aria-hidden="true" />
       <div class="drop-panel" ref={panel} inert={!open} role="dialog" aria-modal="true" tabIndex={-1} onKeyDown={keys}>
-        <div class="hf-glass" ref={glass} />
         <div class="drop-clip"><div class="drop-still" ref={inner}><div class="drop-in" key={kept.current.kind}>{open ? children : kept.current.node}</div></div></div>
-        <svg class="hf-edge" aria-hidden="true"><path ref={edge} /></svg>
-        <button type="button" class="hf-foot" aria-label="Close" title="Close" onClick={shut}>{UP}</button>
+        <button type="button" class="drop-up" aria-label="Close" title="Close" onClick={shut}>{UP}</button>
       </div>
     </div>
   );

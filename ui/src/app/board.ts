@@ -118,7 +118,7 @@ function bdDraw(t = bdMetrics) {
     if (sd === 0 || (s.side && sd !== s.side)) s.arrived = true;
     else s.side = sd;
   }
-  const there = t.open && s.arrived, k = there ? 1 : clamp((dw - t.tabW) / Math.max(1, s.peak - t.tabW)), f = clamp((k - 0.6) / 0.4);
+  const there = t.open && s.arrived, k = there ? 1 : clamp((dw - t.tabW) / Math.max(1, s.peak - t.tabW)), small = onPhone(), f = small ? 0 : clamp((k - 0.6) / 0.4);
   const boxW = Math.max(t.boxW, Math.ceil(dw + BD_FOOT_W + 4));
   const p = sideDrawerPaths(dw, dh, t.H, boxW, { h: BD_FOOT_H, w: BD_FOOT_W, f });
   board.style.width = (!t.open && k < 0.01 ? 0 : Math.max(0, dw - t.tabW * (1 - k))).toFixed(2) + "px";
@@ -127,11 +127,13 @@ function bdDraw(t = bdMetrics) {
   for (const id of ["bd-glass", "bd-clip"]) {
     const node = docEl(id) as HTMLElement | null;
     if (!node) continue;
+    if (id === "bd-glass") node.style.opacity = small ? String(clamp(k * 6)) : ""; // a phone's handle is only its arrow
     if (dimsChanged) node.style.width = boxW + "px";
     setClipPath(node, cut);
   }
   const edge = docEl("bd-edge") as unknown as SVGSVGElement | null, path = docEl("bd-edge-path") as unknown as SVGPathElement | null;
   if (edge && path) {
+    edge.style.opacity = small ? String(clamp(k * 6)) : "";
     if (dimsChanged) { edge.setAttribute("width", String(boxW)); edge.setAttribute("height", String(t.H)); edge.setAttribute("viewBox", `0 0 ${boxW} ${t.H}`); }
     path.setAttribute("d", p.line);
   }

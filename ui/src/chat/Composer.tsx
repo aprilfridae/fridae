@@ -624,7 +624,7 @@ export function Dock() {
   };
 
   /* a phone's keyboard makes room for a menu: nothing is typed in one */
-  const pop = (name: string) => (ev: Event) => { ev.stopPropagation(); if (small) { C.box?.blur(); setPicking(true); } togglePop(name); };
+  const pop = (name: string) => (ev: Event) => { ev.stopPropagation(); if (small) C.box?.blur(); togglePop(name); };
   const chose = () => { closePops(); byId("add")?.focus(); };
   /* the project this box writes to: a Shorts project adds its Voice and Style picks to the bar */
   const shortsProj = projectOf(p);
@@ -657,6 +657,7 @@ export function Dock() {
      one of its menus is open, and for a chat that has not started. After a menu it stays open, with what was picked in
      view, until the chat is touched. */
   const short = small && !writing && !picking && !something && !C.pop && !vn.on && !!p?.started, latest = useLatest();
+  useEffect(() => { if (small && popOn) setPicking(true); }, [popOn]); // whichever chip opened it
   useBack(small && popOn, closePops);
   useBack(small && hits.length > 0, closeSlash);
   const hold = (e: MouseEvent) => { if (small && !(e.target as Element).closest("textarea, input")) e.preventDefault(); };
