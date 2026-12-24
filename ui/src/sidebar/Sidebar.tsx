@@ -1,4 +1,4 @@
-import { CompactNav } from "./CompactNav";
+import { CompactNav, desk } from "./CompactNav";
 import { useEffect, useLayoutEffect } from "preact/hooks";
 import { useStore } from "../store";
 import { later, laterWhen } from "../ui/later";
@@ -22,18 +22,20 @@ export function Sidebar() {
   const busy = useStore((s) => s.chats.some((p) => p.busy));
   const promos = useStore((s) => s.nav.view === "promos");
   const sideAlt = useStore((s) => s.nav.view === "promos" || s.nav.view === "all");
+  const foot = <Foot key="foot" />, first = desk.use(); // navigation first where layout.css lays the page out, at the thumb elsewhere
   useEffect(() => { document.body.classList.toggle("working", busy); }, [busy]);
   useLayoutEffect(() => { document.body.classList.toggle("promos-side", sideAlt); }, [sideAlt]);
   return (
     <>
       <div class="mark" data-drag><SideHead /></div>
+      {first && foot}
       <div class="side-body-wrap">
         <ProjectBar />
         <List />
         <SettleNotice />
       </div>
       {sideAlt && <div class="pr-side">{promos ? <PromoNav /> : <OvNav />}</div>}
-      <Foot />
+      {!first && foot}
       <RenameBox />
       <Grip id="side-grip" />
     </>

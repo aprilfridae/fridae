@@ -105,6 +105,13 @@ Where things live:
   are left. The rest of the page behind goes inert; the keyboard's way back is still the old page's `panelOpened`
   and `panelClosed`, which its project panel shares (that one inerts the whole page, foot too). The old page's own
   callers go through `fridae.windows`.
+- `ui/src/layout.css` - where things sit when the window has room, after Apple's layout guidelines: the shared margin and
+  the one 760px column, the sidebar with its navigation first, and what a window 480px high or less gives up. All of it
+  is behind `html.desk`, which `sidebar/CompactNav.tsx` keeps: the window is wider than 640px and not a phone's
+  (`index.html` asks the same before the first paint). Phones and narrow windows keep their own layout, and
+  `ui/tests/layout.test.ts` fails on a rule outside that switch. The panel buttons are only their icons, as high as
+  the search box under them: no box, no line, no highlight (`.slide-mark` is for phones). The open panel's icon is
+  `--text`, the others `--icon`, so nothing but colour says where you are: keep the two well apart.
 - `ui/src/api.ts` - `api(path, body)`, the same call to the app's server the old page makes. `ui/src/util.ts`: `ago`,
   `fmtTokens`, `post`. `ui/src/ai.ts`: the AIs and signing in to them (the words and the presses), used by Settings
   and, through `fridae.ai`, by the old page's model picker.

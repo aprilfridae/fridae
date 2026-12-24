@@ -1,6 +1,13 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import "./compact.css";
+import { cell } from "../store";
 import { halt, listen } from "../util";
+
+/** The window has room for the desktop layout (layout.css): wider than 640 px, and not a phone's. On its side a phone is
+ * wider than that, so there the screen's short side decides. index.html asks the same before the first paint. */
+const roomy = () => document.body.offsetWidth > 640
+  && !(matchMedia("(pointer: coarse)").matches && Math.min(screen.width, screen.height) <= 500);
+export const desk = cell(typeof document !== "undefined" && document.documentElement.classList.contains("desk"));
 
 // The dock stays in #side while Settings, Usage and Agents supply their own nav.
 const destinations = [
@@ -18,13 +25,17 @@ export function CompactNav() {
     const measure = () => {
       const compact = document.body.offsetWidth <= 640;
       root.classList.toggle("compact-nav", compact);
+      const wide = roomy();
+      root.classList.toggle("desk", wide);
+      root.classList.toggle("short", wide && document.body.offsetHeight <= 480);
+      if (desk.get() !== wide) desk.set(wide);
       root.style.setProperty("--window-h", document.body.offsetHeight + "px");
       if (!compact) setOpen(false);
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(document.body);
-    return () => observer.disconnect();
+    return () => { observer.disconnect(); root.classList.remove("desk", "short"); };
   }, []);
   useLayoutEffect(() => {
     if (!open) return;

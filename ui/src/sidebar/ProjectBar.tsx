@@ -21,7 +21,6 @@ import {
 import { askDelete } from "./DeleteProject";
 import { apps, loadApps, openIn } from "../project/apps";
 import { openProject } from "../project/strip";
-import { needsCount, needsStrong } from "../review/model";
 import { isHome, machineOf, nameOf, troubleOf } from "../remote/route";
 import { solid, stroke } from "../ui/icons";
 import { halt, listen, noSlash, quiet, valOf } from "../util";
@@ -84,7 +83,6 @@ const FOLDER_PATH = "M1.8 4.2A1.4 1.4 0 0 1 3.2 2.8h3l1.3 1.4h5.3a1.4 1.4 0 0 1 
 const FolderIcon = stroke(15, 16, 1.35, FOLDER_PATH);
 const ComposeIcon = stroke(14, 16, 1.35, <><path d="M7.5 2.5H3.8A1.5 1.5 0 0 0 2.3 4v8.2a1.5 1.5 0 0 0 1.5 1.5H12a1.5 1.5 0 0 0 1.5-1.5V8.5" /><path d="M11.6 2.1a1.2 1.2 0 0 1 1.7 1.7L7.8 9.3 5.7 9.8l.5-2.1z" /></>);
 const PlusIcon = stroke(12, 14, 1.6, "M7 2.5v9M2.5 7h9");
-const CheckIcon = stroke(13, 14, 1.8, "M2.8 7.4 5.7 10.3 11.4 4.2");
 const MoreIcon = solid(13, 12, <><circle cx="2" cy="6" r="1.1" /><circle cx="6" cy="6" r="1.1" /><circle cx="10" cy="6" r="1.1" /></>);
 const BackIcon = stroke(14, 16, 1.6, "M10 3.5 5.5 8 10 12.5");
 const EditIcon = stroke(13, 16, 1.4, "M11.4 2.4a1.4 1.4 0 0 1 2 2L5.6 12.2 2.5 13l.8-3.1z");
@@ -104,8 +102,6 @@ export function ProjectBar() {
   const machines = useStore("machines");
   const chats = useStore("chats");
   const nav = useStore("nav");
-  const review = useStore("review");
-  const reviewDone = useStore("reviewDone");
   const openWith = apps.use();
 
   const query = sidebarSearch.use();
@@ -283,7 +279,6 @@ export function ProjectBar() {
           >
             {FolderIcon}
             <span>All</span>
-            {isAll && <span class="pm-chk">{CheckIcon}</span>}
           </button>
           <button
             type="button" id="t3-add-proj" class="pm-add-pill"
@@ -295,8 +290,6 @@ export function ProjectBar() {
         <div class="pm-list" role="listbox" aria-label="Project list">
           {filteredGroups.map((g) => {
             const on = !isAll && activeScope === g.key;
-            const waitCount = g.paths.reduce((acc, path) => acc + needsCount(review[path], reviewDone), 0);
-            const strong = g.paths.some((path) => needsStrong(review[path], reviewDone));
             return (
               <div
                 key={g.key} class={"pm-row-wrap" + (on ? " on" : "")} data-k={"p:" + g.primary.path}
@@ -311,8 +304,6 @@ export function ProjectBar() {
                   <ProjectBadgeMark badge={g.badge} size="sm" />
                   <span class="pm-name">{g.name}</span>
                   {g.where && <span class="pm-where">{g.where}</span>}
-                  {waitCount > 0 && <span class={"need sm" + (strong ? " strong" : "")}>{waitCount}</span>}
-                  {on && <span class="pm-chk">{CheckIcon}</span>}
                 </button>
                 <button
                   type="button" class="pm-more" title={`Options for ${g.name}`} aria-label={`Options for ${g.name}`}
