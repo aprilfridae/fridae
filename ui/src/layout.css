@@ -45,6 +45,7 @@
   .foot-seg, .upd, :is(.side, .st-nav) .sb-morph { border-radius: var(--r-s); }
   .foot-seg :is(button, .slide-mark) { border-radius: calc(var(--r-s) * 0.75); }
   .foot-seg button { height: 32px; }
+  .foot-seg button svg { width: min(20px, 100% - 6px); height: auto; aspect-ratio: 1; } /* as big as the logo above, smaller only where five buttons share a narrow sidebar */
   .side > .side-body-wrap { margin-top: 0; }
   .pr-side { top: calc(47px + var(--foot-h, 46px)); bottom: 0; }
   /* Settings and Stats lay their own name and list over the sidebar's. Between the two its navigation shows, and takes the press. */
@@ -83,6 +84,7 @@
     .pname, #b-proj, #b-chat-settings, .s-more { min-height: 44px; }
     .chip { min-width: 44px; justify-content: center; }
     .foot-seg button { min-height: 46px; }
+    .foot-seg button svg { width: min(24px, 100% - 6px); }
     .st-menu button { min-height: 44px; }
     .sb-bar { min-height: 50px; }
     .side-list { padding-top: 64px; }
