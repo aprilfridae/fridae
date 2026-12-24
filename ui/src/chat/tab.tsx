@@ -5,9 +5,9 @@ export function drawerRadius(w: number, h: number) {
   return Math.max(2, Math.min(7 + (h - 16) * 0.2, 12, h / 2 - 0.5, w / 4));
 }
 
-export function drawerPaths(w: number, h: number, at: { dx?: number; dy?: number; up?: boolean; k?: number; r?: number } = {}) {
+export function drawerPaths(w: number, h: number, at: { dx?: number; dy?: number; up?: boolean; k?: number } = {}) {
   const dx = at.dx || 0, dy = at.dy || 0, up = !!at.up, k = at.k ?? 1;
-  const r = at.r ?? drawerRadius(w, h);
+  const r = drawerRadius(w, h);
   const X = (v: number) => +(dx + v).toFixed(2), R = (v: number) => +(dx + w - v).toFixed(2);
   const Y = (v: number) => +(dy + (up ? h - 0.5 - (v - 0.5) * k : 0.5 + (v - 0.5) * k)).toFixed(2);
 
