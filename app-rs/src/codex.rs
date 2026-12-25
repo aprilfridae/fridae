@@ -127,8 +127,12 @@ pub(crate) fn own_tool(kind: &str, item: &Value) -> Option<(&'static str, Option
     })
 }
 
-/// Gives a run its MCP servers and the app's own toolbox as `-c` overrides.
-fn add_servers(cmd: &mut Command, servers: &Value, toolbox: Option<&crate::app_mcp::Wire>) {
+/// Shared by the kept app-server and the one-shot exec fallback, including resumes.
+fn configure_chat(cmd: &mut Command, servers: &Value, toolbox: Option<&crate::app_mcp::Wire>) {
+    // Fridae schedules continuations. An active Codex goal can emit turn/started
+    // after turn/completed while Live is idle, triggering stray-process cleanup
+    // just as Fridae reuses that process for its own continuation.
+    cmd.args(["-c", "features.goals=false"]);
     let (overrides, extra_env) = server_overrides(servers);
     for o in overrides {
         cmd.args(["-c", &o]);
@@ -174,7 +178,7 @@ pub fn command(
     for img in images {
         cmd.arg("-i").arg(img);
     }
-    add_servers(&mut cmd, servers, toolbox);
+    configure_chat(&mut cmd, servers, toolbox);
     if let Some(id) = thread {
         cmd.arg(id);
     }
@@ -195,7 +199,7 @@ pub fn app_server_command(
     unwrite_servers(workspace);
     let mut cmd = Command::new(exe);
     cmd.args(["app-server", "--stdio", "-c", "sandbox_mode=\"danger-full-access\""]);
-    add_servers(&mut cmd, servers, toolbox);
+    configure_chat(&mut cmd, servers, toolbox);
     cmd.current_dir(workspace);
     cmd
 }
@@ -601,6 +605,21 @@ mod tests {
         assert!(out.iter().any(|o| matches!(o, Out::Tool(n) if n == "fridae.chat_launch")), "{}", out.len());
         let out = t.feed(&json!({"type": "item.started", "item": {"id": "i2", "type": "mcp_tool_call", "server": "rbxkit", "tool": "rbx_team"}}));
         assert!(out.iter().any(|o| matches!(o, Out::Tool(n) if n == "rbx_team")));
+    }
+
+    #[test]
+    fn fridae_owns_goal_continuations_even_on_resume_and_fallback() {
+        let ws = std::env::temp_dir().join(format!("fridae-goal-{}", std::process::id()));
+        let exe = Path::new("codex");
+        let servers = json!({});
+        for cmd in [
+            app_server_command(exe, &ws, &servers, None),
+            command(exe, &ws, &servers, None, None, None, None, &[]),
+            command(exe, &ws, &servers, Some("thread"), None, None, None, &[]),
+        ] {
+            let args: Vec<_> = cmd.get_args().collect();
+            assert!(args.windows(2).any(|a| a[0] == "-c" && a[1] == "features.goals=false"), "{args:?}");
+        }
     }
 
     #[test]
