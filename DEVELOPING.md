@@ -2623,8 +2623,10 @@ A project can have one chat that the user tells what they need, and that gets it
   by themselves (`pump`). One that comes `after` others starts once those are done *and* the manager had a turn that went
   well since (`checked`), so it can send work back before anything is built on it.
 - **Nobody waits or polls.** `Agent::after_turn` says when a chat stopped (`chat_ended`). Chats that stop within four seconds
-  are told in one message, never while the manager works (its turn's end asks again). A chat the user stopped is not reported.
-  A job that stopped 12 times without a word from the user no longer wakes it: two AIs could go on all night.
+  are told in one message, never while the manager works (its turn's end asks again). What it has yet to hear is kept with
+  the jobs (`news`, `told`) and is gone only after a turn that went well, so a usage limit or a restart loses nothing. A chat
+  the user stopped is not reported. A job that stopped 12 times without a word from the user no longer wakes it, and nor
+  does anything after 40 reports: AIs could go on all night.
 - **Work before it.** Each job has its own worktree, made from the main branch, so what an earlier job did is missing from it
   until that is merged. The later job is told which branches to merge first (`work_before`); what the earlier chat left
   uncommitted is committed on its own branch.
@@ -2635,8 +2637,10 @@ A project can have one chat that the user tells what they need, and that gets it
 docs, 26 December 2026), so the two directions differ. Out: a POST to the webhook of one of its routines, which answers 200
 and nothing more. Back: the Bot is an MCP client, so it calls `manager_reply` at a small MCP server of its own (`door.rs`,
 `127.0.0.1:47540`, only `/bot/mcp`), which the user's https address leads to. Never point such an address at the app's own
-port. The door opens only for a project that is set to Grok Bot and has a key; the key is 32 random bytes, kept as a hash,
+port. The door reads its requests itself: tiny_http sets aside as
+much memory as a request says it will send, which let a stranger without a key end the whole app. It opens only for a project that is set to Grok Bot and has a key; the key is 32 random bytes, kept as a hash,
 good for that project's jobs and nothing else. In between the chat's turn is open (`Agent::grok_turn`), for up to 30 minutes.
+Each message carries a turn id, so a late answer is a message of its own and never the answer to the next question.
 
 ## The learning loop
 

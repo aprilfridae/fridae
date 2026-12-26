@@ -35,11 +35,12 @@ impl Link {
     }
 }
 
-/// Turns that wait for the Bot, by chat: the answer once it is there.
-static TURNS: Mutex<Option<HashMap<String, Option<String>>>> = Mutex::new(None);
+/// The turn each chat waits for the Bot with: its id, and the answer once it is there.
+type Turn = (String, Option<String>);
+static TURNS: Mutex<Option<HashMap<String, Turn>>> = Mutex::new(None);
 static ANSWERED: Condvar = Condvar::new();
-/// Projects whose test has no answer yet: that answer is not for the chat.
-static TESTING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// How a connection test's id begins: its answer is not for the chat.
+const TEST: &str = "test-";
 
 fn https(raw: &str, what: &str) -> Result<String> {
     let url = raw.trim();
@@ -68,24 +69,18 @@ pub fn set(project: &str, body: &Value) -> Result<Object> {
     }).ok_or("This project has no manager.")?;
     if let Some(k) = new { out.insert("key".into(), json!(k)); }
     super::door::start();
-    if body["test"] == true {
-        lock(&TESTING).get_or_insert_with(HashSet::new).insert(project.to_string());
-        if let Err(e) = send(project, "This is a test from Fridae. Call manager_reply with the text: Connected.") {
-            lock(&TESTING).get_or_insert_with(HashSet::new).remove(project);
-            return Err(e);
-        }
-    }
+    if body["test"] == true { send(project, &format!("{TEST}{}", paths::random_hex(4)), "This is a test from Fridae. Answer it with the text: Connected.")?; }
     Ok(out)
 }
 
 pub fn hash(key: &str) -> String { paths::hex(&Sha256::digest(key.as_bytes())) }
 
 /// Start the Bot's routine with a message. 200 means that it took it, not that it is done.
-fn send(project: &str, text: &str) -> Result {
+fn send(project: &str, turn: &str, text: &str) -> Result {
     let m = super::of_project(project).ok_or("This project has no manager.")?;
     if m.grok.hook.is_empty() || m.grok.hook_key.is_empty() { bail!("Grok Bot is not connected yet. Open the project's panel to connect it."); }
-    let body = json!({"from": "Fridae", "project": projects::name_of(&m.project), "message": text,
-        "then": "Work with the Fridae tools, and always end by calling manager_reply with what the user should read."});
+    let body = json!({"from": "Fridae", "project": projects::name_of(&m.project), "turn": turn, "message": text,
+        "then": "Work with the Fridae tools, and always end by calling manager_reply with this turn and what the user should read."});
     let went = rc::http_client(POST).max_redirects(0).http_status_as_error(false).build().new_agent()
         .post(&m.grok.hook).header("Authorization", &format!("Bearer {}", m.grok.hook_key)).header("User-Agent", "fridae").send_json(body);
     let failed = match went {
@@ -108,33 +103,40 @@ fn send(project: &str, text: &str) -> Result {
 
 /// One turn: the message goes out, and this waits for the answer. `over`: the turn was stopped or the chat closed.
 pub fn turn(project: &str, chat: &str, text: &str, over: impl Fn() -> bool) -> Result<String> {
-    lock(&TURNS).get_or_insert_with(HashMap::new).insert(chat.to_string(), None);
-    let got = send(project, text).and_then(|()| {
+    let id = paths::random_hex(4);
+    lock(&TURNS).get_or_insert_with(HashMap::new).insert(chat.to_string(), (id.clone(), None));
+    let got = send(project, &id, text).and_then(|()| {
         let end = Instant::now() + ANSWER;
-        let mut held = lock(&TURNS);
         loop {
-            if let Some(Some(reply)) = held.as_ref().and_then(|t| t.get(chat)) { return Ok(reply.clone()); }
+            {
+                let held = lock(&TURNS);
+                let held = ANSWERED.wait_for(held, millis(300));
+                if let Some((_, Some(reply))) = held.as_ref().and_then(|t| t.get(chat)) { return Ok(reply.clone()); }
+            }
             if over() { return Ok(String::new()); }
+            // the user gave the manager to someone else, or switched it off: no answer can come in any more
+            if !super::of_project(project).is_some_and(|m| m.grok_runs()) { return Err("Grok Bot no longer runs this manager, so this was left unanswered.".into()); }
             if Instant::now() >= end { return Err("Grok Bot took the message but has not answered in 30 minutes. Look at the routine in Grok Bot. If it still answers, that comes here.".into()); }
-            held = ANSWERED.wait_for(held, millis(400));
         }
     });
     if let Some(t) = lock(&TURNS).as_mut() { t.remove(chat); }
     got
 }
 
-/// What the Bot says to the user: the open turn's answer, or a message of its own when none is open.
-pub fn answered(project: &str, text: &str) -> Result {
+/// What the Bot says to the user. `turn`: the message it answers. The open turn's answer ends that turn; one that comes
+/// too late, or without being asked, is a message of its own.
+pub fn answered(project: &str, turn: &str, text: &str) -> Result {
     let text = clamp_chars(text.trim(), 40_000);
     if text.is_empty() { bail!("Pass the text the user should read."); }
     let chat = change(project, |m| {
         (m.grok.heard, m.grok.error) = (paths::now_secs(), String::new());
         m.chat.clone()
     }).ok_or("This project has no manager.")?;
-    if lock(&TESTING).as_mut().is_some_and(|t| t.remove(project)) { return Ok(()); }
+    if turn.starts_with(TEST) { return Ok(()); }
     {
         let mut held = lock(&TURNS);
-        if let Some(slot @ None) = held.as_mut().and_then(|t| t.get_mut(&chat)) {
+        // (a Bot that forgot to say which turn it means the open one)
+        if let Some((id, slot @ None)) = held.as_mut().and_then(|t| t.get_mut(&chat)) && (turn.is_empty() || turn == id) {
             *slot = Some(text);
             ANSWERED.notify_all();
             return Ok(());

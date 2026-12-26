@@ -26,6 +26,12 @@ const MOST_JOBS: usize = 60;
 /// How often a job's chat may stop without the user having said anything before the manager is no longer woken for it:
 /// two AIs could otherwise send each other messages all night.
 const MOST_ROUNDS: u32 = 12;
+/// And how many reports it gets in all without a word from the user: a manager that starts a new job for each one that
+/// fails would never reach the other limit.
+const MOST_WAKES: u32 = 40;
+/// How long a report that did not get through waits for its next try, by how often it failed (a usage limit can last
+/// hours).
+const AGAIN: [u64; 4] = [60, 300, 1200, 3600];
 /// Chats that stop close together are told in one message.
 const GATHER: Duration = millis(if cfg!(test) { 60 } else { 4000 });
 
@@ -56,6 +62,11 @@ pub struct Job {
     pub rounds: u32,
     /// done, and the manager had its turn since: what comes after it may start
     pub checked: bool,
+    /// its chat stopped and the manager has yet to hear of it, in a turn that went well. (Kept here, not in memory: a
+    /// restart must not lose it.)
+    pub news: bool,
+    /// it is in the report the manager was last sent
+    pub told: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -70,6 +81,8 @@ pub struct Manager {
     pub grok: grok::Link,
     /// switched off: kept as it was, for when it is switched on again
     pub off: bool,
+    /// reports sent since the user last said anything here
+    pub wakes: u32,
 }
 
 impl Manager {
@@ -103,13 +116,19 @@ impl Manager {
 // ------------------------------------------------------------------------------------------------------------ store
 
 static STORE: Mutex<Option<Vec<Manager>>> = Mutex::new(None);
-/// Jobs whose chat stopped and that the manager was not told of yet, by project.
-static PENDING: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+/// Projects whose manager is about to be told something.
+static SOON: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// How often a report failed in a row, by project.
+static TRIES: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
 
 pub fn file() -> PathBuf { paths::private_dir().join(FILE) }
 
 fn load() -> Vec<Manager> {
-    let Ok(text) = fs::read_to_string(file()) else { return Vec::new() };
+    let text = match fs::read_to_string(file()) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(_) => String::new(),
+    };
     match parse_json(&text) {
         Some(Value::Array(all)) => all.iter().filter_map(from_json_lenient::<Manager>).filter(|m| !m.project.is_empty()).collect(),
         _ => {
@@ -199,6 +218,7 @@ pub fn turn_on(project: &str) -> Result<Manager> {
 /// The project's manager is switched off: nothing is started or reported any more. Its chat stays, as an ordinary one,
 /// and so do the chats of its jobs.
 pub fn turn_off(project: &str) {
+    let was = of_project(project);
     let gone = {
         let mut all = lock(&STORE);
         let list = all.get_or_insert_with(load);
@@ -206,8 +226,19 @@ pub fn turn_off(project: &str) {
         if hit { save(list); }
         hit
     };
-    if let Some(p) = lock(&PENDING).as_mut() { p.retain(|k, _| !projects::same(k, project)); }
     if gone { tell(project, &json!({"project": project, "on": false})); }
+    if let Some(m) = was.filter(|m| m.grok_runs()) { left_grok(m.chat); }
+}
+
+/// One of the user's AIs takes over a talk that Grok Bot had. A turn of the Bot's that is open ends first
+/// (`grok::turn` sees that it no longer runs the manager).
+fn left_grok(chat: String) {
+    thread::spawn(move || {
+        let Some(a) = agents::get(&chat) else { return };
+        let end = Instant::now() + secs(10);
+        while a.is_working() && Instant::now() < end { sleep(millis(50)); }
+        a.taken_over_from("Grok Bot");
+    });
 }
 
 /// The project left the app: nothing of its manager is kept.
@@ -222,12 +253,13 @@ pub fn forget(project: &str) {
 
 /// Jobs that are down as working while their chat is not: it was cut off, or ended while nobody listened.
 fn catch_up(m: &Manager) {
-    for j in m.jobs.iter().filter(|j| j.state == WORKING && !agents::get(&j.chat).is_some_and(|a| a.is_working())) {
-        change(&m.project, |m| {
-            if let Some(j) = m.jobs.iter_mut().find(|x| x.id == j.id) { (j.state, j.note) = (STOPPED.into(), "It ended while fridae or the manager was off.".into()); }
-        });
-        wake_for(&m.project, &j.id);
-    }
+    let cut: Vec<&str> = m.jobs.iter().filter(|j| j.state == WORKING && !agents::get(&j.chat).is_some_and(|a| a.is_working())).map(|j| j.id.as_str()).collect();
+    change(&m.project, |m| for j in &mut m.jobs {
+        // (a report on its way when the app closed never arrived)
+        j.told = false;
+        if cut.contains(&j.id.as_str()) { (j.state, j.note, j.news) = (STOPPED.into(), "It ended while fridae or the manager was off.".into(), true); }
+    });
+    wake(&m.project);
     pump(&m.project);
 }
 
@@ -263,7 +295,8 @@ pub fn start(project: &str, s: Start) -> Result<Job> {
 
 /// Start waiting jobs while chats are free.
 fn pump(project: &str) {
-    loop {
+    // (a chat started now would never get its message)
+    while !agents::shutting() {
         // taken under the lock, so two chats that stop at once do not start the same job
         let next = change(project, |m| {
             if m.working() >= m.at_once() { return None; }
@@ -278,14 +311,14 @@ fn pump(project: &str) {
             let Some(j) = m.jobs.iter_mut().find(|j| j.id == job.id) else { return };
             match &chat {
                 Ok(id) => j.chat = id.clone(),
-                Err(e) => { j.state = NEEDS.into(); j.note = clamp_chars(e, 300); }
+                Err(e) => (j.state, j.note, j.news) = (NEEDS.into(), clamp_chars(e, 300), true),
             }
         });
         if let Ok(id) = chat {
             let ask = Ask { full: true, autopilot: true, model: job.model.clone(), effort: job.effort.clone(), from: Sender::Chat(lead), ..Default::default() };
             if let Some(a) = agents::get(&id) { say(a, job.message.clone() + &work_before(project, &job), ask); }
         } else {
-            wake_for(project, &job.id);
+            wake(project);
         }
     }
 }
@@ -316,11 +349,15 @@ fn launch(project: &str, job: &Job, lead: &str) -> Result<String> {
 fn work_before(project: &str, job: &Job) -> String {
     let Some(m) = of_project(project) else { return String::new() };
     let lines: Vec<String> = job.after.iter().filter_map(|id| m.jobs.iter().find(|j| j.id == *id)).filter_map(|j| {
-        let a = agents::get(&j.chat).or_else(|| agents::open_chat(&j.chat))?;
-        let tree = a.tree().filter(|t| !t.is_jj() && t.folder().is_dir())?;
-        if !a.is_working() && projects::changed_count(Path::new(&tree.path)) > 0 { projects::checkpoint(&tree.path, &j.title); }
-        crate::chat_tree::ahead_of(Path::new(project), &tree.base, &tree.branch).filter(|c| !c.is_empty())?;
-        Some(format!("- {}: `git merge {}`", j.title, tree.branch))
+        // (read as it was saved when the chat is closed: looking must not open it again)
+        let tree = agents::tree_of(&j.chat).filter(|t| !t.is_jj() && t.folder().is_dir())?;
+        let dir = Path::new(&tree.path);
+        // in the middle of a merge its files hold both sides: that is nobody's work to commit
+        let torn = projects::git_in(dir, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).0 || !projects::git_in(dir, &["ls-files", "-u"]).1.trim().is_empty();
+        let busy = agents::get(&j.chat).is_some_and(|a| a.is_working());
+        if !busy && !torn && projects::changed_count(dir) > 0 { projects::checkpoint(&tree.path, &j.title); }
+        crate::chat_tree::ahead_of(Path::new(project), &tree.base, &tree.branch).filter(|c| !c.is_empty() || torn)?;
+        Some(format!("- {}: `git merge {}`{}", j.title, tree.branch, if torn { format!(" (it stopped in the middle of a merge, so part of its work is only in {})", tree.path) } else { String::new() }))
     }).collect();
     if lines.is_empty() { return String::new(); }
     format!("\n\n[From the app: this comes after other work that may not be in the main branch yet, so it is missing from your copy. Bring it into your branch before you start, and settle what conflicts:\n{}\nYour pull request may hold those commits too.]", lines.join("\n"))
@@ -361,17 +398,26 @@ pub fn set_job(project: &str, id: &str, state: &str, note: Option<&str>) -> bool
 pub fn chat_started(chat: &str, you: bool) {
     if let Some((project, job)) = job_of(chat) {
         change(&project, |m| {
+            if you { m.wakes = 0; }
             let Some(j) = m.jobs.iter_mut().find(|j| j.id == job.id) else { return };
-            if j.state != WORKING { (j.state, j.at, j.note, j.checked) = (WORKING.into(), paths::now_secs(), String::new(), false); }
+            if j.state != WORKING { (j.state, j.at, j.note, j.checked, j.news, j.told) = (WORKING.into(), paths::now_secs(), String::new(), false, false, false); }
             if you { j.rounds = 0; }
         });
     } else if you && let Some(m) = of_chat(chat) {
-        change(&m.project, |m| m.jobs.iter_mut().for_each(|j| j.rounds = 0));
+        change(&m.project, |m| { m.wakes = 0; m.jobs.iter_mut().for_each(|j| j.rounds = 0); });
     }
+}
+
+/// A chat could not even begin its turn.
+pub fn chat_failed(chat: &str, why: &str) {
+    // a job's chat needs the user then (a sign-in, a missing program); a manager has looked at nothing
+    chat_ended(chat, &if is_manager(chat) { Outcome::Failed } else { Outcome::Needs(why.to_string()) }, "");
 }
 
 /// A chat stopped working, and will not go on by itself.
 pub fn chat_ended(chat: &str, outcome: &Outcome, reply: &str) {
+    // the app is closing: that is not how the work ended. The next start sees what was cut off (`catch_up`).
+    if matches!(outcome, Outcome::Going) || agents::shutting() { return; }
     if let Some((project, job)) = job_of(chat) {
         let (state, note) = match outcome {
             Outcome::Going => return,
@@ -380,34 +426,41 @@ pub fn chat_ended(chat: &str, outcome: &Outcome, reply: &str) {
             Outcome::Failed => (STOPPED, "It stopped with an error.".to_string()),
             Outcome::Stopped => (STOPPED, "You stopped it.".to_string()),
         };
-        let stuck = change(&project, |m| {
-            let Some(j) = m.jobs.iter_mut().find(|j| j.id == job.id) else { return true };
+        change(&project, |m| {
+            let Some(j) = m.jobs.iter_mut().find(|j| j.id == job.id) else { return };
+            // the manager stopped it, and said why
+            if matches!(outcome, Outcome::Stopped) && j.state == STOPPED { return; }
             (j.state, j.note, j.checked) = (state.to_string(), note, false);
             j.rounds += 1;
             let stuck = j.rounds >= MOST_ROUNDS;
             if stuck && state != DONE { (j.state, j.note) = (NEEDS.into(), format!("It went back and forth {MOST_ROUNDS} times without you. Have a look.")); }
-            stuck
+            // one the user stopped is not reported: they know, and the manager must not start it again
+            (j.news, j.told) = (!stuck && !matches!(outcome, Outcome::Stopped), false);
         });
-        // the user stopped it themselves: they know, and the manager must not start it again
-        if stuck != Some(true) && !matches!(outcome, Outcome::Stopped) { wake_for(&project, &job.id); }
+        wake(&project);
         pump(&project);
-    } else if let Some(m) = of_chat(chat).filter(|_| matches!(outcome, Outcome::Done | Outcome::Needs(_))) {
-        // what the manager was told of, it has now looked at: what comes after those jobs may start
-        let told: Vec<String> = lock(&PENDING).as_ref().and_then(|p| p.get(&m.project).cloned()).unwrap_or_default();
-        change(&m.project, |m| m.jobs.iter_mut().filter(|j| j.state == DONE && !told.contains(&j.id)).for_each(|j| j.checked = true));
-        pump(&m.project);
-        if !told.is_empty() { flush_soon(m.project); }
+    } else if let Some(m) = of_chat(chat) {
+        let good = matches!(outcome, Outcome::Done | Outcome::Needs(_));
+        change(&m.project, |m| for j in m.jobs.iter_mut().filter(|j| j.told) {
+            // what it was told of it has now looked at, and what comes after those jobs may start; after a turn that
+            // failed it is told again
+            j.told = false;
+            if good { j.news = false; j.checked |= j.state == DONE; }
+        });
+        if good {
+            lock(&TRIES).get_or_insert_with(HashMap::new).remove(&m.project);
+            pump(&m.project);
+            wake(&m.project);
+        } else if !matches!(outcome, Outcome::Stopped) {
+            let n = { let mut t = lock(&TRIES); let n = t.get_or_insert_with(HashMap::new).entry(m.project.clone()).or_default(); *n += 1; *n };
+            wake_in(&m.project, if cfg!(test) { GATHER } else { secs(AGAIN[(n - 1).min(AGAIN.len() - 1)]) });
+        }
     }
-}
-
-/// What came of it, in the first words of its last message.
-fn result_of(reply: &str) -> String {
-    let said: String = reply.lines().filter(|l| !l.trim_start().to_uppercase().starts_with("STATUS:")).joined("\n").replace("**", "").replace('`', "");
-    board::gist(said.trim_start(), 200).trim_start_matches(['#', ' ']).trim_end_matches(':').to_string()
 }
 
 /// A chat was closed (settled): a job that was over is done, one that was working stopped.
 pub fn chat_closed(chat: &str) {
+    if agents::shutting() { return; }
     let Some((project, job)) = job_of(chat) else { return };
     change(&project, |m| {
         let Some(j) = m.jobs.iter_mut().find(|j| j.id == job.id) else { return };
@@ -416,43 +469,73 @@ pub fn chat_closed(chat: &str) {
             NEEDS | STOPPED => (j.state, j.checked) = (DONE.into(), true),
             _ => j.checked = true,
         }
+        j.news = false;
     });
     pump(&project);
 }
 
-/// A chat was deleted: its job goes with it.
+/// A chat went on to another computer: this one no longer hears of it.
+pub fn chat_moved(chat: &str) {
+    let Some((project, job)) = job_of(chat) else { return };
+    change(&project, |m| {
+        let Some(j) = m.jobs.iter_mut().find(|j| j.id == job.id) else { return };
+        if j.state != DONE { (j.state, j.note) = (STOPPED.into(), "Its chat went on to another computer.".into()); }
+        (j.news, j.told) = (j.state != DONE, false);
+    });
+    wake(&project);
+    pump(&project);
+}
+
+/// A chat was deleted: its job goes with it, and a manager starts over with a new chat.
 pub fn chat_deleted(chat: &str) {
     if let Some((project, job)) = job_of(chat) { drop_job(&project, &job.id); }
+    else if let Some(m) = of_chat(chat) { let _ = turn_on(&m.project); }
+}
+
+/// What came of it, in the first words of its last message.
+fn result_of(reply: &str) -> String {
+    let said: String = reply.lines().filter(|l| !l.trim_start().to_uppercase().starts_with("STATUS:")).joined("\n").replace("**", "").replace('`', "");
+    board::gist(said.trim_start(), 200).trim_start_matches(['#', ' ']).trim_end_matches(':').to_string()
 }
 
 // ----------------------------------------------------------------------------------------------- waking the manager
 
-fn wake_for(project: &str, job: &str) {
-    {
-        let mut p = lock(&PENDING);
-        let list = p.get_or_insert_with(HashMap::new).entry(project.to_string()).or_default();
-        if !list.iter().any(|j| j == job) { list.push(job.to_string()); }
-        if list.len() > 1 { return; } // one is on its way
-    }
-    flush_soon(project.to_string());
-}
+/// Tell the manager what it has not heard yet, in a moment: chats that stop close together make one message.
+fn wake(project: &str) { wake_in(project, GATHER) }
 
-fn flush_soon(project: String) {
+fn wake_in(project: &str, after: Duration) {
+    if !of_project(project).is_some_and(|m| m.jobs.iter().any(|j| j.news && !j.told)) { return; }
+    let soon = after <= GATHER;
+    if soon && !lock(&SOON).get_or_insert_with(HashSet::new).insert(project.to_string()) { return; } // it is on its way
+    let project = project.to_string();
     thread::spawn(move || {
-        sleep(GATHER);
+        sleep(after);
+        if soon { lock(&SOON).get_or_insert_with(HashSet::new).remove(&project); }
         flush(&project);
     });
 }
 
-/// Tell the manager what stopped since it was last told. While it works nothing is sent: its turn's end asks again.
+/// While the manager works nothing is sent: the end of its turn asks again.
 fn flush(project: &str) {
+    if agents::shutting() { return; }
     let Some(m) = of_project(project) else { return };
     let Some(a) = agents::get(&m.chat).or_else(|| agents::open_chat(&m.chat)) else { return };
     if a.is_working() { return; }
-    let ids = lock(&PENDING).as_mut().and_then(|p| p.remove(project)).unwrap_or_default();
-    let jobs: Vec<&Job> = ids.iter().filter_map(|id| m.jobs.iter().find(|j| j.id == *id)).filter(|j| j.state != WORKING && j.state != WAITING).collect();
+    let jobs: Vec<&Job> = m.jobs.iter().filter(|j| j.news && !j.told && j.state != WORKING && j.state != WAITING).collect();
     if jobs.is_empty() { return; }
+    if m.wakes >= MOST_WAKES {
+        if m.wakes == MOST_WAKES {
+            change(project, |m| m.wakes += 1);
+            a.said_by("fridae", "This manager has worked for a long time without a word from you, so it rests now. Say anything here and it goes on.");
+        }
+        return;
+    }
     let text = report(&m, &jobs);
+    let ids: Vec<String> = jobs.iter().map(|j| j.id.clone()).collect();
+    change(project, |m| {
+        m.wakes += 1;
+        m.jobs.iter_mut().filter(|j| ids.contains(&j.id)).for_each(|j| j.told = true);
+    });
     let own = a.last_ask();
     say(a, text, Ask { full: true, model: own.model, effort: own.effort, silent: true, from: Sender::App, ..Default::default() });
 }
@@ -531,15 +614,14 @@ pub fn api_post(body: &Value) -> Value {
         "off" => { turn_off(project); now(Map::new()) }
         "set" => {
             let by = body.str("by").filter(|b| matches!(*b, "fridae" | "grok"));
-            let left_grok = by == Some("fridae") && of_project(project).is_some_and(|m| m.grok_runs());
+            let was_grok = by == Some("fridae") && of_project(project).is_some_and(|m| m.grok_runs());
             let ok = change(project, |m| {
                 if let Some(b) = by { m.by = b.to_string(); }
                 if let Some(n) = body["at_once"].as_u64() { m.at_once = (n as u32).clamp(1, MOST_AT_ONCE); }
                 m.chat.clone()
             });
             let Some(chat) = ok else { return err_json("This project has no manager.") };
-            // one of the user's AIs takes over a talk it did not have
-            if left_grok && let Some(a) = agents::get(&chat) { a.taken_over_from("Grok Bot"); }
+            if was_grok { left_grok(chat); }
             door::start();
             pump(project);
             now(Map::new())

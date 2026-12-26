@@ -70,7 +70,7 @@ function Options({ m, busy, change }: { m: Manager; busy: boolean; change(b: Rec
 const askOf = (name: string, address: string) => [
   `You are the project manager of "${name}" in my app Fridae.`,
   `1. Connect this MCP server: ${address.replace(/\/+$/, "")}/bot/mcp . It uses a bearer token: ask me for it with a secret card, never in the chat.`,
-  `2. Make a routine called "Fridae: ${name}" that starts with a webhook. Its instruction: "Fridae sent a message for the manager of ${name}. Read it, do what it asks with the Fridae tools, and always end by calling manager_reply."`,
+  `2. Make a routine called "Fridae: ${name}" that starts with a webhook. Its instruction: "Fridae sent a message for the manager of ${name}. Read it, do what it asks with the Fridae tools, and always end by calling manager_reply with the turn it came with."`,
   "3. Tell me when both are done. I will paste the routine's webhook URL and key into Fridae.",
 ].join("\n");
 

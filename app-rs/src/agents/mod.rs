@@ -1120,7 +1120,7 @@ thread_local! {
     static SHUTTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn set_shutting(on: bool) {
+pub(crate) fn set_shutting(on: bool) {
     #[cfg(not(test))]
     SHUTTING.set(on);
     #[cfg(test)]
@@ -5752,7 +5752,7 @@ impl Agent {
             self.org_turn_ended(true);
             self.put_error(why);
             self.put_done();
-            crate::manager::chat_ended(&self.id, &crate::alerts::Outcome::Needs(why.to_string()), "");
+            crate::manager::chat_failed(&self.id, why);
         };
         self.lock().resend_due = false;
         let text: &str = resent.as_ref().map(|(raw, _)| raw.as_str()).unwrap_or(text);
@@ -6280,6 +6280,7 @@ impl Agent {
         if !stopped {
             self.org_turn_ended(true);
         }
+        if stopped { crate::manager::chat_ended(&self.id, &crate::alerts::Outcome::Stopped, ""); } else { crate::manager::chat_failed(&self.id, reason); }
         self.put_error(reason);
         let held = if stopped {
             self.put_then("done", json!({}), |st| (!st.moving && !st.closed && !shutting()).then(|| take_held(st))).unwrap_or_default()
@@ -7809,11 +7810,14 @@ impl Agent {
             self.keep_held(mem::take(&mut held));
         }
         let mut night_over: Option<&str> = None;
+        let manages = crate::manager::is_manager(&self.id);
         let carry_on: Option<(Ask, &str)> = {
             let mut st = self.lock();
             let next = Ask { kickoff: Some("auto".to_string()), from: Sender::App, ..st.last_ask.clone() };
             let now = paths::now_secs();
             let night = st.overnight_until > now;
+            // (a project's manager rests while its chats work: they wake it, and carrying on would only ask how they are)
+            if manages { st.autopilot_left = 0; }
             let mut ls = LoopState { autopilot_left: st.autopilot_left, fails: st.overnight_fails, done: st.overnight_done, night };
             let step = next_step(loop_mode(stopped, !held.is_empty(), night), got_result && !result_error, &said, &mut ls);
             st.autopilot_left = ls.autopilot_left;
@@ -9268,6 +9272,7 @@ pub fn moved_away(id: &str, mv: &str) -> Result {
         let _ = fs::remove_dir_all(carried_dir(&id));
         Ok(())
     })?;
+    crate::manager::chat_moved(&id);
     crate::chat_relay::notify();
     Ok(())
 }
@@ -9289,7 +9294,8 @@ pub fn delete_chat(chat_id: &str) -> bool {
     }) else {
         return false;
     };
-    if ok { crate::manager::chat_deleted(&chat_id); }
+    // (one without a word in it was never saved, so there was nothing to mark)
+    if get(&chat_id).is_none() && !chat_exists(&chat_id) { crate::manager::chat_deleted(&chat_id); }
     if ok && let Some((tree, project, name)) = tree {
         // the folder goes with the chat and its branch stays: put back, the chat makes the folder again from it
         let id = chat_id.clone();
@@ -9327,6 +9333,9 @@ fn own_tree(open: Option<&Arc<Agent>>, chat_id: &str) -> Option<(crate::chat_tre
     let tree = crate::chat_tree::ChatTree::read(&tv).filter(|_| !rec.tree_borrowed)?;
     Some((tree, rec.project?, rec.name))
 }
+
+/// A chat's worktree, also when the chat is closed.
+pub(crate) fn tree_of(chat_id: &str) -> Option<crate::chat_tree::ChatTree> { own_tree(get(chat_id).as_ref(), chat_id).map(|(tree, _, _)| tree) }
 
 /// Put a deleted chat back among the saved ones.
 pub fn restore_chat(chat_id: &str) -> bool {
