@@ -28,6 +28,7 @@ import { compactWords } from "./compact";
 import { SHRINK } from "./Context";
 import { BUSY_MS, Pace } from "../motion";
 import { NowLine, Shine } from "./Twinkle";
+import { doingOf, sinceOf, sumOf, turnRows } from "./doing";
 import { Settled, blocksOf } from "./Settled";
 import { PastChats, isPastChats } from "./PastChats";
 import { LearnedChip } from "./Learned";
@@ -348,15 +349,9 @@ function Working({ row }: { row: Row }) {
     const timer = setTimeout(() => setWaitingFor(pending), 400);
     return () => clearTimeout(timer);
   }, [pending]);
-  const stepItem = last?.k === "steps" && last.live && last.list.length ? last.list[last.list.length - 1] : null;
-  let text = p?.now && p.now !== "Writing" && p.now !== "Working" ? p.now : "Thinking", tip = text;
-  if (stepItem) {
-    const base = String(stepItem.t || "").trim(), tail = String(stepItem.out || "").split(/\r?\n/).map((l: string) => l.trim()).filter(Boolean).pop() || "";
-    const detail = String(stepItem.d || "").replace(/\s+/g, " ").trim(), extra = tail || detail, shownExtra = extra.length > 72 ? extra.slice(0, 71) + "…" : extra;
-    text = base ? (shownExtra ? `${base} — ${shownExtra}` : base) : (shownExtra || text);
-    tip = [base, detail, tail].filter(Boolean).join("\n") || text;
-  }
-  return <NowLine on={on && (!pending || waitingFor === pending)} text={text} tip={tip} since={p?.since || 0} />;
+  const doing = doingOf(p), since = p?.since || 0;
+  return <NowLine on={on && (!pending || waitingFor === pending)} now={doing.now} last={doing.last} tip={doing.tip}
+    at={on ? sinceOf(p, doing) : 0} since={since} sum={on ? sumOf(turnRows(p)) : ""} />;
 }
 
 const retryable = (row: Row): Row | null => { const p = row.p, you = p?.lastYou as Row | null; return p?.lastTurn === row && you?.typed && row.nUser === you.n + 1 ? you : null; };

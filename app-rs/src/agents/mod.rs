@@ -874,6 +874,8 @@ struct State {
     account_at: f64,
     account_pinned: bool,
     turn_started: f64,
+    /// When the page was told the chat is busy (0 while it is not): how long the turn has run, in a snapshot.
+    busy_since: f64,
     log_seq: u64,
     autopilot_left: u32,
     last_ask: Ask,
@@ -1372,6 +1374,7 @@ fn typed_by_user(e: &Value) -> bool { is_user(e) && e["auto"] != true && e["app"
 
 const FORK_KEEPS: &[&str] = &["user", "text", "images", "error", "tool", "tool_out", "ai", "rollover", "moved", "woke"];
 const STEP_DETAIL_MOST: usize = 400;
+const STEP_SAY_MOST: usize = 120;
 const STEP_TAIL_MOST: usize = 600;
 const STEP_TAIL_LINES: usize = 8;
 
@@ -1388,6 +1391,13 @@ fn step_detail(input: &Value) -> Option<String> {
     Some(crate::app_mcp::tools::cut(&crate::compact::mask(&text), STEP_DETAIL_MOST))
 }
 
+/// What a step is for in the AI's own words, when it gives some: the page shows them in place of a bare command.
+fn step_say(input: &Value) -> Option<String> {
+    let said = ["description", "toolSummary"].iter().find_map(|k| input.str(k).nonblank())?;
+    let line = said.trim().lines().next()?.trim_end_matches('.').trim();
+    Some(crate::app_mcp::tools::cut(&crate::compact::mask(line), STEP_SAY_MOST)).filter(|s| !s.is_empty())
+}
+
 pub fn step_event(name: &str, input: &Value, studio: bool, call: Option<&str>) -> Option<Value> {
     let known = FRIENDLY.iter().filter(|(k, _)| name == k.as_str() || name.ends_with(&format!("_{k}"))).max_by_key(|(k, _)| k.len());
     let label = match known {
@@ -1398,6 +1408,9 @@ pub fn step_event(name: &str, input: &Value, studio: bool, call: Option<&str>) -
     let mut ev = if studio { json!({"label": label, "studio": true, "t": paths::now_secs()}) } else { json!({"label": label}) };
     if let Some(d) = step_detail(input) {
         ev["detail"] = json!(d);
+    }
+    if let Some(s) = step_say(input) {
+        ev["say"] = json!(s);
     }
     if let Some(c) = call.nonempty() {
         ev["call"] = json!(c);
@@ -3527,11 +3540,18 @@ impl Agent {
     /// The chat needs the user, or the user came back to it: it is no longer snoozed.
     fn org_wake(&self) -> bool { self.org_change(|st| st.org.snooze_until = 0.0) }
 
+    /// How many seconds the turn has run, for a page that loads inside it. Time passed, not a time of day: the page may
+    /// be on another computer, whose clock can differ.
+    fn busy_for(&self) -> Option<f64> {
+        let since = self.lock().busy_since;
+        (since > 0.0).then(|| ((paths::now_secs() - since).max(0.0) * 10.0).round() / 10.0)
+    }
+
     /// A busy chat's open turn in a snapshot: `busy`, then where its start is (or that it is past it), so a page that
     /// loads mid-turn says "Working", not the start label, for a turn long past it (or a helper mirrored from Claude
     /// Code or Gemini).
     fn push_turn_open(&self, out: &mut Vec<Value>, start_phase: Option<&'static str>) {
-        out.push(json!({"agent": self.id, "kind": "busy", "value": true}));
+        out.push(json!({"agent": self.id, "kind": "busy", "value": true, "elapsed": self.busy_for()}));
         out.push(json!({"agent": self.id, "kind": "starting", "phase": start_phase}));
     }
 
@@ -4536,6 +4556,13 @@ impl Agent {
 
     fn put_then<R>(&self, kind: &str, mut data: Value, then: impl FnOnce(&mut State) -> R) -> R {
         self.flush_deltas();
+        // the turn's clock: it starts with the first `busy` (a resend inside the turn says it again)
+        if kind == "done" {
+            self.lock().busy_since = 0.0;
+        } else if kind == "busy" && data["value"] == true {
+            let mut st = self.lock();
+            if st.busy_since <= 0.0 { st.busy_since = paths::now_secs(); }
+        }
         crate::app_mcp::keys::global().redact_value(&mut data);
         if kind == "text" && data.is_object() && data.get("pics").is_none() {
             let ws = self.work_folder().map(PathBuf::from).unwrap_or_else(|| {
@@ -6899,9 +6926,8 @@ impl Agent {
                     for b in e["message"].items("content").filter(|b| b["type"] == "tool_result") {
                         if let Some(id) = b.str("tool_use_id") {
                             loaded_if_ok(&mut self.lock(), id, b["is_error"] == true);
-                            if let Some(tail) = output_tail(&b["content"]) {
-                                self.put("tool_out", json!({"call": id, "tail": tail, "error": b["is_error"] == true}));
-                            }
+                            // also when it printed nothing. `end`: the page may count on hearing of every step's end
+                            self.put("tool_out", json!({"call": id, "tail": output_tail(&b["content"]).unwrap_or_default(), "error": b["is_error"] == true, "end": true}));
                         }
                         let Some(parts) = b["content"].as_array() else { continue };
                         let tool = b.str("tool_use_id").and_then(|id| self.lock().tools.get(id).cloned()).unwrap_or_default();

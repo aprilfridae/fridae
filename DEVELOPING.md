@@ -266,6 +266,15 @@ empty elements for it (`#top` and `#chat-main`), mounts `chat-top` and `chat` in
   at every refresh of the screen, 144 times a second on a 144 Hz one. The light over the status words is therefore
   stepped by the stars' loop (`shine` in `Twinkle.tsx`). No rule may match on `[style]`: inside `:has()` it makes every
   inline style that is written, anywhere, restyle all that is around it.
+- **What a working chat is doing** (`doing.ts`) is one line in plain words, never a list of steps: a list fills the page
+  and says less. `doingOf` gives it to the line under the chat (`NowLine`), the message box and the sidebar's cards. A
+  step is said in the AI's own words when it sent some (`say` on a `tool` event: Claude's `description`), else by its
+  kind and file. When its `tool_out` has come (also sent for a step that printed nothing) the line says the result is
+  being looked at. Under it `sumOf` counts what the turn has done. `busy` carries `elapsed` for a page that loads
+  inside a turn: a length, not a time of day, as the page may be on a computer whose clock differs.
+- **Each chat has its own draft** (`composerDrafts.ts`). `C.box` and `C.pending` follow the chat in front, so nothing
+  reaches the box of the chat before it. `keptDrafts.ts` writes only what changed in this window: another may have sent
+  the rest.
 - **Redrawing the bars and the box.** `TopBar` (with a studio run's play/pause and its menu, always at its right), `ChatHead` (with the chats' menu) and `Dock` (the
   message box, its three menus, the expert's line) read through `H` and are drawn again on `poke()`. The old page's
   `paintComposer`, `paintHead`, `paintSwitch`, `paintRunBar` and `paintView` still exist as names and only call

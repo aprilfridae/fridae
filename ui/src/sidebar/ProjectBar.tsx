@@ -21,6 +21,7 @@ import {
 import { askDelete } from "./DeleteProject";
 import { apps, loadApps, openIn } from "../project/apps";
 import { openProject } from "../project/strip";
+import { draftMarks, NEW } from "../chat/draftMarks";
 import { isHome, machineOf, nameOf, troubleOf } from "../remote/route";
 import { solid, stroke } from "../ui/icons";
 import { halt, listen, noSlash, quiet, valOf } from "../util";
@@ -109,6 +110,7 @@ export function ProjectBar() {
   const tray = sidebarTray.use();
   const actionPath = actionProjectPath.use();
   const popOpenCompat = projectSwitcherOpen.use();
+  const drafts = draftMarks.use();
 
   const [projFilter, setProjFilter] = useState("");
   const { renderedTray, trayWrapRef, trayInnerRef, trayRef } = useTrayMotion(tray, (inner) => {
@@ -263,7 +265,10 @@ export function ProjectBar() {
     else await host.projectRenamed(path, clean);
   };
 
-  const newLabel = activeGroup ? `New chat in ${activeGroup.name}` : !projects.length ? "Create a project" : "New chat";
+  /* a new chat something was typed for and not sent: on the button of the project in view, and in the list of all */
+  const hasDraft = (g: ProjectGroup) => g.paths.some((path) => drafts.has(NEW + path));
+  const newDraft = activeGroup ? hasDraft(activeGroup) : groups.some(hasDraft);
+  const newLabel = (activeGroup ? `New chat in ${activeGroup.name}` : !projects.length ? "Create a project" : "New chat") + (newDraft ? " (has a draft)" : "");
 
   // Render active tray body (kept mounted while closing until spring finishes)
   let trayBody: any = null;
@@ -433,6 +438,7 @@ export function ProjectBar() {
             >
               <ProjectBadgeMark badge={g.badge} size="xs" />
               <span class="nc-proj-name">{g.name}</span>
+              {hasDraft(g) && <span class="t3-draft">Draft</span>}
             </button>
           ))}
         </div>
@@ -501,6 +507,7 @@ export function ProjectBar() {
                 onClick={toggleNewChat}
               >
                 {ComposeIcon}
+                {newDraft && <span class="sb-draft" aria-hidden="true" />}
               </button>
             </div>
           </SearchBar>

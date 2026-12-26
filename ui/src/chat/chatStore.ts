@@ -117,7 +117,7 @@ function stepOut(p: any, e: any) {
     if (r.k !== "turn") continue;
     for (const s of r.parts) {
       const it = s.k === "steps" ? s.list.find((x: any) => x.call === e.call) : null;
-      if (it) { it.out = e.tail || ""; it.bad = !!e.error; partChanged(r, s); return; }
+      if (it) { it.out = e.tail || ""; it.bad = !!e.error; it.over = true; partChanged(r, s); return; }
     }
   }
 }
@@ -257,7 +257,7 @@ export function rollbackOptimistic(id: string) {
   }
   if (!removed) return;
   changed(tl);
-  if (!p.turn) { p.busy = false; p.startLabel = ""; p.now = ""; }
+  if (!p.turn) { p.busy = false; p.since = 0; p.startLabel = ""; p.now = ""; }
   statusTick(p); poke();
 }
 
@@ -365,7 +365,7 @@ export const leadLine = (p: any, text: string, go: string, press: () => void, sh
 function resetPane(p: any) {
   Object.assign(p, {
     turn: null, lastTurn: null, userN: 0, lastYou: null, changes: [], compacts: {}, asks: {},
-    appCalls: Object.create(null), questions: {}, asking: false, q: null, ctx: null, xps: {},
+    appCalls: Object.create(null), questions: {}, asking: false, since: 0, q: null, ctx: null, xps: {},
     compacting: false, lastCompacted: false, nightRow: null, undoRow: null,
   });
 }
@@ -670,7 +670,6 @@ export function event(p: any, e: any): string | void {
       const was = p.questions[e.card], more = { qid: e.card, question: e.question || "", why: e.why || "", options: Array.isArray(e.options) ? e.options : [], other: e.other !== false, state: e.state || "open", answer: e.answer || "", inChat: !!e.in_chat };
       if (was?.row) { Object.assign(was, more); partChanged(was.row, was); }
       else { const pt = add(p, part("question", more)); pt.row = p.turn; p.questions[e.card] = pt; }
-      p.asking = Object.values(p.questions).some((q: any) => q.state === "open");
       retouchCards(p); break;
     }
     case "apptool": {
@@ -697,11 +696,12 @@ export function event(p: any, e: any): string | void {
     }
     case "tool": {
       closeStreaming(p, "thinking"); closeStreaming(p, "prose");
-      const s = steps(p); s.list.push({ t: e.label, born: performance.now(), d: e.detail || "", call: e.call || "", out: "", open: false });
+      const s = steps(p); s.list.push({ t: e.label, born: performance.now(), d: e.detail || "", say: e.say || "", call: e.call || "", out: "", app: e.app === true });
       s.live = true; partChanged(p.turn, s); p.now = e.label; p.appNow = e.app === true ? e.label : "";
       break;
     }
     case "tool_out":
+      if (e.end) p.saysEnd = true;
       if (e.call) stepOut(p, e);
       break;
     case "thinking_delta": { const chunk = typeof e.text === "string" ? e.text : ""; if (!chunk || pushThinking(p, live, chunk, 0)) return; break; }
@@ -775,7 +775,11 @@ export function event(p: any, e: any): string | void {
     }
     case "busy":
       p.busy = !!e.value; p.startLabel = p.busy ? startLabel("start", H.aiName(H.chatAi(p))) : ""; p.now = p.startLabel || "Starting";
-      if (p.busy) { Object.assign(p, { last: "Done", since: Date.now(), replay: false }); if (live && !p.turn) newTurn(p); }
+      if (p.busy) {
+        // `elapsed`: this page came into a turn that was already running. A turn that says it is busy again goes on counting.
+        Object.assign(p, { last: "Done", replay: false, since: typeof e.elapsed === "number" ? Date.now() - Math.max(0, e.elapsed) * 1000 : p.since || Date.now() });
+        if (live && !p.turn) newTurn(p);
+      }
       break;
     case "done": {
       if (live) replyOver(p.id);
@@ -785,6 +789,7 @@ export function event(p: any, e: any): string | void {
         t.undo = { text: "Undo this turn in Studio", said: false }; p.undoRow = t;
       }
       if (t) { const folded = foldAppTools(t.parts, part); if (folded.length !== t.parts.length) { t.parts = folded; t.steps = null; } }
+      if (t) t.over = true;
       settle(p);
       const voice = tts.get();
       if (live && !p.replay && t && H.current === p.id && H.view === "chat" && voiceReady(voice, defaultVoiceOptions(voice).voice) &&
@@ -793,7 +798,7 @@ export function event(p: any, e: any): string | void {
         if (text) speak(t, text);
       }
       if (t && !t.parts.length && !t.undo && !t.learned) { drop(tl, t); if (p.lastTurn === t) p.lastTurn = null; }
-      Object.assign(p, { busy: false, now: "", turn: null, replyModel: null, appCalls: Object.create(null), compacting: false });
+      Object.assign(p, { busy: false, since: 0, now: "", turn: null, replyModel: null, appCalls: Object.create(null), compacting: false });
       if (t?.parts.length) touch(t);
       break;
     }
@@ -816,5 +821,6 @@ function openCards(p: any): Part[] {
   ].sort((a: any, b: any) => a.id - b.id) as Part[];
 }
 export function frontCard(p: any): Part | null { const all = openCards(p); return all.length ? all[all.length - 1] : null; }
-const retouchCards = (p: any) => { for (const c of openCards(p)) partChanged(c.row, c); };
+/* a card came or was answered: the ones still open are drawn again, and the chat needs the user while there are any */
+const retouchCards = (p: any) => { const all = openCards(p); p.asking = all.length > 0; for (const c of all) partChanged(c.row, c); };
 export function closed(p: any) { if (H.isHelper(p)) paintExpert(p); }
