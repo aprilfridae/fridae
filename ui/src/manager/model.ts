@@ -97,3 +97,10 @@ export const inOrder = (jobs: readonly Job[], chats: readonly Chat[]) =>
     .sort((a, b) => ORDER[a.now.state] - ORDER[b.now.state] || (a.now.state === "done" ? b.job.at - a.job.at : a.job.at - b.job.at));
 
 export const projectName = (path: string) => store.get().projects.find((p) => p.path === path)?.name || bare(path).split(/[\\/]/).filter(Boolean).pop() || "this project";
+
+/** The newest Grok among an AI's models, thinking hard but not the pricier fast kind: "" when it has none. */
+export function newestGrok(models: readonly (readonly string[])[] = []): string {
+  const found = models.map(([id]) => ({ id, m: /(?:^|-)grok-(\d+)(?:\.(\d+))?(?:-(low|medium|high|xhigh))?$/.exec(id) })).filter((x) => x.m)
+    .map(({ id, m }) => ({ id, v: Number(m![1]) * 1000 + Number(m![2] || 0), e: ["high", undefined, "medium", "xhigh", "low"].indexOf(m![3] as any) }));
+  return found.sort((a, b) => b.v - a.v || a.e - b.e)[0]?.id || "";
+}

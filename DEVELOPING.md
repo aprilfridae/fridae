@@ -2633,7 +2633,11 @@ A project can have one chat that the user tells what they need, and that gets it
 - **The page** shows the jobs over the message box, one row for a chat and never a chat's steps, and the manager's card above
   the sidebar's sections.
 
-**Grok Bot** can run it instead of one of the user's AIs. A Bot lives on xAI's computers and has no API to call it (their
+**Who runs it** is one press in the project's panel: Claude, ChatGPT, Gemini, or Grok, which is the newest Grok model through
+Cursor (xAI's own, so it runs on the user's X, SuperGrok or Cursor plan with the sign-in Cursor has). That needs no setup, and
+is what "use my Grok plan" means here.
+
+**Grok Bot**, xAI's always-on agent with its own app, can run it too, behind a link in the panel. A Bot lives on xAI's computers and has no API to call it (their
 docs, 26 December 2026), so the two directions differ. Out: a POST to the webhook of one of its routines, which answers 200
 and nothing more. Back: the Bot is an MCP client, so it calls `manager_reply` at a small MCP server of its own (`door.rs`,
 `127.0.0.1:47540`, only `/bot/mcp`), which the user's https address leads to. Never point such an address at the app's own

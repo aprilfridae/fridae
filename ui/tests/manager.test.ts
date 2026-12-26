@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { store, type Chat } from "../src/store";
-import { countJobs, countShort, countWords, inOrder, jobNow, managerByChat, managers, onManagerEvent, type Job, type Manager } from "../src/manager/model";
+import { countJobs, countShort, countWords, inOrder, jobNow, managerByChat, managers, newestGrok, onManagerEvent, type Job, type Manager } from "../src/manager/model";
 import { rowsOf, type ThreadCardRow } from "../src/sidebar/model";
 
 const chat = (id: string, more: Partial<Chat> = {}): Chat => ({
@@ -64,4 +64,13 @@ test("the manager's card is first, under no heading, and is in no section", () =
   const inBoxes = with_.flatMap((r) => (r.t === "box" ? r.rows : [])).filter((r) => r.t === "card").map((r) => (r as ThreadCardRow).id);
   assert.ok(inBoxes.includes("c-j1") && inBoxes.includes("c-other") && !inBoxes.includes("c-lead"));
   assert.ok(!rows({}).some((r) => r.t === "card"), "without a manager nothing stands above the sections");
+});
+
+test("Grok is the newest one, thinking hard and not the fast kind", () => {
+  const list = ["auto", "composer-2.5", "cursor-grok-4.5-high", "grok-4.7-low", "grok-4.7-high-fast", "grok-4.7-high", "grok-4.7-xhigh", "cursor-grok-4.6-high"].map((id) => [id, id]);
+  assert.equal(newestGrok(list), "grok-4.7-high");
+  assert.equal(newestGrok([["grok-4.10-medium", ""], ["grok-4.9-high", ""]]), "grok-4.10-medium");
+  assert.equal(newestGrok([["grok-5", ""], ["grok-4.7-high", ""]]), "grok-5");
+  assert.equal(newestGrok([["auto", ""], ["grok-4.7-high-fast", ""]]), "");
+  assert.equal(newestGrok(undefined), "");
 });

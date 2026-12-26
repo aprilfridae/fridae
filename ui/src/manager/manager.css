@@ -37,7 +37,6 @@
 .pmg-open.on { grid-template-rows: 1fr; transition: grid-template-rows 240ms cubic-bezier(.22,1,.36,1); }
 .pmg-open > div { min-height: 0; overflow: hidden; }
 .pmg-open .ps-line { min-height: 48px; padding: 6px 0; }
-.pmg-open .ps-line:last-child { padding-bottom: 14px; }
 .pmg-step { display: inline-flex; align-items: center; height: var(--h-s); border: 1px solid var(--outline); border-radius: var(--r-s); }
 .pmg-step button { width: 30px; height: 100%; display: grid; place-items: center; background: none; border: 0; color: var(--dim); }
 .pmg-step button:hover:not(:disabled) { color: var(--text); }
@@ -56,3 +55,5 @@
 .pmg-said.bad { color: var(--bad-ink); }
 .pmg-block > .pmg-said { padding-bottom: 14px; }
 @media (prefers-reduced-motion: reduce) { .mg-fold, .pmg-open, .mg-chev { transition: none !important; } }
+.pmg-bot { display: block; margin: 0 0 14px; font-size: 12px; color: var(--dim); }
+.pmg-bot:hover { color: var(--text); }

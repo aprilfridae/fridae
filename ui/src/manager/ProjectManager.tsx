@@ -6,9 +6,13 @@ import { machineOf } from "../remote/route";
 import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
 import { stroke } from "../ui/icons";
+import { AI_NAME } from "../ui/AiLogo";
+import { useStore } from "../store";
+import { boxStatus } from "../remote/remote";
+import { giveChat } from "../chat/compose";
 import { closeProject } from "../project/strip";
 import { ago } from "../util";
-import { askManager, loadManagers, managers, managersReady, projectName, type Manager } from "./model";
+import { askManager, loadManagers, managers, managersReady, newestGrok, projectName, type Manager } from "./model";
 import "./manager.css";
 
 const Minus = stroke(12, 12, 1.5, "M2.5 6h7"), Plus = stroke(12, 12, 1.5, "M6 2.5v7M2.5 6h7");
@@ -45,16 +49,36 @@ export function ProjectManager({ project }: { project: string }) {
   );
 }
 
+/** Who can run it, as one press: the user's AIs that are here, and Grok, which runs through Cursor (xAI's own). */
+function runners(status: any): { id: string; label: string; ai: string; model: string; title?: string }[] {
+  const ai = status?.ai || {}, here = (id: string) => !!ai.installed?.[id] && (!ai.offered || ai.offered.includes(id));
+  const grok = here("cursor") ? newestGrok(ai.models?.cursor) : "";
+  return [
+    ...["claude", "chatgpt", "gemini"].filter(here).map((id) => ({ id, label: AI_NAME[id], ai: id, model: "" })),
+    ...(grok ? [{ id: "grok", label: "Grok", ai: "cursor", model: grok, title: `Grok ${/(\d+(?:\.\d+)?)/.exec(grok)?.[1] || ""} on your own plan, through Cursor. Nothing to set up.` }] : []),
+  ];
+}
+
 function Options({ m, busy, change }: { m: Manager; busy: boolean; change(b: Record<string, unknown>): Promise<any> }) {
+  const machine = machineOf(m.project), own = useStore("status"), status = machine ? boxStatus(machine) : own;
+  const ai = useStore((s) => s.chats.find((c) => c.id === m.chat)?.ai || ""), all = runners(status);
+  const [moving, setMoving] = useState(""), [error, setError] = useState("");
+  const now = m.by === "grok" ? null : all.find((r) => r.ai === ai)?.id ?? null;
+  const pick = async (id: string) => {
+    const r = all.find((x) => x.id === id)!;
+    if (id === now) return;
+    setMoving(id); setError("");
+    if (m.by === "grok") await change({ action: "set", by: "fridae" });
+    setError(await giveChat(m.chat, r.ai, r.model));
+    setMoving("");
+  };
   return <>
     <div class="ps-line">
       <span class="ps-label">Run by</span><span class="grow" />
-      <Segmented id="pd-manager-by" label="Who runs the manager" value={m.by} disabled={busy} onPick={(by) => { if (by !== m.by) void change({ action: "set", by }); }}
-        options={[
-          { value: "fridae" as const, label: "One of your AIs", title: "Pick which one in its message box, as in any chat." },
-          { value: "grok" as const, label: "Grok Bot", title: "Your Grok Bot runs it from its own computer." },
-        ]} />
+      <Segmented id="pd-manager-by" label="Who runs the manager" value={moving || now} disabled={busy || !!moving} onPick={(id) => void pick(id)}
+        options={all.map((r) => ({ value: r.id, label: r.label, title: r.title || "Its model is picked in the message box, as in any chat." }))} />
     </div>
+    {error && <p class="pmg-said bad" role="alert">{error}</p>}
     <div class="ps-line">
       <span class="ps-label">Chats at once</span><span class="grow" />
       <span class="pmg-step" role="group" aria-label="Chats at once">
@@ -64,6 +88,7 @@ function Options({ m, busy, change }: { m: Manager; busy: boolean; change(b: Rec
       </span>
     </div>
     <div class={"pmg-open" + (m.by === "grok" ? " on" : "")} inert={m.by !== "grok"}><div>{m.by === "grok" && <GrokBot key={m.project} m={m} busy={busy} change={change} />}</div></div>
+    {m.by !== "grok" && <button type="button" class="linkish pmg-bot" id="pd-manager-bot" disabled={busy} title="xAI's always-on Bot, from its own app. It lives in the cloud, so it needs a web address that leads here." onClick={() => void change({ action: "set", by: "grok" })}>Use the Grok Bot app instead</button>}
   </>;
 }
 
