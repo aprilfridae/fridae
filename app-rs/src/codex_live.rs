@@ -786,6 +786,34 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn idle_codex_goal_start_terminates_the_kept_process_before_reuse() {
+        // Reproduce the old lifecycle with a controlled gap after turn/completed.
+        // The reader schedules cleanup before forwarding the unsolicited start.
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", r#"
+            read -r first
+            echo '{"method":"turn/completed","params":{"turn":{"id":"first"}}}'
+            read -r release
+            echo '{"method":"turn/started","params":{"turn":{"id":"goal"}}}'
+            read -r wait
+        "#]);
+        paths::own_group(&mut cmd);
+        let live = Live::start_as(cmd, "k".into(), "chatgpt", stray).unwrap();
+        let wait = Duration::from_secs(8);
+        live.set_in_turn(true);
+        live.write(&json!({"method":"turn/start"})).unwrap();
+        live.lines().recv_timeout(wait).unwrap();
+        live.set_in_turn(false);
+        live.write(&json!({"release":true})).unwrap();
+        live.lines().recv_timeout(wait).unwrap();
+        assert!(live.strayed());
+        live.set_in_turn(true); // Fridae reusing the process cannot undo the pending termination.
+        assert!(paths::leader_exited(live.pid, wait));
+        assert_eq!(live.reap(), Some((false, -1)));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn kept_server_handles_init_turn_steer_and_rejected_steer_recovery() {
         // Fake codex app-server over /bin/sh: responds to initialize, thread/start, turn/start, and turn/steer.
         let script = r#"
