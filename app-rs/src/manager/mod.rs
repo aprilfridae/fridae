@@ -31,7 +31,7 @@ const MOST_ROUNDS: u32 = 12;
 const MOST_WAKES: u32 = 40;
 /// How long a report that did not get through waits for its next try, by how often it failed (a usage limit can last
 /// hours).
-const AGAIN: [u64; 4] = [60, 300, 1200, 3600];
+const AGAIN: [u64; 4] = [60, 600, 3600, 6 * 3600];
 /// Chats that stop close together are told in one message.
 const GATHER: Duration = millis(if cfg!(test) { 60 } else { 4000 });
 
@@ -423,7 +423,7 @@ pub fn chat_ended(chat: &str, outcome: &Outcome, reply: &str) {
             Outcome::Going => return,
             Outcome::Done => (DONE, result_of(reply)),
             Outcome::Needs(why) => (NEEDS, clamp_chars(why, 300)),
-            Outcome::Failed => (STOPPED, "It stopped with an error.".to_string()),
+            Outcome::Failed => (STOPPED, if reply.trim().is_empty() { "It stopped with an error.".to_string() } else { clamp_chars(reply.trim(), 200) }),
             Outcome::Stopped => (STOPPED, "You stopped it.".to_string()),
         };
         change(&project, |m| {

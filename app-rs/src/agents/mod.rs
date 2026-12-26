@@ -525,6 +525,20 @@ fn notify_turn_idle() {
 const NEXT_STEP: &str = "Carry on with the next step.";
 const TURN_FAILED: &str = "The last turn failed. Find out what went wrong, fix or work around it, then carry on.";
 
+/// Cursor says at once that a plan is spent, but then does not quit while something a command of its started (a test
+/// server) still runs: the chat looked busy for as long as that lived. So its word is taken, and the process ended.
+fn watch_refused(tp: &TurnProc, said: &Mutex<VecDeque<u8>>) {
+    let step = millis(if cfg!(test) { 100 } else { 1000 });
+    while !tp.done.get() {
+        tp.wait_slice(step, || tp.done.get());
+        if !paths::tail_text(said).lines().any(|l| l.trim_start().starts_with("ActionRequiredError")) { continue; }
+        // (it usually quits by itself right after)
+        tp.wait_slice(step * 3, || tp.done.get());
+        if !tp.done.get() { tp.end(); }
+        return;
+    }
+}
+
 #[cfg(test)]
 fn usage_limit(msg: &str) -> bool {
     let low = msg.to_lowercase();
@@ -4203,6 +4217,13 @@ impl Agent {
         st.log.last_turn().iter().rev().find(|e| e["kind"] == "text" && !e.text("text").trim().is_empty()).map(|e| e.text("text").to_string()).unwrap_or_default()
     }
 
+    /// What the last turn stopped on, in the words of who refused it.
+    pub fn last_error(&self) -> String {
+        let st = self.lock();
+        let said = st.log.last_turn().iter().rev().find(|e| e["kind"] == "error").map(|e| e.text("text").to_string()).unwrap_or_default();
+        said.rsplit("Error: ").next().unwrap_or("").trim().to_string()
+    }
+
     pub fn routine_outcome(&self) -> (&'static str, String) {
         let st = self.lock();
         let slice = st.log.last_turn();
@@ -6660,6 +6681,10 @@ impl Agent {
                 }
             })
         };
+        if kind == "cursor" {
+            let (tp, kept) = (tp.clone(), err_tail.clone());
+            thread::spawn(move || watch_refused(&tp, &kept));
+        }
         let last = self.spawn_stall_watcher(&tp);
         let pid = child.id();
         let t = match child.stdout.take() {
@@ -7862,7 +7887,7 @@ impl Agent {
             if matches!(outcome, Outcome::Needs(_)) && self.org_wake() {
                 self.save();
             }
-            if !moving { crate::manager::chat_ended(&self.id, &outcome, &self.last_said()); }
+            if !moving { crate::manager::chat_ended(&self.id, &outcome, &if matches!(outcome, Outcome::Failed) { self.last_error() } else { self.last_said() }); }
         }
         let quiet = held.is_empty() && (carry_on.is_none() || moving) && !stopped;
         if !held.is_empty() {

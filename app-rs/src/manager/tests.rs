@@ -152,7 +152,8 @@ fn who_is_told_what() {
     let r = Rig::new("told");
     let (a, b, c) = (r.start("Ask", &[]), r.start("Break", &[]), r.start("Stop", &[]));
     chat_ended(&a.chat, &needs("Stripe or Paddle?"), "");
-    chat_ended(&b.chat, &Outcome::Failed, "");
+    chat_ended(&b.chat, &Outcome::Failed, "Weekly usage limit reached. It resets in 1 day.");
+    assert_eq!(r.job(&b.id).note, "Weekly usage limit reached. It resets in 1 day.");
     chat_ended(&c.chat, &Outcome::Stopped, "");
     until("the manager to be told", || !r.said_to(&r.chat).is_empty());
     sleep(GATHER * 3);
