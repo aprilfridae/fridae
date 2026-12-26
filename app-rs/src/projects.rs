@@ -679,6 +679,7 @@ pub fn add_with_git(path: &str, kind: Option<&str>, init_git: bool) -> Result<Va
     remember(&name, &path, kind);
     let mut p = describe(&path);
     if !note.is_empty() { p["note"] = json!(note); }
+    crate::manager::one_for_each();
     Ok(p)
 }
 

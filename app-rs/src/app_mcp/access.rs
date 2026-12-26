@@ -29,7 +29,7 @@ pub fn writing_caller(scope: &keys::Scope) -> Result<Caller, Failure> {
     let a = &caller.agent;
     // Grok Bot acts from outside, so there is no run: its key at the door, and the user's leave, stand for one
     if scope.ai == crate::grok_bot::AI {
-        return if crate::grok_bot::manages() && crate::grok_bot::is_home(&a.id) { Ok(caller) } else { Err(fail("capability_denied", "The user has not let you run Fridae. They can in Settings, Computers & Tools, Grok Bot.")) };
+        return if crate::grok_bot::manages() && crate::grok_bot::acts_in(&a.id) { Ok(caller) } else { Err(fail("capability_denied", "The user has not let you run Fridae. They can in Settings, Computers & Tools, Grok Bot.")) };
     }
     if a.is_closed() || a.ai() != scope.ai || !a.is_working() {
         return Err(fail("parent_not_active", "The calling AI no longer owns an active chat run."));

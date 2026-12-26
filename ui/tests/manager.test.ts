@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { store, type Chat } from "../src/store";
 import { countJobs, countShort, countWords, inOrder, jobNow, managerByChat, managers, moodOf, onManagerEvent, type Job, type Manager } from "../src/manager/model";
-import { shapeOf } from "../src/ui/BotFace";
+import { standsOut } from "../src/ui/mainColor";
 import { botChat, botLink, botSays, setupMessage, type Bot } from "../src/settings/botLink";
 import { rowsOf, type ThreadCardRow } from "../src/sidebar/model";
 
@@ -104,8 +104,14 @@ test("what the Bot does itself says so in its own words", () => {
   const j = job("j1", "working", { own: "browser", note: "Reading the price page", at: 5 });
   assert.deepEqual(jobNow(j, [j]), { state: "working", words: "Reading the price page", since: 5000 });
 });
-test("a Bot keeps its shape, and its face says how it is", () => {
-  assert.equal(shapeOf("Field Notes"), shapeOf("Field Notes"));
+test("a Bot's face says how it is", () => {
   const face = (jobs: Job[], more: Partial<Manager> = {}) => { const m = manager(jobs, { by: "grok", ...more }); return moodOf(m, countJobs(m, [])); };
   assert.deepEqual([face([]), face([job("j1", "working")]), face([job("j1", "working"), job("j2", "needs")]), face([], { bot: { name: "A Bot", state: "making" } })], ["calm", "busy", "needs", "asleep"]);
+});
+test("the main colour of a picture is the one that stands out, dark enough for white eyes", () => {
+  const px = (n: number, ...c: number[]) => Array.from({ length: n }, () => [...c, 255]).flat();
+  assert.equal(standsOut([...px(60, 250, 250, 250), ...px(20, 20, 20, 20), ...px(12, 220, 40, 40)]), "#dc2828", "not the white around it");
+  const pale = standsOut(px(50, 255, 240, 120)), light = [1, 3, 5].map((i) => parseInt(pale.slice(i, i + 2), 16));
+  assert.ok((0.299 * light[0] + 0.587 * light[1] + 0.114 * light[2]) / 255 < 0.61, pale);
+  assert.equal(standsOut([1, 2, 3, 0]), "");
 });

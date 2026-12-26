@@ -10,7 +10,7 @@ import { AiLogo, AI_NAME } from "../ui/AiLogo";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { Stars, useTook } from "../chat/Twinkle";
 import { stroke } from "../ui/icons";
-import { BotFace } from "../ui/BotFace";
+import { BadgeFace } from "../manager/ProjectBotFace";
 import { spell } from "../util";
 
 const WorkAtom = () => <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>;
@@ -91,7 +91,7 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
         data-k={"c:" + id} title={tip} aria-current={on ? "page" : undefined}
         onClick={() => (saved ? void host.openSaved(id, "chat") : host.openChat(id))}
       >
-        {bot && <BotFace name={projectName} color={badge.bg} size={32} mood={bot} done={finished} />}
+        {bot && <BadgeFace badge={badge} size={32} mood={bot} done={finished} />}
         <div class="t3-top">
           <span class="t3-title">{name}</span>
           <span class="t3-meta">

@@ -4,9 +4,8 @@ import { copyText } from "../util";
 import { DotRow } from "../ui/controls";
 import { Switch } from "../ui/Switch";
 import { useStore } from "../store";
-import { BotFace } from "../ui/BotFace";
-import { projectBadgeFor } from "../sidebar/ProjectBar";
-import { countJobs, countWords, managers, moodOf } from "../manager/model";
+import { ProjectFace } from "../manager/ProjectBotFace";
+import { countJobs, countWords, managers } from "../manager/model";
 import { openManager } from "../manager/ProjectManager";
 import { closeSetup } from "../windows";
 import { askBot, botLink, botSays, grokBot, setupMessage, type Bot } from "./botLink";
@@ -70,7 +69,7 @@ function Bots() {
   return <ul class="gb-list">{mine.map((p) => {
     const m = all[p.path], n = countJobs(m, chats), st = m.bot?.state;
     return <li key={p.path}><button type="button" disabled={st === "making"} onClick={() => { closeSetup(); void openManager(p.path); }}>
-      <BotFace name={p.name || ""} color={projectBadgeFor(projects, p.path, p.name || "").bg} size={26} mood={moodOf(m, n)} /><b>{m.bot?.name || p.name}</b>
+      <ProjectFace project={p.path} size={26} /><b>{m.bot?.name || p.name}</b>
       <small class={st === "failed" ? "bad" : ""}>{st === "making" ? "Being made" : st === "failed" ? "Could not be made" : countWords(n) || "Nothing to do"}</small>
     </button></li>;
   })}</ul>;

@@ -18,7 +18,7 @@ impl Rig {
     }
     pub(crate) fn said_to(&self, chat: &str) -> Vec<String> { lock(&SAID).iter().filter(|(c, _, _)| c == chat).map(|(_, t, _)| t.clone()).collect() }
     /// Grok Bot runs it, once it is connected.
-    pub(crate) fn by_grok(&self) { change(&self.project, |m| m.by = "grok".into()); }
+    pub(crate) fn by_grok(&self) { give_to_bot(&self.project); }
 }
 impl Drop for Rig {
     fn drop(&mut self) {
@@ -366,7 +366,7 @@ fn a_job_that_waits_for_grok_bot_is_not_done() {
     assert_eq!((now.state.as_str(), now.note.as_str(), now.news), (WORKING, "Waiting for Grok Bot", false));
     catch_up(&r.m()); // the app was closed meanwhile
     assert_eq!(r.job(&j.id).state, WORKING, "still waiting, not cut off");
-    grok_bot::answered(&turn, "9 euros.").unwrap();
+    grok_bot::answered(&turn, "9 euros.", false, "").unwrap();
     chat_started(&j.chat, false);
     assert_eq!(r.job(&j.id).note, "");
     chat_ended(&j.chat, &Outcome::Done, "They are in.");
@@ -384,4 +384,86 @@ fn moved_and_stopped_by_the_manager() {
     set_job(&r.project, &b.id, STOPPED, Some("Not needed after all."));
     chat_ended(&r.job(&b.id).chat, &Outcome::Stopped, "");
     assert_eq!(r.job(&b.id).note, "Not needed after all.", "the manager stopped it, not the user");
+}
+
+/// Bots: a connected main Bot, and what is made with it gone again at the end.
+fn seats(project: &str) -> Vec<(String, String, bool)> { read(|all| all.iter().filter(|m| projects::same(&m.project, project)).map(|m| (m.bot.name.clone(), m.id.clone(), m.off)).collect()) }
+
+#[test]
+fn every_project_has_a_bot_once_it_is_connected() {
+    let _s = serial();
+    let _bot = crate::grok_bot::tests::connected(200);
+    crate::grok_bot::api_post(&json!({"each": true}));
+    let project = project_dir("manager-each");
+    projects::add_with_git(&project, Some("plain"), false).unwrap();
+    let m = of_project(&project).expect("it got one by being added");
+    let name = format!("{} Bot", projects::name_of(&project));
+    assert_eq!((m.by.as_str(), m.bot.name.as_str(), m.bot.state.as_str()), ("grok", name.as_str(), ""));
+    assert_eq!((agents::get(&m.chat).unwrap().name(), m.json()["bot"]["state"].clone()), (name, json!("new")));
+    // switched off it stays off
+    turn_off(&project);
+    one_for_each();
+    assert!(of_project(&project).is_none());
+    turn_on(&project).unwrap();
+    // without one for each, those that were never written to go
+    crate::grok_bot::api_post(&json!({"each": false}));
+    assert!(seats(&project).is_empty() && agents::get(&m.chat).is_none());
+    crate::grok_bot::api_post(&json!({"each": true}));
+    let m = of_project(&project).unwrap();
+    projects::forget(&project);
+    agents::remove_agent(&m.chat);
+}
+
+#[test]
+fn a_project_can_have_more_than_one() {
+    let _s = serial();
+    let _bot = crate::grok_bot::tests::connected(200);
+    let r = Rig::new("more");
+    give_to_bot(&r.project);
+    let post = |b: Value| { let mut b = b; b["project"] = json!(r.project); api_post(&b) };
+    let n = bus_len();
+    let made = post(json!({"action": "add", "name": "  Scout ", "role": "Answers support mail."}));
+    let (id, chat) = (made["manager"]["id"].as_str().unwrap().to_string(), made["manager"]["chat"].as_str().unwrap().to_string());
+    assert_eq!((made["manager"]["bot"]["name"].as_str(), made["manager"]["role"].as_str(), id.is_empty()), (Some("Scout"), Some("Answers support mail"), false));
+    assert!(bus_since(n).iter().any(|e| e["kind"] == "manager" && e["project"] == r.project.as_str() && e["manager"]["id"] == id.as_str()));
+    assert!(post(json!({"action": "add", "name": "scout"}))["error"].as_str().unwrap().contains("already one called") && post(json!({"action": "add", "name": " "}))["ok"] == false);
+    // each has its own jobs, settings and chat
+    let scout = of_chat(&chat).unwrap().seat();
+    let j = start(&scout, Start { title: "Inbox".into(), message: "Sort it.".into(), ai: Some("claude".into()), ..Default::default() }).unwrap();
+    assert!(r.m().jobs.is_empty() && of_project(&scout).unwrap().jobs.len() == 1 && agents::get(&j.chat).unwrap().project().is_some_and(|p| projects::same(&p, &r.project)));
+    post(json!({"action": "set", "bot": id, "at_once": 5}));
+    assert_eq!((of_project(&scout).unwrap().at_once(), r.m().at_once()), (5, 3));
+    assert!(prompt(&chat).contains("Answers support mail") && !prompt(&r.chat).contains("Answers support mail"));
+    chat_ended(&j.chat, &Outcome::Done, "Sorted.");
+    until("its own Bot to hear of it", || !r.said_to(&chat).is_empty());
+    assert!(r.said_to(&r.chat).is_empty());
+    assert_eq!(leader_of(&j.chat).as_deref(), Some(scout.as_str()));
+    // the first one cannot be taken away, another can
+    assert_eq!(post(json!({"action": "remove"}))["ok"], false);
+    assert_eq!(post(json!({"action": "remove", "bot": id}))["manager"]["on"], false);
+    assert!(of_project(&scout).is_none() && of_project(&r.project).is_some());
+    assert_eq!(seats(&r.project).len(), 1);
+    drop_chat(&agents::get(&j.chat).unwrap());
+}
+
+#[test]
+fn what_the_bot_does_itself_stands_among_the_jobs() {
+    let _s = serial();
+    let _bot = crate::grok_bot::tests::connected(200);
+    let r = Rig::new("own");
+    give_to_bot(&r.project);
+    api_post(&json!({"project": r.project, "action": "set", "at_once": 1}));
+    let j = own_job(&r.project, "", "Compare fees", "browser", WORKING, "Reading the price page").unwrap();
+    assert_eq!(r.start("Footer", &[]).state, WORKING, "it takes no chat's place");
+    assert_eq!(r.m().json()["jobs"][0]["own"], "browser");
+    assert!(own_job(&r.project, "nope", "", "browser", DONE, "").is_err() && own_job(&r.project, "", " ", "browser", WORKING, "").is_err());
+    own_job(&r.project, &j.id, "", "browser", NEEDS, "Which plan?").unwrap();
+    assert_eq!((r.job(&j.id).state.as_str(), r.job(&j.id).note.as_str(), r.job(&j.id).title.as_str()), (NEEDS, "Which plan?", "Compare fees"));
+    own_job(&r.project, &j.id, "", "browser", WORKING, "").unwrap();
+    catch_up(&r.m());
+    assert_eq!(r.job(&j.id).state, WORKING, "a restart does not end it");
+    look_for_silent(paths::now_secs() + 60.0);
+    assert_eq!(r.job(&j.id).state, WORKING);
+    look_for_silent(paths::now_secs() + SILENT + 60.0);
+    assert_eq!(r.job(&j.id).state, STOPPED);
 }

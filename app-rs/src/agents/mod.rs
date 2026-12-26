@@ -3529,6 +3529,8 @@ impl Agent {
     /// Whether this is a chat the user started and sees in the sidebar's own lists: not a helper or expert, not a
     /// standing chat, not one an agent owns.
     pub fn is_ordinary(&self) -> bool { ordinary(&self.lock()) }
+    /// Whether anyone has written in it.
+    pub(crate) fn has_talk(&self) -> bool { self.lock().log.user_count() > 0 }
 
     /// Change how the sidebar sorts this chat (see `Org`); true when anything changed. The page is told, the caller saves.
     fn org_change(&self, change: impl FnOnce(&mut State)) -> bool { org_edit(&self.id, &mut self.lock(), change) }
@@ -5652,7 +5654,7 @@ impl Agent {
             prompt += &format!("\n\n{t}");
         }
         prompt += &team_prompt(self, roblox);
-        prompt += crate::manager::prompt(&self.id);
+        prompt += &crate::manager::prompt(&self.id);
         if role.is_none() {
             prompt += FEATURES_PROMPT;
         }
@@ -7494,7 +7496,7 @@ impl Agent {
     fn grok_turn(self: &Arc<Self>, project: String, text: String) {
         if self.stop_requested() { return self.stopped_before_start(); }
         start_running(&mut self.lock(), None, None);
-        self.put("model", json!({"name": "Grok Bot", "reported": true}));
+        self.put("model", json!({"name": crate::grok_bot::name_in(&self.id), "reported": true}));
         let (me, kind) = (self.clone(), self.ai());
         thread::spawn(move || {
             let got = crate::grok_bot::turn(&project, &me.id, &text, || { let st = me.lock(); st.stopped || st.closed || shutting() });

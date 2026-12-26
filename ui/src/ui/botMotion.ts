@@ -24,7 +24,6 @@ const GRAVITY = 430;
 
 export class Life {
   mood: Mood = "calm";
-  /** how far up and down its eyes may go: less for a flat shape */ reach = 1;
   private gx = new Spring(0); private gy = new Spring(0); private squash = new Spring(0); private lean = new Spring(0); private bend = new Spring(0);
   private lid = 1; private arc = false; private big = new Spring(1);
   private up = 0; private vy = 0; private crouch = 0;           /* a hop: height, speed, and the moment it gathers itself */
@@ -129,7 +128,7 @@ export class Life {
 
   pose(): Pose {
     const breath = this.mood === "asleep" ? Math.sin(this.t * 1.9) * 0.028 : 0, s = clamp(this.squash.at + breath, -0.3, 0.3);
-    const turn = this.gx.at * TURN, nod = this.gy.at * NOD * this.reach;
+    const turn = this.gx.at * TURN, nod = this.gy.at * NOD;
     const eye = (side: number) => {
       const a = turn + side * APART, c = Math.cos(a) / Math.cos(APART);
       return { x: 16 + Math.sin(a) * BALL, y: 15.7 + Math.sin(nod) * BALL * 0.86, w: clamp(c, 0.5, 1.1) * this.big.at * (1 + (1 - this.shown) * 0.16), h: Math.max(0.12, this.shown) * Math.cos(nod) * this.big.at };
@@ -142,8 +141,8 @@ const ease = (x: number) => { const c = clamp(x); return c * c * (3 - 2 * c); };
 export function follow(p: Point): Point { const d = Math.hypot(p.x, p.y); if (d < 0.05) return { x: 0, y: 0 }; const m = 1 - Math.exp(-d / 2.4); return { x: (p.x / d) * m, y: (p.y / d) * m }; }
 
 /** How a face stands when nothing may move. */
-export function stillPose(mood: Mood, reach = 1): Pose {
-  const l = new Life(() => 0.99); l.reach = reach; l.become(mood);
+export function stillPose(mood: Mood): Pose {
+  const l = new Life(() => 0.99); l.become(mood);
   const p = l.pose();
   return mood === "needs" ? { ...p, eyes: p.eyes.map((e) => ({ ...e, w: e.w * 1.13, h: e.h * 1.13 })) } : p;
 }
@@ -205,18 +204,18 @@ function listenOnce() {
   const moved = (e: PointerEvent) => { pointer.x = e.clientX; pointer.y = e.clientY; pointer.at = performance.now(); if (faces.size) wake(); };
   addEventListener("pointermove", moved, { passive: true }); addEventListener("pointerdown", moved, { passive: true });
   document.addEventListener("visibilitychange", () => (document.hidden ? halt() : wake()));
-  onStill(() => { if (still()) { halt(); for (const f of faces) draw(f, stillPose(f.life.mood, f.life.reach)); } else wake(); });
+  onStill(() => { if (still()) { halt(); for (const f of faces) draw(f, stillPose(f.life.mood)); } else wake(); });
   if (typeof IntersectionObserver === "function") sight = new IntersectionObserver((all) => { for (const e of all) { const f = byEl.get(e.target); if (f) { f.seen = e.isIntersecting; f.box = null; } } wake(); });
 }
 
 /** Bring a drawn face to life. Gives back what it can be told, and how to let it go. */
-export function enliven(svg: SVGSVGElement, reach: number, mood: Mood) {
+export function enliven(svg: SVGSVGElement, mood: Mood) {
   listenOnce();
   const one = (s: string) => svg.querySelector(s) as SVGElement, life = new Life();
-  life.reach = reach; life.become(mood);
+  life.become(mood);
   const f: Face = { life, svg, body: one(".bf-body"), shape: one(".bf-shape"), eyes: [...svg.querySelectorAll<SVGElement>(".bf-eye")], seen: !sight, box: null, boxAt: 0 };
   faces.add(f); byEl.set(svg, f); sight?.observe(svg);
-  draw(f, still() ? stillPose(mood, reach) : life.pose());
+  draw(f, still() ? stillPose(mood) : life.pose());
   const on = svg.closest("button, a, .pmg-block") || svg;
   const tell = (what: () => void) => () => { what(); wake(); };
   const enter = tell(() => life.point(true)), leave = tell(() => life.point(false)), down = tell(() => life.poke());
@@ -225,7 +224,7 @@ export function enliven(svg: SVGSVGElement, reach: number, mood: Mood) {
   on.addEventListener("pointerenter", enterM); on.addEventListener("pointerleave", leaveM); on.addEventListener("pointerdown", down);
   wake();
   return {
-    become(m: Mood) { life.become(m); if (still()) draw(f, stillPose(m, reach)); else wake(); },
+    become(m: Mood) { life.become(m); if (still()) draw(f, stillPose(m)); else wake(); },
     cheer: tell(() => life.cheer()),
     leave() { faces.delete(f); byEl.delete(svg); sight?.unobserve(svg); on.removeEventListener("pointerenter", enterM); on.removeEventListener("pointerleave", leaveM); on.removeEventListener("pointerdown", down); if (!faces.size) halt(); },
   };

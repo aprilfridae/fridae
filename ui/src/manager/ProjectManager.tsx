@@ -4,8 +4,7 @@ import { host } from "../host";
 import { machineOf } from "../remote/route";
 import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
-import { BotFace } from "../ui/BotFace";
-import { projectBadgeFor } from "../sidebar/ProjectBar";
+import { ProjectFace } from "./ProjectBotFace";
 import { stroke } from "../ui/icons";
 import { AI_NAME } from "../ui/AiLogo";
 import { useStore } from "../store";
@@ -13,7 +12,7 @@ import { boxStatus } from "../remote/remote";
 import { giveChat } from "../chat/compose";
 import { closeProject } from "../project/strip";
 import { openSetup } from "../windows";
-import { askManager, countJobs, loadManagers, moodOf, managers, managersReady, projectName, type Manager } from "./model";
+import { askManager, loadManagers, managers, managersReady, projectName, type Manager } from "./model";
 import "./manager.css";
 
 const Minus = stroke(12, 12, 1.5, "M2.5 6h7"), Plus = stroke(12, 12, 1.5, "M6 2.5v7M2.5 6h7");
@@ -27,7 +26,6 @@ export async function openManager(project: string) {
 
 export function ProjectManager({ project }: { project: string }) {
   const all = managers.use(), ready = managersReady.use()[machineOf(project)], m = all[project] || null;
-  const projects = useStore("projects"), chats = useStore("chats");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   useEffect(() => { void loadManagers(machineOf(project)); setError(""); }, [project]);
   if (ready === false) return null;
@@ -46,7 +44,7 @@ export function ProjectManager({ project }: { project: string }) {
   return (
     <div class="ps-settings"><div class="pmg-block" id="pd-manager-part">
       <div class="ps-line">
-        {byBot && <BotFace name={projectName(project)} color={projectBadgeFor(projects, project, projectName(project)).bg} size={40} mood={!m ? "asleep" : moodOf(m, countJobs(m, chats))} />}
+        {byBot && <ProjectFace project={project} size={40} />}
         <label class="pmg-say" for="pd-manager"><span>{byBot ? name : "Project manager"}</span><small role="status" class={m?.bot?.state === "failed" ? "bad" : ""}>{about}</small></label>
         {m && !making && <button type="button" class="pd-btn sm" id="pd-manager-open" onClick={() => { closeProject(); void openManager(project); }}>Open</button>}
         <Switch id="pd-manager" on={!!m} disabled={busy || making || ready === undefined} onChange={(on) => change({ action: on ? "on" : "off" })} />
