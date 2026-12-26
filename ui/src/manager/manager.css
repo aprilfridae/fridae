@@ -33,6 +33,10 @@
 .pmg-block .ps-line { border-top: 0; }
 .pmg-say { flex: 1; min-width: 180px; display: grid; gap: 2px; }
 .pmg-say small, .pmg-hint { font-size: 12px; line-height: 1.45; color: var(--dim); }
+.pmg-face { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--outline); border-radius: var(--r-s); color: var(--text); }
+.pmg-face svg { width: 18px; height: 18px; }
+.pmg-face.making { animation: pulse 1.6s ease-in-out infinite; }
+.pmg-say small.bad { color: var(--bad-ink); }
 .pmg-open { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 160ms ease-in; }
 .pmg-open.on { grid-template-rows: 1fr; transition: grid-template-rows 240ms cubic-bezier(.22,1,.36,1); }
 .pmg-open > div { min-height: 0; overflow: hidden; }
@@ -45,4 +49,5 @@
 .pmg-said { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--dim); }
 .pmg-said.bad { color: var(--bad-ink); }
 .pmg-block > .pmg-said { padding-bottom: 14px; }
-@media (prefers-reduced-motion: reduce) { .mg-fold, .pmg-open, .mg-chev { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { .pmg-face.making { animation: none; } .mg-fold, .pmg-open, .mg-chev { transition: none !important; } }
+@media (max-width: 640px) { #pd-manager-part .pmg-face { display: none; } #pd-manager-part .pmg-say { min-width: 0; } #pd-manager-part > .ps-line:first-child { flex-wrap: nowrap; } }

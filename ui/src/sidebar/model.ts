@@ -97,6 +97,7 @@ export type ThreadCardRow = {
   /** when the turn it works on began; 0 while it is free, or waits for the user */ since: number;
   /** what it is doing now, in plain words; "" while it is free, or waits for the user */ doing: string;
   /** the project's manager: how its jobs stand, in words ("" = none open); undefined for every other chat */ jobs?: string;
+  /** a Bot answers here, not one of the AIs */ bot?: boolean;
 };
 /** A section's or a group's heading: folds what is under it. */
 export type SecRow = { t: "sec"; key: string; id: string; label: string; n: number; open: boolean; grp: boolean; first: boolean; tip: string };
@@ -204,8 +205,7 @@ export function rowsOf(s: Slice): Row[] {
 
   const q = (s.query || "").trim().toLowerCase();
   const visible = [...byBare.values()].filter((item) => {
-    // (Grok Bot works across projects, and may wait for the user's yes: it is there in each)
-    if (activeScope !== ALL_PROJECTS && item.id !== s.bot && item.groupKey !== activeScope) return false;
+    if (activeScope !== ALL_PROJECTS && item.groupKey !== activeScope) return false;
     return !q || `${item.name}\0${item.projName}\0${hostFor(item.id)}`.toLowerCase().includes(q);
   });
   const hidden = new Set(settling.get().ids), now = Date.now() / 1000;
@@ -232,6 +232,7 @@ export function rowsOf(s: Slice): Row[] {
       count: xs.length, open, active, tip, ai: item.ai, pinned: pins.has(item.id), asking, updated: item.ts,
       unread, draft, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent && !runner && item.id !== s.bot, branch: item.branch,
       since: p?.busy && !p.asking ? p.since || 0 : 0, doing: p?.busy && !p.asking ? p.doing || "" : "",
+      ...(item.id === s.bot || runner?.by === "grok" ? { bot: true } : null),
       ...(runner ? { jobs: countShort(countJobs(runner, chats)) } : null),
     });
 
@@ -296,10 +297,19 @@ export function rowsOf(s: Slice): Row[] {
   for (const g of shownGroups) g.items.sort(byTime);
   shownGroups.sort((a, b) => byTime(a.items[0], b.items[0]));
 
-  /* Grok Bot and a project's manager come before its chats, under no heading: they are the ones you talk to. */
-  leads.sort((a, b) => +(b.id === s.bot) - +(a.id === s.bot) || byTime(a, b));
-  for (const item of leads) rows.push(...cardRows(item, "active"));
-  let first = !leads.length;
+  /* A project's Bot comes before its chats, under no heading: it is the one you talk to. With every project shown the
+     main one does, and the projects' Bots have a section of their own: those that need the user first, then those at work. */
+  const top = leads.filter((x) => activeScope !== ALL_PROJECTS || x.id === s.bot), others = leads.filter((x) => !top.includes(x));
+  const load = (x: CardItem) => { const m = runs.get(x.id), n = m && countJobs(m, chats); return n ? (n.needs ? 2 : 0) + (n.working ? 1 : 0) : 0; };
+  for (const item of top) rows.push(...cardRows(item, "active"));
+  let first = !top.length;
+  if (others.length) {
+    others.sort((a, b) => load(b) - load(a) || byTime(a, b));
+    const open = !!q || secOpen("bots");
+    rows.push({ t: "sec", key: "h:bots", id: "bots", label: "Bots", n: others.length, open, grp: false, first, tip: `One for each project. Press to ${open ? "fold" : "show"}.` });
+    first = false;
+    if (open || shrink.has("s:bots")) rows.push({ t: "box", key: "s:bots", id: "bots", domId: "sec-bots", cls: "s-fold s-sec", label: "Bots", inert: !open, rows: others.flatMap((x) => cardRows(x, "active")) });
+  }
   for (const [id, label] of SECTIONS) {
     const items = lists[id], inGroups = id === "active" ? shownGroups.reduce((n, g) => n + g.items.length, 0) : 0;
     const n = items.length + inGroups;

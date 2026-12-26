@@ -10,6 +10,7 @@ import { AiLogo, AI_NAME } from "../ui/AiLogo";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { Stars, useTook } from "../chat/Twinkle";
 import { stroke } from "../ui/icons";
+import { BotMark } from "../ui/BotMark";
 import { spell } from "../util";
 
 const WorkAtom = () => <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>;
@@ -75,7 +76,7 @@ export const FewRowView = memo(function FewRowView({ n }: Omit<FewRow, "t" | "ke
 });
 
 export const ThreadCardRowView = memo(function ThreadCardRowView({
-  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, draft, wake, sec, act: canAct, branch, since, doing, jobs,
+  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, draft, wake, sec, act: canAct, branch, since, doing, jobs, bot,
 }: Omit<ThreadCardRow, "t" | "key" | "projectPath" | "updated" | "pinned">) {
   const many = count === 1 ? "expert" : count + " experts";
   const toggleExperts = (ev: Event) => {
@@ -131,7 +132,8 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
                 {CHEVRON}<span>{count}</span>
               </span>
             )}
-            {ai && <span class="t3-ai" title={AI_NAME[ai] || ai}><AiLogo ai={ai} size={14} /></span>}
+            {bot && <span class="t3-ai" title="Its Bot in Grok Bot">{BotMark}</span>}
+            {ai && !bot && <span class="t3-ai" title={AI_NAME[ai] || ai}><AiLogo ai={ai} size={14} /></span>}
           </span>
         </div>
       </button>

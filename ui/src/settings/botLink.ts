@@ -2,7 +2,8 @@
 import { api } from "../api";
 import { cell } from "../store";
 
-export type Bot = { address: string; hook: string; hook_key: string; key: boolean; ready: boolean; sent: number; heard: number; error: string; door: string; chat: string; manages: boolean };
+export type Bot = { address: string; hook: string; hook_key: string; key: boolean; ready: boolean; sent: number; heard: number; error: string; door: string; chat: string; manages: boolean;
+  /** the main Bot's name, which makes the others */ main?: string; /** a Bot for every project */ each?: boolean };
 /** null until it was asked for, false when this computer's app is older than this page. */
 export const grokBot = cell<Bot | null | false>(null);
 
@@ -28,7 +29,7 @@ export const botLink = (text: string) => "grokbot://app/v1/prompt?text=" + encod
 /** How it stands, in a line. `now` in seconds. */
 export function botSays(b: Bot, now: number): { text: string; bad?: boolean; live?: boolean } {
   if (b.error) return { text: b.error, bad: true };
-  if (!b.ready) return { text: "Not connected. It has its own computer, a fast browser and the accounts you connected to it. Once it is connected, it can run fridae for you, also from its own app, and any chat can hand it work." };
+  if (!b.ready) return { text: "Not connected. It has its own computer, a fast browser and the accounts you connected to it. Once it is connected, each of your projects gets a Bot of its own there, which runs its chats." };
   if (b.sent > b.heard) return now - b.sent < 300 ? { text: "Grok Bot has a message and is working on it.", live: true } : { text: b.heard ? "Connected. It has yet to answer the last message." : "Grok Bot took the message but has never answered. Check that the Fridae connector and its key are in Grok Bot." };
-  return { text: b.heard ? "Connected. Any chat can hand it work." : "Connected, but not tried yet." };
+  return { text: b.heard ? "Connected." : "Connected, but not tried yet." };
 }

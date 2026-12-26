@@ -6,8 +6,10 @@ import { cell, store, type Chat } from "../store";
 import { at, bare, machineOf, withM } from "../remote/route";
 
 export type JobState = "waiting" | "working" | "needs" | "done" | "stopped";
-export type Job = { id: string; title: string; chat: string; state: JobState; note: string; after: string[]; at: number };
-export type Manager = { project: string; on: boolean; chat: string; by: "fridae" | "grok"; at_once: number; jobs: Job[]; grok_ready: boolean };
+export type Job = { id: string; title: string; chat: string; state: JobState; note: string; after: string[]; at: number;
+  /** the Bot does it itself, and with what; else a chat does */ own?: "browser" | "mail" | "account" };
+export type Manager = { project: string; on: boolean; chat: string; by: "fridae" | "grok"; at_once: number; jobs: Job[]; grok_ready: boolean;
+  /** the project's own Bot in Grok Bot, once there is one */ bot?: { name: string; state: "making" | "ready" | "failed"; error?: string } };
 
 /** By project path, only those that are on. */
 export const managers = cell<Record<string, Manager>>({});
@@ -16,10 +18,10 @@ export const managersReady = cell<Record<string, boolean>>({});
 
 const read = (m: string, x: any): Manager => ({
   project: withM(m, String(x.project || "")), on: x.on === true, chat: x.chat ? withM(m, x.chat) : "", by: x.by === "grok" ? "grok" : "fridae",
-  at_once: Number(x.at_once) || 3, grok_ready: x.grok_ready === true,
+  at_once: Number(x.at_once) || 3, grok_ready: x.grok_ready === true, ...(x.bot ? { bot: x.bot } : null),
   jobs: (Array.isArray(x.jobs) ? x.jobs : []).map((j: any) => ({
     id: String(j.id), title: String(j.title || "Job"), chat: j.chat ? withM(m, j.chat) : "", state: j.state, note: String(j.note || ""),
-    after: Array.isArray(j.after) ? j.after : [], at: Number(j.at) || 0,
+    after: Array.isArray(j.after) ? j.after : [], at: Number(j.at) || 0, ...(j.own ? { own: j.own } : null),
   })),
 });
 
@@ -66,6 +68,7 @@ export const managerByChat = (all: Record<string, Manager>, chat: string): Manag
 /** What a job is at, from its own state and what its chat is doing now. */
 export function jobNow(j: Job, jobs: readonly Job[], chat?: Chat): { state: JobState; words: string; since: number } {
   if (chat?.asking) return { state: "needs", words: j.note && j.state === "needs" ? j.note : "Has a question for you", since: 0 };
+  if (j.state === "working" && j.own) return { state: "working", words: j.note || "Working", since: j.at * 1000 };
   if (j.state === "working") return { state: "working", words: (chat?.busy && chat.doing) || (chat?.busy ? "Working" : j.note || "Handing over its work"), since: chat?.busy ? chat.since || 0 : 0 };
   if (j.state === "waiting") {
     const first = j.after.map((id) => jobs.find((x) => x.id === id)).filter((x) => x && x.state !== "done") as Job[];

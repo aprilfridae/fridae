@@ -4,6 +4,7 @@ import { host } from "../host";
 import { machineOf } from "../remote/route";
 import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
+import { BotMark } from "../ui/BotMark";
 import { stroke } from "../ui/icons";
 import { AI_NAME } from "../ui/AiLogo";
 import { useStore } from "../store";
@@ -11,7 +12,7 @@ import { boxStatus } from "../remote/remote";
 import { giveChat } from "../chat/compose";
 import { closeProject } from "../project/strip";
 import { openSetup } from "../windows";
-import { askManager, loadManagers, managers, managersReady, type Manager } from "./model";
+import { askManager, loadManagers, managers, managersReady, projectName, type Manager } from "./model";
 import "./manager.css";
 
 const Minus = stroke(12, 12, 1.5, "M2.5 6h7"), Plus = stroke(12, 12, 1.5, "M6 2.5v7M2.5 6h7");
@@ -35,14 +36,20 @@ export function ProjectManager({ project }: { project: string }) {
     if (!r.ok) setError(r.error || "That did not work.");
     return r;
   };
+  const byBot = !m || m.by === "grok", name = m?.bot?.name || projectName(project) + " Bot", making = m?.bot?.state === "making";
+  const about = making ? "Making it in Grok Bot. This takes about a minute."
+    : m && m.bot?.state === "failed" ? m.bot.error || "Grok Bot could not make it. Switch it off and on to try again."
+    : byBot ? "Its own Bot in Grok Bot. It runs the chats here, and does what needs a browser, your mail or your accounts itself."
+    : "One chat you tell what you need. It starts the other chats, follows them and reports back.";
   return (
     <div class="ps-settings"><div class="pmg-block" id="pd-manager-part">
       <div class="ps-line">
-        <label class="pmg-say" for="pd-manager"><span>Project manager</span><small>One chat you tell what you need. It starts the other chats, follows them and reports back.</small></label>
-        {m && <button type="button" class="pd-btn sm" id="pd-manager-open" onClick={() => { closeProject(); void openManager(project); }}>Open</button>}
-        <Switch id="pd-manager" on={!!m} disabled={busy || ready === undefined} onChange={(on) => change({ action: on ? "on" : "off" })} />
+        <span class={"pmg-face" + (making ? " making" : "")} aria-hidden="true">{BotMark}</span>
+        <label class="pmg-say" for="pd-manager"><span>{byBot ? name : "Project manager"}</span><small role="status" class={m?.bot?.state === "failed" ? "bad" : ""}>{about}</small></label>
+        {m && !making && <button type="button" class="pd-btn sm" id="pd-manager-open" onClick={() => { closeProject(); void openManager(project); }}>Open</button>}
+        <Switch id="pd-manager" on={!!m} disabled={busy || making || ready === undefined} onChange={(on) => change({ action: on ? "on" : "off" })} />
       </div>
-      <div class={"pmg-open" + (m ? " on" : "")} inert={!m}><div>{m && <Options m={m} busy={busy} change={change} />}</div></div>
+      <div class={"pmg-open" + (m && !making ? " on" : "")} inert={!m || making}><div>{m && <Options m={m} busy={busy} change={change} />}</div></div>
       {error && <p class="pmg-said bad" role="alert">{error}</p>}
     </div></div>
   );
@@ -70,8 +77,8 @@ function Options({ m, busy, change }: { m: Manager; busy: boolean; change(b: Rec
     <div class="ps-line">
       <span class="ps-label">Run by</span><span class="grow" />
       <Segmented id="pd-manager-by" label="Who runs the manager" value={moving || now} disabled={busy || !!moving} onPick={(id) => void pick(id)}
-        options={[...here.map((id) => ({ value: id, label: AI_NAME[id], title: "Its model is picked in the message box, as in any chat." })),
-          { value: "grok", label: "Grok Bot", title: m.grok_ready ? "Runs from its own cloud computer, with its browser and your connected accounts." : "Connect it first. This opens Settings." }]} />
+        options={[{ value: "grok", label: "Grok Bot", title: m.grok_ready ? "Its own Bot, with a browser and your connected accounts." : "Connect it first. This opens Settings." },
+          ...here.map((id) => ({ value: id, label: AI_NAME[id], title: "One of your AIs runs the chats instead. It has no browser or accounts of its own." }))]} />
     </div>
     {error && <p class="pmg-said bad" role="alert">{error}</p>}
     <div class="ps-line">

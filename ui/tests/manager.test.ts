@@ -73,7 +73,7 @@ test("how Grok Bot stands is said in a line", () => {
   assert.match(botSays({ ...bot, ready: true }, 100).text, /not tried yet/);
   assert.equal(botSays({ ...bot, ready: true, sent: 90 }, 100).live, true);
   assert.match(botSays({ ...bot, ready: true, sent: 90 }, 1000).text, /never answered/);
-  assert.match(botSays({ ...bot, ready: true, sent: 90, heard: 95 }, 1000).text, /^Connected\. Any chat/);
+  assert.match(botSays({ ...bot, ready: true, sent: 90, heard: 95 }, 1000).text, /^Connected\.$/);
   assert.equal(botSays({ ...bot, ready: true, heard: 1, error: "No." }, 1).bad, true);
 });
 test("the message that sets Grok Bot up fits its link and holds no key", () => {
@@ -90,9 +90,16 @@ test("a job that waits for Grok Bot says so", () => {
   const j: Job = { id: "j1", title: "Prices", chat: "c1", state: "working", note: "Waiting for Grok Bot", after: [], at: 1 };
   assert.equal(jobNow(j, [j]).words, "Waiting for Grok Bot");
 });
-test("Grok Bot's chat is first in every project", () => {
-  const s = store.get(), chats = [chat("c-lead"), chat("c-bot", { project: "", started: false }), chat("c-other")];
-  const rows = (bot: string) => rowsOf({ ...s, projects: [{ path: "/p/a", name: "A" }], chats, defaultAi: "claude", scope: "a", managers: { "/p/a": manager([]) }, bot });
-  assert.deepEqual(rows("c-bot").filter((r) => r.t === "card").map((r) => (r as ThreadCardRow).id), ["c-bot", "c-lead"]);
-  assert.deepEqual(rows("").filter((r) => r.t === "card").map((r) => (r as ThreadCardRow).id), ["c-lead"]);
+test("a project's Bot is first in its project, and in a section of its own among all projects", () => {
+  const bots = { "/p/a": manager([], { chat: "c-a", by: "grok" }), "/p/b": manager([job("j1", "needs")], { project: "/p/b", chat: "c-b", by: "grok" }) };
+  const s = store.get(), chats = [chat("c-a"), chat("c-b", { project: "/p/b" }), chat("c-other")];
+  const rows = (scope: string) => rowsOf({ ...s, projects: [{ path: "/p/a", name: "A" }, { path: "/p/b", name: "B" }], chats, defaultAi: "claude", scope, managers: bots });
+  const one = rows("a")[0] as ThreadCardRow;
+  assert.deepEqual([one.id, one.bot], ["c-a", true]);
+  const [head, box] = rows("__all__") as any[];
+  assert.deepEqual([head.id, head.n, box.rows.map((r: any) => r.id)], ["bots", 2, ["c-b", "c-a"]], "the one that needs the user comes first");
+});
+test("what the Bot does itself says so in its own words", () => {
+  const j = job("j1", "working", { own: "browser", note: "Reading the price page", at: 5 });
+  assert.deepEqual(jobNow(j, [j]), { state: "working", words: "Reading the price page", since: 5000 });
 });

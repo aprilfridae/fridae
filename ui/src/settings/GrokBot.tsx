@@ -3,7 +3,11 @@ import { useEffect, useState } from "preact/hooks";
 import { copyText } from "../util";
 import { DotRow } from "../ui/controls";
 import { Switch } from "../ui/Switch";
-import { host } from "../host";
+import { useStore } from "../store";
+import { ProjectBadgeMark } from "../ui/projectIcon";
+import { projectBadgeFor } from "../sidebar/ProjectBar";
+import { countJobs, countWords, managers } from "../manager/model";
+import { openManager } from "../manager/ProjectManager";
 import { closeSetup } from "../windows";
 import { askBot, botLink, botSays, grokBot, setupMessage, type Bot } from "./botLink";
 import "./bot.css";
@@ -36,20 +40,40 @@ function Row({ bot }: { bot: Bot }) {
       <DotRow dot={bot.error ? "warn" : waits ? "live" : bot.ready && bot.heard ? "ok" : ""} name="Grok Bot">
         <small role="status">{says.text}</small>
         <div class="act" hidden={!bot.ready}>
-          {bot.ready && bot.chat && <button type="button" class="pill sm" id="gb-chat" onClick={() => { closeSetup(); host.openChatById(bot.chat); }}>Open its chat</button>}
           {bot.ready && <button type="button" class="pill sm" id="gb-test" disabled={busy} onClick={() => void send({ test: true })}>Test</button>}
           {proven && <button type="button" class="pill sm" id="gb-open" aria-expanded={open} onClick={() => setChange(!change)}>{open ? "Close" : "Change"}</button>}
           {bot.ready && <button type="button" class="pill sm" id="gb-forget" disabled={busy} title="Its key stops working, and your own AIs run the managers it had." onClick={() => { setChange(false); void send({ forget: true }); }}>Disconnect</button>}
         </div>
         <div class={"wg-grow gb-grow" + (open ? " open" : "")} inert={!open}><div class="wg-grow-in"><Steps bot={bot} busy={busy} send={send} /></div></div>
-        <div class="gb-may">
-          <label for="gb-manages"><span>Let it run fridae</span><small>It can start chats and give them work, and change projects and settings, also when you ask it in its own app. You see what it did in its chat here. Chats work with full access to this computer.</small></label>
-          <Switch id="gb-manages" on={bot.manages} disabled={busy} onChange={(on) => void send({ manages: on })} />
-        </div>
+        {bot.ready && <>
+          <div class="gb-may">
+            <label for="gb-each"><span>A Bot for every project</span><small>{(bot.main || "Your main Bot") + " makes them in Grok Bot, also for new projects. Each runs the chats of its project, and does what needs a browser, your mail or your accounts itself."}</small></label>
+            <Switch id="gb-each" on={bot.each !== false} disabled={busy} onChange={(on) => void send({ each: on })} />
+          </div>
+          <Bots />
+          <div class="gb-may">
+            <label for="gb-manages"><span>Run fridae from Grok Bot's own app</span><small>Ask any of your Bots there, on your phone too: it can start chats, give them work, and change projects and settings. Chats work with full access to this computer.</small></label>
+            <Switch id="gb-manages" on={bot.manages} disabled={busy} onChange={(on) => void send({ manages: on })} />
+          </div>
+        </>}
         {error && <div class="notice coffee-inline" role="alert">{error}</div>}
       </DotRow>
     </div>
   );
+}
+
+/** The projects' Bots, and how each stands. */
+function Bots() {
+  const all = managers.use(), projects = useStore("projects"), chats = useStore("chats");
+  const mine = projects.filter((p) => all[p.path]?.by === "grok");
+  if (!mine.length) return null;
+  return <ul class="gb-list">{mine.map((p) => {
+    const m = all[p.path], n = countJobs(m, chats), st = m.bot?.state;
+    return <li key={p.path}><button type="button" disabled={st === "making"} onClick={() => { closeSetup(); void openManager(p.path); }}>
+      <ProjectBadgeMark badge={projectBadgeFor(projects, p.path, p.name || "")} /><b>{m.bot?.name || p.name}</b>
+      <small class={st === "failed" ? "bad" : ""}>{st === "making" ? "Being made" : st === "failed" ? "Could not be made" : countWords(n) || "Nothing to do"}</small>
+    </button></li>;
+  })}</ul>;
 }
 
 function Steps({ bot, busy, send }: { bot: Bot; busy: boolean; send(b: Record<string, unknown>): Promise<any> }) {

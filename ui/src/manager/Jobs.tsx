@@ -6,6 +6,7 @@ import { useStore } from "../store";
 import { AiLogo, AI_NAME } from "../ui/AiLogo";
 import { Chevron, Check, stroke } from "../ui/icons";
 import { Stars, useTook } from "../chat/Twinkle";
+import { AccountMark, BrowserMark, MailMark } from "../ui/BotMark";
 import { remember, remembered } from "../saved";
 import { spell } from "../util";
 import { countJobs, countWords, inOrder, managerByChat, managers, type JobState } from "./model";
@@ -19,6 +20,8 @@ const mark = (s: JobState) =>
 const SAY: Record<JobState, string> = { working: "Working", needs: "Needs you", waiting: "Waiting", stopped: "Stopped", done: "Done" };
 const Took = ({ since }: { since: number }) => <span class="mg-time">{useTook(true, since, spell)}</span>;
 
+const OWN = { browser: [BrowserMark, "The Bot does this itself, in its browser"], mail: [MailMark, "The Bot does this itself, in your mail"], account: [AccountMark, "The Bot does this itself, in an account you connected to it"] } as const;
+
 function Row({ r }: { r: ReturnType<typeof inOrder>[number] }) {
   const { job, chat, now } = r, ai = chat?.ai || "";
   const saved = useStore((s) => (chat ? "" : (s.saved.chats || []).find((c: any) => c.id === job.chat)?.ai || ""));
@@ -28,7 +31,8 @@ function Row({ r }: { r: ReturnType<typeof inOrder>[number] }) {
         <span class="mg-mark" aria-hidden="true">{mark(now.state)}</span>
         <span class="mg-t"><b>{job.title}</b><small>{now.words}</small></span>
         {now.since > 0 ? <Took since={now.since} /> : null}
-        {(ai || saved) && <span class="mg-ai" title={AI_NAME[ai || saved] || ai || saved}><AiLogo ai={ai || saved} size={14} /></span>}
+        {job.own && <span class="mg-ai" role="img" aria-label={OWN[job.own][1]} title={OWN[job.own][1]}>{OWN[job.own][0]}</span>}
+        {!job.own && (ai || saved) && <span class="mg-ai" title={AI_NAME[ai || saved] || ai || saved}><AiLogo ai={ai || saved} size={14} /></span>}
       </button>
     </li>
   );
