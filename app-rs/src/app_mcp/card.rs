@@ -52,7 +52,7 @@ fn poll() -> Duration {
 
 /// How long a card for a chat on `ai` waits. Tests: 2 s, and 600 ms for Gemini.
 pub fn wait_for(ai: &str) -> Duration {
-    match (cfg!(test), ai == "gemini" || ai == crate::grok_bot::AI) {
+    match (cfg!(test), ai == "gemini" || ai == crate::bots::AI) {
         (false, false) => WAIT,
         (false, true) => WAIT_GEMINI,
         (true, false) => secs(2),
@@ -73,15 +73,15 @@ pub fn ask(agent: &Arc<agents::Agent>, ai: &str, spec: CardSpec, cancelled: &Ato
     let card = rc::random_hex(16);
     pending(|p| p.insert(card.clone(), (agent.id.clone(), None)));
     let mut shown = json!({"card": card, "title": spec.title, "text": spec.text, "allow": spec.allow});
-    // the page takes a card in a chat that is not at work for one left over from an earlier run: not Grok Bot's
-    if ai == crate::grok_bot::AI { shown["outside"] = json!(true); }
+    // the page takes a card in a chat that is not at work for one left over from an earlier run: not a bot's
+    if ai == crate::bots::AI { shown["outside"] = json!(true); }
     agent.put("appcard", shown);
     let (started, wait, turn) = (Instant::now(), wait_for(ai), turn_of(agent));
     let answer = loop {
         // the run ended or restarted (another turn began, perhaps within one poll): the card was for that run, so it
         // closes, and this is looked at before the answer, so a press on a stale card never counts
-        // (Grok Bot has no run here: its call alone holds the card)
-        let run_over = ai != crate::grok_bot::AI && (!agent.is_working() || turn_of(agent) != turn);
+        // (a bot has no run here: its call alone holds the card)
+        let run_over = ai != crate::bots::AI && (!agent.is_working() || turn_of(agent) != turn);
         if cancelled.get() || agent.is_closed() || run_over {
             break Answer::Cancelled;
         }

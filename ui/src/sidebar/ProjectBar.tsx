@@ -1,7 +1,7 @@
 import { SearchBar } from "./SearchBar";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "../api";
-import { useStore } from "../store";
+import { store, useStore } from "../store";
 import { host } from "../host";
 import { useTrayMotion } from "./useTrayMotion";
 import { projectBadge, type ProjectBadge } from "./badge";
@@ -63,6 +63,12 @@ export function groupProjects(projects: any[], machines: any[]): ProjectGroup[] 
     out.push({ key, name, primary, paths: sorted.map((y) => y.path), badge: projectBadge(name, icon || undefined, iconColor || undefined), where });
   }
   return out;
+}
+
+/** The project a new Bot is for: the one the sidebar shows, when that is on this computer; "" with all of them shown. */
+export function botProject(): string {
+  const st = store.get(), groups = groupProjects(st.projects, st.machines), key = resolveActiveScope(projectScope.get(), groups, st.nav.proj);
+  return groups.find((g) => g.key === key)?.paths.find((p) => !machineOf(p)) || "";
 }
 
 export function resolveActiveScope(scope: string, groups: ProjectGroup[], navProj: string | null): string {

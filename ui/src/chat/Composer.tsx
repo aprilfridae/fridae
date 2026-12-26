@@ -1,6 +1,6 @@
 import { Jobs } from "../manager/Jobs";
-import { botChat, grokBot } from "../settings/botLink";
-import { managerByChat, managers } from "../manager/model";
+import { bots, homeOf } from "../settings/bots";
+import { byBot, managerByChat, managers } from "../manager/model";
 import { AiLogo } from "../ui/AiLogo";
 import { ProjectBotFace } from "../manager/ProjectBotFace";
 import { CopyBtn } from "../ui/controls";
@@ -428,7 +428,7 @@ function QuotesTray({ quotes }: { quotes: ReplyQuote[] }) {
 export function Dock() {
   useTick();
   const followUp = useStore("followUp"), p = H.agents.get(H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
-  const v = voice.use(), runs = managerByChat(managers.use(), p?.id || ""), grokRuns = botChat(grokBot.use(), p?.id || "") || (runs?.by === "grok" && runs.grok_ready);
+  const v = voice.use(), runs = managerByChat(managers.use(), p?.id || ""), home = homeOf(bots.use(), p?.id || ""), botRuns = home ? home.name : runs && byBot(runs) && runs.ready ? runs.bot?.name || "Bot" : "";
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
   const inlinePaste = useRef(false);
   const wasBusyRef = useRef<{ id: string; busy: boolean }>({ id: "", busy: false });
@@ -651,7 +651,7 @@ export function Dock() {
             <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title={`Add images, documents or video clips. You can also paste them or drop them on the window. Long text becomes a .txt file; ${MAC ? "⌘⇧V" : "Ctrl+Shift+V"} pastes it inline.`} onClick={pop("add")}>{stroke(16, 16, 1.5, "M8 3.5v9M3.5 8h9")}</button></span>
             <MachineChip p={p} />
             <TreeChip p={p} />
-            {grokRuns ? <span class="pick"><span class="chip" id="model" title={runs ? "Grok Bot runs this manager and picks its own model. Change it in the project's panel." : "Grok Bot answers here. It picks its own model."}>{runs?.bot && <ProjectBotFace bot={runs.bot.name} size={20} />}{runs?.bot?.name || "Grok Bot"}</span></span> : (
+            {botRuns ? <span class="pick"><span class="chip" id="model" title={runs ? "This Bot picks its own model. Change who runs it in the project's panel." : "It answers here, and picks its own model."}>{runs?.bot && <ProjectBotFace bot={runs.bot.name} size={20} />}{botRuns}</span></span> : (
             <span class="pick">
               <button class="chip" id="model" aria-haspopup="dialog" aria-expanded={C.pop === "model"} aria-controls={C.pop === "model" ? "settings-panel" : undefined} onClick={pop("model")}
                 title={multiActive

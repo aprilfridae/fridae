@@ -8,8 +8,12 @@ import { at, bare, machineOf, withM } from "../remote/route";
 export type JobState = "waiting" | "working" | "needs" | "done" | "stopped";
 export type Job = { id: string; title: string; chat: string; state: JobState; note: string; after: string[]; at: number;
   /** the Bot does it itself, and with what; else a chat does */ own?: "browser" | "mail" | "account" };
-export type Manager = { project: string; on: boolean; chat: string; by: "fridae" | "grok"; at_once: number; jobs: Job[]; grok_ready: boolean;
-  /** the project's own Bot in Grok Bot, once there is one */ bot?: { name: string; state: "making" | "ready" | "failed"; error?: string } };
+export type Manager = { /** what names it here: its project's path, and more for one that is not the project's first */ key: string; project: string; id: string; /** what the user made it for */ role: string; on: boolean; chat: string; /** "fridae" for one of the user's AIs, else the service its Bot lives on */ by: string; at_once: number; jobs: Job[]; /** its service takes messages */ ready: boolean;
+  /** what it is there */ bot?: { name: string; state: "new" | "making" | "ready" | "failed"; error?: string } };
+const SEP = "\x1f";
+export const keyOf = (project: string, id: string) => (id ? project + SEP + id : project);
+/** Whether a bot has it, and not one of the user's AIs. */
+export const byBot = (m: Manager) => m.by !== "fridae";
 
 /** By project path, only those that are on. */
 export const managers = cell<Record<string, Manager>>({});
@@ -17,8 +21,8 @@ export const managers = cell<Record<string, Manager>>({});
 export const managersReady = cell<Record<string, boolean>>({});
 
 const read = (m: string, x: any): Manager => ({
-  project: withM(m, String(x.project || "")), on: x.on === true, chat: x.chat ? withM(m, x.chat) : "", by: x.by === "grok" ? "grok" : "fridae",
-  at_once: Number(x.at_once) || 3, grok_ready: x.grok_ready === true, ...(x.bot ? { bot: x.bot } : null),
+  key: keyOf(withM(m, String(x.project || "")), String(x.id || "")), id: String(x.id || ""), role: String(x.role || ""), project: withM(m, String(x.project || "")), on: x.on === true, chat: x.chat ? withM(m, x.chat) : "", by: String(x.by || "fridae"),
+  at_once: Number(x.at_once) || 3, ready: x.ready === true, ...(x.bot ? { bot: x.bot } : null),
   jobs: (Array.isArray(x.jobs) ? x.jobs : []).map((j: any) => ({
     id: String(j.id), title: String(j.title || "Job"), chat: j.chat ? withM(m, j.chat) : "", state: j.state, note: String(j.note || ""),
     after: Array.isArray(j.after) ? j.after : [], at: Number(j.at) || 0, ...(j.own ? { own: j.own } : null),
@@ -28,7 +32,7 @@ const read = (m: string, x: any): Manager => ({
 function put(m: string, list: any[]) {
   const next: Record<string, Manager> = {};
   for (const [k, v] of Object.entries(managers.get())) if (machineOf(k) !== m) next[k] = v;
-  for (const x of list) { const v = read(m, x); if (v.on) next[v.project] = v; }
+  for (const x of list) { const v = read(m, x); if (v.on) next[v.key] = v; }
   managers.set(next);
 }
 
@@ -49,19 +53,23 @@ export function loadAllManagers() {
 export function onManagerEvent(e: any) {
   const m = machineOf(e.project);
   const next = { ...managers.get() }, v = read(m, { ...e.manager, project: bare(e.project) });
-  if (v.on) next[v.project] = v; else delete next[v.project];
+  if (v.on) next[v.key] = v; else delete next[v.key];
   managers.set(next);
 }
 
-export async function askManager(project: string, body: Record<string, unknown>): Promise<any> {
+/** `key`: a project's path means its first one. */
+export async function askManager(key: string, body: Record<string, unknown>): Promise<any> {
+  const [project, bot] = key.split(SEP);
   const m = machineOf(project);
   let r: any;
-  try { r = await api(at(m, "/api/manager"), { ...body, project: bare(project) }); } catch { r = null; }
+  try { r = await api(at(m, "/api/manager"), { ...body, project: bare(project), ...(bot ? { bot } : {}) }); } catch { r = null; }
   if (r?.manager) onManagerEvent({ project, manager: r.manager });
   return r || { ok: false, error: "The app did not answer." };
 }
 
 export const managerOf = (project: string): Manager | null => managers.get()[project] || null;
+/** All of a project's, its first one first. */
+export const managersOf = (all: Record<string, Manager>, project: string): Manager[] => Object.values(all).filter((m) => m.project === project).sort((a, b) => +!!a.id - +!!b.id);
 export const managerByChat = (all: Record<string, Manager>, chat: string): Manager | null =>
   (chat && Object.values(all).find((m) => m.chat === chat)) || null;
 

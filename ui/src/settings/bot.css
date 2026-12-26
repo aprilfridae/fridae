@@ -1,4 +1,4 @@
-/* Settings, Tools: Grok Bot's three steps. */
+/* Settings, Tools: the bots. */
 .gb-steps { list-style: none; margin: 14px 0 4px; padding: 0; display: grid; gap: 16px; counter-reset: s; }
 .gb-steps li { display: grid; grid-template-columns: 14px minmax(0,1fr); gap: 8px 10px; font-size: 13px; line-height: 1.45; counter-increment: s; }
 .gb-steps li::before { content: counter(s); color: var(--faint); font-variant-numeric: tabular-nums; }
@@ -15,7 +15,27 @@
 .gb-list button { display: flex; align-items: center; gap: 10px; width: calc(100% + 20px); margin: 0 -10px; min-height: 38px; padding: 0 10px; border: 0; border-radius: var(--r-s); background: none; color: var(--text); text-align: left; transition: background-color 140ms ease; }
 .gb-list button:hover:not(:disabled), .gb-list button:focus-visible { background: var(--ctl-hover); }
 .gb-list button:disabled { opacity: 1; cursor: default; }
-.sg-list .gb-list b { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sg-list .gb-list small { flex: none; margin: 0; color: var(--dim); font-variant-numeric: tabular-nums; }
+.gb-list b { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gb-list small { flex: none; margin: 0; color: var(--dim); font-variant-numeric: tabular-nums; }
 .gb-list small.bad { color: var(--bad-ink); }
 @media (max-width: 640px) { .gb-two { grid-template-columns: minmax(0,1fr); justify-items: start; } }
+.gb-all { display: grid; padding: 2px 0 6px; }
+.gb-lede, .gb-note, .gb-may small, .gb-fresh span { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--dim); }
+.gb-lede { max-width: 62ch; }
+.gb-line { display: grid; gap: 7px; margin-top: 16px; }
+.gb-line label { font-size: 12.5px; line-height: 1.5; color: var(--dim); }
+.gb-line .field { width: 100%; max-width: 420px; }
+.gb-services { margin-top: 14px; }
+.gb-services > .c-row { padding-left: 0; padding-right: 0; }
+.gb-services .gb-grow { margin-top: 0; }
+.gb-services .gb-note { margin: 14px 0 0; }
+.gb-services .gb-grow .wg-grow-in { padding-bottom: 2px; }
+.gb-fresh { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 12px; }
+.gb-steps.off { opacity: .45; }
+.gb-add { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.gb-add .gb-two { flex: 1; grid-template-columns: minmax(0,1fr) auto auto; max-width: 480px; }
+.gb-may select { min-width: 150px; }
+.gb-list { margin-top: 10px; }
+.gb-list b { font-weight: 500; }
+.gb-list small { font-size: 12.5px; }
+@media (max-width: 640px) { .gb-add .gb-two { grid-template-columns: minmax(0,1fr) auto auto; } .gb-list button { flex-wrap: wrap; padding: 7px 10px; } .gb-list small { flex-basis: 100%; padding-left: 36px; margin-top: -6px; } }

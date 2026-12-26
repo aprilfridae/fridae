@@ -17,8 +17,8 @@ impl Rig {
         start(&self.project, Start { title: title.into(), message: format!("Do {title}."), after: after.iter().map(|s| s.to_string()).collect(), ai: Some("claude".into()), ..Default::default() }).unwrap()
     }
     pub(crate) fn said_to(&self, chat: &str) -> Vec<String> { lock(&SAID).iter().filter(|(c, _, _)| c == chat).map(|(_, t, _)| t.clone()).collect() }
-    /// Grok Bot runs it, once it is connected.
-    pub(crate) fn by_grok(&self) { give_to_bot(&self.project); }
+    /// A bot runs it, once that is connected.
+    pub(crate) fn by_bot(&self) { give_to_bot(&self.project, "grok"); }
 }
 impl Drop for Rig {
     fn drop(&mut self) {
@@ -358,15 +358,15 @@ fn a_manager_rests_after_many_reports() {
 fn a_job_that_waits_for_grok_bot_is_not_done() {
     let _s = serial();
     let r = Rig::new("botjob");
-    let _bot = crate::grok_bot::tests::connected(200);
+    let _bot = crate::bots::tests::connected(200);
     let j = r.start("Prices", &[]);
-    let turn = grok_bot::ask(&j.chat, "Prices", "Look them up.").unwrap();
+    let turn = bots::ask(&j.chat, "Prices", "Look them up.").unwrap().0;
     chat_ended(&j.chat, &Outcome::Done, "I asked Grok Bot.");
     let now = r.job(&j.id);
-    assert_eq!((now.state.as_str(), now.note.as_str(), now.news), (WORKING, "Waiting for Grok Bot", false));
+    assert_eq!((now.state.as_str(), now.note.as_str(), now.news), (WORKING, "Waiting for the Bot", false));
     catch_up(&r.m()); // the app was closed meanwhile
     assert_eq!(r.job(&j.id).state, WORKING, "still waiting, not cut off");
-    grok_bot::answered(&turn, "9 euros.", false, "").unwrap();
+    bots::answered("grok", &turn, "9 euros.", false, "").unwrap();
     chat_started(&j.chat, false);
     assert_eq!(r.job(&j.id).note, "");
     chat_ended(&j.chat, &Outcome::Done, "They are in.");
@@ -392,8 +392,8 @@ fn seats(project: &str) -> Vec<(String, String, bool)> { read(|all| all.iter().f
 #[test]
 fn every_project_has_a_bot_once_it_is_connected() {
     let _s = serial();
-    let _bot = crate::grok_bot::tests::connected(200);
-    crate::grok_bot::api_post(&json!({"each": true}));
+    let _bot = crate::bots::tests::connected(200);
+    crate::bots::api_post(&json!({"each": true}));
     let project = project_dir("manager-each");
     projects::add_with_git(&project, Some("plain"), false).unwrap();
     let m = of_project(&project).expect("it got one by being added");
@@ -406,9 +406,9 @@ fn every_project_has_a_bot_once_it_is_connected() {
     assert!(of_project(&project).is_none());
     turn_on(&project).unwrap();
     // without one for each, those that were never written to go
-    crate::grok_bot::api_post(&json!({"each": false}));
+    crate::bots::api_post(&json!({"each": false}));
     assert!(seats(&project).is_empty() && agents::get(&m.chat).is_none());
-    crate::grok_bot::api_post(&json!({"each": true}));
+    crate::bots::api_post(&json!({"each": true}));
     let m = of_project(&project).unwrap();
     projects::forget(&project);
     agents::remove_agent(&m.chat);
@@ -417,9 +417,9 @@ fn every_project_has_a_bot_once_it_is_connected() {
 #[test]
 fn a_project_can_have_more_than_one() {
     let _s = serial();
-    let _bot = crate::grok_bot::tests::connected(200);
+    let _bot = crate::bots::tests::connected(200);
     let r = Rig::new("more");
-    give_to_bot(&r.project);
+    r.by_bot();
     let post = |b: Value| { let mut b = b; b["project"] = json!(r.project); api_post(&b) };
     let n = bus_len();
     let made = post(json!({"action": "add", "name": "  Scout ", "role": "Answers support mail."}));
@@ -449,9 +449,9 @@ fn a_project_can_have_more_than_one() {
 #[test]
 fn what_the_bot_does_itself_stands_among_the_jobs() {
     let _s = serial();
-    let _bot = crate::grok_bot::tests::connected(200);
+    let _bot = crate::bots::tests::connected(200);
     let r = Rig::new("own");
-    give_to_bot(&r.project);
+    r.by_bot();
     api_post(&json!({"project": r.project, "action": "set", "at_once": 1}));
     let j = own_job(&r.project, "", "Compare fees", "browser", WORKING, "Reading the price page").unwrap();
     assert_eq!(r.start("Footer", &[]).state, WORKING, "it takes no chat's place");

@@ -5800,7 +5800,7 @@ impl Agent {
         }
         self.put("busy", json!({"value": true}));
         if fresh { crate::manager::chat_started(&self.id, sender_for(ask) == Sender::You); }
-        if fresh { crate::grok_bot::chat_started(&self.id, text); }
+        if fresh { crate::bots::chat_started(&self.id, text); }
         if let Some(p) = self.project().filter(|_| fresh) {
             let task = (!silent).then(|| board::gist(text, 90));
             let note = (!silent).then_some("");
@@ -5929,8 +5929,8 @@ impl Agent {
             self.lock().sent = Some((raw, text.clone(), sent));
         }
         let kind = self.ai();
-        if compacting.is_none() && let Some(project) = crate::grok_bot::runs_chat(&self.id) {
-            return self.grok_turn(project, text);
+        if compacting.is_none() && let Some(project) = crate::bots::runs_chat(&self.id) {
+            return self.bot_turn(project, text);
         }
         #[cfg(test)]
         {
@@ -7491,19 +7491,20 @@ impl Agent {
         self.save();
     }
 
-    /// A turn that the user's Grok Bot takes, in its own chat or as a project's manager: the message goes to its routine, and the turn is
-    /// open until it answers (`grok_bot`).
-    fn grok_turn(self: &Arc<Self>, project: String, text: String) {
+    /// A turn that one of the user's bots takes, in its own chat or as a project's: the message goes to it, and the turn is
+    /// open until it answers (`bots`). One that cannot be woken finds the message later, and the turn ends at once.
+    fn bot_turn(self: &Arc<Self>, seat: String, text: String) {
+        use crate::bots::Came;
         if self.stop_requested() { return self.stopped_before_start(); }
         start_running(&mut self.lock(), None, None);
-        self.put("model", json!({"name": crate::grok_bot::name_in(&self.id), "reported": true}));
-        let (me, kind) = (self.clone(), self.ai());
+        let (me, kind, name) = (self.clone(), self.ai(), crate::bots::name_in(&self.id));
+        self.put("model", json!({"name": name, "reported": true}));
         thread::spawn(move || {
-            let got = crate::grok_bot::turn(&project, &me.id, &text, || { let st = me.lock(); st.stopped || st.closed || shutting() });
+            let got = crate::bots::turn(&seat, &me.id, &text, || { let st = me.lock(); st.stopped || st.closed || shutting() });
             let mut t = TurnEnd { got_result: got.is_ok(), result_error: got.is_err(), result_said: true, ..Default::default() };
             match got {
-                Ok(said) if said.is_empty() => {}
-                Ok(said) => {
+                Ok(Came::Stopped) => {}
+                Ok(Came::Said(said) | Came::Left(said)) => {
                     me.take(Out::Text(said.clone()), &mut t);
                     t.result_text = said;
                 }
@@ -7841,7 +7842,7 @@ impl Agent {
             self.keep_held(mem::take(&mut held));
         }
         let mut night_over: Option<&str> = None;
-        let manages = crate::manager::is_manager(&self.id) || crate::grok_bot::is_home(&self.id);
+        let manages = crate::manager::is_manager(&self.id) || crate::bots::home_of(&self.id).is_some();
         let carry_on: Option<(Ask, &str)> = {
             let mut st = self.lock();
             let next = Ask { kickoff: Some("auto".to_string()), from: Sender::App, ..st.last_ask.clone() };

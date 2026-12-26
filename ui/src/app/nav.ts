@@ -1,5 +1,5 @@
 import { loadAllManagers, managerOf } from "../manager/model";
-import { askBot } from "../settings/botLink";
+import { askBots } from "../settings/bots";
 import { shortsEnabled } from "../promos/model";
 import {
   ALL_AIS, ONCE, VIEWS, aiName, api, app, chatAi, composerEl, defaultAi, docEl, el, fridaeApp,
@@ -279,7 +279,7 @@ export async function loadProjects() {
   const mine = ++projSeq;
   try { const r = await readProjects(); if (mine !== projSeq) return; app.projects = r; } catch {}
   for (const p of app.agents.values()) if (p.start?.step === "folder") p.start.paint();
-  sideToStore(); paintView(); loadAllManagers(); void askBot();
+  sideToStore(); paintView(); loadAllManagers(); void askBots();
 }
 export async function projectRenamed(path: string, name: string) {
   for (const p of app.agents.values()) if (p.project && samePath(p.project.path, path)) p.project.name = name;

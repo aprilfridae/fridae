@@ -16,7 +16,7 @@ import { readStatus } from "../remote/remote";
 import { onProjectScriptsEvent } from "../project/scripts";
 import { pullsChanged } from "../chat/pull";
 import { loadManagers, onManagerEvent } from "../manager/model";
-import { grokBot } from "../settings/botLink";
+import { bots } from "../settings/bots";
 import { addClips, attachedHere, bindBoardAndGlobalListeners, panelClosed, panelOpened, stepsSoon, swarmPrime, swarmSoon } from "./board";
 import {
   allowCommands, chatPoke, closePops, closeProject, closeWindows, ensureChat, helloNeeds,
@@ -117,7 +117,7 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects
   alert_open: (e, live) => { if (live && e.chat) { closeWindows(); openChatById(e.chat); } },
   /* (it carries the whole of it, so the newest one is right whenever it comes) */
   manager: (e) => onManagerEvent(e),
-  grok_bot: (e) => grokBot.set(e.bot),
+  bots: (e) => bots.set(e.bots),
   pulls: (e, live) => { if (live) pullsChanged(e.project); },
   official_plugins: (_,live) => { if(live) void refresh(); },
   vault_sync: (_e, live) => { if (live) window.dispatchEvent(new Event("vault_sync")); },

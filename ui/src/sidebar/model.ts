@@ -9,7 +9,7 @@ import { projectBadge, shortAgo, type ProjectBadge } from "./badge";
 import { ALL_PROJECTS } from "./scope";
 import { groupProjects, projectBadgeFor, resolveActiveScope } from "./ProjectBar";
 import type { Mood } from "../ui/BotFace";
-import { countJobs, countShort, moodOf, type Manager } from "../manager/model";
+import { byBot, countJobs, countShort, moodOf, type Manager } from "../manager/model";
 import { SECTIONS, SETTLED_FIRST, orgOf, secOpen, settledAll, settling, snoozedNow, wakeLabel, type SecId } from "./org";
 
 export const BOXES: [string, string][] = [["game", "Games"], ["program", "Programs"], ["website", "Websites"]];
@@ -23,7 +23,7 @@ export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "revie
   query?: string;
   /** chats with an unsent message (chat/draftMarks.ts) */ drafts?: ReadonlySet<string>;
   /** the projects' managers, by project (manager/model.ts) */ managers?: Record<string, Manager>;
-  /** the user's Grok Bot's own chat (settings/botLink.ts), "" without one */ bot?: string;
+  /** the chats of the user's bots themselves (settings/bots.ts) */ homes?: ReadonlySet<string>; /** whether there may be Bots here at all */ bots?: boolean;
 };
 
 export const isChat = (p: Chat) => !p.helper && !p.persistent && !p.agentOwner;
@@ -102,7 +102,7 @@ export type ThreadCardRow = {
   /** the jobs it has finished */ finished?: number;
 };
 /** A section's or a group's heading: folds what is under it. */
-export type SecRow = { t: "sec"; key: string; id: string; label: string; n: number; open: boolean; grp: boolean; first: boolean; tip: string };
+export type SecRow = { t: "sec"; key: string; id: string; label: string; n: number; open: boolean; grp: boolean; first: boolean; tip: string; /** another one can be made here */ plus?: boolean };
 /** "N earlier" at the end of Settled. */
 export type FewRow = { t: "few"; key: string; n: number };
 export type Row = ThreadCardRow | ExpertRow | MoreRow | BoxRow | SecRow | FewRow;
@@ -180,13 +180,13 @@ export function rowsOf(s: Slice): Row[] {
   const runs = new Map(Object.values(s.managers || {}).filter((m) => m.chat).map((m) => [m.chat, m]));
   for (const p of chats) {
     if (!isChat(p)) continue;
-    if (!(p.started || p.busy || p.id === front || (!p.own && p.want) || runs.has(p.id) || p.id === s.bot)) continue;
+    if (!(p.started || p.busy || p.id === front || (!p.own && p.want) || runs.has(p.id) || !!s.homes?.has(p.id))) continue;
     const meta = metaFor(p.project || ""), rawId = bare(p.id);
     const savedMeta = savedById.get(p.id) || savedByBare.get(rawId);
     const cand: CardItem = {
       id: p.id, name: p.name || "New chat", projPath: p.project || "",
-      groupKey: meta.key, projName: p.id === s.bot ? "All projects" : meta.name, badge: meta.badge,
-      ts: Math.max(savedMeta?.updated || 0, bornAt(rawId) / 1000), saved: false, pane: p, ai: p.id === s.bot ? "" : chatAi(p),
+      groupKey: meta.key, projName: !!s.homes?.has(p.id) ? "All projects" : meta.name, badge: meta.badge,
+      ts: Math.max(savedMeta?.updated || 0, bornAt(rawId) / 1000), saved: false, pane: p, ai: !!s.homes?.has(p.id) ? "" : chatAi(p),
       branch: p.branch || savedMeta?.branch || "",
     };
     const prev = byBare.get(rawId);
@@ -232,10 +232,10 @@ export function rowsOf(s: Slice): Row[] {
       projectPath: item.projPath, projectName: item.projName, badge: item.badge,
       hostName, age: shortAgo(item.ts), on, live, saved: item.saved,
       count: xs.length, open, active, tip, ai: item.ai, pinned: pins.has(item.id), asking, updated: item.ts,
-      unread, draft, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent && !runner && item.id !== s.bot, branch: item.branch,
+      unread, draft, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent && !runner && !s.homes?.has(item.id), branch: item.branch,
       since: p?.busy && !p.asking ? p.since || 0 : 0, doing: p?.busy && !p.asking ? p.doing || "" : "",
-      ...(runner?.by === "grok" ? { bot: moodOf(runner, countJobs(runner, chats)), finished: countJobs(runner, chats).done } : item.id === s.bot ? { bot: p?.busy ? "busy" as const : "calm" as const } : null),
-      ...(runner ? { jobs: countShort(countJobs(runner, chats)) } : null),
+      ...(runner && byBot(runner) ? { bot: moodOf(runner, countJobs(runner, chats)), finished: countJobs(runner, chats).done } : !!s.homes?.has(item.id) ? { bot: p?.busy ? "busy" as const : "calm" as const } : null),
+      ...(runner ? { jobs: countShort(countJobs(runner, chats)) || (byBot(runner) ? runner.role || (runner.bot?.state === "making" ? "Being made" : "Nothing to do") : "") } : null),
     });
 
     if (p && xs.length > 0 && (open || shrink.has("k:" + p.id))) {
@@ -269,7 +269,7 @@ export function rowsOf(s: Slice): Row[] {
   const gmap = new Map<string, Group>(), loose: CardItem[] = [], grouped: CardItem[] = [];
   const leads: CardItem[] = [];
   for (const item of visible) {
-    if (runs.has(item.id) || item.id === s.bot) { leads.push(item); continue; }
+    if (runs.has(item.id) || !!s.homes?.has(item.id)) { leads.push(item); continue; }
     if (hidden.has(item.id)) continue;
     const o = orgOf(s.saved, item.id);
     if (!item.pane) lists.settled.push(item);
@@ -299,18 +299,17 @@ export function rowsOf(s: Slice): Row[] {
   for (const g of shownGroups) g.items.sort(byTime);
   shownGroups.sort((a, b) => byTime(a.items[0], b.items[0]));
 
-  /* A project's Bot comes before its chats, under no heading: it is the one you talk to. With every project shown the
-     main one does, and the projects' Bots have a section of their own: those that need the user first, then those at work. */
-  const top = leads.filter((x) => activeScope !== ALL_PROJECTS || x.id === s.bot), others = leads.filter((x) => !top.includes(x));
+  /* The Bots come before the chats: they are the ones you talk to. The project's first one leads; with every project shown,
+     those that need the user come first, then those at work. */
   const load = (x: CardItem) => { const m = runs.get(x.id), n = m && countJobs(m, chats); return n ? (n.needs ? 2 : 0) + (n.working ? 1 : 0) : 0; };
-  for (const item of top) rows.push(...cardRows(item, "active"));
-  let first = !top.length;
-  if (others.length) {
-    others.sort((a, b) => load(b) - load(a) || byTime(a, b));
-    const open = !!q || secOpen("bots");
-    rows.push({ t: "sec", key: "h:bots", id: "bots", label: "Bots", n: others.length, open, grp: false, first, tip: `One for each project. Press to ${open ? "fold" : "show"}.` });
+  const later = (x: CardItem) => +!!runs.get(x.id)?.id;
+  let first = true;
+  if (leads.length || (s.bots && activeScope !== ALL_PROJECTS)) {
+    leads.sort(activeScope === ALL_PROJECTS ? (a, b) => load(b) - load(a) || byTime(a, b) : (a, b) => later(a) - later(b) || byTime(a, b));
+    const open = !!q || secOpen("bots"), n = leads.length;
+    rows.push({ t: "sec", key: "h:bots", id: "bots", label: n === 1 ? "Bot" : "Bots", n, open, grp: false, first, tip: `Press to ${open ? "fold" : "show"}.`, plus: !!s.bots });
     first = false;
-    if (open || shrink.has("s:bots")) rows.push({ t: "box", key: "s:bots", id: "bots", domId: "sec-bots", cls: "s-fold s-sec", label: "Bots", inert: !open, rows: others.flatMap((x) => cardRows(x, "active")) });
+    if (n && (open || shrink.has("s:bots"))) rows.push({ t: "box", key: "s:bots", id: "bots", domId: "sec-bots", cls: "s-fold s-sec", label: "Bots", inert: !open, rows: leads.flatMap((x) => cardRows(x, "active")) });
   }
   for (const [id, label] of SECTIONS) {
     const items = lists[id], inGroups = id === "active" ? shownGroups.reduce((n, g) => n + g.items.length, 0) : 0;

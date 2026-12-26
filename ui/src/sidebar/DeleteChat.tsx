@@ -18,7 +18,7 @@ export function ModalShell({
     if (ev.key !== "Tab") return;
     const stops = getStops(wrapRef.current!).filter(Boolean) as HTMLElement[];
     const at = document.activeElement as HTMLElement;
-    const idx = stops.indexOf(at.matches("input") ? stops[0] : at);
+    const idx = stops.includes(at) ? stops.indexOf(at) : at.matches("input") ? 0 : -1;
     ev.preventDefault();
     stops[(idx + (ev.shiftKey ? stops.length - 1 : 1)) % stops.length]?.focus();
   };

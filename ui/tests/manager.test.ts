@@ -3,7 +3,7 @@ import test from "node:test";
 import { store, type Chat } from "../src/store";
 import { countJobs, countShort, countWords, inOrder, jobNow, managerByChat, managers, moodOf, onManagerEvent, type Job, type Manager } from "../src/manager/model";
 import { standsOut } from "../src/ui/mainColor";
-import { botChat, botLink, botSays, setupMessage, type Bot } from "../src/settings/botLink";
+import { homeOf, KINDS, kindOf, linkOf, serviceSays, type Bots, type Service } from "../src/settings/bots";
 import { rowsOf, type ThreadCardRow } from "../src/sidebar/model";
 
 const chat = (id: string, more: Partial<Chat> = {}): Chat => ({
@@ -12,7 +12,7 @@ const chat = (id: string, more: Partial<Chat> = {}): Chat => ({
 });
 const job = (id: string, state: Job["state"], more: Partial<Job> = {}): Job => ({ id, title: "Job " + id, chat: "c-" + id, state, note: "", after: [], at: Number(id.slice(1)) || 0, ...more });
 const manager = (jobs: Job[], more: Partial<Manager> = {}): Manager => ({
-  project: "/p/a", on: true, chat: "c-lead", by: "fridae", at_once: 3, jobs, grok_ready: false, ...more,
+  key: "/p/a", id: "", role: "", project: "/p/a", on: true, chat: "c-lead", by: "fridae", at_once: 3, jobs, ready: false, ...more,
 });
 
 test("a job says what its chat is doing now, in the chat's own plain words", () => {
@@ -58,47 +58,57 @@ test("an event replaces one project's manager, and one that is off is gone", () 
   store.set({ machines: [] });
 });
 
-test("the manager's card is first, under no heading, and is in no section", () => {
+test("the manager's card is over the chats, and among none of them", () => {
   const s = store.get(), chats = [chat("c-lead", { started: false }), chat("c-j1", { busy: true, doing: "Reading files", since: 1 }), chat("c-other")];
   const rows = (managed: Record<string, Manager>) => rowsOf({ ...s, projects: [{ path: "/p/a", name: "A" }], chats, defaultAi: "claude", scope: "a", managers: managed });
-  const with_ = rows({ "/p/a": manager([job("j1", "working")]) }), first = with_[0] as ThreadCardRow;
+  const with_ = rows({ "/p/a": manager([job("j1", "working")]) }), box = with_[1] as any, first = box.rows[0] as ThreadCardRow;
+  assert.deepEqual([with_[0].t, (with_[0] as any).id, box.rows.length], ["sec", "bots", 1]);
   assert.deepEqual([first.t, first.id, first.jobs, first.act], ["card", "c-lead", "1 working", false]);
-  const inBoxes = with_.flatMap((r) => (r.t === "box" ? r.rows : [])).filter((r) => r.t === "card").map((r) => (r as ThreadCardRow).id);
+  const inBoxes = with_.slice(2).flatMap((r) => (r.t === "box" ? r.rows : [])).filter((r) => r.t === "card").map((r) => (r as ThreadCardRow).id);
   assert.ok(inBoxes.includes("c-j1") && inBoxes.includes("c-other") && !inBoxes.includes("c-lead"));
-  assert.ok(!rows({}).some((r) => r.t === "card"), "without a manager nothing stands above the sections");
+  assert.ok(!rows({}).some((r) => (r as any).id === "bots"), "without one nothing stands above the sections");
 });
 
-const bot: Bot = { address: "", hook: "", hook_key: "", key: false, ready: false, sent: 0, heard: 0, error: "", door: "http://127.0.0.1:47540", chat: "", manages: true };
-test("how Grok Bot stands is said in a line", () => {
-  assert.match(botSays(bot, 100).text, /^Not connected/);
-  assert.match(botSays({ ...bot, ready: true }, 100).text, /not tried yet/);
-  assert.equal(botSays({ ...bot, ready: true, sent: 90 }, 100).live, true);
-  assert.match(botSays({ ...bot, ready: true, sent: 90 }, 1000).text, /never answered/);
-  assert.match(botSays({ ...bot, ready: true, sent: 90, heard: 95 }, 1000).text, /^Connected\.$/);
-  assert.equal(botSays({ ...bot, ready: true, heard: 1, error: "No." }, 1).bad, true);
+const service: Service = { id: "s1", kind: "grok", name: "Grok Bot", hook: "", hook_key: "", key: true, ready: false, wakes: "hook", sent: 0, heard: 0, looked: 0, error: "", chat: "c9", manages: true, main: "" };
+test("how a service stands is said in a line", () => {
+  const says = (more: Partial<Service>, now: number) => serviceSays({ ...service, ...more }, now);
+  assert.match(says({}, 100).text, /^Waiting to hear/);
+  assert.match(says({ ready: true }, 100).text, /not tried yet/);
+  assert.equal(says({ ready: true, sent: 90 }, 100).dot, "live");
+  assert.match(says({ ready: true, sent: 90 }, 1000).text, /never answered/);
+  assert.equal(says({ ready: true, sent: 90, heard: 95 }, 1000).text, "Connected.");
+  assert.match(says({ ready: true, wakes: "looks", sent: 90, heard: 5 }, 1000).text, /^Connected\. It looks in by itself/);
+  assert.equal(says({ ready: true, heard: 1, error: "No." }, 1).bad, true);
 });
-test("the message that sets Grok Bot up fits its link and holds no key", () => {
-  const text = setupMessage("https://a-rather-long-name-for-it.example-domain.com/");
-  assert.ok(text.length <= 1000, String(text.length));
-  assert.ok(text.includes("https://a-rather-long-name-for-it.example-domain.com/bot/mcp ") && text.includes('named "Fridae"') && text.includes("fridae_reply"));
-  assert.ok(botLink(text).startsWith("grokbot://app/v1/prompt?text=Connect%20my%20app"));
+test("each kind of bot is told all it needs, and Grok's message fits its link", () => {
+  const link = linkOf("https://a-rather-long-name-for-it.example-domain.com/", "k".repeat(43));
+  assert.equal(link, "https://a-rather-long-name-for-it.example-domain.com/bot/" + "k".repeat(43));
+  for (const k of KINDS) {
+    const text = k.message(link, "https://a-rather-long-name-for-it.example-domain.com");
+    assert.ok(text.includes("fridae_reply") && text.length <= 1000, k.id + " " + text.length);
+    assert.ok(text.includes(link) || k.steps.some((s) => s.copy === "link"), k.id + " gets the link somewhere");
+  }
+  assert.ok(kindOf("grok").steps[0].open!("a b").startsWith("grokbot://app/v1/prompt?text=a%20b"));
+  assert.equal(kindOf("something new").id, "other");
 });
-test("Grok Bot answers in its own chat while it is connected", () => {
-  assert.equal(botChat({ ...bot, ready: true, chat: "c9" }, "c9"), true);
-  for (const [b, c] of [[{ ...bot, chat: "c9" }, "c9"], [{ ...bot, ready: true, chat: "c9" }, "c1"], [{ ...bot, ready: true }, ""], [null, "c9"], [false, "c9"]] as const) assert.equal(botChat(b, c), false);
+test("a service answers in its own chat while it is connected", () => {
+  const all = (more: Partial<Service>): Bots => ({ address: "", door: "", each: true, lead: "s1", services: [{ ...service, ...more }] });
+  assert.equal(homeOf(all({ ready: true }), "c9")?.id, "s1");
+  for (const [b, c] of [[all({}), "c9"], [all({ ready: true }), "c1"], [all({ ready: true, chat: "" }), ""], [null, "c9"], [false, "c9"]] as const) assert.equal(homeOf(b, c), null);
 });
-test("a job that waits for Grok Bot says so", () => {
-  const j: Job = { id: "j1", title: "Prices", chat: "c1", state: "working", note: "Waiting for Grok Bot", after: [], at: 1 };
-  assert.equal(jobNow(j, [j]).words, "Waiting for Grok Bot");
+test("a job that waits for its Bot says so", () => {
+  const j: Job = { id: "j1", title: "Prices", chat: "c1", state: "working", note: "Waiting for the Bot", after: [], at: 1 };
+  assert.equal(jobNow(j, [j]).words, "Waiting for the Bot");
 });
-test("a project's Bot is first in its project, and in a section of its own among all projects", () => {
-  const bots = { "/p/a": manager([], { chat: "c-a", by: "grok" }), "/p/b": manager([job("j1", "needs")], { project: "/p/b", chat: "c-b", by: "grok" }) };
-  const s = store.get(), chats = [chat("c-a"), chat("c-b", { project: "/p/b" }), chat("c-other")];
-  const rows = (scope: string) => rowsOf({ ...s, projects: [{ path: "/p/a", name: "A" }, { path: "/p/b", name: "B" }], chats, defaultAi: "claude", scope, managers: bots });
-  const one = rows("a")[0] as ThreadCardRow;
-  assert.deepEqual([one.id, one.bot], ["c-a", "calm"]);
-  const [head, box] = rows("__all__") as any[];
-  assert.deepEqual([head.id, head.n, box.rows.map((r: any) => r.id)], ["bots", 2, ["c-b", "c-a"]], "the one that needs the user comes first");
+test("Bots stand over the chats: the project's first one leads, and among all projects those that need the user", () => {
+  const all = { "/p/a": manager([], { chat: "c-a", by: "s1" }), "/p/a+": manager([job("j2", "needs")], { key: "/p/a+", id: "b1", chat: "c-a2", by: "s1" }), "/p/b": manager([job("j1", "needs")], { project: "/p/b", chat: "c-b", by: "s1" }) };
+  const s = store.get(), chats = [chat("c-a"), chat("c-a2"), chat("c-b", { project: "/p/b" }), chat("c-other"), chat("c-home", { project: "" })];
+  const rows = (scope: string, managers: Record<string, Manager> = all) => rowsOf({ ...s, projects: [{ path: "/p/a", name: "A" }, { path: "/p/b", name: "B" }], chats, defaultAi: "claude", scope, managers, homes: new Set(["c-home"]), bots: true }) as any[];
+  const ids = (r: any[]) => [r[0].id, r[0].n, r[0].plus, r[1].rows.map((x: any) => x.id)];
+  assert.deepEqual(ids(rows("a")), ["bots", 2, true, ["c-a", "c-a2"]]);
+  assert.deepEqual([rows("a")[1].rows[0].bot, rows("a")[1].rows[1].bot], ["calm", "needs"]);
+  const every = ids(rows("__all__")); assert.deepEqual([every[1], every[3].slice(0, 2).sort()], [4, ["c-a2", "c-b"]]);
+  assert.deepEqual([rows("b", {})[0].id, rows("b", {})[0].n], ["bots", 0], "the + is there also before there is one");
 });
 test("what the Bot does itself says so in its own words", () => {
   const j = job("j1", "working", { own: "browser", note: "Reading the price page", at: 5 });

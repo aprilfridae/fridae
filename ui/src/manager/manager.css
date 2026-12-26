@@ -46,6 +46,16 @@
 .pmg-said { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--dim); }
 .pmg-said.bad { color: var(--bad-ink); }
 .pmg-block > .pmg-said { padding-bottom: 14px; }
+#pd-manager-part .pmg-more { min-height: 52px; padding: 6px 0; }
+#pd-manager-part .pmg-plus { min-height: 0; padding: 2px 0 14px; }
+.pmg-plus .pd-btn { display: inline-flex; align-items: center; gap: 7px; }
+.nb-face { display: grid; place-items: center; height: 96px; margin: 2px 0 4px; }
+#nb .dlg { width: min(400px, 100%); }
+#nb-about { text-align: center; text-wrap: balance; margin: 0 0 14px; }
+.nb-f { display: grid; gap: 6px; margin-bottom: 12px; font-size: 12.5px; color: var(--dim); }
+.nb-f :is(.field, .r-sel) { width: 100%; max-width: none; height: 38px; border: 1px solid var(--outline); font-size: 14px; color: var(--text); }
 @media (prefers-reduced-motion: reduce) { .mg-fold, .pmg-open, .mg-chev { transition: none !important; } }
 @media (max-width: 640px) { #pd-manager-part .pmg-say { min-width: 0; } #pd-manager-part > .ps-line { flex-wrap: nowrap; } }
 .label:has(> .bot-face) { display: flex; align-items: center; gap: 8px; }
+.bot-hello { display: grid; justify-items: start; }
+.bot-hello h1 { margin-top: 18px; }
