@@ -467,3 +467,54 @@ fn what_the_bot_does_itself_stands_among_the_jobs() {
     look_for_silent(paths::now_secs() + SILENT + 60.0);
     assert_eq!(r.job(&j.id).state, STOPPED);
 }
+
+#[test]
+fn another_managers_tool_reaches_only_its_own_jobs() {
+    let _s = serial();
+    let r = Rig::new("ownjobs");
+    let first = r.start("Theirs", &[]);
+    let two = add_one(&r.project, "Second", "", Some("fridae")).unwrap();
+    let a = agents::get(&two.chat).unwrap();
+    a.set_running_for_test(true);
+    assert_eq!(ok(&call(&a, "project_manager", json!({"action": "overview"})))["jobs"], json!([]));
+    assert_eq!(call(&a, "project_manager", json!({"action": "drop", "job": first.id}))["isError"], true);
+    let made = ok(&call(&a, "project_manager", json!({"action": "start", "title": "Mine", "message": "x", "modelSelection": {"ai": "claude"}})));
+    assert_eq!((of_project(&two.seat()).unwrap().jobs.len(), r.m().jobs.len()), (1, 1));
+    a.set_running_for_test(false);
+    remove_one(&two.seat());
+    for c in [made["chatId"].as_str().unwrap(), &two.chat] { if let Some(a) = agents::get(c) { drop_chat(&a); } }
+}
+
+#[test]
+fn what_is_switched_off_stays_off() {
+    let _s = serial();
+    let _bot = crate::bots::tests::connected(200);
+    crate::bots::api_post(&json!({"each": true}));
+    let project = project_dir("manager-stayoff");
+    projects::add_with_git(&project, Some("plain"), false).unwrap();
+    let chat = of_project(&project).unwrap().chat;
+    turn_off(&project);
+    for on in [false, true] { crate::bots::api_post(&json!({"each": on})); }
+    assert!(of_project(&project).is_none(), "not by switching the others off and on");
+    assert!(for_bot(&project, "grok").unwrap_err().contains("switched") && of_project(&project).is_none(), "nor by a bot");
+    // switched on by the user it is theirs, and does not go with the rest
+    api_post(&json!({"project": project, "action": "on"}));
+    drop_unused("");
+    assert!(of_project(&project).is_some());
+    projects::forget(&project);
+    agents::remove_agent(&chat);
+}
+
+#[test]
+fn a_chat_that_is_made_again_keeps_its_bots_name() {
+    let _s = serial();
+    let _bot = crate::bots::tests::connected(200);
+    let r = Rig::new("rename");
+    let two = add_one(&r.project, "Scout", "", None).unwrap();
+    agents::delete_chat(&r.chat);
+    agents::remove_agent(&two.chat);
+    let made: Vec<_> = (0..4).map(|_| { let s = two.seat(); thread::spawn(move || turn_on(&s).unwrap().chat) }).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).collect();
+    assert!(made.iter().all(|c| *c == made[0]), "asked for more than once at a time it is made once: {made:?}");
+    assert_eq!(agents::get(&made[0]).unwrap().name(), "Scout");
+    remove_one(&two.seat());
+}

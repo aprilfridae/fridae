@@ -56,7 +56,8 @@ export function ProjectManager({ project }: { project: string }) {
       <div class={"pmg-open" + (m ? " on" : "")} inert={!m}><div>{m && <Options m={m} busy={busy} change={change} />}</div></div>
       {more.map((x) => <div class="ps-line pmg-more" key={x.key}>
         <BotFaceOf m={x} size={28} />
-        <span class="pmg-say"><span>{x.bot?.name || x.role || "Bot"}</span>{x.role && <small>{x.role}</small>}</span>
+        <span class="pmg-say"><span>{x.name || "Bot"}</span>{x.role && <small>{x.role}</small>}</span>
+        <RunBy m={x} busy={busy} change={(b) => askManager(x.key, b)} small />
         <button type="button" class="pd-btn sm" onClick={() => { closeProject(); void openManager(x.key); }}>Open</button>
         <button type="button" class="pd-btn sm" disabled={busy} title="It leaves the project. Its chat stays in your history, and it stays where it lives until you delete it there." onClick={() => void askManager(x.key, { action: "remove" })}>Remove</button>
       </div>)}
@@ -66,7 +67,8 @@ export function ProjectManager({ project }: { project: string }) {
   );
 }
 
-function Options({ m, busy, change }: { m: Manager; busy: boolean; change(b: Record<string, unknown>): Promise<any> }) {
+/** Who runs one of a project's Bots: a service it lives on, or one of the user's AIs. */
+function RunBy({ m, busy, change, small }: { m: Manager; busy: boolean; change(b: Record<string, unknown>): Promise<any>; small?: boolean }) {
   const machine = machineOf(m.project), own = useStore("status"), status: any = machine ? boxStatus(machine) : own;
   const ai = useStore((s) => s.chats.find((c) => c.id === m.chat)?.ai || ""), all = status?.ai || {};
   const here = ["claude", "chatgpt", "gemini"].filter((id) => all.installed?.[id] && (!all.offered || all.offered.includes(id)));
@@ -84,13 +86,20 @@ function Options({ m, busy, change }: { m: Manager; busy: boolean; change(b: Rec
   };
   const choices: [string, string, string][] = [...services.map((s): [string, string, string] => [s.id, s.name, "A Bot there, with a browser and your connected accounts."]), ...(!machine && lists && !services.length ? [["+", "A bot…", "Connect one first. This opens Settings."] as [string, string, string]] : []),
     ...here.map((id): [string, string, string] => [id, AI_NAME[id], "One of your AIs runs the chats instead. It has no browser or accounts of its own."])];
+  const list = <select class="r-sel" id={small ? undefined : "pd-manager-by"} aria-label="Who runs it" value={moving || now || ""} disabled={busy || !!moving} onChange={(e) => void pick(e.currentTarget.value)}>{now ? null : <option value="">Choose…</option>}{choices.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>;
+  if (small) return <>{list}{error && <p class="pmg-said bad" role="alert">{error}</p>}</>;
   return <>
     <div class="ps-line">
       <span class="ps-label">Run by</span><span class="grow" />
-      {choices.length < 5 ? <Segmented id="pd-manager-by" label="Who runs it" value={moving || now} disabled={busy || !!moving} onPick={(id) => void pick(id)} options={choices.map(([value, label, title]) => ({ value, label, title }))} />
-        : <select class="r-sel" id="pd-manager-by" aria-label="Who runs it" value={moving || now || ""} disabled={busy || !!moving} onChange={(e) => void pick(e.currentTarget.value)}>{choices.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>}
+      {choices.length < 5 ? <Segmented id="pd-manager-by" label="Who runs it" value={moving || now} disabled={busy || !!moving} onPick={(id) => void pick(id)} options={choices.map(([value, label, title]) => ({ value, label, title }))} /> : list}
     </div>
     {error && <p class="pmg-said bad" role="alert">{error}</p>}
+  </>;
+}
+
+function Options({ m, busy, change }: { m: Manager; busy: boolean; change(b: Record<string, unknown>): Promise<any> }) {
+  return <>
+    <RunBy m={m} busy={busy} change={change} />
     <div class="ps-line">
       <span class="ps-label">Chats at once</span><span class="grow" />
       <span class="pmg-step" role="group" aria-label="Chats at once">

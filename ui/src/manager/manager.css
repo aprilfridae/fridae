@@ -59,3 +59,5 @@
 .label:has(> .bot-face) { display: flex; align-items: center; gap: 8px; }
 .bot-hello { display: grid; justify-items: start; }
 .bot-hello h1 { margin-top: 18px; }
+#pd-manager-part .pmg-more .r-sel { width: auto; max-width: 150px; height: 32px; }
+@media (max-width: 640px) { #pd-manager-part > .pmg-more { flex-wrap: wrap; } #pd-manager-part > .pmg-more .pmg-say { flex: 1 1 60%; } }

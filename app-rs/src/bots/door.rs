@@ -291,7 +291,8 @@ const OWN: [&str; 3] = ["browser", "mail", "account"];
 
 /// The chat a call is made for: that of the project's Bot when it is about one of its projects, else the main Bot's own.
 fn place(who: &str, args: &Value) -> Result<Arc<agents::Agent>> {
-    let named = crate::app_mcp::tools::projects::path_of(args.text("projectId")).or_else(|| agents::get(args.text("chatId")).and_then(|a| a.project()));
+    let seat = manager::seats_of(who).into_iter().find(|s| manager::seat_id(s) == args.text("projectId"));
+    let named = seat.or_else(|| manager::leader_of(args.text("chatId")).filter(|s| manager::seats_of(who).contains(s))).or_else(|| crate::app_mcp::tools::projects::path_of(args.text("projectId"))).or_else(|| agents::get(args.text("chatId")).and_then(|a| a.project()));
     let its = named.and_then(|p| manager::of_project(&p)).filter(|m| m.by == who && m.bot_runs()).and_then(|m| agents::get(&m.chat).or_else(|| agents::open_chat(&m.chat)));
     its.map_or_else(|| super::home(who), Ok)
 }
@@ -299,7 +300,7 @@ fn place(who: &str, args: &Value) -> Result<Arc<agents::Agent>> {
 /// One of the app's own tools, for the Bot's chat: its row stands there, and so does a card when the user has to agree.
 fn app_tool(who: &str, name: &str, args: &Value) -> Result<Value, (i64, String)> {
     let home = place(who, args).map_err(|e| (-32603, e))?;
-    let scope = crate::app_mcp::keys::Scope { chat: home.id.clone(), ai: super::AI.into(), subagent: false, namespace: super::AI.into() };
+    let scope = crate::app_mcp::keys::Scope { chat: home.id.clone(), ai: super::AI.into(), subagent: false, namespace: format!("bot:{who}:{}", home.id) };
     // what it does there by itself, in no turn, stands under its own name and not the chat's AI's
     let looks = crate::app_mcp::registry().iter().any(|d| d.name == name && matches!((d.access)(&args.as_object().cloned().unwrap_or_default()), Access::Reads | Access::ReadsAsCaller));
     if !looks && !home.is_working() { home.put("model", json!({"name": super::name_in(&home.id), "reported": true})); }
@@ -317,8 +318,8 @@ fn call(who: &str, name: &str, args: &Value) -> Option<Result<Value>> {
         if let Some(turn) = args.str("turn").nonempty() { return Some(super::message(who, turn).map(|m| json!({"messages": [m]})).ok_or_else(|| "There is no such message, or it was answered.".into())); }
         let end = Instant::now() + secs(args["wait"].as_u64().unwrap_or(0).min(MOST_WAIT));
         loop {
-            let found = super::inbox(who);
-            if !found.is_empty() || Instant::now() >= end || agents::shutting() { return Some(Ok(json!({"messages": found}))); }
+            // (waiting only reads: each look that finds something, and the last one, is written down once)
+            if super::has_mail(who) || Instant::now() >= end || agents::shutting() { return Some(Ok(json!({"messages": super::inbox(who)}))); }
             sleep(millis(400));
         }
     }

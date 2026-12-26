@@ -43,7 +43,7 @@ fn run(call: &Call, args: &Object) -> Outcome {
     let m = manager::of_chat(&caller.agent.id).ok_or_else(|| fail("capability_denied", "This chat is not a project's manager."))?;
     let gone = || -> Failure { invalid("There is no job with that id, or it has not started yet. See overview.") };
     match action.as_str() {
-        "overview" => Ok(manager::overview(&m.project)),
+        "overview" => Ok(manager::overview(&m.seat())),
         "start" => {
             let title = need(args, "title", "Pass `title`.")?.to_string();
             let message = opt_text(args, "message")?.filter(|t| !t.trim().is_empty()).ok_or_else(|| invalid("Pass `message`."))?;
@@ -54,7 +54,7 @@ fn run(call: &Call, args: &Object) -> Outcome {
                 Some(_) => return Err(invalid("`after` takes job ids.")),
             };
             let (ai, model, effort, account) = selection_arg(args)?;
-            let j = manager::start(&m.project, manager::Start { title, message, after, ai, model, effort, account }).map_err(invalid)?;
+            let j = manager::start(&m.seat(), manager::Start { title, message, after, ai, model, effort, account }).map_err(invalid)?;
             if !j.chat.is_empty() { call.links(vec![chat_chip(&j.chat, &j.title)]); }
             Ok(json!({"job": j.id, "title": j.title, "state": j.state, "chatId": j.chat, "link": (!j.chat.is_empty()).then(|| crate::app_mcp::chat_link(&j.chat, &j.title))}))
         }
@@ -62,17 +62,17 @@ fn run(call: &Call, args: &Object) -> Outcome {
             let id = need(args, "job", "Pass `job`.")?;
             if let Some(message) = opt_text(args, "message")?.filter(|t| !t.trim().is_empty()) {
                 max_len("message", &message, MOST)?;
-                if !manager::rebrief(&m.project, id, &message) { return Err(invalid("That job is not waiting any more. Use chat_send to tell its chat.")); }
+                if !manager::rebrief(&m.seat(), id, &message) { return Err(invalid("That job is not waiting any more. Use chat_send to tell its chat.")); }
                 return Ok(json!({"job": id, "state": manager::WAITING}));
             }
             let state = opt_choice(args, "state", &[DONE, NEEDS, STOPPED])?.ok_or_else(|| invalid("Pass `state`, or a new `message` for a job that waits."))?;
             if state == STOPPED && let Some(j) = m.jobs.iter().find(|j| j.id == id) && let Some(a) = agents::get(&j.chat) { a.stop_with_helpers(); }
-            if !manager::set_job(&m.project, id, &state, opt_text(args, "note")?.as_deref()) { return Err(gone()); }
+            if !manager::set_job(&m.seat(), id, &state, opt_text(args, "note")?.as_deref()) { return Err(gone()); }
             Ok(json!({"job": id, "state": state}))
         }
         _ => {
             let id = need(args, "job", "Pass `job`.")?;
-            if !manager::drop_job(&m.project, id) { return Err(gone()); }
+            if !manager::drop_job(&m.seat(), id) { return Err(gone()); }
             Ok(json!({"job": id, "dropped": true}))
         }
     }

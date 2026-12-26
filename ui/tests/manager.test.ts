@@ -12,7 +12,7 @@ const chat = (id: string, more: Partial<Chat> = {}): Chat => ({
 });
 const job = (id: string, state: Job["state"], more: Partial<Job> = {}): Job => ({ id, title: "Job " + id, chat: "c-" + id, state, note: "", after: [], at: Number(id.slice(1)) || 0, ...more });
 const manager = (jobs: Job[], more: Partial<Manager> = {}): Manager => ({
-  key: "/p/a", id: "", role: "", project: "/p/a", on: true, chat: "c-lead", by: "fridae", at_once: 3, jobs, ready: false, ...more,
+  key: "/p/a", id: "", role: "", name: "", project: "/p/a", on: true, chat: "c-lead", by: "fridae", at_once: 3, jobs, ready: false, ...more,
 });
 
 test("a job says what its chat is doing now, in the chat's own plain words", () => {

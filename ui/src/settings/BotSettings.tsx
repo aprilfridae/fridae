@@ -112,8 +112,8 @@ function Steps({ s, b, busy, link, to }: { s: Service; b: Bots; busy: boolean; l
           {st.hook && <div class="gb-two">
             <input class="field" type="url" aria-label="Webhook URL" placeholder="Webhook URL" autocomplete="off" spellcheck={false} value={hook} onInput={(e) => setHook(e.currentTarget.value)} />
             <input class="field" type="password" aria-label="Webhook key" placeholder={s.hook_key ? "Key saved" : "Webhook key"} autocomplete="new-password" value={hookKey} onInput={(e) => setHookKey(e.currentTarget.value)} />
-            <button type="button" class="pill sm" disabled={busy || !hook.trim() || !(hookKey.trim() || s.hook_key)}
-              onClick={async () => { const r = await to({ hook: hook.trim(), ...(hookKey.trim() ? { hook_key: hookKey.trim() } : {}), test: true }); if (r.ok) setHookKey(""); }}>Connect</button>
+            <button type="button" class="pill sm" disabled={busy || (hook.trim() ? !(hookKey.trim() || s.hook_key) : !s.hook)}
+              onClick={async () => { const on = !!hook.trim(), r = await to({ hook: hook.trim(), ...(on && hookKey.trim() ? { hook_key: hookKey.trim() } : {}), ...(on ? { test: true } : {}) }); if (r.ok) setHookKey(""); }}>{!hook.trim() && s.hook ? "Take it out" : "Connect"}</button>
           </div>}
         </li>
       ))}

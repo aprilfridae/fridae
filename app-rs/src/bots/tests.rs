@@ -439,7 +439,7 @@ fn a_first_job_makes_it_the_manager() {
     let (r, theirs) = (Rig::new("firstjob"), Rig::new("claudes"));
     let _bot = connected(200);
     post(json!({"manages": true}));
-    manager::turn_off(&r.project);
+    manager::forget(&r.project);
     let (mine, other) = (crate::app_mcp::project_id(&r.project), crate::app_mcp::project_id(&theirs.project));
     assert_eq!(at_door("manager_overview", json!({"project": mine}))["result"]["isError"], false);
     assert!(manager::of_project(&r.project).is_none(), "looking switches nothing on");
@@ -671,4 +671,130 @@ fn a_dot_listens_for_messages_and_is_woken() {
     rpc("events/unsubscribe", json!({"id": made["id"]}));
     assert_eq!(api_get()["bots"]["services"][1]["wakes"], "looks");
     drop_chat(&chat);
+}
+
+/// A connected service that looks in by itself, and a project whose Bot lives there.
+fn polled(name: &str) -> (String, Rig) {
+    let (id, _) = plain_service(name);
+    inbox(&id);
+    let r = Rig::new(name);
+    assert_eq!(manager::api_post(&json!({"project": r.project, "action": "set", "by": id}))["ok"], true);
+    (id, r)
+}
+fn write(chat: &str, text: &str) { let a = agents::get(chat).unwrap(); a.ask(text, &Ask { full: true, ..Default::default() }); until("the turn to end", || !a.is_working()); }
+
+#[test]
+fn a_message_that_was_taken_and_not_answered_comes_again() {
+    let _s = serial();
+    let _bot = connected(200);
+    let (id, r) = polled("Takes");
+    write(&r.chat, "hello");
+    let got = inbox(&id);
+    assert!(got.len() == 1 && got[0]["again"].is_null() && inbox(&id).is_empty() && !has_mail(&id));
+    change(|all| all.tasks.iter_mut().for_each(|t| t.taken -= AGAIN + 1.0));
+    let more = inbox(&id);
+    assert!(more.len() == 1 && more[0]["turn"] == got[0]["turn"] && more[0]["again"].is_string(), "{more:?}");
+    // for a day without an answer the user hears of it, once
+    look_for_silence(paths::now_secs() + LATE[1] + 5.0);
+    look_for_silence(paths::now_secs() + LATE[1] + 65.0);
+    let said = agents::get(&r.chat).unwrap().log_snapshot().iter().filter(|e| e.text("text").contains("has not answered for a day")).count();
+    assert_eq!(said, 1);
+    answered(&id, more[0]["turn"].as_str().unwrap(), "Hi.", false, "").unwrap();
+    assert!(agents::get(&r.chat).unwrap().last_reply().ends_with("Hi.") && inbox(&id).is_empty());
+}
+
+#[test]
+fn what_comes_after_waits_until_a_bot_that_looks_in_has_looked() {
+    let _s = serial();
+    let _bot = connected(200);
+    let (id, r) = polled("Slow");
+    let (a, b) = (r.start("Base", &[]), ());
+    let b2 = r.start("On top", &[&a.id]);
+    let _ = b;
+    manager::chat_ended(&a.chat, &crate::alerts::Outcome::Done, "Base is in.");
+    until("the report", || r.said_to(&r.chat).len() == 1);
+    // (what the app sends in a test is only written down: this is that turn)
+    write(&r.chat, &r.said_to(&r.chat)[0]);
+    assert_eq!(r.job(&b2.id).state, manager::WAITING, "it is in the inbox, and nobody has read it");
+    let m = inbox(&id);
+    answered(&id, m[0]["turn"].as_str().unwrap(), "Base is good.", false, "").unwrap();
+    assert_eq!(r.job(&b2.id).state, manager::WORKING);
+}
+
+#[test]
+fn what_was_given_up_on_is_not_done_later() {
+    let _s = serial();
+    let bot = connected(200);
+    let (id, r) = polled("Late");
+    // somebody else answers there from now on
+    write(&r.chat, "delete it all");
+    assert!(has_mail(&id));
+    manager::api_post(&json!({"project": r.project, "action": "set", "by": "fridae"}));
+    assert!(!has_mail(&id));
+    // one that could not be sent
+    drop(bot);
+    let _bot = connected(500);
+    r.by_bot();
+    let a = agents::get(&r.chat).unwrap();
+    let had = read(|all| all.tasks.len());
+    a.ask("hello", &Ask { full: true, ..Default::default() });
+    until("the refusal", || a.log_snapshot().iter().any(|e| e["kind"] == "error"));
+    until("the turn to end", || !a.is_working());
+    assert!(read(|all| all.tasks.len()) <= had + 1);
+}
+
+#[test]
+fn open_messages_outlive_many_others() {
+    let _s = serial();
+    let _bot = connected(200);
+    let t = |turn: String, answered: bool| Task { turn, service: S.into(), answered, ..Default::default() };
+    let mut tasks: Vec<Task> = std::iter::once(t("open".into(), false)).chain((0..MOST_KEPT + 50).map(|i| t(format!("t{i}"), true))).collect();
+    trim(&mut tasks);
+    assert!(tasks.len() == MOST_KEPT && tasks[0].turn == "open" && tasks[1].turn == "t51");
+}
+
+#[test]
+fn a_chat_stopped_after_it_was_told_that_it_takes_long_stays_stopped() {
+    let _s = serial();
+    let _bot = connected(200);
+    let chat = agents::new_agent(Some("claude"));
+    chat.put("user", json!({"text": "look it up"}));
+    let turn = ask(&chat.id, "Prices", "x").unwrap().0;
+    look_for_late(paths::now_secs() + LATE[0] + 5.0);
+    chat_stopped(&chat.id);
+    lock(&SAID).clear();
+    answered(S, &turn, "9 euros.", false, "").unwrap();
+    assert!(lock(&SAID).is_empty() && chat.last_reply() == "9 euros.");
+    drop_chat(&chat);
+}
+
+#[test]
+fn services_do_not_share_their_request_ids_and_a_further_bot_has_its_own_place() {
+    let _s = serial();
+    let _bot = connected(200);
+    let r = Rig::new("places");
+    let (a, _) = plain_service("One");
+    let (b, _) = plain_service("Two");
+    inbox(&a); inbox(&b);
+    let two = manager::add_one(&r.project, "Helper", "", Some(&b)).unwrap();
+    let id = manager::seat_id(&two.seat());
+    let run = |who: &str| door::answer_for_test(who, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "chat_launch", "arguments": {"title": "Same", "projectId": id, "clientRequestId": "1", "modelSelection": {"ai": "claude"}}}})).1;
+    let run = |who: &str| { let v = run(who); v["result"]["structuredContent"]["chatId"].as_str().map(str::to_string).ok_or(v) };
+    let (x, y) = (run(&b).unwrap(), run(&a).unwrap());
+    assert_ne!(x, y, "one's answer is not the other's");
+    assert!(agents::get(&two.chat).unwrap().log_snapshot().iter().any(|e| e["kind"] == "apptool" && e["tool"] == "chat_launch"), "it stands in that Bot's chat");
+    for c in [&x, &y] { drop_chat(&agents::get(c).unwrap()); }
+    manager::remove_one(&two.seat());
+    assert!(agents::get(&two.chat).is_none(), "nobody wrote in it");
+}
+
+#[test]
+fn a_webhook_can_be_taken_out_and_grok_needs_one() {
+    let _s = serial();
+    let _bot = connected(200);
+    assert!(svc().ready());
+    post(json!({"hook": ""}));
+    assert!(svc().hook_key.is_empty() && !ready(S));
+    inbox(S);
+    assert!(!ready(S), "it never looks in by itself, so nothing would come of a message");
 }

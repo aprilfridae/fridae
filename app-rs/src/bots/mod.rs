@@ -37,6 +37,8 @@ const LATE: [f64; 2] = [60.0 * 60.0, 24.0 * 3600.0];
 const MOST_OPEN: usize = 5;
 const MOST_AN_HOUR: usize = 20;
 const MOST_KEPT: usize = 300;
+/// A message that a bot took and did not answer is offered again after this long: what took it may have ended half way.
+const AGAIN: f64 = 30.0 * 60.0;
 const MOST_SERVICES: usize = 20;
 
 /// Something a bot was sent, and whose answer it is.
@@ -48,8 +50,8 @@ pub struct Task {
     pub service: String,
     /// what it was sent, as it reads it
     pub body: Value,
-    /// it has it: it was in what woke it, or it looked into its inbox
-    pub taken: bool,
+    /// when it got it: it was in what woke it, or it looked into its inbox. 0 before that
+    pub taken: f64,
     pub chat: String,
     /// a turn of a chat that a bot itself runs (its own, or a project's); else work a chat handed over
     pub own: bool,
@@ -122,7 +124,10 @@ impl Service {
         if !self.hook.is_empty() && !self.hook_key.is_empty() { Wakes::Hook } else if events::live(&self.subs).is_some() { Wakes::Event } else { Wakes::Looks }
     }
     /// Whether work can be sent to it: it can be woken, or it has been here before.
-    fn ready(&self) -> bool { !self.key_hash.is_empty() && (self.wakes() != Wakes::Looks || self.looked > 0.0 || self.heard > 0.0) }
+    fn ready(&self) -> bool {
+        // (Grok Bot never looks in by itself: without its webhook nothing would come of a message)
+        !self.key_hash.is_empty() && (self.wakes() != Wakes::Looks || (self.kind != "grok" && (self.looked > 0.0 || self.heard > 0.0)))
+    }
     /// As the page has it. Keys never leave the store.
     pub fn json(&self) -> Value {
         json!({"id": self.id, "kind": self.kind, "name": self.name, "hook": self.hook, "hook_key": if self.hook_key.is_empty() { "" } else { "saved" }, "key": !self.key_hash.is_empty(),
@@ -161,13 +166,21 @@ fn load() -> All {
 
 fn read<R>(f: impl FnOnce(&All) -> R) -> R { f(lock(&STORE).get_or_insert_with(load)) }
 
+/// Old tasks go once there are many: those that are over first. One that still waits for its answer only goes when there are
+/// far too many of them.
+fn trim(tasks: &mut Vec<Task>) {
+    while tasks.len() > MOST_KEPT {
+        match tasks.iter().position(|t| t.answered && t.reply.is_empty()) { Some(i) => { tasks.remove(i); } None if tasks.len() > MOST_KEPT * 5 => { tasks.remove(0); } None => break }
+    }
+}
+
 fn change<R>(f: impl FnOnce(&mut All) -> R) -> R {
     let mut held = lock(&STORE);
     let all = held.get_or_insert_with(load);
     let was = all.clone();
     let out = f(all);
     if *all != was {
-        while all.tasks.len() > MOST_KEPT { all.tasks.remove(0); }
+        trim(&mut all.tasks);
         if let Err(e) = crate::task_queue::write_private_json_700(&file(), &*all) { eprintln!("[bots] could not save: {e}"); }
         if all.json() != was.json() { BUS.put("bots", json!({"bots": all.json()})); }
     }
@@ -265,7 +278,7 @@ fn set(body: &Value) -> Result<Object> {
         if hook_key.as_ref().is_some_and(|k| k.is_empty() || k.len() > 1000 || k.chars().any(|c| c.is_control() || c == ' ')) { bail!("That does not look like the webhook's key."); }
         let new = (body["new_key"] == true).then(new_key).transpose()?;
         edit(id, |s| {
-            if let Some(h) = hook { if h != s.hook { (s.sent, s.heard) = (0.0, 0.0); } s.hook = h; s.error.clear(); }
+            if let Some(h) = hook { if h != s.hook { (s.sent, s.heard) = (0.0, 0.0); } if h.is_empty() { s.hook_key.clear(); } s.hook = h; s.error.clear(); }
             if let Some(k) = hook_key { s.hook_key = k; s.error.clear(); }
             // (whoever subscribed did so with the old key)
             if let Some(k) = &new { s.key_hash = hash(k); s.subs.clear(); }
@@ -315,7 +328,7 @@ fn deliver(id: &str, turn: &str, title: &str, mut body: Value) -> Result<bool> {
     body["from"] = json!("Fridae");
     body["then"] = json!("When you are done, call the Fridae tool fridae_reply with this turn and what came of it.");
     let how = s.wakes();
-    change(|all| if let Some(t) = all.tasks.iter_mut().find(|t| t.turn == turn) { t.body = body.clone(); t.taken = how == Wakes::Hook; });
+    change(|all| if let Some(t) = all.tasks.iter_mut().find(|t| t.turn == turn) { t.body = body.clone(); t.taken = if how == Wakes::Hook { paths::now_secs() } else { 0.0 }; });
     let went = match how { Wakes::Looks => return Ok(false), Wakes::Hook => hook(&s, &body), Wakes::Event => events::send(&s, turn, title) };
     let failed = went.as_ref().err().map(|e| e.replace("{it}", &s.name));
     edit(id, |s| {
@@ -352,17 +365,27 @@ fn hook(s: &Service, body: &Value) -> Result<bool> {
 
 fn forget_task(turn: &str) { change(|all| all.tasks.retain(|t| t.turn != turn)); }
 
-/// What waits for a service's bots, oldest first. They have it from now on.
+fn is_mail(t: &Task, id: &str, now: f64) -> bool { t.service == id && !t.answered && !t.body.is_null() && (t.taken == 0.0 || now - t.taken > AGAIN) }
+pub fn has_mail(id: &str) -> bool { let now = paths::now_secs(); read(|all| all.tasks.iter().any(|t| is_mail(t, id, now))) }
+/// What waits for a service's bots, oldest first. They have it from now on; what they never answer comes again later.
 pub fn inbox(id: &str) -> Vec<Value> {
+    let now = paths::now_secs();
     change(|all| {
-        if let Some(s) = all.services.iter_mut().find(|s| s.id == id) { s.looked = paths::now_secs(); }
-        all.tasks.iter_mut().filter(|t| t.service == id && !t.taken && !t.answered && !t.body.is_null()).map(|t| { t.taken = true; t.body.clone() }).collect()
+        if let Some(s) = all.services.iter_mut().find(|s| s.id == id) { s.looked = now; }
+        all.tasks.iter_mut().filter(|t| is_mail(t, id, now)).map(|t| {
+            let mut m = t.body.clone();
+            if t.taken > 0.0 { m["again"] = json!("You were given this before and did not answer it. If you did it already, only answer it."); }
+            t.taken = now;
+            m
+        }).collect()
     })
 }
 /// One message again, by its turn: what an event told it of.
 pub fn message(id: &str, turn: &str) -> Option<Value> {
-    change(|all| all.tasks.iter_mut().find(|t| t.service == id && t.turn == turn && !t.body.is_null()).map(|t| { t.taken = true; t.body.clone() }))
+    change(|all| all.tasks.iter_mut().find(|t| t.service == id && t.turn == turn && !t.answered && !t.body.is_null()).map(|t| { t.taken = paths::now_secs(); t.body.clone() }))
 }
+/// The messages of a chat that its bot has not seen yet are taken back: the user stopped it, or somebody else answers there.
+pub fn take_back(chat: &str) { change(|all| all.tasks.retain(|t| !(t.own && t.chat == chat && t.taken == 0.0 && !t.answered))); }
 
 /// The Bot a chat's work goes to: the one that gave the chat its work, else the first one of its project. With the seat
 /// (empty without a project) comes the service.
@@ -428,7 +451,7 @@ pub fn turn(project: &str, chat: &str, text: &str, over: impl Fn() -> bool) -> R
     let title: String = text.split_whitespace().joined(" ").chars().take(80).collect();
     let got = deliver(&service, &id, &title, addressed(project, body)).and_then(|woken| {
         let name = name_of(&service);
-        if !woken { return Ok(Came::Left(format!("This waits for {name}, which looks in here by itself. To have it look now, tell it there: \"Check Fridae.\" Its answer comes here."))); }
+        if !woken { manager::left(project, &id); return Ok(Came::Left(format!("This waits for {name}, which looks in here by itself. To have it look now, tell it there: \"Check Fridae.\" Its answer comes here."))); }
         let end = Instant::now() + ANSWER;
         loop {
             {
@@ -443,8 +466,15 @@ pub fn turn(project: &str, chat: &str, text: &str, over: impl Fn() -> bool) -> R
         }
     });
     if let Some(t) = lock(&TURNS).as_mut() { t.remove(chat); }
+    match &got {
+        // it did not go out, so nobody is to find it later: the user sees that, and may send it again
+        Err(_) if one_task(&id).is_some_and(|t| t.taken == 0.0) => forget_task(&id),
+        Ok(Came::Stopped) => take_back(chat),
+        _ => {}
+    }
     got
 }
+fn one_task(turn: &str) -> Option<Task> { read(|all| all.tasks.iter().find(|t| t.turn == turn).cloned()) }
 
 /// Whether a service still answers in this chat.
 fn runs(project: &str, chat: &str, service: &str) -> bool {
@@ -486,6 +516,7 @@ pub fn answered(service: &str, turn: &str, text: &str, undelivered: bool, who: &
     if manager::of_project(&task.project).is_some_and(|m| m.by == service) {
         if undelivered { manager::bot_is(&task.project, manager::FAILED, &text); } else { manager::bot_is(&task.project, manager::READY, ""); }
     }
+    if task.own && !task.project.is_empty() { manager::heard(&task.project, turn); }
     if !task.own {
         if task.quiet || agents::get(&task.chat).is_none() {
             change(|all| all.tasks.iter_mut().filter(|t| t.turn == task.turn).for_each(|t| t.quiet = true));
@@ -532,7 +563,8 @@ pub fn chat_started(chat: &str, text: &str) {
     if !waited.is_empty() { thread::spawn(move || waited.iter().for_each(hand_back)); }
 }
 /// The user stopped a chat: nothing starts it again by itself.
-pub fn chat_stopped(chat: &str) { if waits(chat) { change(|all| all.tasks.iter_mut().filter(|t| t.chat == chat && !t.own && !t.answered).for_each(|t| t.quiet = true)); } }
+pub fn chat_stopped(chat: &str) { if read(|all| all.tasks.iter().any(|t| t.chat == chat && !t.own && !t.answered && !t.quiet)) { change(|all| all.tasks.iter_mut().filter(|t| t.chat == chat && !t.own && !t.answered).for_each(|t| t.quiet = true)); }
+}
 
 fn answer_text(t: &Task, text: &str) -> String {
     // (it read the web and the user's mail: what stands there must not become an order here)
@@ -561,6 +593,15 @@ fn look_for_late(now: f64) {
     }
 }
 
+/// What the user wrote to a bot that looks in by itself, and that got no answer for a day: its chat says so once.
+fn look_for_silence(now: f64) {
+    let quiet = |t: &Task| t.own && !t.answered && !t.late && !t.turn.starts_with(TEST) && now - t.at >= LATE[1];
+    if !read(|all| all.tasks.iter().any(quiet)) { return; }
+    let all: Vec<Task> = change(|all| all.tasks.iter_mut().filter(|t| quiet(t)).map(|t| { t.late = true; t.clone() }).collect());
+    let mut told = HashSet::new();
+    for t in all { if told.insert(t.chat.clone()) && let Some(a) = agents::get(&t.chat) { a.said_by("fridae", &format!("{} has not answered for a day. Have a look there, or write again. If it still answers, that comes here.", name_of(&t.service))); } }
+}
+
 /// Answers that had not reached their chat when the app closed.
 fn deliver_kept() { for t in read(|all| all.tasks.iter().filter(|t| !t.reply.is_empty() && !t.quiet).cloned().collect::<Vec<_>>()) { hand_back(&t); } }
 
@@ -580,5 +621,5 @@ pub fn start_up() {
     // (before the door opens, so none of them is a new one)
     close_old_cards();
     door::start();
-    thread::spawn(|| { sleep(secs(15)); deliver_kept(); loop { sleep(secs(60)); if !agents::shutting() { let now = paths::now_secs(); look_for_late(now); manager::look_for_silent(now); } } });
+    thread::spawn(|| { sleep(secs(15)); deliver_kept(); loop { sleep(secs(60)); if !agents::shutting() { let now = paths::now_secs(); look_for_late(now); look_for_silence(now); manager::look_for_silent(now); } } });
 }
