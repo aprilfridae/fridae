@@ -99,6 +99,7 @@ export type ThreadCardRow = {
   /** what it is doing now, in plain words; "" while it is free, or waits for the user */ doing: string;
   /** the project's manager: how its jobs stand, in words ("" = none open); undefined for every other chat */ jobs?: string;
   /** a Bot answers here, not one of the AIs: how it is */ bot?: Mood;
+  /** the jobs it has finished */ finished?: number;
 };
 /** A section's or a group's heading: folds what is under it. */
 export type SecRow = { t: "sec"; key: string; id: string; label: string; n: number; open: boolean; grp: boolean; first: boolean; tip: string };
@@ -233,7 +234,7 @@ export function rowsOf(s: Slice): Row[] {
       count: xs.length, open, active, tip, ai: item.ai, pinned: pins.has(item.id), asking, updated: item.ts,
       unread, draft, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent && !runner && item.id !== s.bot, branch: item.branch,
       since: p?.busy && !p.asking ? p.since || 0 : 0, doing: p?.busy && !p.asking ? p.doing || "" : "",
-      ...(runner?.by === "grok" ? { bot: moodOf(runner, countJobs(runner, chats)) } : item.id === s.bot ? { bot: p?.busy ? "busy" as const : "calm" as const } : null),
+      ...(runner?.by === "grok" ? { bot: moodOf(runner, countJobs(runner, chats)), finished: countJobs(runner, chats).done } : item.id === s.bot ? { bot: p?.busy ? "busy" as const : "calm" as const } : null),
       ...(runner ? { jobs: countShort(countJobs(runner, chats)) } : null),
     });
 

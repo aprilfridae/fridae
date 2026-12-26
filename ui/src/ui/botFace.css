@@ -1,24 +1,2 @@
-/* The Bots' faces. */
+/* The Bots' faces. How they move is in botMotion.ts. */
 .bot-face { flex: none; display: block; overflow: visible; }
-.bot-face :is(.bf-eye, .bf-body, .bf-look) { transform-box: fill-box; transform-origin: center; }
-.bf-look { transition: transform 260ms cubic-bezier(.22,1,.36,1); }
-.bf-smile { opacity: 0; }
-.bot-face.alive.is-calm .bf-eye { animation: bf-blink 5.2s var(--bf-wait, 0s) infinite; }
-.bot-face.alive.is-calm .bf-look { animation: bf-glance 11s var(--bf-wait, 0s) ease-in-out infinite; }
-.bot-face.is-busy .bf-look { animation: bf-read 2.6s var(--bf-wait, 0s) ease-in-out infinite; }
-.bot-face.is-busy .bf-eye { animation: bf-blink 3.9s var(--bf-wait, 0s) infinite; }
-.bot-face.is-needs .bf-look { transform: translateY(-.6px); }
-.bot-face.is-needs .bf-eye { transform: scale(1.16, 1.12); }
-.bot-face.is-needs .bf-body, .bot-face.is-needs .bf-look { animation: bf-hop 3.4s var(--bf-wait, 0s) ease-in-out infinite; }
-.bot-face.is-asleep .bf-eye { transform: translateY(2px) scaleY(.26); }
-.bot-face.is-asleep .bf-body { animation: bf-breathe 3.2s ease-in-out infinite; }
-.bot-face.is-asleep { opacity: .7; }
-/* pointed at, it is glad */
-:is(button, a, .pmg-block):hover > .bot-face:not(.is-asleep) .bf-eyes, .bot-face:not(.is-asleep):hover .bf-eyes { opacity: 0; }
-:is(button, a, .pmg-block):hover > .bot-face:not(.is-asleep) .bf-smile, .bot-face:not(.is-asleep):hover .bf-smile { opacity: 1; }
-@keyframes bf-blink { 0%, 93%, 100% { transform: scaleY(1); } 96.5% { transform: scaleY(.1); } }
-@keyframes bf-glance { 0%, 38%, 100% { transform: none; } 44%, 58% { transform: translate(-2.4px, .6px); } 64%, 82% { transform: translate(2px, -1.2px); } 88% { transform: none; } }
-@keyframes bf-read { 0%, 100% { transform: translate(-2.6px, 1px); } 46%, 54% { transform: translate(2.6px, 1px); } }
-@keyframes bf-hop { 0%, 78%, 100% { translate: 0 0; } 84% { translate: 0 -2.2px; } 90% { translate: 0 0; } 94% { translate: 0 -1px; } }
-@keyframes bf-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.035, .97); } }
-@media (prefers-reduced-motion: reduce) { .bot-face * { animation: none !important; transition: none !important; } }

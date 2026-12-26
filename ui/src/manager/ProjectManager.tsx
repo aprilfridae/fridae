@@ -46,7 +46,7 @@ export function ProjectManager({ project }: { project: string }) {
   return (
     <div class="ps-settings"><div class="pmg-block" id="pd-manager-part">
       <div class="ps-line">
-        {byBot && <BotFace name={projectName(project)} color={projectBadgeFor(projects, project, projectName(project)).bg} size={40} alive mood={!m ? "asleep" : moodOf(m, countJobs(m, chats))} />}
+        {byBot && <BotFace name={projectName(project)} color={projectBadgeFor(projects, project, projectName(project)).bg} size={40} mood={!m ? "asleep" : moodOf(m, countJobs(m, chats))} />}
         <label class="pmg-say" for="pd-manager"><span>{byBot ? name : "Project manager"}</span><small role="status" class={m?.bot?.state === "failed" ? "bad" : ""}>{about}</small></label>
         {m && !making && <button type="button" class="pd-btn sm" id="pd-manager-open" onClick={() => { closeProject(); void openManager(project); }}>Open</button>}
         <Switch id="pd-manager" on={!!m} disabled={busy || making || ready === undefined} onChange={(on) => change({ action: on ? "on" : "off" })} />

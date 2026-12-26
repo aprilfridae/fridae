@@ -76,7 +76,7 @@ export const FewRowView = memo(function FewRowView({ n }: Omit<FewRow, "t" | "ke
 });
 
 export const ThreadCardRowView = memo(function ThreadCardRowView({
-  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, draft, wake, sec, act: canAct, branch, since, doing, jobs, bot,
+  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, draft, wake, sec, act: canAct, branch, since, doing, jobs, bot, finished,
 }: Omit<ThreadCardRow, "t" | "key" | "projectPath" | "updated" | "pinned">) {
   const many = count === 1 ? "expert" : count + " experts";
   const toggleExperts = (ev: Event) => {
@@ -91,7 +91,7 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
         data-k={"c:" + id} title={tip} aria-current={on ? "page" : undefined}
         onClick={() => (saved ? void host.openSaved(id, "chat") : host.openChat(id))}
       >
-        {bot && <BotFace name={projectName} color={badge.bg} size={32} mood={bot} alive={on} />}
+        {bot && <BotFace name={projectName} color={badge.bg} size={32} mood={bot} done={finished} />}
         <div class="t3-top">
           <span class="t3-title">{name}</span>
           <span class="t3-meta">

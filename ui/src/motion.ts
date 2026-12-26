@@ -64,8 +64,9 @@ export class Pace {
   get on() { return !!(this.raf || this.timer); }
   ask(fn: (now: number) => void) {
     if (this.on) return;
-    const frame = () => { this.timer = 0; this.raf = requestAnimationFrame((now) => { this.raf = 0; this.last = now; fn(now); }); };
-    /* a few ms early, so the frame it is meant for is not missed */
+    const frame = () => { this.timer = 0; this.raf = requestAnimationFrame((now) => { this.raf = 0; this.last = performance.now(); fn(now); }); };
+    /* a few ms early, so the frame it is meant for is not missed. (Counted from when the last one was really drawn: its own
+       time can lie well before that.) */
     const left = this.ms - 4 - (performance.now() - this.last);
     if (left > 0) this.timer = setTimeout(frame, left); else frame();
   }
