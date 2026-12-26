@@ -96,7 +96,7 @@ test("a project's Bot is first in its project, and in a section of its own among
   const s = store.get(), chats = [chat("c-a"), chat("c-b", { project: "/p/b" }), chat("c-other")];
   const rows = (scope: string) => rowsOf({ ...s, projects: [{ path: "/p/a", name: "A" }, { path: "/p/b", name: "B" }], chats, defaultAi: "claude", scope, managers: bots });
   const one = rows("a")[0] as ThreadCardRow;
-  assert.deepEqual([one.id, one.bot], ["c-a", true]);
+  assert.deepEqual([one.id, one.bot], ["c-a", "calm"]);
   const [head, box] = rows("__all__") as any[];
   assert.deepEqual([head.id, head.n, box.rows.map((r: any) => r.id)], ["bots", 2, ["c-b", "c-a"]], "the one that needs the user comes first");
 });
