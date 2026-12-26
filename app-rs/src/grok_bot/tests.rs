@@ -405,6 +405,7 @@ fn it_runs_the_app_from_its_own_chat() {
     let chat = made["structuredContent"]["chatId"].as_str().unwrap_or_else(|| panic!("{made}")).to_string();
     assert_eq!(agents::get(&chat).unwrap().name(), "Footer");
     assert!(home.log_snapshot().iter().any(|e| e["kind"] == "apptool" && e["tool"] == "chat_launch" && e["status"] == "done"), "the user sees it in the Bot's chat");
+    assert!(home.log_snapshot().iter().any(|e| e["kind"] == "model" && e["name"] == "Grok Bot"), "under its own name");
     assert_eq!(at_door("chat_update", json!({"action": "rename", "chatId": chat, "title": "The footer"}))["result"]["isError"], false);
     assert_eq!(agents::get(&chat).unwrap().name(), "The footer");
     // what always needs a yes asks for it in the Bot's chat, though no turn runs there

@@ -6,6 +6,7 @@
 //! is one. Running commands and code directly is not among the tools, and what always needs the user's yes (`access::
 //! environment_gate`) asks them in the Bot's chat.
 
+use crate::app_mcp::Access;
 use crate::manager::{self, DONE, NEEDS, STOPPED, Start};
 use crate::prelude::*;
 use std::net::{TcpListener, TcpStream};
@@ -221,6 +222,9 @@ const FRIDAE: [&str; 21] = [
 fn app_tool(name: &str, args: &Value) -> Result<Value, (i64, String)> {
     let home = super::home().map_err(|e| (-32603, e))?;
     let scope = crate::app_mcp::keys::Scope { chat: home.id.clone(), ai: super::AI.into(), subagent: false, namespace: super::AI.into() };
+    // what it does there by itself, in no turn, stands under its own name and not the chat's AI's
+    let looks = crate::app_mcp::registry().iter().any(|d| d.name == name && matches!((d.access)(&args.as_object().cloned().unwrap_or_default()), Access::Reads | Access::ReadsAsCaller));
+    if !looks && !home.is_working() { home.put("model", json!({"name": "Grok Bot", "reported": true})); }
     let out = crate::app_mcp::call_tool(&scope, name, args.clone(), &AtomicBool::new(false), crate::app_mcp::exposure::Mode::Full);
     home.save();
     out

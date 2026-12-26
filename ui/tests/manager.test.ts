@@ -90,3 +90,9 @@ test("a job that waits for Grok Bot says so", () => {
   const j: Job = { id: "j1", title: "Prices", chat: "c1", state: "working", note: "Waiting for Grok Bot", after: [], at: 1 };
   assert.equal(jobNow(j, [j]).words, "Waiting for Grok Bot");
 });
+test("Grok Bot's chat is first in every project", () => {
+  const s = store.get(), chats = [chat("c-lead"), chat("c-bot", { project: "", started: false }), chat("c-other")];
+  const rows = (bot: string) => rowsOf({ ...s, projects: [{ path: "/p/a", name: "A" }], chats, defaultAi: "claude", scope: "a", managers: { "/p/a": manager([]) }, bot });
+  assert.deepEqual(rows("c-bot").filter((r) => r.t === "card").map((r) => (r as ThreadCardRow).id), ["c-bot", "c-lead"]);
+  assert.deepEqual(rows("").filter((r) => r.t === "card").map((r) => (r as ThreadCardRow).id), ["c-lead"]);
+});

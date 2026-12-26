@@ -131,7 +131,7 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
                 {CHEVRON}<span>{count}</span>
               </span>
             )}
-            <span class="t3-ai" title={AI_NAME[ai] || ai}><AiLogo ai={ai} size={14} /></span>
+            {ai && <span class="t3-ai" title={AI_NAME[ai] || ai}><AiLogo ai={ai} size={14} /></span>}
           </span>
         </div>
       </button>
