@@ -295,3 +295,14 @@ test("a chat needs the user while a question or an app card is open", () => {
   say({ kind: "appcard_done", card: "k", outcome: "allowed" });
   assert.equal(p.asking, false);
 });
+
+test("a card in a chat from an earlier run is over, but one from outside waits for its answer", () => {
+  const p = setupPane("c-cards"), say = (e: any) => event(p, { id: 1, agent: p.id, ...e });
+  p.replay = true;
+  say({ kind: "appcard", card: "old", title: "Remove project" });
+  assert.equal(p.asking, false);
+  say({ kind: "appcard", card: "bot", title: "Remove project", outside: true });
+  assert.equal(p.asking, true);
+  say({ kind: "appcard_done", card: "bot", outcome: "declined" });
+  assert.equal(p.asking, false);
+});

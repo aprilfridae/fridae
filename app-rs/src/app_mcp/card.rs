@@ -72,7 +72,10 @@ fn pending<R>(f: impl FnOnce(&mut HashMap<String, (String, Option<bool>)>) -> R)
 pub fn ask(agent: &Arc<agents::Agent>, ai: &str, spec: CardSpec, cancelled: &AtomicBool) -> Answer {
     let card = rc::random_hex(16);
     pending(|p| p.insert(card.clone(), (agent.id.clone(), None)));
-    agent.put("appcard", json!({"card": card, "title": spec.title, "text": spec.text, "allow": spec.allow}));
+    let mut shown = json!({"card": card, "title": spec.title, "text": spec.text, "allow": spec.allow});
+    // the page takes a card in a chat that is not at work for one left over from an earlier run: not Grok Bot's
+    if ai == crate::grok_bot::AI { shown["outside"] = json!(true); }
+    agent.put("appcard", shown);
     let (started, wait, turn) = (Instant::now(), wait_for(ai), turn_of(agent));
     let answer = loop {
         // the run ended or restarted (another turn began, perhaps within one poll): the card was for that run, so it

@@ -411,7 +411,14 @@ fn it_runs_the_app_from_its_own_chat() {
     // what always needs a yes asks for it in the Bot's chat, though no turn runs there
     let card = answer_card(&home, false);
     let no = at_door("project_delete", json!({"projectId": id, "force": true}));
-    assert!(no.to_string().contains("declined") && card.join().unwrap()["title"] == "Remove project" && projects::known(&r.project), "{no}");
+    assert!(no.to_string().contains("declined") && projects::known(&r.project), "{no}");
+    let card = card.join().unwrap();
+    assert!(card["title"] == "Remove project" && card["outside"] == true, "{card}");
+    // one that was open when the app closed is closed at the next start
+    home.put("appcard", json!({"card": "left", "title": "Remove project"}));
+    close_old_cards();
+    close_old_cards();
+    assert_eq!(home.log_snapshot().iter().filter(|e| e["kind"] == "appcard_done" && e["card"] == "left").count(), 1);
     api_post(&json!({"manages": false}));
     refused("chat_update", json!({"action": "rename", "chatId": chat, "title": "x"}));
     drop_chat(&agents::get(&chat).unwrap());

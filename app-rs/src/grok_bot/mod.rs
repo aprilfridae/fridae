@@ -402,7 +402,19 @@ fn is_late(t: &Task, now: f64) -> bool { !t.own && !t.answered && !t.late && !t.
 /// Answers that had not reached their chat when the app closed.
 fn deliver_kept() { for t in read(|l| l.tasks.iter().filter(|t| !t.reply.is_empty() && !t.quiet).cloned().collect::<Vec<_>>()) { hand_back(&t); } }
 
+/// Cards that waited in its chat when the app closed: nobody waits for their answer any more.
+fn close_old_cards() {
+    let Some(a) = agents::get(&read(|l| l.chat.clone())) else { return };
+    let log = a.log_snapshot();
+    let over: HashSet<&str> = log.iter().filter(|e| e["kind"] == "appcard_done").map(|e| e.text("card")).collect();
+    for e in log.iter().filter(|e| e["kind"] == "appcard" && !over.contains(e.text("card"))) {
+        a.put("appcard_done", json!({"card": e["card"], "title": e["title"], "outcome": "cancelled"}));
+    }
+}
+
 pub fn start_up() {
+    // (before the door opens, so none of them is a new one)
+    close_old_cards();
     door::start();
     thread::spawn(|| { sleep(secs(15)); deliver_kept(); loop { sleep(secs(60)); if !agents::shutting() { look_for_late(paths::now_secs()); } } });
 }
