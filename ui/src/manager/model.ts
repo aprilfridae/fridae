@@ -85,6 +85,10 @@ export function countJobs(m: Manager, chats: readonly Chat[]): Counts {
   for (const j of m.jobs) n[jobNow(j, m.jobs, chats.find((c) => c.id === j.chat)).state]++;
   return n;
 }
+/** What a project's Bot shows on its face. */
+export function moodOf(m: Manager, n: Counts): "calm" | "busy" | "needs" | "asleep" {
+  return m.bot?.state === "making" ? "asleep" : n.needs ? "needs" : n.working ? "busy" : "calm";
+}
 /** "3 working · 1 needs you · 2 waiting", the part that counts first; "" with nothing open. */
 export function countWords(n: Counts): string {
   return [n.needs && `${n.needs} ${n.needs === 1 ? "needs" : "need"} you`, n.working && `${n.working} working`, n.waiting && `${n.waiting} waiting`, n.stopped && `${n.stopped} stopped`]

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { store, type Chat } from "../src/store";
-import { countJobs, countShort, countWords, inOrder, jobNow, managerByChat, managers, onManagerEvent, type Job, type Manager } from "../src/manager/model";
+import { countJobs, countShort, countWords, inOrder, jobNow, managerByChat, managers, moodOf, onManagerEvent, type Job, type Manager } from "../src/manager/model";
+import { shapeOf } from "../src/ui/BotFace";
 import { botChat, botLink, botSays, setupMessage, type Bot } from "../src/settings/botLink";
 import { rowsOf, type ThreadCardRow } from "../src/sidebar/model";
 
@@ -102,4 +103,9 @@ test("a project's Bot is first in its project, and in a section of its own among
 test("what the Bot does itself says so in its own words", () => {
   const j = job("j1", "working", { own: "browser", note: "Reading the price page", at: 5 });
   assert.deepEqual(jobNow(j, [j]), { state: "working", words: "Reading the price page", since: 5000 });
+});
+test("a Bot keeps its shape, and its face says how it is", () => {
+  assert.equal(shapeOf("Field Notes"), shapeOf("Field Notes"));
+  const face = (jobs: Job[], more: Partial<Manager> = {}) => { const m = manager(jobs, { by: "grok", ...more }); return moodOf(m, countJobs(m, [])); };
+  assert.deepEqual([face([]), face([job("j1", "working")]), face([job("j1", "working"), job("j2", "needs")]), face([], { bot: { name: "A Bot", state: "making" } })], ["calm", "busy", "needs", "asleep"]);
 });

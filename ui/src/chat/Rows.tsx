@@ -8,6 +8,7 @@ import { zoom } from "../review/zoom";
 import { Waiting } from "../review/Waiting";
 import { pressOpenCode, pressSignIn } from "../ai";
 import { H } from "./host";
+import { ProjectBotFace } from "../manager/ProjectBotFace";
 import { canSteer } from "./busySend";
 import { revealRow } from "./Timeline";
 import { askNight, loadOlder, drop, fresh, frontCard, nightOpen, paintNightTag, partChanged, tlOf, toLatest, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
@@ -303,7 +304,7 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
   return null;
 }, (a, b) => a.pt === b.pt && a.v === b.v);
 
-const TurnLabel = ({ row }: { row: Row }) => <div class="label">{row.label}{row.acct && <span class="acct">{" · " + row.acct}</span>}</div>;
+const TurnLabel = ({ row }: { row: Row }) => <div class="label">{row.label && <ProjectBotFace bot={row.label} size={22} still />}{row.label}{row.acct && <span class="acct">{" · " + row.acct}</span>}</div>;
 
 function EmptyTurn({ row }: { row: Row }) {
   useChatStatusTick(row.p);

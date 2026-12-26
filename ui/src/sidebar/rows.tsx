@@ -10,7 +10,7 @@ import { AiLogo, AI_NAME } from "../ui/AiLogo";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { Stars, useTook } from "../chat/Twinkle";
 import { stroke } from "../ui/icons";
-import { BotMark } from "../ui/BotMark";
+import { BotFace } from "../ui/BotFace";
 import { spell } from "../util";
 
 const WorkAtom = () => <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>;
@@ -87,10 +87,11 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
     <div class="s-chat t3-card-wrap">
       <button
         type="button"
-        class={"s-row t3-card" + (on ? " on" : "") + (saved ? " saved" : "") + (unread ? " is-unread" : "") + (sec === "settled" || sec === "snoozed" ? " quiet" : "") + (canAct ? " can-act" : "")}
+        class={"s-row t3-card" + (on ? " on" : "") + (saved ? " saved" : "") + (unread ? " is-unread" : "") + (sec === "settled" || sec === "snoozed" ? " quiet" : "") + (canAct ? " can-act" : "") + (bot ? " bot" : "")}
         data-k={"c:" + id} title={tip} aria-current={on ? "page" : undefined}
         onClick={() => (saved ? void host.openSaved(id, "chat") : host.openChat(id))}
       >
+        {bot && <BotFace name={projectName} color={badge.bg} size={32} mood={bot} alive={on} />}
         <div class="t3-top">
           <span class="t3-title">{name}</span>
           <span class="t3-meta">
@@ -113,7 +114,7 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
         <div class="t3-bot">
           <span class="t3-context">
             <span class="t3-proj">
-              <ProjectBadgeMark badge={badge} />
+              {!bot && <ProjectBadgeMark badge={badge} />}
               <span class={"t3-proj-name" + (doing || jobs ? " t3-doing" : "")}>{jobs || doing || projectName}</span>
               {branch && <span class="t3-branch" role="img" aria-label={"On its own branch, " + branch} title={branch}>{BRANCH}</span>}
             </span>
@@ -132,7 +133,6 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
                 {CHEVRON}<span>{count}</span>
               </span>
             )}
-            {bot && <span class="t3-ai" title="Its Bot in Grok Bot">{BotMark}</span>}
             {ai && !bot && <span class="t3-ai" title={AI_NAME[ai] || ai}><AiLogo ai={ai} size={14} /></span>}
           </span>
         </div>

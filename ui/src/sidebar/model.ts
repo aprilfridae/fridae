@@ -8,7 +8,8 @@ import { noteWhen, pageStart, shrink, xpOld, xpOpen, xpTab, xpWhen } from "./fol
 import { projectBadge, shortAgo, type ProjectBadge } from "./badge";
 import { ALL_PROJECTS } from "./scope";
 import { groupProjects, projectBadgeFor, resolveActiveScope } from "./ProjectBar";
-import { countJobs, countShort, type Manager } from "../manager/model";
+import type { Mood } from "../ui/BotFace";
+import { countJobs, countShort, moodOf, type Manager } from "../manager/model";
 import { SECTIONS, SETTLED_FIRST, orgOf, secOpen, settledAll, settling, snoozedNow, wakeLabel, type SecId } from "./org";
 
 export const BOXES: [string, string][] = [["game", "Games"], ["program", "Programs"], ["website", "Websites"]];
@@ -97,7 +98,7 @@ export type ThreadCardRow = {
   /** when the turn it works on began; 0 while it is free, or waits for the user */ since: number;
   /** what it is doing now, in plain words; "" while it is free, or waits for the user */ doing: string;
   /** the project's manager: how its jobs stand, in words ("" = none open); undefined for every other chat */ jobs?: string;
-  /** a Bot answers here, not one of the AIs */ bot?: boolean;
+  /** a Bot answers here, not one of the AIs: how it is */ bot?: Mood;
 };
 /** A section's or a group's heading: folds what is under it. */
 export type SecRow = { t: "sec"; key: string; id: string; label: string; n: number; open: boolean; grp: boolean; first: boolean; tip: string };
@@ -232,7 +233,7 @@ export function rowsOf(s: Slice): Row[] {
       count: xs.length, open, active, tip, ai: item.ai, pinned: pins.has(item.id), asking, updated: item.ts,
       unread, draft, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent && !runner && item.id !== s.bot, branch: item.branch,
       since: p?.busy && !p.asking ? p.since || 0 : 0, doing: p?.busy && !p.asking ? p.doing || "" : "",
-      ...(item.id === s.bot || runner?.by === "grok" ? { bot: true } : null),
+      ...(runner?.by === "grok" ? { bot: moodOf(runner, countJobs(runner, chats)) } : item.id === s.bot ? { bot: p?.busy ? "busy" as const : "calm" as const } : null),
       ...(runner ? { jobs: countShort(countJobs(runner, chats)) } : null),
     });
 

@@ -237,6 +237,8 @@ body:is(.setup, .usage, .promos-side) .sb-dim { display: none; }
 .t3-host-ico { flex: none; opacity: 0.78; }
 .t3-branch { flex: none; display: inline-flex; color: var(--faint); }
 .t3-card:hover .t3-branch, .t3-card.on .t3-branch { color: var(--side-dim); }
+.s-chat > .s-row.t3-card.bot { position: relative; padding-left: 53px; min-height: 52px; gap: 3px; }
+.t3-card.bot > .bot-face { position: absolute; left: 11px; top: 50%; margin-top: -16px; }
 .t3-bot-r { flex: none; display: inline-flex; align-items: center; gap: 6px; }
 .t3-xp-btn { display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 5px; border-radius: 5px; font-size: 11px; color: var(--dim); background: var(--hover); transition: background-color 140ms ease, color 140ms ease; }
 .t3-xp-btn:hover { background: var(--press); color: var(--side-ink); }
