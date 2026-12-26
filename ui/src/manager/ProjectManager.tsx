@@ -82,8 +82,8 @@ function GrokBot({ m, busy, change }: { m: Manager; busy: boolean; change(b: Rec
   const copyKey = async () => { const r = await change({ action: "grok", new_key: true }); if (r.key) await copy("key", r.key); };
   const test = async () => {
     setTesting(true);
-    await change({ action: "grok", hook: hook.trim(), ...(hookKey.trim() ? { hook_key: hookKey.trim() } : {}), test: true });
-    setTesting(false); setHookKey("");
+    const r = await change({ action: "grok", hook: hook.trim(), ...(hookKey.trim() ? { hook_key: hookKey.trim() } : {}), test: true });
+    setTesting(false); if (r.ok) setHookKey("");
   };
   const now = Date.now() / 1000, heard = m.grok.heard > 0, waits = m.grok.sent > m.grok.heard;
   const said = m.grok.error ? m.grok.error : heard && !waits ? `Connected. Grok Bot last answered ${ago(m.grok.heard)}.`

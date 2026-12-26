@@ -54,4 +54,5 @@
 .pmg-row .pd-btn { min-height: 34px; }
 .pmg-said { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--dim); }
 .pmg-said.bad { color: var(--bad-ink); }
+.pmg-block > .pmg-said { padding-bottom: 14px; }
 @media (prefers-reduced-motion: reduce) { .mg-fold, .pmg-open, .mg-chev { transition: none !important; } }
