@@ -42,18 +42,7 @@
 .pmg-step button:hover:not(:disabled) { color: var(--text); }
 .pmg-step button:disabled { opacity: .35; }
 .pmg-step output { min-width: 20px; text-align: center; font-size: 13px; font-variant-numeric: tabular-nums; }
-.pmg-grok { display: grid; gap: 14px; padding: 4px 0 16px; }
-.pmg-grok ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; counter-reset: s; }
-.pmg-grok li { display: grid; grid-template-columns: 20px minmax(0,1fr); gap: 4px 8px; font-size: 13px; line-height: 1.45; counter-increment: s; }
-.pmg-grok li::before { content: counter(s); color: var(--faint); font-variant-numeric: tabular-nums; }
-.pmg-grok li > * { grid-column: 2; }
-.pmg-grok li > :first-child { grid-row: 1; }
-.pmg-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
-.pmg-row .pd-input { flex: 1 1 200px; min-width: 0; height: 34px; border-color: var(--outline); }
-.pmg-row .pd-btn { min-height: 34px; }
 .pmg-said { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--dim); }
 .pmg-said.bad { color: var(--bad-ink); }
 .pmg-block > .pmg-said { padding-bottom: 14px; }
 @media (prefers-reduced-motion: reduce) { .mg-fold, .pmg-open, .mg-chev { transition: none !important; } }
-.pmg-bot { display: block; margin: 0 0 14px; font-size: 12px; color: var(--dim); }
-.pmg-bot:hover { color: var(--text); }

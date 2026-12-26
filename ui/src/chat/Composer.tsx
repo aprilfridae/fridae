@@ -426,7 +426,7 @@ function QuotesTray({ quotes }: { quotes: ReplyQuote[] }) {
 export function Dock() {
   useTick();
   const followUp = useStore("followUp"), p = H.agents.get(H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
-  const v = voice.use(), runs = managerByChat(managers.use(), p?.id || ""), grokRuns = runs?.by === "grok" && !!runs.grok.hook;
+  const v = voice.use(), runs = managerByChat(managers.use(), p?.id || ""), grokRuns = runs?.by === "grok" && runs.grok_ready;
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
   const inlinePaste = useRef(false);
   const wasBusyRef = useRef<{ id: string; busy: boolean }>({ id: "", busy: false });

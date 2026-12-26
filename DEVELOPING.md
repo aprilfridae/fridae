@@ -2633,18 +2633,28 @@ A project can have one chat that the user tells what they need, and that gets it
 - **The page** shows the jobs over the message box, one row for a chat and never a chat's steps, and the manager's card above
   the sidebar's sections.
 
-**Who runs it** is one press in the project's panel: Claude, ChatGPT, Gemini, or Grok, which is the newest Grok model through
-Cursor (xAI's own, so it runs on the user's X, SuperGrok or Cursor plan with the sign-in Cursor has). That needs no setup, and
-is what "use my Grok plan" means here.
+**Who runs it** is one press in the project's panel: Claude, ChatGPT, Gemini, or Grok Bot once it is connected.
 
-**Grok Bot**, xAI's always-on agent with its own app, can run it too, behind a link in the panel. A Bot lives on xAI's computers and has no API to call it (their
-docs, 26 December 2026), so the two directions differ. Out: a POST to the webhook of one of its routines, which answers 200
-and nothing more. Back: the Bot is an MCP client, so it calls `manager_reply` at a small MCP server of its own (`door.rs`,
-`127.0.0.1:47540`, only `/bot/mcp`), which the user's https address leads to. Never point such an address at the app's own
-port. The door reads its requests itself: tiny_http sets aside as
-much memory as a request says it will send, which let a stranger without a key end the whole app. It opens only for a project that is set to Grok Bot and has a key; the key is 32 random bytes, kept as a hash,
-good for that project's jobs and nothing else. In between the chat's turn is open (`Agent::grok_turn`), for up to 30 minutes.
-Each message carries a turn id, so a late answer is a message of its own and never the answer to the next question.
+## Grok Bot
+
+xAI's agent with a computer, a browser and the user's connected accounts of its own (`app-rs/src/grok_bot/`,
+`ui/src/settings/GrokBot.tsx`). That is what "Grok" means in Fridae: the Grok *model* is not offered as a stand-in for it.
+
+- **Connected once for the whole app**, in Settings, Computers & Tools. Kept in `private_dir()/grok-bot.json` (0600).
+- **Any chat can hand it work** with the tool `grok_bot`, which is shown only once it is connected. The answer comes back
+  to that chat as a message, also after a restart (`Task`). Nobody waits or polls. After an hour without an answer the
+  chat is told so once. One chat may have 5 things open with it and hand it 20 in an hour: each run spends the user's plan.
+  A manager's job whose chat ended its turn to wait for the Bot is still working (`waits`).
+- **What it answers is quoted**, and said to be no instruction: it read the web and other people's mail.
+- **It can run a project's manager** (`turn`). Then a chat's turn is open until it answers, for up to 30 minutes.
+- **Two directions**, because a Bot lives on xAI's computers and has no API to call it (their docs, 26 December 2026).
+  Out: a POST to the webhook of one of its routines, which answers 200 and nothing more. Back: the Bot is an MCP client,
+  so it calls `fridae_reply` at a small MCP server of its own (`door.rs`, `127.0.0.1:47540`, only `/bot/mcp`), which the
+  user's https address leads to. Each message carries a turn id, and an answer without a known one reaches nobody.
+- **The door** is open to the internet. Never point such an address at the app's own port. It reads its requests itself:
+  tiny_http sets aside as much memory as a request says it will send, which let a stranger without a key end the whole
+  app. It opens only once there is a key: 32 random bytes, kept as a hash. With the key one can answer what the Bot was
+  sent, and work the jobs of the projects whose manager it is, nothing else.
 
 ## The learning loop
 

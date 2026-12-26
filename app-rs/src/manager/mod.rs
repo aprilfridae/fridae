@@ -1,20 +1,18 @@
 //! A project's manager: one chat of the project that the user tells what they need. It starts the project's other chats
-//! as jobs, is woken when one of them stops, and reports back. Any AI can run it, or the user's Grok Bot (`grok`).
+//! as jobs, is woken when one of them stops, and reports back. Any AI can run it, or the user's Grok Bot (`crate::grok_bot`).
 //!
 //! It is an ordinary chat with standing instructions (`text/manager.txt`) and one more tool (`project_manager`), not a
-//! kind of agent of its own. Kept in `private_dir()/managers.json` (0600: it holds Grok Bot's webhook key).
+//! kind of agent of its own. Kept in `private_dir()/managers.json` (0600).
 
-pub mod door;
-pub mod grok;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{Agent, Ask, BUS, Sender};
 use crate::alerts::Outcome;
 use crate::prelude::*;
-use crate::board;
+use crate::{board, grok_bot};
 use crate::store_util::from_json_lenient;
 
 const FILE: &str = "managers.json";
@@ -78,7 +76,6 @@ pub struct Manager {
     pub by: String,
     pub at_once: u32,
     pub jobs: Vec<Job>,
-    pub grok: grok::Link,
     /// switched off: kept as it was, for when it is switched on again
     pub off: bool,
     /// reports sent since the user last said anything here
@@ -89,19 +86,19 @@ impl Manager {
     fn at_once(&self) -> usize { (if self.at_once == 0 { AT_ONCE } else { self.at_once.min(MOST_AT_ONCE) }) as usize }
     fn working(&self) -> usize { self.jobs.iter().filter(|j| j.state == WORKING).count() }
     /// Whether Grok Bot runs its turns: chosen, and connected.
-    pub fn grok_runs(&self) -> bool { self.by == "grok" && !self.grok.hook.is_empty() && !self.grok.hook_key.is_empty() }
+    pub fn grok_runs(&self) -> bool { self.by == "grok" && grok_bot::ready() }
 
     /// Whether everything a job waits for is finished and looked at. (One that was dropped is no longer waited for.)
     fn ready(&self, j: &Job) -> bool {
         j.after.iter().all(|id| self.jobs.iter().find(|x| x.id == *id).is_none_or(|x| x.state == DONE && x.checked))
     }
 
-    /// As the page has it. Keys never leave the store.
+    /// As the page has it.
     pub fn json(&self) -> Value {
         json!({
             "project": self.project, "on": true, "chat": self.chat, "by": if self.by == "grok" { "grok" } else { "fridae" }, "at_once": self.at_once(),
             "jobs": self.jobs.iter().map(|j| json!({"id": j.id, "title": j.title, "chat": j.chat, "state": j.state, "note": j.note, "after": j.after, "at": j.at})).collect::<Vec<_>>(),
-            "grok": self.grok.json(),
+            "grok_ready": grok_bot::ready(),
         })
     }
 
@@ -231,7 +228,7 @@ pub fn turn_off(project: &str) {
 }
 
 /// One of the user's AIs takes over a talk that Grok Bot had. A turn of the Bot's that is open ends first
-/// (`grok::turn` sees that it no longer runs the manager).
+/// (`grok_bot::turn` sees that it no longer runs the manager).
 fn left_grok(chat: String) {
     thread::spawn(move || {
         let Some(a) = agents::get(&chat) else { return };
@@ -240,6 +237,16 @@ fn left_grok(chat: String) {
         a.taken_over_from("Grok Bot");
     });
 }
+
+/// Grok Bot was disconnected: the user's own AIs run the managers it had.
+pub fn grok_left() {
+    for m in read(|all| all.iter().filter(|m| !m.off && m.by == "grok").cloned().collect::<Vec<_>>()) {
+        change(&m.project, |m| m.by = "fridae".into());
+        left_grok(m.chat);
+    }
+}
+/// The projects whose manager Grok Bot runs.
+pub fn grok_projects() -> Vec<String> { read(|all| all.iter().filter(|m| !m.off && m.grok_runs()).map(|m| m.project.clone()).collect::<Vec<_>>()).into_iter().filter(|p| projects::known(p)).collect() }
 
 /// The project left the app: nothing of its manager is kept.
 pub fn forget(project: &str) {
@@ -400,7 +407,7 @@ pub fn chat_started(chat: &str, you: bool) {
         change(&project, |m| {
             if you { m.wakes = 0; }
             let Some(j) = m.jobs.iter_mut().find(|j| j.id == job.id) else { return };
-            if j.state != WORKING { (j.state, j.at, j.note, j.checked, j.news, j.told) = (WORKING.into(), paths::now_secs(), String::new(), false, false, false); }
+            if j.state == WORKING { j.note.clear(); } else { (j.state, j.at, j.note, j.checked, j.news, j.told) = (WORKING.into(), paths::now_secs(), String::new(), false, false, false); }
             if you { j.rounds = 0; }
         });
     } else if you && let Some(m) = of_chat(chat) {
@@ -419,6 +426,11 @@ pub fn chat_ended(chat: &str, outcome: &Outcome, reply: &str) {
     // the app is closing: that is not how the work ended. The next start sees what was cut off (`catch_up`).
     if matches!(outcome, Outcome::Going) || agents::shutting() { return; }
     if let Some((project, job)) = job_of(chat) {
+        // it ended its turn to wait for Grok Bot, whose answer starts it again: the job goes on
+        if matches!(outcome, Outcome::Done) && job.state == WORKING && grok_bot::waits(chat) {
+            change(&project, |m| if let Some(j) = m.jobs.iter_mut().find(|j| j.id == job.id) { j.note = "Waiting for Grok Bot".into(); });
+            return;
+        }
         let (state, note) = match outcome {
             Outcome::Going => return,
             Outcome::Done => (DONE, result_of(reply)),
@@ -544,7 +556,7 @@ fn flush(project: &str) {
 pub(crate) static SAID: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
 
 /// A message to a chat, which its turn answers in its own time. (Tests only write down who was told what.)
-fn say(a: Arc<Agent>, text: String, ask: Ask) {
+pub(crate) fn say(a: Arc<Agent>, text: String, ask: Ask) {
     #[cfg(test)]
     { lock(&SAID).push((a.id.clone(), text, ask.from.as_str())); }
     #[cfg(not(test))]
@@ -584,7 +596,6 @@ pub(crate) fn report(m: &Manager, jobs: &[&Job]) -> String {
 
 /// When the app starts: chats that were cut off are no longer working, and their manager hears of it.
 pub fn start_up() {
-    door::start();
     thread::spawn(|| {
         sleep(secs(20));
         for m in read(|all| all.iter().filter(|m| !m.off).cloned().collect::<Vec<_>>()) { catch_up(&m); }
@@ -604,16 +615,13 @@ pub fn api_get() -> Value {
 
 pub fn api_post(body: &Value) -> Value {
     let Some(project) = body.str("project").nonempty() else { return err_json("Which project?") };
-    let now = |more: Object| {
-        let mut out = json!({"ok": true, "manager": of_project(project).map(|m| m.json()).unwrap_or_else(|| json!({"project": project, "on": false}))});
-        if let Some(o) = out.as_object_mut() { o.extend(more); }
-        out
-    };
+    let now = || json!({"ok": true, "manager": of_project(project).map(|m| m.json()).unwrap_or_else(|| json!({"project": project, "on": false}))});
     match body.text("action") {
-        "on" => match turn_on(project) { Ok(_) => now(Map::new()), Err(e) => err_json(e) },
-        "off" => { turn_off(project); now(Map::new()) }
+        "on" => match turn_on(project) { Ok(_) => now(), Err(e) => err_json(e) },
+        "off" => { turn_off(project); now() }
         "set" => {
             let by = body.str("by").filter(|b| matches!(*b, "fridae" | "grok"));
+            if by == Some("grok") && !grok_bot::ready() { return err_json("Grok Bot is not connected yet. Connect it in Settings, Computers & Tools."); }
             let was_grok = by == Some("fridae") && of_project(project).is_some_and(|m| m.grok_runs());
             let ok = change(project, |m| {
                 if let Some(b) = by { m.by = b.to_string(); }
@@ -622,16 +630,14 @@ pub fn api_post(body: &Value) -> Value {
             });
             let Some(chat) = ok else { return err_json("This project has no manager.") };
             if was_grok { left_grok(chat); }
-            door::start();
             pump(project);
-            now(Map::new())
+            now()
         }
         "job" => {
             let id = body.text("id");
             let ok = match body.text("state") { "drop" => drop_job(project, id), s @ (DONE | STOPPED) => set_job(project, id, s, None), _ => false };
-            if ok { now(Map::new()) } else { err_json("That job is not there.") }
+            if ok { now() } else { err_json("That job is not there.") }
         }
-        "grok" => match grok::set(project, body) { Ok(more) => now(more), Err(e) => err_json(e) },
         _ => err_json("Unknown action."),
     }
 }

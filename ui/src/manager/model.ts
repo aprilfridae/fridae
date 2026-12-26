@@ -7,18 +7,16 @@ import { at, bare, machineOf, withM } from "../remote/route";
 
 export type JobState = "waiting" | "working" | "needs" | "done" | "stopped";
 export type Job = { id: string; title: string; chat: string; state: JobState; note: string; after: string[]; at: number };
-export type Grok = { hook: string; hook_key: string; address: string; door: string; key: boolean; heard: number; sent: number; error: string };
-export type Manager = { project: string; on: boolean; chat: string; by: "fridae" | "grok"; at_once: number; jobs: Job[]; grok: Grok };
+export type Manager = { project: string; on: boolean; chat: string; by: "fridae" | "grok"; at_once: number; jobs: Job[]; grok_ready: boolean };
 
 /** By project path, only those that are on. */
 export const managers = cell<Record<string, Manager>>({});
 /** Whether this computer's app has managers at all: an older one gets this page before its own update. */
 export const managersReady = cell<Record<string, boolean>>({});
 
-const NO_GROK: Grok = { hook: "", hook_key: "", address: "", door: "", key: false, heard: 0, sent: 0, error: "" };
 const read = (m: string, x: any): Manager => ({
   project: withM(m, String(x.project || "")), on: x.on === true, chat: x.chat ? withM(m, x.chat) : "", by: x.by === "grok" ? "grok" : "fridae",
-  at_once: Number(x.at_once) || 3, grok: { ...NO_GROK, ...(x.grok || {}) },
+  at_once: Number(x.at_once) || 3, grok_ready: x.grok_ready === true,
   jobs: (Array.isArray(x.jobs) ? x.jobs : []).map((j: any) => ({
     id: String(j.id), title: String(j.title || "Job"), chat: j.chat ? withM(m, j.chat) : "", state: j.state, note: String(j.note || ""),
     after: Array.isArray(j.after) ? j.after : [], at: Number(j.at) || 0,
@@ -68,7 +66,7 @@ export const managerByChat = (all: Record<string, Manager>, chat: string): Manag
 /** What a job is at, from its own state and what its chat is doing now. */
 export function jobNow(j: Job, jobs: readonly Job[], chat?: Chat): { state: JobState; words: string; since: number } {
   if (chat?.asking) return { state: "needs", words: j.note && j.state === "needs" ? j.note : "Has a question for you", since: 0 };
-  if (j.state === "working") return { state: "working", words: (chat?.busy && chat.doing) || (chat?.busy ? "Working" : "Handing over its work"), since: chat?.busy ? chat.since || 0 : 0 };
+  if (j.state === "working") return { state: "working", words: (chat?.busy && chat.doing) || (chat?.busy ? "Working" : j.note || "Handing over its work"), since: chat?.busy ? chat.since || 0 : 0 };
   if (j.state === "waiting") {
     const first = j.after.map((id) => jobs.find((x) => x.id === id)).filter((x) => x && x.state !== "done") as Job[];
     return { state: "waiting", words: first.length ? "Starts after " + first.map((x) => x.title).join(" and ") : "Starts when a chat is free", since: 0 };
@@ -97,10 +95,3 @@ export const inOrder = (jobs: readonly Job[], chats: readonly Chat[]) =>
     .sort((a, b) => ORDER[a.now.state] - ORDER[b.now.state] || (a.now.state === "done" ? b.job.at - a.job.at : a.job.at - b.job.at));
 
 export const projectName = (path: string) => store.get().projects.find((p) => p.path === path)?.name || bare(path).split(/[\\/]/).filter(Boolean).pop() || "this project";
-
-/** The newest Grok among an AI's models, thinking hard but not the pricier fast kind: "" when it has none. */
-export function newestGrok(models: readonly (readonly string[])[] = []): string {
-  const found = models.map(([id]) => ({ id, m: /(?:^|-)grok-(\d+)(?:\.(\d+))?(?:-(low|medium|high|xhigh))?$/.exec(id) })).filter((x) => x.m)
-    .map(({ id, m }) => ({ id, v: Number(m![1]) * 1000 + Number(m![2] || 0), e: ["high", undefined, "medium", "xhigh", "low"].indexOf(m![3] as any) }));
-  return found.sort((a, b) => b.v - a.v || a.e - b.e)[0]?.id || "";
-}

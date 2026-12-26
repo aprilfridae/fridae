@@ -51,6 +51,7 @@ mod learning;
 mod limits;
 mod live;
 mod media;
+mod grok_bot;
 mod manager;
 mod memory;
 mod multi_send;
@@ -195,6 +196,7 @@ fn app_start() -> Option<String> {
     worktree_cleanup::start_watcher();
     pulls::start_watcher();
     manager::start_up();
+    grok_bot::start_up();
     memory::migrate::ensure_migrated();
     // the knowledge index chosen in Setup (Off / Light / Heavy): its service starts in the background, and is ended
     // on quit (`agents::shut_down` -> `rag::shut_down`)

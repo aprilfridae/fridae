@@ -2,26 +2,23 @@ use super::*;
 use crate::app_mcp::{drop_chat, tools::testing::*};
 
 /// A project with a manager, its chat, and what is needed to take both away again.
-struct Rig { project: String, chat: String }
+pub(crate) struct Rig { pub(crate) project: String, pub(crate) chat: String }
 impl Rig {
-    fn new(name: &str) -> Rig {
+    pub(crate) fn new(name: &str) -> Rig {
         let project = project_dir(&format!("manager-{name}"));
         crate::projects::add_with_git(&project, Some("plain"), false).unwrap();
         let m = turn_on(&project).unwrap();
         lock(&SAID).clear();
         Rig { project, chat: m.chat }
     }
-    fn m(&self) -> Manager { of_project(&self.project).unwrap() }
-    fn job(&self, id: &str) -> Job { self.m().jobs.into_iter().find(|j| j.id == id).unwrap() }
-    fn start(&self, title: &str, after: &[&str]) -> Job {
+    pub(crate) fn m(&self) -> Manager { of_project(&self.project).unwrap() }
+    pub(crate) fn job(&self, id: &str) -> Job { self.m().jobs.into_iter().find(|j| j.id == id).unwrap() }
+    pub(crate) fn start(&self, title: &str, after: &[&str]) -> Job {
         start(&self.project, Start { title: title.into(), message: format!("Do {title}."), after: after.iter().map(|s| s.to_string()).collect(), ai: Some("claude".into()), ..Default::default() }).unwrap()
     }
-    fn said_to(&self, chat: &str) -> Vec<String> { lock(&SAID).iter().filter(|(c, _, _)| c == chat).map(|(_, t, _)| t.clone()).collect() }
-    fn grok(&self) -> (Manager, String) {
-        let key = "k".repeat(43);
-        change(&self.project, |m| { m.by = "grok".into(); m.grok.key_hash = grok::hash(&key); m.grok.hook = "https://bot.example/hook".into(); m.grok.hook_key = "sekrit-hook-key".into(); });
-        (self.m(), key)
-    }
+    pub(crate) fn said_to(&self, chat: &str) -> Vec<String> { lock(&SAID).iter().filter(|(c, _, _)| c == chat).map(|(_, t, _)| t.clone()).collect() }
+    /// Grok Bot runs it, once it is connected.
+    pub(crate) fn by_grok(&self) { change(&self.project, |m| m.by = "grok".into()); }
 }
 impl Drop for Rig {
     fn drop(&mut self) {
@@ -79,21 +76,6 @@ fn a_deleted_chat_is_made_again() {
     assert!(now != r.chat && agents::get(&now).is_some());
     assert!(bus_since(n).iter().any(|e| e["kind"] == "manager" && e["manager"]["chat"] == now.as_str()), "the page hears of it");
     r.chat = now;
-}
-
-#[test]
-fn keys_stay_in_the_store() {
-    let _s = serial();
-    let r = Rig::new("keys");
-    let (m, key) = r.grok();
-    let shown = m.json().to_string() + &api_get().to_string() + &overview(&r.project).to_string();
-    for secret in [key.as_str(), "sekrit-hook-key", &m.grok.key_hash] { assert!(!shown.contains(secret), "{shown}"); }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(file()).unwrap().permissions().mode() & 0o777, 0o600);
-    }
-    assert!(!fs::read_to_string(file()).unwrap().contains(&key), "only the key's hash is kept");
 }
 
 #[test]
@@ -234,131 +216,6 @@ fn the_tool_is_the_managers_alone() {
 }
 
 #[test]
-fn the_door_lets_in_only_its_own_key() {
-    let _s = serial();
-    let r = Rig::new("door");
-    let (_, key) = r.grok();
-    let ok = format!("Bearer {key}");
-    let code = |m: &str, p: &str, a: &str| door::admit(m, p, a).err().map(|e| e.0);
-    assert_eq!(code("POST", "/bot/mcp", &ok), None);
-    assert_eq!(code("POST", "/api/status", &ok), Some(404), "nothing else of the app is there");
-    for bad in ["", "Bearer ", "Bearer x", &format!("Basic {key}"), &format!("Bearer {}", "q".repeat(43)), &format!("Bearer {}", r.m().grok.key_hash)] { assert_eq!(code("POST", "/bot/mcp", bad), Some(401), "{bad}"); }
-    assert_eq!(code("GET", "/bot/mcp", &ok), Some(405));
-    api_post(&json!({"project": r.project, "action": "set", "by": "fridae"}));
-    assert_eq!(code("POST", "/bot/mcp", &ok), Some(401), "shut once one of the user's AIs runs it");
-}
-
-#[test]
-fn the_door_speaks_mcp_for_one_project() {
-    let _s = serial();
-    let (r, other) = (Rig::new("mcp"), Rig::new("mcp-other"));
-    let (m, _) = r.grok();
-    let theirs = other.start("Private", &[]);
-    let ask = |method: &str, params: Value| door::answer_for_test(&m, json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params})).1;
-    let hello = ask("initialize", json!({"protocolVersion": "2025-11-25"}));
-    assert_eq!((hello["id"].as_i64(), hello["result"]["protocolVersion"].as_str()), (Some(7), Some("2025-11-25")));
-    assert_eq!(ask("initialize", json!({"protocolVersion": "1999-01-01"}))["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(door::answer_for_test(&m, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).0, 202);
-    let names: Vec<String> = ask("tools/list", json!({}))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-    assert!(names.iter().all(|n| n.starts_with("manager_")) && names.len() == 7, "{names:?}");
-    let call = |name: &str, args: Value| ask("tools/call", json!({"name": name, "arguments": args}))["result"].clone();
-    let made = call("manager_start", json!({"title": "Footer", "message": "Fix the footer."}));
-    let id = made["structuredContent"]["job"].as_str().unwrap().to_string();
-    assert_eq!(r.said_to(&r.job(&id).chat), ["Fix the footer."]);
-    assert_eq!(call("manager_send", json!({"job": id, "message": "Also the logo."}))["isError"], false);
-    assert!(!call("manager_overview", json!({})).to_string().contains("Private"));
-    for tool in ["manager_read", "manager_send", "manager_drop"] { assert_eq!(call(tool, json!({"job": theirs.id, "message": "x"}))["isError"], true, "another project's job"); }
-    assert_eq!(ask("tools/call", json!({"name": "chat_send", "arguments": {}}))["error"]["code"], -32602);
-}
-
-/// A stand-in for the webhook: answers each call with `code` and hands over what it was sent.
-fn hook(code: u16) -> (String, mpsc::Receiver<(String, Value)>) {
-    let s = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/hook", s.server_addr());
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        while let Ok(mut q) = s.recv() {
-            let auth = q.headers().iter().find(|h| h.field.equiv("authorization")).map(|h| h.value.to_string()).unwrap_or_default();
-            let mut b = String::new();
-            let _ = q.as_reader().read_to_string(&mut b);
-            let _ = tx.send((auth, serde_json::from_str(&b).unwrap_or(Value::Null)));
-            let _ = q.respond(tiny_http::Response::from_string("sekrit-hook-key").with_status_code(code));
-        }
-    });
-    (url, rx)
-}
-
-#[test]
-fn a_turn_with_grok_bot() {
-    let _s = serial();
-    let r = Rig::new("turn");
-    r.grok();
-    let (url, calls) = hook(200);
-    change(&r.project, |m| m.grok.hook = url);
-    let a = agents::get(&r.chat).unwrap();
-    let me = a.clone();
-    let t = thread::spawn(move || me.ask("fix the footer", &Ask { full: true, ..Default::default() }));
-    let (auth, body) = calls.recv_timeout(secs(10)).unwrap();
-    assert_eq!((auth.as_str(), body["message"].as_str()), ("Bearer sekrit-hook-key", Some("fix the footer")));
-    until("the turn to be open", || a.is_working());
-    grok::answered(&r.project, body["turn"].as_str().unwrap(), "On it.").unwrap();
-    until("the turn to end", || !a.is_working());
-    t.join().unwrap();
-    assert_eq!(a.last_reply(), "On it.");
-    assert!(a.log_snapshot().iter().any(|e| e["kind"] == "model" && e["name"] == "Grok Bot"));
-    assert!(r.m().grok.heard > 0.0 && r.m().grok.sent > 0.0);
-    // it speaks up by itself: a message of its own
-    grok::answered(&r.project, "", "The footer is in.").unwrap();
-    assert!(a.last_reply().ends_with("The footer is in.") && !a.is_working());
-}
-
-#[test]
-fn stopping_a_grok_turn_and_a_refused_key() {
-    let _s = serial();
-    let r = Rig::new("stopgrok");
-    r.grok();
-    let (url, calls) = hook(200);
-    change(&r.project, |m| m.grok.hook = url);
-    let a = agents::get(&r.chat).unwrap();
-    let me = a.clone();
-    thread::spawn(move || me.ask("hello", &Ask { full: true, ..Default::default() }));
-    calls.recv_timeout(secs(10)).unwrap();
-    until("the turn to be open", || a.is_working());
-    a.stop();
-    until("the turn to stop", || !a.is_working());
-    let (url, _calls) = hook(401);
-    change(&r.project, |m| m.grok.hook = url);
-    a.ask("hello again", &Ask { full: true, ..Default::default() });
-    until("the refusal", || a.log_snapshot().iter().any(|e| e["kind"] == "error"));
-    until("the turn to end", || !a.is_working());
-    let said = a.log_snapshot().iter().filter(|e| e["kind"] == "error").map(|e| e["text"].to_string()).collect::<String>();
-    assert!(said.contains("refused the webhook's key") && !said.contains("sekrit"), "{said}");
-}
-
-#[test]
-fn connecting_grok_bot() {
-    let _s = serial();
-    let r = Rig::new("connect");
-    let post = |b: Value| { let mut b = b; b["project"] = json!(r.project); b["action"] = json!("grok"); api_post(&b) };
-    for bad in ["http://plain.example/x", "ftp://x", "https://127.0.0.1/x", "https://user:pw@x.example/"] { assert_eq!(post(json!({"hook": bad}))["ok"], false, "{bad}"); }
-    assert_eq!(post(json!({"hook_key": "two words"}))["ok"], false);
-    assert_eq!(post(json!({"address": "https://fridae.example.com", "hook": "https://bot.example/h", "hook_key": "Bearer abc"}))["ok"], true);
-    assert_eq!(r.m().grok.hook_key, "abc");
-    let one = post(json!({"new_key": true}));
-    let two = post(json!({"new_key": true}));
-    let (one, two) = (one["key"].as_str().unwrap(), two["key"].as_str().unwrap());
-    assert!(one != two && two.len() == 43 && r.m().grok.key_hash == grok::hash(two));
-    // a test's answer is not for the chat
-    r.grok();
-    let (url, calls) = hook(200);
-    change(&r.project, |m| m.grok.hook = url);
-    assert_eq!(post(json!({"test": true}))["ok"], true);
-    let (_, body) = calls.recv_timeout(secs(10)).unwrap();
-    grok::answered(&r.project, body["turn"].as_str().unwrap(), "Connected.").unwrap();
-    assert!(r.m().grok.heard > 0.0 && agents::get(&r.chat).unwrap().last_reply().is_empty());
-}
-
-#[test]
 fn a_report_quotes_the_chat_and_says_whose_words_they_are() {
     let _s = serial();
     let r = Rig::new("report");
@@ -476,13 +333,10 @@ fn closing_the_app_is_not_how_work_ends() {
     assert_eq!((r.job(&a.id).state.as_str(), r.job(&d.id).chat.as_str()), (WORKING, ""), "nothing is written down, nothing started");
     let kept: Vec<Manager> = load();
     assert!(kept.iter().find(|m| m.project == r.project).unwrap().jobs.iter().any(|j| j.id == b.id && j.news), "what it has not heard is in the file");
-    lock(&SAID).clear();
-    until("nothing to be on its way", || !lock(&SOON).as_ref().is_some_and(|s| s.contains(&r.project)));
-    lock(&SAID).clear();
     catch_up(&r.m()); // the next start
-    until("the report", || !r.said_to(&r.chat).is_empty());
-    let told = r.said_to(&r.chat).remove(0);
-    assert!(r.job(&a.id).state == STOPPED && told.contains("Cut (job") && told.contains("Finished (job"), "{told}");
+    // (a report that was on its way already may come first, without the one that was cut off)
+    until("the report", || r.said_to(&r.chat).iter().any(|t| t.contains("Cut (job") && t.contains("Finished (job")));
+    assert_eq!(r.job(&a.id).state, STOPPED);
 }
 
 #[test]
@@ -501,6 +355,23 @@ fn a_manager_rests_after_many_reports() {
 }
 
 #[test]
+fn a_job_that_waits_for_grok_bot_is_not_done() {
+    let _s = serial();
+    let r = Rig::new("botjob");
+    let _bot = crate::grok_bot::tests::connected(200);
+    let j = r.start("Prices", &[]);
+    let turn = grok_bot::ask(&j.chat, "Prices", "Look them up.").unwrap();
+    chat_ended(&j.chat, &Outcome::Done, "I asked Grok Bot.");
+    let now = r.job(&j.id);
+    assert_eq!((now.state.as_str(), now.note.as_str(), now.news), (WORKING, "Waiting for Grok Bot", false));
+    grok_bot::answered(&turn, "9 euros.").unwrap();
+    chat_started(&j.chat, false);
+    assert_eq!(r.job(&j.id).note, "");
+    chat_ended(&j.chat, &Outcome::Done, "They are in.");
+    assert_eq!(r.job(&j.id).state, DONE);
+}
+
+#[test]
 fn moved_and_stopped_by_the_manager() {
     let _s = serial();
     let r = Rig::new("moved");
@@ -511,75 +382,4 @@ fn moved_and_stopped_by_the_manager() {
     set_job(&r.project, &b.id, STOPPED, Some("Not needed after all."));
     chat_ended(&r.job(&b.id).chat, &Outcome::Stopped, "");
     assert_eq!(r.job(&b.id).note, "Not needed after all.", "the manager stopped it, not the user");
-}
-
-#[test]
-fn leaving_grok_bot_in_the_middle_of_its_turn() {
-    let _s = serial();
-    let r = Rig::new("leave");
-    r.grok();
-    let (url, calls) = hook(200);
-    change(&r.project, |m| m.grok.hook = url);
-    let a = agents::get(&r.chat).unwrap();
-    let me = a.clone();
-    thread::spawn(move || me.ask("hello", &Ask { full: true, ..Default::default() }));
-    let (_, body) = calls.recv_timeout(secs(10)).unwrap();
-    until("the turn to be open", || a.is_working());
-    api_post(&json!({"project": r.project, "action": "set", "by": "fridae"}));
-    until("the turn to end", || !a.is_working());
-    // an answer that comes too late is a message of its own, never the answer to something else
-    change(&r.project, |m| m.by = "grok".into());
-    let me = a.clone();
-    thread::spawn(move || me.ask("and this?", &Ask { full: true, ..Default::default() }));
-    let (_, second) = calls.recv_timeout(secs(10)).unwrap();
-    until("the second turn", || a.is_working());
-    grok::answered(&r.project, body["turn"].as_str().unwrap(), "Late.").unwrap();
-    sleep(millis(500));
-    assert!(a.is_working(), "still waiting for its own answer");
-    grok::answered(&r.project, second["turn"].as_str().unwrap(), "In time.").unwrap();
-    until("the turn to end", || !a.is_working());
-    assert!(a.last_reply().ends_with("In time."));
-}
-
-/// What the door answers to raw bytes: the status line, or "" when it hung up.
-fn knock(port: u16, bytes: &[u8]) -> String {
-    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    s.set_read_timeout(Some(secs(6))).unwrap();
-    let _ = s.write_all(bytes);
-    let mut out = String::new();
-    let _ = s.read_to_string(&mut out);
-    out
-}
-
-#[test]
-fn the_door_stands_up_to_strangers() {
-    let _s = serial();
-    let r = Rig::new("strangers");
-    let (_, key) = r.grok();
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = l.local_addr().unwrap().port();
-    thread::spawn(move || door::serve(&l));
-    let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
-    // what crashed or blocked it when the app's HTTP library read the request
-    for len in ["1000000000000000", "99999999999999999999999999", "-1", "x"] {
-        let t = Instant::now();
-        assert!(knock(port, format!("POST /bot/mcp HTTP/1.1\r\ncontent-length: {len}\r\n\r\n").as_bytes()).starts_with("HTTP/1.1 401"), "{len}");
-        assert!(t.elapsed() < millis(900), "a stranger's body is not waited for");
-        let known = knock(port, format!("POST /bot/mcp HTTP/1.1\r\nauthorization: Bearer {key}\r\ncontent-length: {len}\r\n\r\n").as_bytes());
-        assert!(known.starts_with("HTTP/1.1 4"), "{len}: {known}");
-    }
-    assert!(knock(port, &vec![b'a'; 40_000]).starts_with("HTTP/1.1 413"));
-    assert!(knock(port, b"POST /bot/mcp HTTP/1.1\r\nauthoriz").starts_with("HTTP/1.1 408"), "one that never finishes is let go");
-    assert!(knock(port, format!("POST /bot/mcp HTTP/1.1\r\nauthorization: Bearer {key}\r\ntransfer-encoding: chunked\r\n\r\nffffffffffffffff\r\n").as_bytes()).starts_with("HTTP/1.1 4"));
-    let good = |rest: String| knock(port, format!("POST /bot/mcp?x=1 HTTP/1.1\r\nHost: a\r\nAuthorization: bearer {key}\r\n{rest}").as_bytes());
-    let plain = good(format!("Content-Length: {}\r\n\r\n{list}", list.len()));
-    assert!(plain.starts_with("HTTP/1.1 200 OK") && plain.contains("manager_reply"), "{plain}");
-    let (one, two) = list.split_at(10);
-    let chunked = good(format!("Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{one}\r\n{:x};a=b\r\n{two}\r\n0\r\n\r\n", one.len(), two.len()));
-    assert!(chunked.starts_with("HTTP/1.1 200 OK") && chunked.contains("manager_reply"), "a tunnel may send it in pieces: {chunked}");
-    // a crowd that says nothing: the door is free again once their time is up
-    let crowd: Vec<_> = (0..80).map(|_| std::net::TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
-    sleep(millis(1600));
-    assert!(good(format!("Content-Length: {}\r\n\r\n{list}", list.len())).starts_with("HTTP/1.1 200"));
-    drop(crowd);
 }

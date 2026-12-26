@@ -118,6 +118,7 @@ fn search_handler(call: &Call, args: &Object) -> Outcome {
     }
     let mut found = search(query, call.exposure, crate::server_agents::is_standing_chat(&call.scope.chat));
     if !crate::manager::is_manager(&call.scope.chat) { found.retain(|t| t["name"] != super::tools::manager::NAME); }
+    if !crate::grok_bot::ready() { found.retain(|t| t["name"] != super::tools::grok_bot::NAME); }
     Ok(json!({"tools": found}))
 }
 

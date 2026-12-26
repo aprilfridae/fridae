@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { store, type Chat } from "../src/store";
-import { countJobs, countShort, countWords, inOrder, jobNow, managerByChat, managers, newestGrok, onManagerEvent, type Job, type Manager } from "../src/manager/model";
+import { countJobs, countShort, countWords, inOrder, jobNow, managerByChat, managers, onManagerEvent, type Job, type Manager } from "../src/manager/model";
+import { botLink, botSays, setupMessage, type Bot } from "../src/settings/botLink";
 import { rowsOf, type ThreadCardRow } from "../src/sidebar/model";
 
 const chat = (id: string, more: Partial<Chat> = {}): Chat => ({
@@ -10,7 +11,7 @@ const chat = (id: string, more: Partial<Chat> = {}): Chat => ({
 });
 const job = (id: string, state: Job["state"], more: Partial<Job> = {}): Job => ({ id, title: "Job " + id, chat: "c-" + id, state, note: "", after: [], at: Number(id.slice(1)) || 0, ...more });
 const manager = (jobs: Job[], more: Partial<Manager> = {}): Manager => ({
-  project: "/p/a", on: true, chat: "c-lead", by: "fridae", at_once: 3, jobs, grok: { hook: "", hook_key: "", address: "", door: "", key: false, heard: 0, sent: 0, error: "" }, ...more,
+  project: "/p/a", on: true, chat: "c-lead", by: "fridae", at_once: 3, jobs, grok_ready: false, ...more,
 });
 
 test("a job says what its chat is doing now, in the chat's own plain words", () => {
@@ -66,11 +67,22 @@ test("the manager's card is first, under no heading, and is in no section", () =
   assert.ok(!rows({}).some((r) => r.t === "card"), "without a manager nothing stands above the sections");
 });
 
-test("Grok is the newest one, thinking hard and not the fast kind", () => {
-  const list = ["auto", "composer-2.5", "cursor-grok-4.5-high", "grok-4.7-low", "grok-4.7-high-fast", "grok-4.7-high", "grok-4.7-xhigh", "cursor-grok-4.6-high"].map((id) => [id, id]);
-  assert.equal(newestGrok(list), "grok-4.7-high");
-  assert.equal(newestGrok([["grok-4.10-medium", ""], ["grok-4.9-high", ""]]), "grok-4.10-medium");
-  assert.equal(newestGrok([["grok-5", ""], ["grok-4.7-high", ""]]), "grok-5");
-  assert.equal(newestGrok([["auto", ""], ["grok-4.7-high-fast", ""]]), "");
-  assert.equal(newestGrok(undefined), "");
+const bot: Bot = { address: "", hook: "", hook_key: "", key: false, ready: false, sent: 0, heard: 0, error: "", door: "http://127.0.0.1:47540" };
+test("how Grok Bot stands is said in a line", () => {
+  assert.match(botSays(bot, 100).text, /^Not connected/);
+  assert.match(botSays({ ...bot, ready: true }, 100).text, /not tried yet/);
+  assert.equal(botSays({ ...bot, ready: true, sent: 90 }, 100).live, true);
+  assert.match(botSays({ ...bot, ready: true, sent: 90 }, 1000).text, /never answered/);
+  assert.match(botSays({ ...bot, ready: true, sent: 90, heard: 95 }, 1000).text, /^Connected\. Any chat/);
+  assert.equal(botSays({ ...bot, ready: true, heard: 1, error: "No." }, 1).bad, true);
+});
+test("the message that sets Grok Bot up fits its link and holds no key", () => {
+  const text = setupMessage("https://a-rather-long-name-for-it.example-domain.com/");
+  assert.ok(text.length <= 1000, String(text.length));
+  assert.ok(text.includes("https://a-rather-long-name-for-it.example-domain.com/bot/mcp ") && text.includes('named "Fridae"') && text.includes("fridae_reply"));
+  assert.ok(botLink(text).startsWith("grokbot://app/v1/prompt?text=Connect%20my%20app"));
+});
+test("a job that waits for Grok Bot says so", () => {
+  const j: Job = { id: "j1", title: "Prices", chat: "c1", state: "working", note: "Waiting for Grok Bot", after: [], at: 1 };
+  assert.equal(jobNow(j, [j]).words, "Waiting for Grok Bot");
 });

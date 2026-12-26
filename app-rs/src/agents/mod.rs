@@ -7488,16 +7488,15 @@ impl Agent {
         self.save();
     }
 
-    /// End a turn stopped before any AI process started, then dispatch any queued user messages.
     /// A turn that the user's Grok Bot takes, for a project's manager: the message goes to its routine, and the turn is
-    /// open until it answers (`manager::grok`).
+    /// open until it answers (`grok_bot`).
     fn grok_turn(self: &Arc<Self>, project: String, text: String) {
         if self.stop_requested() { return self.stopped_before_start(); }
         start_running(&mut self.lock(), None, None);
         self.put("model", json!({"name": "Grok Bot", "reported": true}));
         let (me, kind) = (self.clone(), self.ai());
         thread::spawn(move || {
-            let got = crate::manager::grok::turn(&project, &me.id, &text, || { let st = me.lock(); st.stopped || st.closed || shutting() });
+            let got = crate::grok_bot::turn(&project, &me.id, &text, || { let st = me.lock(); st.stopped || st.closed || shutting() });
             let mut t = TurnEnd { got_result: got.is_ok(), result_error: got.is_err(), result_said: true, ..Default::default() };
             match got {
                 Ok(said) if said.is_empty() => {}
@@ -7535,6 +7534,7 @@ impl Agent {
         self.save();
     }
 
+    /// End a turn stopped before any AI process started, then dispatch any queued user messages.
     fn stopped_before_start(self: &Arc<Self>) {
         crate::manager::chat_ended(&self.id, &crate::alerts::Outcome::Stopped, "");
         self.lock().resend_due = false;

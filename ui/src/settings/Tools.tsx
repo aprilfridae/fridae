@@ -11,6 +11,7 @@ import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { CopyBtn, DotRow } from "../ui/controls";
 import { Switch } from "../ui/Switch";
+import { GrokBot } from "./GrokBot";
 
 function GitHub() {
   const gh = useStore("gh"), note = useStore("ghNote"), busy = useStore("ghBusy");
@@ -150,6 +151,7 @@ export function Tools() {
   const [checkFast, setCheckFast] = useState(false);
   return <Group title="Tools">
     <Fold title="GitHub"><div class="sg" id="set-github"><GitHub /></div></Fold>
+    <Fold title="Grok Bot"><div class="sg" id="set-grok-bot"><GrokBot /></div></Fold>
     <Fold title="Antigravity accelerator" onOpenChange={setCheckFast}><AgyFast open={checkFast} /></Fold>
     <Fold title="Check tools and connect apps"><Check /></Fold>
   </Group>;

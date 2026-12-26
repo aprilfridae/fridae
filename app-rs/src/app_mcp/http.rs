@@ -161,8 +161,7 @@ pub(crate) fn handle_parts(method: &str, headers: &[(String, String)], body: &[u
     let result = match rpc_method.unwrap_or("") {
         "ping" => json!({}),
         "tools/list" => {
-            let (is_standing, manages) = (crate::server_agents::is_standing_chat(&scope.chat), crate::manager::is_manager(&scope.chat));
-            json!({"tools": listable().iter().filter(|d| (exposure::listed(exposure, d.name) || d.name == super::tools::manager::NAME) && (!d.name.starts_with("director_") || is_standing) && (d.name != super::tools::manager::NAME || manages)).map(listing).collect::<Vec<_>>()})
+            json!({"tools": shown(&scope.chat, exposure).iter().map(listing).collect::<Vec<_>>()})
         }
         "tools/call" => {
             let Some(name) = msg["params"].str("name") else { return session_err(-32602, "Tool name is required.".into()); };
@@ -206,6 +205,18 @@ fn end_session(sid: Option<&str>, key_hash: &str) -> Reply {
 #[cfg(test)]
 pub(crate) fn in_flight_for_test(sid: &str, id_json: &str) -> bool {
     sessions(|all| all.get(sid).is_some_and(|s| s.in_flight.contains_key(id_json)))
+}
+
+/// The tools a chat is shown: a manager's only to a manager, Grok Bot's only once it is connected. (Both are shown even
+/// where the others wait to be searched for: they are the reason such a chat works as it does.)
+pub(crate) fn shown(chat: &str, mode: exposure::Mode) -> Vec<crate::app_mcp::ToolDef> {
+    use super::tools::{grok_bot, manager};
+    let (standing, manages, bot) = (crate::server_agents::is_standing_chat(chat), crate::manager::is_manager(chat), crate::grok_bot::ready());
+    listable().into_iter().filter(|d| match d.name {
+        manager::NAME => manages,
+        grok_bot::NAME => bot,
+        n => exposure::listed(mode, n) && (standing || !n.starts_with("director_")),
+    }).collect()
 }
 
 #[cfg(test)]
