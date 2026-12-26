@@ -1,0 +1,61 @@
+/* The manager's jobs, over its message box: one line that says how it stands, and under it one row for each job. A row
+   is a chat, never a chat's steps; pressing it opens that chat. Finished ones fold into one line. */
+import { useState } from "preact/hooks";
+import { host } from "../host";
+import { useStore } from "../store";
+import { AiLogo, AI_NAME } from "../ui/AiLogo";
+import { Chevron, Check, stroke } from "../ui/icons";
+import { Stars, useTook } from "../chat/Twinkle";
+import { remember, remembered } from "../saved";
+import { spell } from "../util";
+import { countJobs, countWords, inOrder, managerByChat, managers, type JobState } from "./model";
+import "./manager.css";
+
+const FEW_DONE = 3;
+const CLOCK = stroke(14, 16, 1.5, <><circle cx="8" cy="8" r="5.6" /><path d="M8 5v3.2l2 1.3" /></>);
+const STOP = stroke(14, 16, 1.5, <><circle cx="8" cy="8" r="5.6" /><path d="M5.6 8h4.8" /></>);
+const mark = (s: JobState) =>
+  s === "working" ? <Stars variant="mini" size={16} /> : s === "needs" ? <span class="mg-dot" /> : s === "waiting" ? CLOCK : s === "stopped" ? STOP : Check;
+const SAY: Record<JobState, string> = { working: "Working", needs: "Needs you", waiting: "Waiting", stopped: "Stopped", done: "Done" };
+const Took = ({ since }: { since: number }) => <span class="mg-time">{useTook(true, since, spell)}</span>;
+
+function Row({ r }: { r: ReturnType<typeof inOrder>[number] }) {
+  const { job, chat, now } = r, ai = chat?.ai || "";
+  const saved = useStore((s) => (chat ? "" : (s.saved.chats || []).find((c: any) => c.id === job.chat)?.ai || ""));
+  return (
+    <li>
+      <button type="button" class={"mg-job is-" + now.state} disabled={!job.chat} title={`${job.title}. ${SAY[now.state]}: ${now.words}`} onClick={() => host.openChatById(job.chat)}>
+        <span class="mg-mark" aria-hidden="true">{mark(now.state)}</span>
+        <span class="mg-t"><b>{job.title}</b><small>{now.words}</small></span>
+        {now.since > 0 ? <Took since={now.since} /> : null}
+        {(ai || saved) && <span class="mg-ai" title={AI_NAME[ai || saved] || ai || saved}><AiLogo ai={ai || saved} size={14} /></span>}
+      </button>
+    </li>
+  );
+}
+
+export function Jobs({ chat }: { chat: string }) {
+  const m = managerByChat(managers.use(), chat), chats = useStore("chats");
+  const [open, setOpen] = useState(remembered("manager-jobs") !== "shut"), [all, setAll] = useState(false);
+  if (!m || !m.jobs.length) return null;
+  const rows = inOrder(m.jobs, chats), going = rows.filter((r) => r.now.state !== "done"), done = rows.filter((r) => r.now.state === "done");
+  const n = countJobs(m, chats), words = countWords(n) || "All done";
+  const shownDone = all || !going.length ? (all ? done : done.slice(0, FEW_DONE)) : [];
+  const flip = () => { setOpen(!open); remember("manager-jobs", open ? "shut" : "open"); };
+  return (
+    <section class={"mg-jobs" + (open ? " open" : "")} aria-label="Jobs">
+      <button type="button" class="mg-head" aria-expanded={open} aria-controls="mg-list" onClick={flip}>
+        <b>Jobs</b><span class={n.needs ? "mg-sum needs" : "mg-sum"}>{words}</span><span class="mg-chev" aria-hidden="true">{Chevron}</span>
+      </button>
+      <div class="mg-fold" id="mg-list" inert={!open}><div>
+        <ul>
+          {going.map((r) => <Row key={r.job.id} r={r} />)}
+          {shownDone.map((r) => <Row key={r.job.id} r={r} />)}
+        </ul>
+        {done.length > shownDone.length || all ? (
+          <button type="button" class="mg-more" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Hide what is done" : `${done.length} done`}</button>
+        ) : null}
+      </div></div>
+    </section>
+  );
+}

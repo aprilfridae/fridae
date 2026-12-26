@@ -13,6 +13,7 @@ import { ProjectBadgeMark } from "../ui/projectIcon";
 import { ExpertRowView, FewRowView, MoreRowView, SecRowView, ThreadCardRowView } from "./rows";
 import { markRead, settling } from "./org";
 import { draftMarks } from "../chat/draftMarks";
+import { managers } from "../manager/model";
 import { halt, listen, noSlash } from "../util";
 
 const navNow = () => store.get().nav;
@@ -35,7 +36,7 @@ export function List() {
   const here = useStore("here");
   const defaultAi = useStore((s) => { const d = s.status?.ai?.default; return s.ais.some((a) => a[0] === d) ? d : "claude"; });
   const inModal = useStore((s) => s.settings.open || s.usageOpen);
-  const scope = projectScope.use(), query = sidebarSearch.use(), drafts = draftMarks.use();
+  const scope = projectScope.use(), query = sidebarSearch.use(), drafts = draftMarks.use(), runs = managers.use();
   const list = useRef<HTMLElement>(null), pill = useRef<HTMLDivElement>(null), front = useRef<string | null>(null);
   redraw.use(); settling.use();
 
@@ -61,7 +62,7 @@ export function List() {
   if (grow.size && list.current) endEase();
   const at = document.activeElement as HTMLElement | null;
   const had = list.current && at && list.current.contains(at) ? at.dataset.k || "" : "";
-  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, here, defaultAi, scope, query, drafts });
+  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, here, defaultAi, scope, query, drafts, managers: runs });
 
   useLayoutEffect(() => {
     const el = list.current;

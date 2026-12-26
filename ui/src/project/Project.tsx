@@ -1,3 +1,4 @@
+import { ProjectManager } from "../manager/ProjectManager";
 import { installs } from "../settings/catalog";
 import { Switch } from "../ui/Switch";
 /* Project strip in the chat pull bar. The sidebar can also open an icon chooser for another project. */
@@ -375,6 +376,7 @@ export function ProjectStrip() {
             }} />
           </div>}
       </div>
+      <ProjectManager key={"pm" + p.path} project={p.path} />
       <div class="ps-settings"><div class="ps-line"><span class="ps-label">Issue tracking</span><span class="grow" /><button class="pd-btn sm" id="project-issues" onClick={() => setShowIssues(true)}>Issues ›</button></div></div>
       <ProjectScripts project={p.path} chatId={scriptChatId} />
       <div class="ps-settings">

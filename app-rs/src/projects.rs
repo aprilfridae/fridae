@@ -531,6 +531,7 @@ fn renamed(list: Vec<Value>, path: &str, name: &str) -> Result<Vec<Value>> {
 
 pub fn forget(path: &str) {
     for saved in saved_paths().iter().filter(|p| same(p, path)) { crate::issues::forget(saved); }
+    crate::manager::forget(path);
     edit_ok(|l| l.into_iter().filter(|p| !same(p.text("path"), path)).collect());
 }
 

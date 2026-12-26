@@ -75,7 +75,7 @@ export const FewRowView = memo(function FewRowView({ n }: Omit<FewRow, "t" | "ke
 });
 
 export const ThreadCardRowView = memo(function ThreadCardRowView({
-  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, draft, wake, sec, act: canAct, branch, since, doing,
+  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, draft, wake, sec, act: canAct, branch, since, doing, jobs,
 }: Omit<ThreadCardRow, "t" | "key" | "projectPath" | "updated" | "pinned">) {
   const many = count === 1 ? "expert" : count + " experts";
   const toggleExperts = (ev: Event) => {
@@ -113,10 +113,10 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
           <span class="t3-context">
             <span class="t3-proj">
               <ProjectBadgeMark badge={badge} />
-              <span class={"t3-proj-name" + (doing ? " t3-doing" : "")}>{doing || projectName}</span>
+              <span class={"t3-proj-name" + (doing || jobs ? " t3-doing" : "")}>{jobs || doing || projectName}</span>
               {branch && <span class="t3-branch" role="img" aria-label={"On its own branch, " + branch} title={branch}>{BRANCH}</span>}
             </span>
-            {!doing && <span class="t3-host" title={hostName}>{LaptopIcon}<span>{hostName}</span></span>}
+            {!doing && !jobs && <span class="t3-host" title={hostName}>{LaptopIcon}<span>{hostName}</span></span>}
           </span>
           <span class="t3-bot-r">
             {count > 0 && (

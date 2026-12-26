@@ -584,6 +584,7 @@ fn view(path: &str, url: &str) -> Option<Value> {
             "refresh": rc::query_param(url, "refresh").as_deref() == Some("1"),
         })),
         "/api/routines" => crate::routines::api_get(),
+        "/api/manager" => crate::manager::api_get(),
         "/api/agy-fast" => crate::agy_fast::status(),
         "/api/knowledge-graph" => crate::knowledge_graph::graph(),
         "/api/skills" => crate::skills::api_get(),
@@ -1259,6 +1260,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         // (a refused command's card once offered to run it one time; in Full auto there is never one)
         "/api/run-once" => ok_if(false),
         "/api/pulls" => crate::pulls::api(body),
+        "/api/manager" => crate::manager::api_post(body),
         "/api/git" => projects::git(&text_of("path"), &text_of("action"), body),
         "/api/pick-files" => json!({"paths": promo::pick_files(&text_of("kind"))}),
         "/api/copy" => ok_if(textures::set_clipboard_text(&text_of("text"))),
@@ -1955,6 +1957,7 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/chat-import"
             | "/api/chat-tree"
             | "/api/pulls"
+            | "/api/manager"
             | "/api/issues"
             | "/api/vault-sync"
             | "/api/official-plugins"

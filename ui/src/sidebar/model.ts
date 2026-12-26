@@ -8,6 +8,7 @@ import { noteWhen, pageStart, shrink, xpOld, xpOpen, xpTab, xpWhen } from "./fol
 import { projectBadge, shortAgo, type ProjectBadge } from "./badge";
 import { ALL_PROJECTS } from "./scope";
 import { groupProjects, projectBadgeFor, resolveActiveScope } from "./ProjectBar";
+import { countJobs, countShort, type Manager } from "../manager/model";
 import { SECTIONS, SETTLED_FIRST, orgOf, secOpen, settledAll, settling, snoozedNow, wakeLabel, type SecId } from "./org";
 
 export const BOXES: [string, string][] = [["game", "Games"], ["program", "Programs"], ["website", "Websites"]];
@@ -20,6 +21,7 @@ export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "revie
   scope?: string;
   query?: string;
   /** chats with an unsent message (chat/draftMarks.ts) */ drafts?: ReadonlySet<string>;
+  /** the projects' managers, by project (manager/model.ts) */ managers?: Record<string, Manager>;
 };
 
 export const isChat = (p: Chat) => !p.helper && !p.persistent && !p.agentOwner;
@@ -93,6 +95,7 @@ export type ThreadCardRow = {
   /** the chat's own worktree branch, when it works in one; else "" */ branch: string;
   /** when the turn it works on began; 0 while it is free, or waits for the user */ since: number;
   /** what it is doing now, in plain words; "" while it is free, or waits for the user */ doing: string;
+  /** the project's manager: how its jobs stand, in words ("" = none open); undefined for every other chat */ jobs?: string;
 };
 /** A section's or a group's heading: folds what is under it. */
 export type SecRow = { t: "sec"; key: string; id: string; label: string; n: number; open: boolean; grp: boolean; first: boolean; tip: string };
@@ -170,9 +173,10 @@ export function rowsOf(s: Slice): Row[] {
     return false;
   };
 
+  const runs = new Map(Object.values(s.managers || {}).filter((m) => m.chat).map((m) => [m.chat, m]));
   for (const p of chats) {
     if (!isChat(p)) continue;
-    if (!(p.started || p.busy || p.id === front || (!p.own && p.want))) continue;
+    if (!(p.started || p.busy || p.id === front || (!p.own && p.want) || runs.has(p.id))) continue;
     const meta = metaFor(p.project || ""), rawId = bare(p.id);
     const savedMeta = savedById.get(p.id) || savedByBare.get(rawId);
     const cand: CardItem = {
@@ -204,7 +208,7 @@ export function rowsOf(s: Slice): Row[] {
   });
   const hidden = new Set(settling.get().ids), now = Date.now() / 1000;
   const cardRows = (item: CardItem, sec: SecId): Row[] => {
-    const out: Row[] = [];
+    const out: Row[] = [], runner = runs.get(item.id);
     const p = item.pane, xs = p ? expertsOf(s, p) : [], o = orgOf(s.saved, item.id), hostName = hostFor(item.id);
     const active = xs.some((x) => xpRecent(x, front)), open = xs.length > 0 && !!p && xpOpen(p.id, active);
     const at = xs.filter((x) => x.pane?.busy).length, on = item.id === front;
@@ -224,8 +228,9 @@ export function rowsOf(s: Slice): Row[] {
       projectPath: item.projPath, projectName: item.projName, badge: item.badge,
       hostName, age: shortAgo(item.ts), on, live, saved: item.saved,
       count: xs.length, open, active, tip, ai: item.ai, pinned: pins.has(item.id), asking, updated: item.ts,
-      unread, draft, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent, branch: item.branch,
+      unread, draft, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent && !runner, branch: item.branch,
       since: p?.busy && !p.asking ? p.since || 0 : 0, doing: p?.busy && !p.asking ? p.doing || "" : "",
+      ...(runner ? { jobs: countShort(countJobs(runner, chats)) } : null),
     });
 
     if (p && xs.length > 0 && (open || shrink.has("k:" + p.id))) {
@@ -257,7 +262,9 @@ export function rowsOf(s: Slice): Row[] {
   const lists: Record<SecId, CardItem[]> = { pinned: [], active: [], working: [], snoozed: [], settled: [] };
   type Group = { key: string; label: string; items: CardItem[]; hand: boolean };
   const gmap = new Map<string, Group>(), loose: CardItem[] = [], grouped: CardItem[] = [];
+  const leads: CardItem[] = [];
   for (const item of visible) {
+    if (runs.has(item.id)) { leads.push(item); continue; }
     if (hidden.has(item.id)) continue;
     const o = orgOf(s.saved, item.id);
     if (!item.pane) lists.settled.push(item);
@@ -287,7 +294,10 @@ export function rowsOf(s: Slice): Row[] {
   for (const g of shownGroups) g.items.sort(byTime);
   shownGroups.sort((a, b) => byTime(a.items[0], b.items[0]));
 
-  let first = true;
+  /* A project's manager comes before its chats, under no heading: it is the one you talk to. */
+  leads.sort(byTime);
+  for (const item of leads) rows.push(...cardRows(item, "active"));
+  let first = !leads.length;
   for (const [id, label] of SECTIONS) {
     const items = lists[id], inGroups = id === "active" ? shownGroups.reduce((n, g) => n + g.items.length, 0) : 0;
     const n = items.length + inGroups;

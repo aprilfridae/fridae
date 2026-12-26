@@ -4197,6 +4197,12 @@ impl Agent {
         if text.is_empty() { join_kind_text(slice, "error") } else { text }
     }
 
+    /// The last thing its AI wrote in the last turn, without what it said on the way there.
+    pub fn last_said(&self) -> String {
+        let st = self.lock();
+        st.log.last_turn().iter().rev().find(|e| e["kind"] == "text" && !e.text("text").trim().is_empty()).map(|e| e.text("text").to_string()).unwrap_or_default()
+    }
+
     pub fn routine_outcome(&self) -> (&'static str, String) {
         let st = self.lock();
         let slice = st.log.last_turn();
@@ -5625,6 +5631,7 @@ impl Agent {
             prompt += &format!("\n\n{t}");
         }
         prompt += &team_prompt(self, roblox);
+        prompt += crate::manager::prompt(&self.id);
         if role.is_none() {
             prompt += FEATURES_PROMPT;
         }
@@ -5745,6 +5752,7 @@ impl Agent {
             self.org_turn_ended(true);
             self.put_error(why);
             self.put_done();
+            crate::manager::chat_ended(&self.id, &crate::alerts::Outcome::Needs(why.to_string()), "");
         };
         self.lock().resend_due = false;
         let text: &str = resent.as_ref().map(|(raw, _)| raw.as_str()).unwrap_or(text);
@@ -5768,6 +5776,7 @@ impl Agent {
             st.claude_requested = None;
         }
         self.put("busy", json!({"value": true}));
+        if fresh { crate::manager::chat_started(&self.id, sender_for(ask) == Sender::You); }
         if let Some(p) = self.project().filter(|_| fresh) {
             let task = (!silent).then(|| board::gist(text, 90));
             let note = (!silent).then_some("");
@@ -5896,6 +5905,9 @@ impl Agent {
             self.lock().sent = Some((raw, text.clone(), sent));
         }
         let kind = self.ai();
+        if compacting.is_none() && let Some(m) = crate::manager::of_chat(&self.id).filter(|m| m.grok_runs()) {
+            return self.grok_turn(m.project, text);
+        }
         #[cfg(test)]
         {
             if self.before_it_goes_for(&kind, model).is_none() {
@@ -7451,7 +7463,54 @@ impl Agent {
     }
 
     /// End a turn stopped before any AI process started, then dispatch any queued user messages.
+    /// A turn that the user's Grok Bot takes, for a project's manager: the message goes to its routine, and the turn is
+    /// open until it answers (`manager::grok`).
+    fn grok_turn(self: &Arc<Self>, project: String, text: String) {
+        if self.stop_requested() { return self.stopped_before_start(); }
+        start_running(&mut self.lock(), None, None);
+        self.put("model", json!({"name": "Grok Bot", "reported": true}));
+        let (me, kind) = (self.clone(), self.ai());
+        thread::spawn(move || {
+            let got = crate::manager::grok::turn(&project, &me.id, &text, || { let st = me.lock(); st.stopped || st.closed || shutting() });
+            let mut t = TurnEnd { got_result: got.is_ok(), result_error: got.is_err(), result_said: true, ..Default::default() };
+            match got {
+                Ok(said) if said.is_empty() => {}
+                Ok(said) => {
+                    me.take(Out::Text(said.clone()), &mut t);
+                    t.result_text = said;
+                }
+                Err(why) => me.put_error(why),
+            }
+            let stopped = me.turn_over_at(&kind, &t);
+            me.after_turn(&kind, t, "", Some((true, 0)), stopped);
+        });
+    }
+
+    /// Something said in this chat by who is not its AI, outside a turn.
+    pub(crate) fn said_by(self: &Arc<Self>, who: &str, text: &str) {
+        self.put("model", json!({"name": who, "reported": true}));
+        self.put("text", json!({"text": text}));
+        self.put_done();
+        self.org_turn_ended(false);
+        self.save();
+    }
+
+    /// The chat's own AI goes on with a talk that `from` had: it is handed what was said.
+    pub(crate) fn taken_over_from(&self, from: &str) {
+        let left = {
+            let mut st = self.lock();
+            let all = st.log.len();
+            if not_free(&st) || st.log.user_count() == 0 { return; }
+            hand_over(&mut st, all, from, false);
+            st.session = None;
+            take_live(&mut st)
+        };
+        spawn_close(left);
+        self.save();
+    }
+
     fn stopped_before_start(self: &Arc<Self>) {
+        crate::manager::chat_ended(&self.id, &crate::alerts::Outcome::Stopped, "");
         self.lock().resend_due = false;
         self.end_send();
         if self.lock().compact_turn.is_some() {
@@ -7799,6 +7858,7 @@ impl Agent {
             if matches!(outcome, Outcome::Needs(_)) && self.org_wake() {
                 self.save();
             }
+            if !moving { crate::manager::chat_ended(&self.id, &outcome, &self.last_said()); }
         }
         let quiet = held.is_empty() && (carry_on.is_none() || moving) && !stopped;
         if !held.is_empty() {
@@ -9229,6 +9289,7 @@ pub fn delete_chat(chat_id: &str) -> bool {
     }) else {
         return false;
     };
+    if ok { crate::manager::chat_deleted(&chat_id); }
     if ok && let Some((tree, project, name)) = tree {
         // the folder goes with the chat and its branch stays: put back, the chat makes the folder again from it
         let id = chat_id.clone();
@@ -9445,6 +9506,7 @@ fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<Str
         if save {
             agent.save();
         }
+        if save && emit_event { crate::manager::chat_closed(&agent.id); }
         if emit_event {
             BUS.put("agent_removed", json!({"agent": agent.id}));
         } else {
