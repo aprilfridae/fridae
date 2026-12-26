@@ -1,3 +1,5 @@
+import { Jobs } from "../manager/Jobs";
+import { managerByChat, managers } from "../manager/model";
 import { AiLogo } from "../ui/AiLogo";
 import { CopyBtn } from "../ui/controls";
 import { Fragment } from "preact";
@@ -424,7 +426,7 @@ function QuotesTray({ quotes }: { quotes: ReplyQuote[] }) {
 export function Dock() {
   useTick();
   const followUp = useStore("followUp"), p = H.agents.get(H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
-  const v = voice.use();
+  const v = voice.use(), runs = managerByChat(managers.use(), p?.id || ""), grokRuns = runs?.by === "grok" && !!runs.grok.hook;
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
   const inlinePaste = useRef(false);
   const wasBusyRef = useRef<{ id: string; busy: boolean }>({ id: "", busy: false });
@@ -639,6 +641,7 @@ export function Dock() {
   return (
     <div class="dock" ref={dock}>
       <ExpertBar h={p} />
+      {!helper && p?.id && <Jobs chat={p.id} />}
       <div class="composer" hidden={helper}>
         <div class="cm-glass" aria-hidden="true" />
         <div class="c-bar" onWheel={scrollFromBar}>
@@ -646,6 +649,7 @@ export function Dock() {
             <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title={`Add images, documents or video clips. You can also paste them or drop them on the window. Long text becomes a .txt file; ${MAC ? "⌘⇧V" : "Ctrl+Shift+V"} pastes it inline.`} onClick={pop("add")}>{stroke(16, 16, 1.5, "M8 3.5v9M3.5 8h9")}</button></span>
             <MachineChip p={p} />
             <TreeChip p={p} />
+            {grokRuns ? <span class="pick"><span class="chip" id="model" title="Grok Bot runs this manager and picks its own model. Change it in the project's panel.">Grok Bot</span></span> : (
             <span class="pick">
               <button class="chip" id="model" aria-haspopup="dialog" aria-expanded={C.pop === "model"} aria-controls={C.pop === "model" ? "settings-panel" : undefined} onClick={pop("model")}
                 title={multiActive
@@ -663,6 +667,7 @@ export function Dock() {
                 )}
               </button>
             </span>
+            )}
             {shortsProj && <ShortsChips project={shortsProj} />}
             <span class="pick">
               <button class="chip" id="mode" aria-haspopup="menu" aria-expanded={C.pop === "mode"} aria-controls={C.pop === "mode" ? "mode-menu" : undefined} onClick={pop("mode")}
@@ -711,7 +716,7 @@ export function Dock() {
           {vn.on && <VoiceDraft v={vn} />}
           <textarea id="box" ref={box} rows={1} autofocus
             aria-label={btwActive ? "Ask a side question" : undefined}
-            placeholder={btwActive ? (p.btw.draftQuote ? "Ask about the highlighted text…" : "Ask a side question…") : sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : "Ask anything."}
+            placeholder={btwActive ? (p.btw.draftQuote ? "Ask about the highlighted text…" : "Ask a side question…") : sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : runs ? "Tell it what you need done." : "Ask anything."}
             aria-description={!btwActive && sug ? `Suggested next message: ${sug}. Press Tab to use it.` : undefined}
             onInput={() => { slash.on = true; slash.stash = false; slash.sel = 0; typed(); }}
             onKeyUp={(e) => { if (e.key === "v" || e.key === "V") inlinePaste.current = false; if (slash.on && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) typed(); }}

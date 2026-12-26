@@ -15,6 +15,7 @@ import { eventFrom } from "../remote/route";
 import { readStatus } from "../remote/remote";
 import { onProjectScriptsEvent } from "../project/scripts";
 import { pullsChanged } from "../chat/pull";
+import { loadManagers, onManagerEvent } from "../manager/model";
 import { addClips, attachedHere, bindBoardAndGlobalListeners, panelClosed, panelOpened, stepsSoon, swarmPrime, swarmSoon } from "./board";
 import {
   allowCommands, chatPoke, closePops, closeProject, closeWindows, ensureChat, helloNeeds,
@@ -113,6 +114,8 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects
   project_scripts: (e, live) => { if (live) onProjectScriptsEvent(e); },
   swarm: (e) => swarmSoon(e.lead),
   alert_open: (e, live) => { if (live && e.chat) { closeWindows(); openChatById(e.chat); } },
+  /* (it carries the whole of it, so the newest one is right whenever it comes) */
+  manager: (e) => onManagerEvent(e),
   pulls: (e, live) => { if (live) pullsChanged(e.project); },
   official_plugins: (_,live) => { if(live) void refresh(); },
   vault_sync: (_e, live) => { if (live) window.dispatchEvent(new Event("vault_sync")); },
@@ -235,6 +238,7 @@ async function poll() {
       app.after = 0;
       app.bootMark = r.events.at(-1)?.id || 0;
       resync = false;
+      void loadManagers(); // what changed in the lost stretch
     }
     const batch = newBatch();
     for (const e of r.events) {
@@ -361,7 +365,7 @@ export function bootApp() {
   setScale(app.scale);
   bindBoardAndGlobalListeners();
 
-  Promise.all([refresh().catch(() => {}), loadProjects().then(() => loadReview())]).then(() => poll());
+  Promise.all([refresh().catch(() => {}), loadProjects().then(() => loadReview()), loadManagers()]).then(() => poll());
   f.api("/api/user-theme").then((r: any) => { if (r?.ok) applyUserCss(r); }, () => {});
   loadHistory(); void loadVoice();
 

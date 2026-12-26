@@ -1,0 +1,59 @@
+/* The jobs over a manager's message box. */
+.mg-jobs { position: relative; max-width: min(800px, var(--measure, 800px)); pointer-events: auto; margin: 0 auto 8px; border: 1px solid var(--outline); border-radius: var(--r-l); background: var(--panel); overflow: hidden; }
+.mg-head { display: flex; align-items: center; gap: 10px; width: 100%; height: 40px; padding: 0 14px 0 16px; background: none; border: 0; text-align: left; font-size: 13px; color: var(--dim); }
+.mg-head b { font-weight: 600; color: var(--text); }
+.mg-sum { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.mg-sum.needs { color: var(--text); }
+.mg-chev { display: grid; color: var(--faint); transition: transform 200ms cubic-bezier(.22,1,.36,1), color 140ms ease; }
+.mg-jobs.open .mg-chev { transform: rotate(90deg); }
+.mg-head:hover .mg-chev, .mg-head:focus-visible .mg-chev { color: var(--text); }
+.mg-fold { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 160ms ease-in; }
+.mg-jobs.open .mg-fold { grid-template-rows: 1fr; transition: grid-template-rows 240ms cubic-bezier(.22,1,.36,1); }
+.mg-fold > div { min-height: 0; overflow: hidden auto; max-height: min(300px, 34vh); scrollbar-width: thin; }
+.mg-fold ul { list-style: none; margin: 0; padding: 0 6px 4px; }
+.mg-job { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 44px; padding: 5px 10px; border: 0; border-radius: calc(var(--r-l) - 6px); background: none; text-align: left; color: var(--text); transition: background-color 140ms ease; }
+.mg-job:hover:not(:disabled), .mg-job:focus-visible { background: var(--ctl-hover); }
+.mg-job:disabled { opacity: 1; cursor: default; }
+.mg-mark { flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--dim); }
+.mg-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text); }
+.mg-t { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.mg-t :is(b, small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mg-t b { font-size: 13.5px; line-height: 18px; font-weight: 500; }
+.mg-t small { font-size: 12px; line-height: 16px; color: var(--dim); }
+.mg-job.is-needs small { color: var(--text); }
+.mg-job:is(.is-waiting, .is-done, .is-stopped) b { color: var(--dim); }
+.mg-job:is(.is-waiting, .is-done, .is-stopped) small { color: var(--faint); }
+.mg-time { flex: none; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.mg-ai { flex: none; display: grid; place-items: center; width: 16px; color: var(--dim); opacity: .7; }
+.mg-more { display: block; margin: -2px 6px 6px; padding: 5px 10px 6px 37px; width: calc(100% - 12px); text-align: left; font-size: 12px; color: var(--dim); background: none; border: 0; border-radius: calc(var(--r-l) - 6px); font-variant-numeric: tabular-nums; }
+.mg-more:hover { color: var(--text); background: var(--ctl-hover); }
+
+/* The project's panel. */
+.pmg-block { border-top: 1px solid var(--line); }
+.pmg-block .ps-line { border-top: 0; }
+.pmg-say { flex: 1; min-width: 180px; display: grid; gap: 2px; }
+.pmg-say small, .pmg-hint { font-size: 12px; line-height: 1.45; color: var(--dim); }
+.pmg-open { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 160ms ease-in; }
+.pmg-open.on { grid-template-rows: 1fr; transition: grid-template-rows 240ms cubic-bezier(.22,1,.36,1); }
+.pmg-open > div { min-height: 0; overflow: hidden; }
+.pmg-open .ps-line { min-height: 48px; padding: 6px 0; }
+.pmg-step { display: inline-flex; align-items: center; height: var(--h-s); border: 1px solid var(--outline); border-radius: var(--r-s); }
+.pmg-step button { width: 30px; height: 100%; display: grid; place-items: center; background: none; border: 0; color: var(--dim); }
+.pmg-step button:hover:not(:disabled) { color: var(--text); }
+.pmg-step button:disabled { opacity: .35; }
+.pmg-step output { min-width: 20px; text-align: center; font-size: 13px; font-variant-numeric: tabular-nums; }
+.pmg-grok { display: grid; gap: 14px; padding: 4px 0 16px; }
+.pmg-grok ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; counter-reset: s; }
+.pmg-grok li { display: grid; grid-template-columns: 20px minmax(0,1fr); gap: 4px 8px; font-size: 13px; line-height: 1.45; counter-increment: s; }
+.pmg-grok li::before { content: counter(s); color: var(--faint); font-variant-numeric: tabular-nums; }
+.pmg-grok li > * { grid-column: 2; }
+.pmg-grok li > :first-child { grid-row: 1; }
+.pmg-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.pmg-row .pd-input { flex: 1 1 200px; min-width: 0; height: 34px; border-color: var(--outline); }
+.pmg-row .pd-btn { min-height: 34px; }
+.pmg-said { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--dim); }
+.pmg-said.bad { color: var(--bad-ink); }
+.pmg-block > .pmg-said { padding-bottom: 14px; }
+@media (prefers-reduced-motion: reduce) { .mg-fold, .pmg-open, .mg-chev { transition: none !important; } }
+.pmg-bot { display: block; margin: 0 0 14px; font-size: 12px; color: var(--dim); }
+.pmg-bot:hover { color: var(--text); }

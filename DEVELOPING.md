@@ -2611,6 +2611,41 @@ order of its calls follow t3code's OpenCode 2.x provider (ideas, not code; see T
   release builds) and pass it to the server as `OPENCODE_CONFIG`: a config naming an OpenAI-compatible provider
   pointed at a local scripted model. OpenCode's own rules still decide what the model's tool calls may do.
 
+## A project's manager
+
+A project can have one chat that the user tells what they need, and that gets it done through the project's other chats
+(`app-rs/src/manager/`, `ui/src/manager/`). It is off until it is switched on in the project's panel or menu.
+
+- **It is a chat, not a kind of agent.** An ordinary chat with standing instructions (`text/manager.txt`) and one more tool,
+  `project_manager`, which only a manager's chat is shown. It has no panel of its own: the separate always-on agents were
+  removed for being a second place for the same thing.
+- **Jobs** (`Job`) are kept in `private_dir()/managers.json` (0600), not in the chat. Past "Chats at once" they wait and start
+  by themselves (`pump`). One that comes `after` others starts once those are done *and* the manager had a turn that went
+  well since (`checked`), so it can send work back before anything is built on it.
+- **Nobody waits or polls.** `Agent::after_turn` says when a chat stopped (`chat_ended`). Chats that stop within four seconds
+  are told in one message, never while the manager works (its turn's end asks again). What it has yet to hear is kept with
+  the jobs (`news`, `told`) and is gone only after a turn that went well, so a usage limit or a restart loses nothing. A chat
+  the user stopped is not reported. A job that stopped 12 times without a word from the user no longer wakes it, and nor
+  does anything after 40 reports: AIs could go on all night.
+- **Work before it.** Each job has its own worktree, made from the main branch, so what an earlier job did is missing from it
+  until that is merged. The later job is told which branches to merge first (`work_before`); what the earlier chat left
+  uncommitted is committed on its own branch.
+- **The page** shows the jobs over the message box, one row for a chat and never a chat's steps, and the manager's card above
+  the sidebar's sections.
+
+**Who runs it** is one press in the project's panel: Claude, ChatGPT, Gemini, or Grok, which is the newest Grok model through
+Cursor (xAI's own, so it runs on the user's X, SuperGrok or Cursor plan with the sign-in Cursor has). That needs no setup, and
+is what "use my Grok plan" means here.
+
+**Grok Bot**, xAI's always-on agent with its own app, can run it too, behind a link in the panel. A Bot lives on xAI's computers and has no API to call it (their
+docs, 26 December 2026), so the two directions differ. Out: a POST to the webhook of one of its routines, which answers 200
+and nothing more. Back: the Bot is an MCP client, so it calls `manager_reply` at a small MCP server of its own (`door.rs`,
+`127.0.0.1:47540`, only `/bot/mcp`), which the user's https address leads to. Never point such an address at the app's own
+port. The door reads its requests itself: tiny_http sets aside as
+much memory as a request says it will send, which let a stranger without a key end the whole app. It opens only for a project that is set to Grok Bot and has a key; the key is 32 random bytes, kept as a hash,
+good for that project's jobs and nothing else. In between the chat's turn is open (`Agent::grok_turn`), for up to 30 minutes.
+Each message carries a turn id, so a late answer is a message of its own and never the answer to the next question.
+
 ## The learning loop
 
 Spec: `docs/superpowers/specs/2026-12-02-learning-loop-design.md`. What Fridae learns from the user's chats, checked

@@ -525,6 +525,20 @@ fn notify_turn_idle() {
 const NEXT_STEP: &str = "Carry on with the next step.";
 const TURN_FAILED: &str = "The last turn failed. Find out what went wrong, fix or work around it, then carry on.";
 
+/// Cursor says at once that a plan is spent, but then does not quit while something a command of its started (a test
+/// server) still runs: the chat looked busy for as long as that lived. So its word is taken, and the process ended.
+fn watch_refused(tp: &TurnProc, said: &Mutex<VecDeque<u8>>) {
+    let step = millis(if cfg!(test) { 100 } else { 1000 });
+    while !tp.done.get() {
+        tp.wait_slice(step, || tp.done.get());
+        if !paths::tail_text(said).lines().any(|l| l.trim_start().starts_with("ActionRequiredError")) { continue; }
+        // (it usually quits by itself right after)
+        tp.wait_slice(step * 3, || tp.done.get());
+        if !tp.done.get() { tp.end(); }
+        return;
+    }
+}
+
 #[cfg(test)]
 fn usage_limit(msg: &str) -> bool {
     let low = msg.to_lowercase();
@@ -1120,7 +1134,7 @@ thread_local! {
     static SHUTTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn set_shutting(on: bool) {
+pub(crate) fn set_shutting(on: bool) {
     #[cfg(not(test))]
     SHUTTING.set(on);
     #[cfg(test)]
@@ -4197,6 +4211,19 @@ impl Agent {
         if text.is_empty() { join_kind_text(slice, "error") } else { text }
     }
 
+    /// The last thing its AI wrote in the last turn, without what it said on the way there.
+    pub fn last_said(&self) -> String {
+        let st = self.lock();
+        st.log.last_turn().iter().rev().find(|e| e["kind"] == "text" && !e.text("text").trim().is_empty()).map(|e| e.text("text").to_string()).unwrap_or_default()
+    }
+
+    /// What the last turn stopped on, in the words of who refused it.
+    pub fn last_error(&self) -> String {
+        let st = self.lock();
+        let said = st.log.last_turn().iter().rev().find(|e| e["kind"] == "error").map(|e| e.text("text").to_string()).unwrap_or_default();
+        said.rsplit("Error: ").next().unwrap_or("").trim().to_string()
+    }
+
     pub fn routine_outcome(&self) -> (&'static str, String) {
         let st = self.lock();
         let slice = st.log.last_turn();
@@ -5625,6 +5652,7 @@ impl Agent {
             prompt += &format!("\n\n{t}");
         }
         prompt += &team_prompt(self, roblox);
+        prompt += crate::manager::prompt(&self.id);
         if role.is_none() {
             prompt += FEATURES_PROMPT;
         }
@@ -5745,6 +5773,7 @@ impl Agent {
             self.org_turn_ended(true);
             self.put_error(why);
             self.put_done();
+            crate::manager::chat_failed(&self.id, why);
         };
         self.lock().resend_due = false;
         let text: &str = resent.as_ref().map(|(raw, _)| raw.as_str()).unwrap_or(text);
@@ -5768,6 +5797,7 @@ impl Agent {
             st.claude_requested = None;
         }
         self.put("busy", json!({"value": true}));
+        if fresh { crate::manager::chat_started(&self.id, sender_for(ask) == Sender::You); }
         if let Some(p) = self.project().filter(|_| fresh) {
             let task = (!silent).then(|| board::gist(text, 90));
             let note = (!silent).then_some("");
@@ -5896,6 +5926,9 @@ impl Agent {
             self.lock().sent = Some((raw, text.clone(), sent));
         }
         let kind = self.ai();
+        if compacting.is_none() && let Some(m) = crate::manager::of_chat(&self.id).filter(|m| m.grok_runs()) {
+            return self.grok_turn(m.project, text);
+        }
         #[cfg(test)]
         {
             if self.before_it_goes_for(&kind, model).is_none() {
@@ -6268,6 +6301,7 @@ impl Agent {
         if !stopped {
             self.org_turn_ended(true);
         }
+        if stopped { crate::manager::chat_ended(&self.id, &crate::alerts::Outcome::Stopped, ""); } else { crate::manager::chat_failed(&self.id, reason); }
         self.put_error(reason);
         let held = if stopped {
             self.put_then("done", json!({}), |st| (!st.moving && !st.closed && !shutting()).then(|| take_held(st))).unwrap_or_default()
@@ -6647,6 +6681,10 @@ impl Agent {
                 }
             })
         };
+        if kind == "cursor" {
+            let (tp, kept) = (tp.clone(), err_tail.clone());
+            thread::spawn(move || watch_refused(&tp, &kept));
+        }
         let last = self.spawn_stall_watcher(&tp);
         let pid = child.id();
         let t = match child.stdout.take() {
@@ -7451,7 +7489,54 @@ impl Agent {
     }
 
     /// End a turn stopped before any AI process started, then dispatch any queued user messages.
+    /// A turn that the user's Grok Bot takes, for a project's manager: the message goes to its routine, and the turn is
+    /// open until it answers (`manager::grok`).
+    fn grok_turn(self: &Arc<Self>, project: String, text: String) {
+        if self.stop_requested() { return self.stopped_before_start(); }
+        start_running(&mut self.lock(), None, None);
+        self.put("model", json!({"name": "Grok Bot", "reported": true}));
+        let (me, kind) = (self.clone(), self.ai());
+        thread::spawn(move || {
+            let got = crate::manager::grok::turn(&project, &me.id, &text, || { let st = me.lock(); st.stopped || st.closed || shutting() });
+            let mut t = TurnEnd { got_result: got.is_ok(), result_error: got.is_err(), result_said: true, ..Default::default() };
+            match got {
+                Ok(said) if said.is_empty() => {}
+                Ok(said) => {
+                    me.take(Out::Text(said.clone()), &mut t);
+                    t.result_text = said;
+                }
+                Err(why) => me.put_error(why),
+            }
+            let stopped = me.turn_over_at(&kind, &t);
+            me.after_turn(&kind, t, "", Some((true, 0)), stopped);
+        });
+    }
+
+    /// Something said in this chat by who is not its AI, outside a turn.
+    pub(crate) fn said_by(self: &Arc<Self>, who: &str, text: &str) {
+        self.put("model", json!({"name": who, "reported": true}));
+        self.put("text", json!({"text": text}));
+        self.put_done();
+        self.org_turn_ended(false);
+        self.save();
+    }
+
+    /// The chat's own AI goes on with a talk that `from` had: it is handed what was said.
+    pub(crate) fn taken_over_from(&self, from: &str) {
+        let left = {
+            let mut st = self.lock();
+            let all = st.log.len();
+            if not_free(&st) || st.log.user_count() == 0 { return; }
+            hand_over(&mut st, all, from, false);
+            st.session = None;
+            take_live(&mut st)
+        };
+        spawn_close(left);
+        self.save();
+    }
+
     fn stopped_before_start(self: &Arc<Self>) {
+        crate::manager::chat_ended(&self.id, &crate::alerts::Outcome::Stopped, "");
         self.lock().resend_due = false;
         self.end_send();
         if self.lock().compact_turn.is_some() {
@@ -7750,11 +7835,14 @@ impl Agent {
             self.keep_held(mem::take(&mut held));
         }
         let mut night_over: Option<&str> = None;
+        let manages = crate::manager::is_manager(&self.id);
         let carry_on: Option<(Ask, &str)> = {
             let mut st = self.lock();
             let next = Ask { kickoff: Some("auto".to_string()), from: Sender::App, ..st.last_ask.clone() };
             let now = paths::now_secs();
             let night = st.overnight_until > now;
+            // (a project's manager rests while its chats work: they wake it, and carrying on would only ask how they are)
+            if manages { st.autopilot_left = 0; }
             let mut ls = LoopState { autopilot_left: st.autopilot_left, fails: st.overnight_fails, done: st.overnight_done, night };
             let step = next_step(loop_mode(stopped, !held.is_empty(), night), got_result && !result_error, &said, &mut ls);
             st.autopilot_left = ls.autopilot_left;
@@ -7799,6 +7887,7 @@ impl Agent {
             if matches!(outcome, Outcome::Needs(_)) && self.org_wake() {
                 self.save();
             }
+            if !moving { crate::manager::chat_ended(&self.id, &outcome, &if matches!(outcome, Outcome::Failed) { self.last_error() } else { self.last_said() }); }
         }
         let quiet = held.is_empty() && (carry_on.is_none() || moving) && !stopped;
         if !held.is_empty() {
@@ -9208,6 +9297,7 @@ pub fn moved_away(id: &str, mv: &str) -> Result {
         let _ = fs::remove_dir_all(carried_dir(&id));
         Ok(())
     })?;
+    crate::manager::chat_moved(&id);
     crate::chat_relay::notify();
     Ok(())
 }
@@ -9229,6 +9319,8 @@ pub fn delete_chat(chat_id: &str) -> bool {
     }) else {
         return false;
     };
+    // (one without a word in it was never saved, so there was nothing to mark)
+    if get(&chat_id).is_none() && !chat_exists(&chat_id) { crate::manager::chat_deleted(&chat_id); }
     if ok && let Some((tree, project, name)) = tree {
         // the folder goes with the chat and its branch stays: put back, the chat makes the folder again from it
         let id = chat_id.clone();
@@ -9266,6 +9358,9 @@ fn own_tree(open: Option<&Arc<Agent>>, chat_id: &str) -> Option<(crate::chat_tre
     let tree = crate::chat_tree::ChatTree::read(&tv).filter(|_| !rec.tree_borrowed)?;
     Some((tree, rec.project?, rec.name))
 }
+
+/// A chat's worktree, also when the chat is closed.
+pub(crate) fn tree_of(chat_id: &str) -> Option<crate::chat_tree::ChatTree> { own_tree(get(chat_id).as_ref(), chat_id).map(|(tree, _, _)| tree) }
 
 /// Put a deleted chat back among the saved ones.
 pub fn restore_chat(chat_id: &str) -> bool {
@@ -9445,6 +9540,7 @@ fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<Str
         if save {
             agent.save();
         }
+        if save && emit_event { crate::manager::chat_closed(&agent.id); }
         if emit_event {
             BUS.put("agent_removed", json!({"agent": agent.id}));
         } else {

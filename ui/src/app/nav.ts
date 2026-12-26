@@ -1,3 +1,4 @@
+import { loadAllManagers, managerOf } from "../manager/model";
 import { shortsEnabled } from "../promos/model";
 import {
   ALL_AIS, ONCE, VIEWS, aiName, api, app, chatAi, composerEl, defaultAi, docEl, el, fridaeApp,
@@ -127,7 +128,7 @@ export function showProject(key: string, tab?: string) {
   const p = app.current ? app.agents.get(app.current) : null;
   if (app.view === "chat" || !p || projKey(p) !== key || isHelper(p)) {
     const lead = app.rvAll[key]?.run?.lead, mine = projectChats(key);
-    const want = mine.find((x) => x.id === app.lastChat[key]) || mine.find((x) => x.id === lead) || mine.filter((x) => x.started).pop() || mine[mine.length - 1];
+    const want = mine.find((x) => x.id === app.lastChat[key]) || mine.find((x) => x.id === lead) || mine.find((x) => x.id === managerOf(key)?.chat) || mine.filter((x) => x.started).pop() || mine[mine.length - 1];
     if (want) { const keepView = app.view; select(want.id); app.view = keepView; }
     else showDraft(key);
   }
@@ -277,7 +278,7 @@ export async function loadProjects() {
   const mine = ++projSeq;
   try { const r = await readProjects(); if (mine !== projSeq) return; app.projects = r; } catch {}
   for (const p of app.agents.values()) if (p.start?.step === "folder") p.start.paint();
-  sideToStore(); paintView();
+  sideToStore(); paintView(); loadAllManagers();
 }
 export async function projectRenamed(path: string, name: string) {
   for (const p of app.agents.values()) if (p.project && samePath(p.project.path, path)) p.project.name = name;

@@ -381,6 +381,22 @@ export async function switchAi(id: string, focusModel: () => void) {
   tellPick(p);
 }
 
+/** Give a chat an AI and one of its models from outside the chat (a project's panel does, for its manager). Answers what
+    went wrong, or "". */
+export async function giveChat(id: string, ai: string, model: string): Promise<string> {
+  const r = await api("/api/ai", { agent: id, choice: ai }).catch(() => null);
+  if (!r?.ok) return r?.error || "Could not reach the app.";
+  const p = H.agents.get(id);
+  if (p) p.ai = ai;
+  if (model) {
+    chatPicks[id] = { ...(chatPicks[id]?.ai === ai ? chatPicks[id] : {}), ai, model, at: Date.now() };
+    keepChatPicks();
+    await quiet("/api/chat-model", { agent: id, model, effort: chatPicks[id].effort || "high" });
+  }
+  poke(); H.paintNeeds();
+  return "";
+}
+
 export const text = () => C.box?.value || "";
 
 let typedWas = "";

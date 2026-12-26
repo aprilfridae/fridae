@@ -92,8 +92,9 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
     if (!el || !main) return;
     const b = el.getBoundingClientRect();
     if (b.width <= 0) return;
-    const dock = main.querySelector(":scope > .dock") as HTMLElement | null;
-    layout.current = { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height, dockTop: dock ? dock.getBoundingClientRect().top : main.getBoundingClientRect().bottom, ready: true };
+    /* (a manager's jobs stand over its message box, and a drawer comes down over them) */
+    const dock = main.querySelector(":scope > .dock") as HTMLElement | null, box = dock?.querySelector<HTMLElement>(":scope > .mg-jobs ~ .composer") || dock;
+    layout.current = { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height, dockTop: box ? box.getBoundingClientRect().top : main.getBoundingClientRect().bottom, ready: true };
   };
   const room = () => { if (!layout.current.ready) measureLayout(); return Math.max(120, layout.current.dockTop - (layout.current.bottom - 1) - 14); };
   const applyKid = (kid: HTMLElement | null, d: Drawer, targetW: number) => {

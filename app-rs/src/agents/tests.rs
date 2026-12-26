@@ -1098,6 +1098,26 @@ fn a_child_that_ignores_term_and_holds_the_error_output_neither_survives_nor_kee
 }
 
 #[cfg(unix)]
+#[test]
+fn a_spent_plan_ends_cursors_turn_while_a_server_it_started_still_runs() {
+    // as measured on 2026-12-26 (Cursor CLI 2026.12.23): the refusal is on its error output at once, and it then stays
+    // for as long as a test server from one of its commands does
+    let _held = paths::ALLOWED_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = Command::new("sh");
+    c.args(["-c", "echo 'ActionRequiredError: Weekly usage limit reached. It resets in 1 day.' >&2; sleep 60 & wait"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    paths::own_group(&mut c);
+    let child = c.start().unwrap();
+    let a = Agent::detached_for_test("spent", None);
+    let tp = a.set_turn_pid_for_test(child.id());
+    let t = std::time::Instant::now();
+    let reader = { let a = a.clone(); thread::spawn(move || a.read(child, "cursor", tp, 0.0)) };
+    while !reader.is_finished() && t.elapsed() < Duration::from_secs(20) { thread::sleep(Duration::from_millis(50)); }
+    assert!(reader.is_finished(), "the turn ended");
+    assert!(a.st.lock().unwrap().phase != TurnPhase::Running, "and the chat is not busy");
+    assert_eq!(a.last_error(), "Weekly usage limit reached. It resets in 1 day.");
+}
+
+#[cfg(unix)]
 fn signal_alive(group: u32) -> bool {
     paths::signal_group(group, "-0") // (a zombie leader is not a member: see there)
 }
