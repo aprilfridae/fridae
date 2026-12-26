@@ -354,7 +354,8 @@ fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Object, cancelled: &Atomi
     }
     let call_id = rc::random_hex(8);
     let (labels, summary) = (def.labels)(args);
-    let row_to = agents::get(&scope.chat).filter(|_| def.name != "tool_call");
+    // (what Grok Bot only looks at is no news to the user)
+    let row_to = agents::get(&scope.chat).filter(|_| def.name != "tool_call" && !(scope.ai == crate::grok_bot::AI && matches!((def.access)(args), Access::Reads | Access::ReadsAsCaller)));
     let row = |status: &str, label: String, links: Vec<Value>| {
         if let Some(agent) = &row_to {
             agent.put("apptool", json!({"call": call_id, "tool": def.name, "status": status, "label": label,

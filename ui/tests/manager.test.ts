@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { store, type Chat } from "../src/store";
 import { countJobs, countShort, countWords, inOrder, jobNow, managerByChat, managers, onManagerEvent, type Job, type Manager } from "../src/manager/model";
-import { botLink, botSays, setupMessage, type Bot } from "../src/settings/botLink";
+import { botChat, botLink, botSays, setupMessage, type Bot } from "../src/settings/botLink";
 import { rowsOf, type ThreadCardRow } from "../src/sidebar/model";
 
 const chat = (id: string, more: Partial<Chat> = {}): Chat => ({
@@ -67,7 +67,7 @@ test("the manager's card is first, under no heading, and is in no section", () =
   assert.ok(!rows({}).some((r) => r.t === "card"), "without a manager nothing stands above the sections");
 });
 
-const bot: Bot = { address: "", hook: "", hook_key: "", key: false, ready: false, sent: 0, heard: 0, error: "", door: "http://127.0.0.1:47540" };
+const bot: Bot = { address: "", hook: "", hook_key: "", key: false, ready: false, sent: 0, heard: 0, error: "", door: "http://127.0.0.1:47540", chat: "", manages: true };
 test("how Grok Bot stands is said in a line", () => {
   assert.match(botSays(bot, 100).text, /^Not connected/);
   assert.match(botSays({ ...bot, ready: true }, 100).text, /not tried yet/);
@@ -81,6 +81,10 @@ test("the message that sets Grok Bot up fits its link and holds no key", () => {
   assert.ok(text.length <= 1000, String(text.length));
   assert.ok(text.includes("https://a-rather-long-name-for-it.example-domain.com/bot/mcp ") && text.includes('named "Fridae"') && text.includes("fridae_reply"));
   assert.ok(botLink(text).startsWith("grokbot://app/v1/prompt?text=Connect%20my%20app"));
+});
+test("Grok Bot answers in its own chat while it is connected", () => {
+  assert.equal(botChat({ ...bot, ready: true, chat: "c9" }, "c9"), true);
+  for (const [b, c] of [[{ ...bot, chat: "c9" }, "c9"], [{ ...bot, ready: true, chat: "c9" }, "c1"], [{ ...bot, ready: true }, ""], [null, "c9"], [false, "c9"]] as const) assert.equal(botChat(b, c), false);
 });
 test("a job that waits for Grok Bot says so", () => {
   const j: Job = { id: "j1", title: "Prices", chat: "c1", state: "working", note: "Waiting for Grok Bot", after: [], at: 1 };

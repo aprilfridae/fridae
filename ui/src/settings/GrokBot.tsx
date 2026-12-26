@@ -2,6 +2,9 @@
 import { useEffect, useState } from "preact/hooks";
 import { copyText } from "../util";
 import { DotRow } from "../ui/controls";
+import { Switch } from "../ui/Switch";
+import { host } from "../host";
+import { closeSetup } from "../windows";
 import { askBot, botLink, botSays, grokBot, setupMessage, type Bot } from "./botLink";
 import "./bot.css";
 
@@ -33,11 +36,16 @@ function Row({ bot }: { bot: Bot }) {
       <DotRow dot={bot.error ? "warn" : waits ? "live" : bot.ready && bot.heard ? "ok" : ""} name="Grok Bot">
         <small role="status">{says.text}</small>
         <div class="act" hidden={!bot.ready}>
+          {bot.ready && bot.chat && <button type="button" class="pill sm" id="gb-chat" onClick={() => { closeSetup(); host.openChatById(bot.chat); }}>Open its chat</button>}
           {bot.ready && <button type="button" class="pill sm" id="gb-test" disabled={busy} onClick={() => void send({ test: true })}>Test</button>}
           {proven && <button type="button" class="pill sm" id="gb-open" aria-expanded={open} onClick={() => setChange(!change)}>{open ? "Close" : "Change"}</button>}
           {bot.ready && <button type="button" class="pill sm" id="gb-forget" disabled={busy} title="Its key stops working, and your own AIs run the managers it had." onClick={() => { setChange(false); void send({ forget: true }); }}>Disconnect</button>}
         </div>
         <div class={"wg-grow gb-grow" + (open ? " open" : "")} inert={!open}><div class="wg-grow-in"><Steps bot={bot} busy={busy} send={send} /></div></div>
+        <div class="gb-may">
+          <label for="gb-manages"><span>Let it run fridae</span><small>It can start chats and give them work, and change projects and settings, also when you ask it in its own app. You see what it did in its chat here. Chats work with full access to this computer.</small></label>
+          <Switch id="gb-manages" on={bot.manages} disabled={busy} onChange={(on) => void send({ manages: on })} />
+        </div>
         {error && <div class="notice coffee-inline" role="alert">{error}</div>}
       </DotRow>
     </div>

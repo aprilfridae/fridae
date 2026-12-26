@@ -1,4 +1,5 @@
 import { Jobs } from "../manager/Jobs";
+import { botChat, grokBot } from "../settings/botLink";
 import { managerByChat, managers } from "../manager/model";
 import { AiLogo } from "../ui/AiLogo";
 import { CopyBtn } from "../ui/controls";
@@ -426,7 +427,7 @@ function QuotesTray({ quotes }: { quotes: ReplyQuote[] }) {
 export function Dock() {
   useTick();
   const followUp = useStore("followUp"), p = H.agents.get(H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
-  const v = voice.use(), runs = managerByChat(managers.use(), p?.id || ""), grokRuns = runs?.by === "grok" && runs.grok_ready;
+  const v = voice.use(), runs = managerByChat(managers.use(), p?.id || ""), grokRuns = botChat(grokBot.use(), p?.id || "") || (runs?.by === "grok" && runs.grok_ready);
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
   const inlinePaste = useRef(false);
   const wasBusyRef = useRef<{ id: string; busy: boolean }>({ id: "", busy: false });
@@ -649,7 +650,7 @@ export function Dock() {
             <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title={`Add images, documents or video clips. You can also paste them or drop them on the window. Long text becomes a .txt file; ${MAC ? "⌘⇧V" : "Ctrl+Shift+V"} pastes it inline.`} onClick={pop("add")}>{stroke(16, 16, 1.5, "M8 3.5v9M3.5 8h9")}</button></span>
             <MachineChip p={p} />
             <TreeChip p={p} />
-            {grokRuns ? <span class="pick"><span class="chip" id="model" title="Grok Bot runs this manager and picks its own model. Change it in the project's panel.">Grok Bot</span></span> : (
+            {grokRuns ? <span class="pick"><span class="chip" id="model" title={runs ? "Grok Bot runs this manager and picks its own model. Change it in the project's panel." : "Grok Bot answers here. It picks its own model."}>Grok Bot</span></span> : (
             <span class="pick">
               <button class="chip" id="model" aria-haspopup="dialog" aria-expanded={C.pop === "model"} aria-controls={C.pop === "model" ? "settings-panel" : undefined} onClick={pop("model")}
                 title={multiActive

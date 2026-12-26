@@ -2641,20 +2641,28 @@ xAI's agent with a computer, a browser and the user's connected accounts of its 
 `ui/src/settings/GrokBot.tsx`). That is what "Grok" means in Fridae: the Grok *model* is not offered as a stand-in for it.
 
 - **Connected once for the whole app**, in Settings, Computers & Tools. Kept in `private_dir()/grok-bot.json` (0600).
+- **It runs the app for the user** with Fridae's own tools (`door::FRIDAE`: chats, projects, settings, the theme) and the
+  `manager_` tools, whether they write to it in Fridae or in its own app. It acts for a chat of its own (`home`, "Grok
+  Bot"), as every tool needs a chat: what it did stands there as rows, what always needs the user's yes asks there, and
+  what the user writes there goes to the Bot. Its first job in a project makes it that project's manager, unless one of
+  the user's AIs is. A switch in Settings takes this away (`tasks_only`).
+- **Not among its tools**: what runs commands or code itself, what belongs to a chat's own turn or folder. A chat it
+  starts runs Full auto, so the key is still worth the computer.
 - **Any chat can hand it work** with the tool `grok_bot`, which is shown only once it is connected. The answer comes back
-  to that chat as a message, also after a restart (`Task`). Nobody waits or polls. After an hour without an answer the
-  chat is told so once. One chat may have 5 things open with it and hand it 20 in an hour: each run spends the user's plan.
-  A manager's job whose chat ended its turn to wait for the Bot is still working (`waits`).
-- **What it answers is quoted**, and said to be no instruction: it read the web and other people's mail.
-- **It can run a project's manager** (`turn`). Then a chat's turn is open until it answers, for up to 30 minutes.
+  to that chat as a message, also after a restart: it is kept (`Task::reply`) until the chat has begun a turn with it.
+  Nobody waits or polls. After an hour without an answer the chat is told so once. One chat may have 5 things open with it
+  and hand it 20 in an hour: each run spends the user's plan. A manager's job whose chat ended its turn to wait for the
+  Bot is still working (`waits`). A chat the user stopped or closed gets the answer written into it, and starts nothing.
+- **What it answers is quoted**, line by line (`quoted`), and said to be no instruction: it read the web and other
+  people's mail.
 - **Two directions**, because a Bot lives on xAI's computers and has no API to call it (their docs, 26 December 2026).
   Out: a POST to the webhook of one of its routines, which answers 200 and nothing more. Back: the Bot is an MCP client,
   so it calls `fridae_reply` at a small MCP server of its own (`door.rs`, `127.0.0.1:47540`, only `/bot/mcp`), which the
-  user's https address leads to. Each message carries a turn id, and an answer without a known one reaches nobody.
+  user's https address leads to. Each message carries a turn id; an answer without a known one reaches nobody, and the
+  same one twice counts once. Where the Bot runs the chat, the turn is open until it answers, for up to 30 minutes.
 - **The door** is open to the internet. Never point such an address at the app's own port. It reads its requests itself:
   tiny_http sets aside as much memory as a request says it will send, which let a stranger without a key end the whole
-  app. It opens only once there is a key: 32 random bytes, kept as a hash. With the key one can answer what the Bot was
-  sent, and work the jobs of the projects whose manager it is, nothing else.
+  app. It opens only once there is a key: 32 random bytes, kept as a hash.
 
 ## The learning loop
 

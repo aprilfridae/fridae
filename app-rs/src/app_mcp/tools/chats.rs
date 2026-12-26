@@ -438,6 +438,8 @@ fn wait(call: &Call, args: &Object) -> Outcome {
     access::read_caller(call.scope)?;
     let id = text(args, "chatId").ok_or_else(|| fail("target_required", "Pass chatId."))?;
     let ms = wait_ms(args.get("timeoutMs").and_then(Value::as_i64));
+    // Grok Bot's call comes over the internet, where nothing holds a silent one for long
+    let ms = if call.scope.ai == crate::grok_bot::AI { ms.min(45_000) } else { ms };
     let timeout = millis(if cfg!(test) { ms.min(300) } else { ms });
     if let Some(res) = relay_remote_chat(call, id, |m, r| crate::chat_relay::wait_remote_chat(m, r, text(args, "runId"), timeout), |_, r| r.into()) {
         return res;

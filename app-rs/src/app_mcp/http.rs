@@ -63,7 +63,7 @@ fn lists(header: &str, media: &str) -> bool {
     header.split(',').any(|part| part.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case(media))
 }
 
-fn listing(def: &ToolDef) -> Value {
+pub(crate) fn listing(def: &ToolDef) -> Value {
     json!({
         "name": def.name, "title": def.title, "description": def.description, "inputSchema": (def.schema)(),
         "annotations": {"title": def.title, "readOnlyHint": def.hints.read_only, "destructiveHint": def.hints.destructive,

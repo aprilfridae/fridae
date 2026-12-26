@@ -52,7 +52,7 @@ fn poll() -> Duration {
 
 /// How long a card for a chat on `ai` waits. Tests: 2 s, and 600 ms for Gemini.
 pub fn wait_for(ai: &str) -> Duration {
-    match (cfg!(test), ai == "gemini") {
+    match (cfg!(test), ai == "gemini" || ai == crate::grok_bot::AI) {
         (false, false) => WAIT,
         (false, true) => WAIT_GEMINI,
         (true, false) => secs(2),
@@ -77,7 +77,9 @@ pub fn ask(agent: &Arc<agents::Agent>, ai: &str, spec: CardSpec, cancelled: &Ato
     let answer = loop {
         // the run ended or restarted (another turn began, perhaps within one poll): the card was for that run, so it
         // closes, and this is looked at before the answer, so a press on a stale card never counts
-        if cancelled.get() || !agent.is_working() || agent.is_closed() || turn_of(agent) != turn {
+        // (Grok Bot has no run here: its call alone holds the card)
+        let run_over = ai != crate::grok_bot::AI && (!agent.is_working() || turn_of(agent) != turn);
+        if cancelled.get() || agent.is_closed() || run_over {
             break Answer::Cancelled;
         }
         match pending(|p| p.get(&card).and_then(|(_, a)| *a)) {
