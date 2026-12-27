@@ -896,8 +896,16 @@ pub fn api_get() -> Value {
     for m in &mut all {
         if !chat_there(&m.chat) && let Ok(now) = turn_on(&m.seat()) { *m = now; }
     }
-    json!({"ok": true, "managers": all.iter().map(Manager::json).collect::<Vec<_>>()})
+    // (under the name its project has here: a job may have written the same folder another way)
+    let due: Vec<Value> = crate::routines::due().into_iter().filter_map(|mut d| {
+        let of = all.iter().find(|m| projects::same(folder(&m.project), d["project"].as_str().unwrap_or("")))?;
+        d["project"] = json!(folder(&of.project));
+        Some(d)
+    }).collect();
+    json!({"ok": true, "managers": all.iter().map(Manager::json).collect::<Vec<_>>(), "due": due})
 }
+/// Something a Bot has running by the clock changed: the page asks for the list again.
+pub fn due_changed() { if let Some(p) = read(|all| all.iter().find(|m| !m.off).map(|m| m.project.clone())) { BUS.put("due", json!({"project": p})); } }
 
 pub fn api_post(body: &Value) -> Value {
     let Some(project) = body.str("project").filter(|p| !p.contains(SEP)).nonempty() else { return err_json("Which project?") };

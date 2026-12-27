@@ -1,8 +1,9 @@
 import { host } from "../host";
+import { useEffect, useState } from "preact/hooks";
 import { memo } from "../ui/memo";
 import { foldSide } from "./ease";
 import { setXpOpen, xpOld } from "./fold";
-import type { ExpertRow, FewRow, MoreRow, SecRow, ThreadCardRow } from "./model";
+import type { DueRow, ExpertRow, FewRow, MoreRow, SecRow, ThreadCardRow } from "./model";
 import { redraw } from "./fold";
 import { setSecOpen, settledAll } from "./org";
 import { settlePress } from "./quick";
@@ -11,6 +12,9 @@ import { ProjectBadgeMark } from "../ui/projectIcon";
 import { Stars, useTook } from "../chat/Twinkle";
 import { stroke } from "../ui/icons";
 import { BadgeFace } from "../manager/ProjectBotFace";
+import { until, wayTo } from "../manager/model";
+import { useMainColor } from "../ui/mainColor";
+import type { ProjectBadge } from "./badge";
 import { newBot } from "../manager/NewBot";
 import { botProject } from "./ProjectBar";
 import { spell } from "../util";
@@ -80,8 +84,28 @@ export const FewRowView = memo(function FewRowView({ n }: Omit<FewRow, "t" | "ke
   );
 });
 
+/** The time in seconds, looked at twice a minute. */
+function useNow(): number {
+  const [now, set] = useState(() => Date.now() / 1000);
+  useEffect(() => { const t = setInterval(() => set(Date.now() / 1000), 30_000); return () => clearInterval(t); }, []);
+  return now;
+}
+const NextUp = ({ name, at }: { name: string; at: number }) => { const now = useNow(); return <>{at > now ? `${name} in ${until(at, now)}` : `${name} now`}</>; };
+/** Around a Bot's face: it fills up until the Bot does its next thing. */
+function Ring({ badge, from, at }: { badge: ProjectBadge; from: number; at: number }) {
+  const way = wayTo(from, at, useNow()), round = 2 * Math.PI * 18.5;
+  return <svg class="bot-ring" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18.5" stroke={useMainColor(badge)} stroke-dasharray={`${(way * round).toFixed(1)} ${round.toFixed(1)}`} transform="rotate(-90 20 20)" /></svg>;
+}
+const TICK = stroke(12, 12, 1.5, "M2.6 6.4l2.3 2.3 4.6-5");
+export const DueRowView = memo(function DueRowView({ name, time, state, first, tip }: Omit<DueRow, "t" | "key">) {
+  return <div class={"s-due" + (first ? " first" : "") + (state === "off" ? " off" : "") + (state === "failed" ? " bad" : "")} title={tip}>
+    <span class="s-due-m" role={state === "next" || state === "off" ? undefined : "img"} aria-label={state === "ran" ? "Ran" : state === "failed" ? "Did not work" : state === "running" ? "Running" : undefined}>{state === "ran" ? TICK : state === "running" ? <WorkAtom /> : state === "failed" ? "!" : null}</span>
+    <span class="s-due-n">{name}</span><span class="s-due-t">{time}</span>
+  </div>;
+});
+
 export const ThreadCardRowView = memo(function ThreadCardRowView({
-  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, draft, wake, sec, act: canAct, branch, since, doing, jobs, bot, finished,
+  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, draft, wake, sec, act: canAct, branch, since, doing, jobs, bot, finished, nextUp, nextAt, nextFrom,
 }: Omit<ThreadCardRow, "t" | "key" | "projectPath" | "updated" | "pinned">) {
   const many = count === 1 ? "expert" : count + " experts";
   const toggleExperts = (ev: Event) => {
@@ -97,6 +121,7 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
         onClick={() => (saved ? void host.openSaved(id, "chat") : host.openChat(id))}
       >
         {bot && <BadgeFace badge={badge} size={32} mood={bot} done={finished} />}
+        {bot && !!nextAt && <Ring badge={badge} from={nextFrom || 0} at={nextAt} />}
         <div class="t3-top">
           <span class="t3-title">{name}</span>
           <span class="t3-meta">
@@ -120,10 +145,10 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
           <span class="t3-context">
             <span class="t3-proj">
               {!bot && <ProjectBadgeMark badge={badge} />}
-              <span class={"t3-proj-name" + (doing || jobs ? " t3-doing" : "")}>{jobs || doing || projectName}</span>
+              <span class={"t3-proj-name" + (doing || jobs || nextUp ? " t3-doing" : "")}>{jobs || doing || (nextUp && nextAt ? <NextUp name={nextUp} at={nextAt} /> : projectName)}</span>
               {branch && <span class="t3-branch" role="img" aria-label={"On its own branch, " + branch} title={branch}>{BRANCH}</span>}
             </span>
-            {!doing && !jobs && <span class="t3-host" title={hostName}>{LaptopIcon}<span>{hostName}</span></span>}
+            {!doing && !jobs && !nextUp && <span class="t3-host" title={hostName}>{LaptopIcon}<span>{hostName}</span></span>}
           </span>
           <span class="t3-bot-r">
             {count > 0 && (

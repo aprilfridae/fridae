@@ -95,6 +95,7 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects
   alert_open: (e, live) => { if (live && e.chat) { closeWindows(); openChatById(e.chat); } },
   /* (it carries the whole of it, so the newest one is right whenever it comes) */
   manager: (e) => onManagerEvent(e),
+  due: (e, live) => { if (live) void loadManagers(machineOf(e.project)); },
   bots: (e) => bots.set(e.bots),
   pulls: (e, live) => { if (live) pullsChanged(e.project); },
   official_plugins: (_,live) => { if(live) void refresh(); },

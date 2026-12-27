@@ -2685,8 +2685,10 @@ A project can have one chat that the user tells what they need, and that gets it
     cuts a long list.
   - A run's own chat is gone when the run ends. So `ask_bot` in one is answered to the chat that hears of the job
     (`routines::heard_by`): that is how work with a browser or an account runs on a schedule.
-  - **Nothing on the page names them**: no list, mark or notice. What came of a run is a plain line in its chat (`routines::said`),
-    and the tool's rows and cards there say "job" and "command".
+  - **The page shows them only on a Bot, and only to read**: a ring around its face that fills up until the next one, "Price check
+    in 2 h 40 min" on its card, and a line for each under the Bot that is open (`routines::due`, event `due`, `dueLine` and `DueRow`
+    on the page). No page, form or button. What came of a run is a plain line in its chat (`routines::said`), and the tool's rows and
+    cards there say "job" and "command".
   - **A project without a Bot** keeps its schedules running: a job's own chat and the alert say what came of it, and any chat
     can still change it with `cronjob`. The same goes for jobs of no project.
 

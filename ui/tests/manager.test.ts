@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { store, type Chat } from "../src/store";
-import { countJobs, countShort, countWords, inOrder, jobNow, managerByChat, managers, moodOf, onManagerEvent, type Job, type Manager } from "../src/manager/model";
+import { countJobs, countShort, countWords, dueLine, dueOf, inOrder, jobNow, managerByChat, managers, moodOf, onManagerEvent, type Due, type Job, type Manager, until, wayTo } from "../src/manager/model";
 import { standsOut } from "../src/ui/mainColor";
 import { connectorMessage, homeOf, KINDS, kindOf, serviceSays, type Bots, type Service } from "../src/settings/bots";
 import { rowsOf, type ThreadCardRow } from "../src/sidebar/model";
@@ -129,4 +129,36 @@ test("the main colour of a picture is the one that stands out, dark enough for w
   const pale = standsOut(px(50, 255, 240, 120)), light = [1, 3, 5].map((i) => parseInt(pale.slice(i, i + 2), 16));
   assert.ok((0.299 * light[0] + 0.587 * light[1] + 0.114 * light[2]) / 255 < 0.61, pale);
   assert.equal(standsOut([1, 2, 3, 0]), "");
+});
+
+const at = (h: number, m = 0, day = 14) => new Date(2026, 11, day, h, m).getTime() / 1000;
+const clockJob = (id: string, more: Partial<Due> = {}): Due => ({ id, name: "Job " + id, project: "/p/a", chat: "c-a", next: null, last: null, made: at(1, 0, 1), ok: true, running: false, when: "Every day", ...more });
+
+test("what runs by the clock says when, and a tick only once it went well today", () => {
+  const now = at(14), line = (d: Partial<Due>) => { const l = dueLine(clockJob("x", d), now); return [l.state, l.time]; };
+  assert.deepEqual(line({ last: at(9), next: at(9, 0, 15) }), ["ran", "9:00"]);
+  assert.deepEqual(line({ last: at(9), next: at(9, 0, 15), ok: false }), ["failed", "9:00"]);
+  assert.deepEqual(line({ last: at(13), next: at(16, 40) }), ["next", "16:40"], "several times a day: the next one counts");
+  assert.deepEqual(line({ last: at(9, 0, 13), next: at(9, 0, 17) }), ["next", "Thu"]);
+  assert.deepEqual(line({ last: at(9, 0, 13) }), ["off", "paused"]);
+  assert.deepEqual(line({ running: true, next: at(18) }), ["running", "now"]);
+  assert.deepEqual([until(now + 160 * 60, now), until(now + 7200, now), until(now + 20, now), until(now + 86400, now), until(now + 3 * 86400, now)], ["2 h 40 min", "2 h", "1 min", "1 day", "3 days"]);
+  assert.deepEqual([wayTo(now - 50, now + 50, now), wayTo(now, now, now), wayTo(now - 9, now - 1, now)], [0.5, 0, 1]);
+});
+
+test("a further Bot has what is told in its own chat, the project's first one all the rest", () => {
+  const all = { "": [clockJob("1", { next: 9 }), clockJob("2", { chat: "c-a2", next: 5 }), clockJob("3", { chat: "", next: 2 }), clockJob("4", { project: "/p/b" })] }, extra = manager([], { key: "/p/a+", id: "b1", chat: "c-a2" });
+  assert.deepEqual([dueOf(manager([]), all, ["c-a2"]), dueOf(extra, all, ["c-a2"])].map((x) => x.map((d) => d.id)), [["3", "1"], ["2"]]);
+});
+
+test("a Bot's card says what comes next, and the open one lists the rest under it", () => {
+  const now = Date.now() / 1000, s = store.get(), a = { "/p/a": manager([], { chat: "c-a", by: "s1" }) };
+  const due = { "": [clockJob("1", { next: now + 7200, last: now - 3 * 86400 }), clockJob("2", { next: null, name: "Old" }), ...Array.from({ length: 9 }, (_, i) => clockJob("m" + i, { next: now + 90000 + i }))] };
+  const rows = (agent: string, more = {}) => (rowsOf({ ...s, nav: { ...s.nav, view: "chat", chat: agent }, projects: [{ path: "/p/a", name: "A" }], chats: [chat("c-a"), chat("c-b")], defaultAi: "claude", scope: "a", managers: a, homes: new Set(["x"]), bots: true, due, ...more } as any)[1] as any).rows;
+  const [card, ...lines] = rows("c-a");
+  assert.deepEqual([card.jobs, card.nextUp, Math.round(card.nextAt - now), lines.length, lines[0].first, lines.at(-1).name], ["", "Job 1", 7200, 9, true, "3 more"]);
+  assert.equal(rows("c-b").length, 1, "nothing under a Bot that is not open");
+  const busy = rows("c-a", { managers: { "/p/a": manager([job("j1", "needs")], { chat: "c-a", by: "s1" }) } })[0];
+  assert.equal(busy.jobs, "1 needs you", "an open job is said first");
+  assert.deepEqual(rows("c-a", { due: {} }).map((r: any) => [r.t, r.jobs]), [["card", "Nothing to do"]]);
 });

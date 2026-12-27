@@ -381,3 +381,16 @@ body.settle-drag, body.settle-drag * { cursor: ns-resize !important; -webkit-use
 .side-undo-b:hover, .side-undo-b:focus-visible { background: var(--press); }
 body:is(.setup, .usage, .promos-side) .side-undo { display: none; }
 @media (prefers-reduced-motion: reduce) { .side-undo, .side-undo.on { transition: opacity 120ms ease; transform: none; } }
+
+/* A Bot's next thing by the clock: a thin ring around its face, and its list under the one that is open. */
+.t3-card.bot > .bot-ring { position: absolute; left: 7px; top: 50%; margin-top: -20px; pointer-events: none; }
+.bot-ring circle { fill: none; stroke-width: 1.5; stroke-linecap: round; transition: stroke-dasharray 600ms ease; }
+.s-due { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; gap: 0 9px; min-height: 26px; padding: 0 12px 0 30px; font-size: 12.5px; color: var(--side-dim); }
+.s-due.first { color: var(--side-ink); }
+.s-due.off { opacity: .7; }
+.s-due.bad .s-due-m { color: var(--bad-ink); }
+.s-due-m { display: grid; place-items: center; width: 14px; }
+.s-due-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s-due-t { font-size: 12px; font-variant-numeric: tabular-nums; }
+.s-due + .s-chat { margin-top: 6px; }
+@media (prefers-reduced-motion: reduce) { .bot-ring circle { transition: none; } }
