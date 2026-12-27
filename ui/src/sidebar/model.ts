@@ -9,7 +9,7 @@ import { projectBadge, shortAgo, type ProjectBadge } from "./badge";
 import { ALL_PROJECTS } from "./scope";
 import { groupProjects, projectBadgeFor, resolveActiveScope } from "./ProjectBar";
 import type { Mood } from "../ui/BotFace";
-import { byBot, countJobs, countShort, moodOf, type Manager } from "../manager/model";
+import { byBot, countJobs, countShort, dueLine, dueOf, moodOf, type Due, type Manager } from "../manager/model";
 import { SECTIONS, SETTLED_FIRST, orgOf, secOpen, settledAll, settling, snoozedNow, wakeLabel, type SecId } from "./org";
 
 export const BOXES: [string, string][] = [["game", "Games"], ["program", "Programs"], ["website", "Websites"]];
@@ -22,7 +22,7 @@ export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "revie
   scope?: string;
   query?: string;
   /** chats with an unsent message (chat/draftMarks.ts) */ drafts?: ReadonlySet<string>;
-  /** the projects' managers, by project (manager/model.ts) */ managers?: Record<string, Manager>;
+  /** the projects' managers, by project (manager/model.ts) */ managers?: Record<string, Manager>; /** what they have running by the clock */ due?: Record<string, Due[]>;
   /** the chats of the user's bots themselves (settings/bots.ts) */ homes?: ReadonlySet<string>; /** whether there may be Bots here at all */ bots?: boolean;
 };
 
@@ -98,17 +98,20 @@ export type ThreadCardRow = {
   /** when the turn it works on began; 0 while it is free, or waits for the user */ since: number;
   /** what it is doing now, in plain words; "" while it is free, or waits for the user */ doing: string;
   /** the project's manager: how its jobs stand, in words ("" = none open); undefined for every other chat */ jobs?: string;
-  /** a Bot answers here, not one of the AIs: how it is */ bot?: Mood;
+  /** a Bot answers here, not one of the AIs: how it is */ bot?: Mood; /** what it does next by the clock, and when it did that last */ nextUp?: string; nextAt?: number; nextFrom?: number;
   /** the jobs it has finished */ finished?: number;
 };
 /** A section's or a group's heading: folds what is under it. */
 export type SecRow = { t: "sec"; key: string; id: string; label: string; n: number; open: boolean; grp: boolean; first: boolean; tip: string; /** another one can be made here */ plus?: boolean };
 /** "N earlier" at the end of Settled. */
 export type FewRow = { t: "few"; key: string; n: number };
-export type Row = ThreadCardRow | ExpertRow | MoreRow | BoxRow | SecRow | FewRow;
+/** One thing a Bot has running by the clock, under the Bot that is open. */
+export type DueRow = { t: "due"; key: string; name: string; time: string; state: "ran" | "failed" | "running" | "next" | "off"; first: boolean; tip: string };
+export type Row = DueRow | ThreadCardRow | ExpertRow | MoreRow | BoxRow | SecRow | FewRow;
 
 const AI_FALLBACK: Record<string, string> = { chatgpt: "ChatGPT", opencode: "OpenCode", gemini: "Gemini", cursor: "Cursor" };
 
+const DUE_MOST = 8;
 export function rowsOf(s: Slice): Row[] {
   const { nav, chats, projects } = s, view = nav.view, rows: Row[] = [];
   const savedChats = (s.saved.chats || []) as any[];
@@ -211,6 +214,7 @@ export function rowsOf(s: Slice): Row[] {
     return !q || `${item.name}\0${item.projName}\0${hostFor(item.id)}`.toLowerCase().includes(q);
   });
   const hidden = new Set(settling.get().ids), now = Date.now() / 1000;
+  const botChats = Object.values(s.managers || {}).filter((m) => m.id).map((m) => m.chat);
   const cardRows = (item: CardItem, sec: SecId): Row[] => {
     const out: Row[] = [], runner = runs.get(item.id);
     const p = item.pane, xs = p ? expertsOf(s, p) : [], o = orgOf(s.saved, item.id), hostName = hostFor(item.id);
@@ -227,6 +231,7 @@ export function rowsOf(s: Slice): Row[] {
       hostName,
     ].filter(Boolean).join(" · ");
 
+    const clock = runner && byBot(runner) ? dueOf(runner, s.due || {}, botChats) : [], upNext = clock.find((d) => d.next && !d.running), open_ = runner ? countShort(countJobs(runner, chats)) : "";
     out.push({
       t: "card", key: "c:" + item.id, id: item.id, name: item.name,
       projectPath: item.projPath, projectName: item.projName, badge: item.badge,
@@ -235,8 +240,15 @@ export function rowsOf(s: Slice): Row[] {
       unread, draft, wake, sec, act: !!p && !p.persistent && !runner && !s.homes?.has(item.id), branch: item.branch,
       since: p?.busy && !p.asking ? p.since || 0 : 0, doing: p?.busy && !p.asking ? p.doing || "" : "",
       ...(runner && byBot(runner) ? { bot: moodOf(runner, countJobs(runner, chats), !!p?.busy), finished: countJobs(runner, chats).done } : !!s.homes?.has(item.id) ? { bot: p?.busy ? "busy" as const : "calm" as const } : null),
-      ...(runner ? { jobs: countShort(countJobs(runner, chats)) || (byBot(runner) ? (p?.busy ? "Working" : "") || runner.role || (runner.bot?.state === "making" ? "Being made" : "Nothing to do") : "") } : null),
+      ...(runner ? { jobs: open_ || (byBot(runner) ? (p?.busy ? "Working" : "") || (upNext ? "" : runner.role || (runner.bot?.state === "making" ? "Being made" : "Nothing to do")) : "") } : null),
+      ...(upNext ? { nextUp: upNext.name, nextAt: upNext.next!, nextFrom: upNext.last || upNext.made } : null),
     });
+
+    if (on && clock.length) {
+      const lines = clock.map((d) => ({ d, l: dueLine(d, now) })).sort((x, y) => x.l.at - y.l.at), soon = lines.find((x) => x.l.state === "next");
+      for (const { d, l } of lines.slice(0, DUE_MOST)) out.push({ t: "due", key: "u:" + d.id, name: d.name, time: l.time, state: l.state, first: d.id === soon?.d.id, tip: d.name + " · " + d.when + (l.state === "failed" ? " · it did not work the last time" : "") });
+      if (lines.length > DUE_MOST) out.push({ t: "due", key: "u:more:" + item.id, name: `${lines.length - DUE_MOST} more`, time: "", state: "off", first: false, tip: "Ask the Bot for all of them." });
+    }
 
     if (p && xs.length > 0 && (open || shrink.has("k:" + p.id))) {
       const recent = xs.filter((x) => xpRecent(x, nav.chat)), old = xs.filter((x) => !xpRecent(x, nav.chat));

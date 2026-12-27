@@ -791,6 +791,18 @@ fn ensure_loaded(st: &mut Store, root: &Path, now: f64) {
 fn notify_changed() {
     WAKE.notify_all();
     wake_waiters();
+    // (on its own: who calls may hold the list)
+    thread::spawn(crate::manager::due_changed);
+}
+
+/// What the projects' Bots have running by the clock, as the sidebar shows it under each: in a few words, and when.
+pub fn due() -> Vec<Value> {
+    // (a copy: whose it is may ask the chat, which must not wait for the list)
+    with_store(&dir(), paths::now_secs(), |list| list.clone()).iter().filter_map(|r| {
+        let project = r.belongs_to()?;
+        Some(json!({"id": r.id, "name": r.name, "project": project, "chat": r.chat_id, "next": r.next_run_at.filter(|_| r.enabled), "last": r.last_run_at, "made": r.created_at,
+            "ok": r.last_status.as_deref().is_none_or(|s| s == "ok" || s == "skipped"), "running": r.running_chat_id.is_some(), "when": describe_schedule(&r.schedule)}))
+    }).collect()
 }
 
 fn snapshot_of(routines: &[Routine]) -> Value {

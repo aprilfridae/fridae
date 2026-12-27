@@ -20,6 +20,34 @@ export const managers = cell<Record<string, Manager>>({});
 /** Whether this computer's app has managers at all: an older one gets this page before its own update. */
 export const managersReady = cell<Record<string, boolean>>({});
 
+/** What a Bot has running by the clock. Times in seconds; `next` is null while it is paused. */
+export type Due = { id: string; name: string; project: string; chat: string; next: number | null; last: number | null; made: number; ok: boolean; running: boolean; when: string };
+/** By computer ("" for this one). */
+export const due = cell<Record<string, Due[]>>({});
+/** A Bot's own: those reported to a further Bot's chat are that one's, all others the project's first one's; the next first. */
+export function dueOf(m: Manager, all: Record<string, Due[]>, chats: readonly string[]): Due[] {
+  const mine = (all[machineOf(m.project)] || []).filter((d) => d.project === m.project && (m.id ? d.chat === m.chat : !chats.includes(d.chat)));
+  return mine.sort((a, b) => (a.next ?? Infinity) - (b.next ?? Infinity));
+}
+const HM = (t: number) => { const d = new Date(t * 1000); return d.getHours() + ":" + String(d.getMinutes()).padStart(2, "0"); };
+const dayOf = (t: number) => new Date(t * 1000).toDateString();
+/** Its line: today's ones by the clock, with a tick once they ran; the others by their day. */
+export function dueLine(d: Due, now: number): { state: "ran" | "failed" | "running" | "next" | "off"; time: string; at: number } {
+  if (d.running) return { state: "running", time: "now", at: now };
+  const today = dayOf(now), ran = !!d.last && dayOf(d.last) === today;
+  if (d.next && dayOf(d.next) === today) return { state: ran && !d.ok ? "failed" : "next", time: HM(d.next), at: d.next };
+  if (ran) return { state: d.ok ? "ran" : "failed", time: HM(d.last!), at: d.last! };
+  if (!d.next) return { state: "off", time: "paused", at: Infinity };
+  return { state: "next", time: d.next - now < 6 * 86400 ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(d.next * 1000).getDay()] : new Date(d.next * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" }), at: d.next };
+}
+/** "2 h 40 min", "12 min", "3 days": how long until then. */
+export function until(at: number, now: number): string {
+  const min = Math.max(1, Math.round((at - now) / 60)), h = Math.floor(min / 60);
+  return min < 60 ? `${min} min` : h < 24 ? `${h} h${min % 60 ? ` ${min % 60} min` : ""}` : Math.round(h / 24) === 1 ? "1 day" : `${Math.round(h / 24)} days`;
+}
+/** How far it is on the way to its next time, 0 to 1, since it last ran. */
+export const wayTo = (from: number, at: number, now: number) => at > from ? Math.min(1, Math.max(0, (now - from) / (at - from))) : 0;
+
 const read = (m: string, x: any): Manager => ({
   key: keyOf(withM(m, String(x.project || "")), String(x.id || "")), id: String(x.id || ""), role: String(x.role || ""), name: String(x.name || x.bot?.name || ""), project: withM(m, String(x.project || "")), on: x.on === true, chat: x.chat ? withM(m, x.chat) : "", by: String(x.by || "fridae"),
   at_once: Number(x.at_once) || 3, ready: x.ready === true, there: x.there ?? String(x.by || "fridae") !== "fridae", ...(x.bot ? { bot: x.bot } : null),
@@ -45,6 +73,7 @@ export async function loadManagers(m = "") {
   const ready = !!r && Array.isArray(r.managers);
   if (managersReady.get()[m] !== ready) managersReady.set({ ...managersReady.get(), [m]: ready });
   if (ready) put(m, r.managers);
+  if (ready) due.set({ ...due.get(), [m]: (Array.isArray(r.due) ? r.due : []).map((d: any) => ({ ...d, project: withM(m, String(d.project)), chat: d.chat ? withM(m, d.chat) : "" })) });
 }
 
 /** This computer's and every connected one's, as the project list is. */

@@ -587,11 +587,18 @@ fn a_manager_has_every_schedule_of_its_project_and_no_other() {
     assert!(projects::same(mine["project"].as_str().unwrap(), &r.project) && mine["chat_id"] == r.chat.as_str() && mine["ai"] == "claude" && mine["next_run"].as_str().unwrap().ends_with(" 09:00"), "{mine}");
     assert_eq!(err(&call(&lead, "cronjob", json!({"action": "create", "name": "x", "prompt": "y", "project": elsewhere.project}))).0, "capability_denied");
 
+    // the sidebar has each under its Bot: the paused one without a next time, and nothing of what it is asked to do
+    let due = |id: &Value| api_get()["due"].as_array().unwrap().iter().find(|d| d["id"] == *id).cloned().unwrap();
+    let d = due(&mine["id"]);
+    assert!(d["name"] == "Weekly look" && d["project"] == r.project.as_str() && d["chat"] == r.chat.as_str() && d["next"].as_f64().unwrap() > paths::now_secs() && d["last"].is_null() && d["ok"] == true && d["running"] == false, "{d}");
+    assert!(d.get("prompt").is_none() && due(&other["id"])["project"] == elsewhere.project.as_str(), "{d}");
+
     let mix = call(&lead, "cronjob", json!({"action": "create", "name": "x", "prompt": "y", "context_from": [other["id"]]}));
     assert!(err(&mix).1.contains("No scheduled job matching"), "nor read what another project's job wrote down: {mix}");
 
     // by name it means its own; the other project's it cannot touch even by id
     assert_eq!(ok(&call(&lead, "cronjob", json!({"action": "pause", "id": "nightly"})))["job"]["id"], by_chat["id"]);
+    assert!(due(&by_chat["id"])["next"].is_null());
     assert_eq!(ok(&call(&lead, "cronjob", json!({"action": "update", "id": old["id"], "schedule": "every 2h"})))["job"]["schedule"]["every_minutes"], 120);
     for action in ["get", "pause", "run", "remove", "update", "cancel"] { assert_eq!(call(&lead, "cronjob", json!({"action": action, "id": other["id"]}))["isError"], true, "{action}"); }
     assert!(crate::routines::find_by_id_or_name(other["id"].as_str().unwrap(), None).unwrap().enabled, "and it goes on as it was");
