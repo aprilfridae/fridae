@@ -1508,28 +1508,45 @@ comments and tests only). (OpenCode is different: Fridae's own copy, see the nex
   login`, `cursor-agent login`, and for Gemini `agy acp` with `initialize` and then `authenticate` for the method
   `oauth-personal` ("Log in with Google", from the `authMethods` agy lists). Each tool opens the browser itself and
   waits for it to come back (Claude Code and agy give the page a `localhost` address to return to; Cursor's link carries
-  a challenge and an id instead); nothing is typed. Claude Code also prints a link and "Paste code here if prompted"
-  for a browser on another computer: the app has no place to paste one and shows no link (a link's query is a secret
-  of that sign-in), so that way is not offered; the waiting line says to cancel and try again if no page opened.
-  When the tool ends, whatever it said, the app asks who is signed in and goes by that. A sign-in nobody finishes is
-  ended after ten minutes, and when the app quits. A press while one waits ends it and starts afresh (two presses
-  within three seconds are one).
+  a challenge and an id instead). The link it prints is on the page too, to open or copy when no browser opened, and
+  Claude Code's comes with a box, since the page behind its link shows a code to paste.
+  A press while one waits ends it and starts afresh (two presses within three seconds, from two windows too, are one,
+  and both answer with its link).
+- **No sign-in stands still** (`watch_login`, `login_due`, `login_ended`): one nobody finishes is ended after ten
+  minutes (ChatGPT's after fifteen, as long as its code is good for), one the link way that gave no page after 45
+  seconds, each said as a failed one with its reason. A pasted code nothing came of for 45 seconds, or that the tool
+  refused while it still waits, brings the box back with why. A tool that says someone is signed in (asked every 12
+  seconds, twice in a row, only when nobody was before; never agy) has finished, though its sign-in may never end.
+  What a tool prints is read by `each_line`: line ends, a spinner's returns, a prompt with no line end, bytes that
+  are no text. `reason` keeps the line that says what went wrong, without colours, "Error:" or a program's insides.
+- **"Signed in" is the tool's own word**: when it ends, whatever it said, the app asks who is signed in, up to four
+  times over five seconds as a keychain takes its time. Nobody: the sign-in failed, and says so. The answer to a
+  question from before a sign-out is dropped (`Entry::probe`). A failed try over a sign-in that still works is said for
+  two minutes, with who is still signed in.
+- **A sign-in that ran out** (`turn_refused`, `expired` in the status): a tool only looks at its disk, so it goes on
+  saying "signed in" when the service refuses it. A turn that fails that way marks it: the page asks for a new sign-in
+  and one press starts it, with nothing to confirm. A turn that goes well takes the mark back (`turn_went_well`).
+- **After a sign-in** what chats on that account kept open is let go (`agents::signed_in_again`): a kept process holds
+  the sign-in it began with. A turn that runs is left alone. Models and limits are asked for again.
 - **Never over a sign-in that is there without a second press.** These sign-ins are the user's own, also outside
   Fridae, and finishing a new one replaces the old. So a press first asks the tool who is signed in. Only "nobody"
-  starts the sign-in; any other answer comes back as `confirm` with a line that says so ("Claude says it is signed in
+  starts the sign-in (and no answer, for an added account or one just known to be signed out: there is nothing to
+  lose); any other answer comes back as `confirm` with a line that says so ("Claude says it is signed in
   as ... Signing in again replaces that sign-in, also outside Fridae. Press again to go on."), and the second press
   sends `sure`. Not measured: whether a tool keeps the old sign-in when a new one is started and cancelled (it takes
   a sign-in to lose). It can be measured safely on a second account's folder once the user has signed one in.
-- **The page**: `status.ai.sign_in` (`offered`, `state`, `who`, `kept_key`, `login`). `aiNotice(ai)` shows "Not signed
-  in." with Sign in, "Sign in on the page that opened in your browser. If none opened, cancel and try again." with
-  Cancel (first, whatever the status says), the confirm line with "Sign in anyway", or "The sign-in did not finish.
-  Try again.", in the picker and in the AI's row in Setup, Connections, whose own line adds "Signed in as <account>."
+- **The page**: `status.ai.sign_in` (`offered`, `state`, `who`, `expired`, `kept_key`, `login`). `signInView(computer, ai)`
+  in `ui/src/ai.ts` says where a sign-in stands, the same for Settings, the model picker and the error in a chat;
+  `ui/src/ui/SignInSteps.tsx` shows one that waits: the line, the code, the box, the link (open or copy), Cancel. A
+  chat's error does the whole sign-in in place, on the computer the chat runs on, and ends in "You're signed in" with
+  Try again.
   With a key on this computer that the switch keeps from the AI, "Not signed in." names the switch.
 - **A failed turn** (`signin::failure`, `Agent::put_failure`, the error event's `sign_in`): only Claude Code's plain
   "Not logged in" becomes "Claude is not signed in. Sign in, then send your message again." with the button. Its
   other lines that end in "Please run /login" (a key that is not valid, an account without access) keep the tool's
   words, and get the button only when the last status was an account's, not a key's or a gateway's. Cursor's and
-  Gemini's signed-out lines are the app's own, with the button.
+  Gemini's signed-out lines are the app's own, with the button, and so are ChatGPT's (`codex::signed_out`) and
+  OpenCode's (`opencode::SIGNED_OUT`), which used to send people to a terminal or to Setup.
 - **The button starts one kind of sign-in**: the tool's default (a Claude account, a Cursor account, a Google
   account). People on an API key, a company gateway or an Enterprise plan sign in in the tool itself; the Guide says so.
 - **Windows** offers sign-in for installed CLIs. Cursor can be installed and authenticated, but is excluded

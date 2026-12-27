@@ -7,16 +7,17 @@ import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, store, useStore, type Ai } from "../store";
 import { host } from "../host";
-import { watchSignIns, accError, elsewhereSaid, linkLine, noticeOf, openCodeSignIn, openLink, pressAccount, pressAccountAt, pressOpenCode, pressSignIn, pressSignInAt, signInLine, signInOf, signOutAt } from "../ai";
+import { watchSignIns, accError, elsewhereSaid, openCodeSignIn, pressAccount, pressAccountAt, pressOpenCode, pressSignIn, pressSignInAt, signInLine, signInView, signOutAt } from "../ai";
+import { SignInSteps } from "../ui/SignInSteps";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Switch } from "../ui/Switch";
-import { CopyBtn, Press } from "../ui/controls";
+import { Press } from "../ui/controls";
 import { AiLogo } from "../ui/AiLogo";
 import { SlideTabs } from "../ui/SlideTabs";
 import { Grow, hueOf, initialOf, MorphPane } from "../ui/MorphPane";
 import { at, nameOf, troubleOf } from "../remote/route";
-import { halt, valOf } from "../util";
+import { halt } from "../util";
 
 const accBusy = cell(false);
 const SignIn = ({ ai, label, action, busy, main }: { ai: string; label: string; action: string; busy?: boolean; main?: boolean }) => {
@@ -28,67 +29,27 @@ const SignIn = ({ ai, label, action, busy, main }: { ai: string; label: string; 
   }}>{starting ? "Starting…" : label}</Press>;
 };
 
-function PasteBox({ done }: { done: (text: string) => unknown }) {
-  const [text, setText] = useState("");
-  const send = async () => { if (text.trim()) await done(text); };
-  return (
-    <span class="wg-paste">
-      <input class="field" type="text" autocomplete="off" spellcheck={false} maxLength={4096} placeholder="Paste it here" aria-label="What the sign-in page showed" value={text}
-        onInput={(e) => setText(valOf(e))} onKeyDown={(e) => { if (e.key === "Enter") send(); }} />
-      <Press disabled={!text.trim()} onPress={send}>Done</Press>
-    </span>
-  );
-}
-
-const Code = ({ code }: { code: string }) => <><span class="wg-code">{code}</span><CopyBtn text={code} label="Copy code" /></>;
-
 const waitingIn = (x: any) => !!x && (x.login || {}).state === "waiting";
 export function needsYou(a: any): boolean {
   if (!a) return false;
   const have = a.installed || {}, si = a.sign_in || {};
   if (have.opencode && waitingIn(a.opencode)) return true;
-  return Object.keys(si).some((id) => { const s = si[id]; return !!have[id.split(":")[0]] && !!s?.offered && (s.state === "out" || waitingIn(s)); });
+  return Object.keys(si).some((id) => { const s = si[id]; return !!have[id.split(":")[0]] && !!s?.offered && (s.state === "out" || s.expired || waitingIn(s)); });
 }
 const Av = ({ who }: { who: string }) => <span class={"wg-av " + hueOf(who)} aria-hidden="true">{initialOf(who)}</span>;
 const Avs = ({ who }: { who: string[] }) => (who.length ? <span class="wg-avs" title={who.join("\n")}>{who.slice(0, 3).map((w) => <Av who={w} />)}</span> : null);
 const Dots = () => <span class="pair-dots" aria-hidden="true"><i /><i /><i /></span>;
 const Mark = ({ ai }: { ai: string }) => <span class="wg-mark"><AiLogo ai={ai} size={16} /></span>;
 
-function stepsAt(m: string, id: string, a: any, act: (id: string, action: string, text?: string) => unknown) {
-  const said = elsewhereSaid.get()[m + "|" + id];
-  const oc = id === "opencode", s = (oc ? a.opencode : (a.sign_in || {})[id]) || {}, login = s.login || {};
-  if (login.state === "waiting" && (oc || login.link)) {
-    const l = oc ? { ...login, link: true } : login;
-    return (
-      <div class="wg-steps" role="status">
-        <span>{linkLine(id, l, true)}</span>
-        {l.code && <Code code={l.code} />}
-        {l.paste && l.url && !l.pasted && <PasteBox done={(text) => act(id, "paste", text)} />}
-        {l.url && <Press cls="pill sm main" onPress={() => openLink(l.url)}>Open the sign-in page</Press>}
-        <Press onPress={() => act(id, "cancel")}>Cancel</Press>
-      </div>
-    );
-  }
-  if (said?.text) return <div class="wg-steps" role="status"><span>{said.text}</span>{said.confirm && <Press onPress={() => act(id, "sure")}>Sign in anyway</Press>}</div>;
-  if (!oc && login.state === "failed" && s.state === "out") {
-    return <div class="wg-steps" role="status"><span class="coffee-inline">{"The sign-in did not finish" + (login.message ? ": " + login.message + (/[.!?]$/.test(login.message) ? "" : ".") : ".") + " Press Sign in to try again."}</span></div>;
-  }
-  return null;
-}
-
-function stepsHere(id: string) {
-  const n = noticeOf(id);
-  if (!n || n.text === "Not signed in." || (id === "opencode" && n.text.startsWith("Free models only"))) return null;
-  const login = (id === "opencode" ? store.get().status.ai?.opencode?.login : signInOf(id).login) || {};
-  const hasCode = login.state === "waiting" && (login.link || id === "opencode") && !!login.code;
-  const paste = login.state === "waiting" && login.link && login.paste && login.url && !login.pasted;
-  const done = async (text: string) => { await api("/api/signin", { ai: id, action: "paste", text }); await host.refresh(); };
+/* What a sign-in on the shown computer needs from you, below its row. What the row's own button says is not repeated. */
+function stepsOf(on: On, id: string) {
+  const v = signInView(on.m, id, on.a);
+  if (v.waiting) return <div class="wg-steps" role="status"><SignInSteps m={on.m} id={id} login={v.login} cancel={() => on.act(id, "cancel")} /></div>;
+  if (!v.text || v.text === "Not signed in." || (id === "opencode" && v.text.startsWith("Free models only"))) return null;
   return (
     <div class="wg-steps" role="status">
-      <span class={login.state === "failed" ? "coffee-inline" : ""}>{hasCode ? linkLine(id, login, true) : n.text}</span>
-      {hasCode && <Code code={login.code} />}
-      {paste && <PasteBox done={done} />}
-      {n.buttons.map(([label, action]) => <SignIn ai={id} label={label} action={action} main={action === "open" || action === "login" || action === "sure"} />)}
+      <span class={v.login.state === "failed" ? "coffee-inline" : ""}>{v.text}</span>
+      {v.buttons.map(([label, action]) => on.m ? <Press cls="pill sm main" onPress={() => on.act(id, action)}>{label}</Press> : <SignIn ai={id} label={label} action={action} main />)}
     </div>
   );
 }
@@ -106,7 +67,7 @@ function Row(p: { id: string; mark: any; name: string; line: any; title?: string
     </div>
   );
 }
-type On = { m: string; a: any; act: (id: string, action: string, text?: string) => unknown; go?: (ais: string[]) => void; busy: boolean; again: () => void };
+type On = { m: string; a: any; act: (id: string, action: string) => unknown; go?: (ais: string[]) => void; busy: boolean; again: () => void };
 
 function NotInstalled({ ai: [id, name, , how], on }: { ai: Ai; on: On }) {
   const i = on.a.install || {}, done = (i.done || {})[id], failed = !!done && !done.ok;
@@ -122,14 +83,14 @@ function OpenCode({ on }: { on: On }) {
   const here = !on.m, a = on.a, oc = a.opencode || {}, signed: string[] = oc.signed_in || [], waiting = waitingIn(oc);
   const si = a.sign_in || {}, acc = (a.accounts || {}).opencode || {}, list: any[] = acc.accounts || [];
   const others = list.map((x) => si[x.id]).filter((x) => x?.state === "in").map((x) => x.who || "another account");
-  const s = here ? openCodeSignIn() : null, steps = here ? stepsHere("opencode") : stepsAt(on.m, "opencode", a, on.act);
+  const s = here ? openCodeSignIn() : null, steps = stepsOf(on, "opencode");
   const unsure = oc.known === false && !!oc.checked, settled = oc.known !== false || unsure;
   const baseLine = waiting ? <><Dots />Signing in...</> : signed.length ? signed.join(", ") : oc.pending ? "Signed in"
     : unsure ? "Couldn't check the sign-in just now. fridae tries again every minute." : oc.known === false ? "Checking the sign-in..." : "Free models only";
   const line = typeof baseLine === "string" && others.length ? `${baseLine} + ${others.length} more` : baseLine;
   const signIn = waiting || oc.pending ? null
     : here ? (signed.length ? (!s!.buttons.length && <SignIn ai="opencode" label="Sign in again" action="login" busy={on.busy} />) : settled && !steps && <SignIn ai="opencode" label="Sign in" action="login" main />)
-    : !signed.length && settled && <Press cls="pill sm main" onPress={() => on.act("opencode", "login")}>Sign in</Press>;
+    : !signed.length && settled && !steps && <Press cls="pill sm main" onPress={() => on.act("opencode", "login")}>Sign in</Press>;
   const add = acc.offered && list.length < (acc.most || 20)
     && <button class="pill sm wg-add" disabled={on.busy} onClick={() => account(on.m, "opencode", "add", "", on.again)}>+ Add account</button>;
   const notes = [here ? accError.opencode : "", here && (acc.left || []).length ? "A removed account's folder could not be deleted and may still hold its sign-in. Delete it yourself: " + acc.left.join(", ") : "",
@@ -146,7 +107,7 @@ function OpenCode({ on }: { on: On }) {
 
 function Added({ ai, x, on }: { ai: string; x: any; on: On }) {
   const here = !on.m, id = x.id, s = (on.a.sign_in || {})[id] || {}, waiting = waitingIn(s);
-  const steps = x.broken || x.changed ? null : here ? stepsHere(id) : stepsAt(on.m, id, on.a, on.act);
+  const steps = x.broken || x.changed ? null : stepsOf(on, id);
   const line = here && !steps ? signInLine(id) : { text: "", buttons: [] as [string, string][] };
   const sameHint = ai === "chatgpt"
     ? "Remove it, sign in with a different account or workspace in your browser, and add another."
@@ -155,6 +116,7 @@ function Added({ ai, x, on }: { ai: string; x: any; on: On }) {
     : x.broken ? "fridae does not use this account: its folder was changed from outside, or its keychain could not be opened. Remove it and add it again."
     : waiting ? <><Dots />Signing in...</>
     : here && line.text ? line.text
+    : s.expired ? "Its sign-in has run out."
     : s.state === "in" && s.same ? `Signed in as ${s.who}, the same account as one above it, so it adds no usage. ${sameHint}`
     : s.state === "in" && s.by_key ? `A key or token on ${here ? "this computer" : "that computer"} signs it in, not an account of its own, so chats do not move to it.`
     : s.state === "in" ? `Signed in${s.who ? " as " + s.who : ""}.${x.used ? " Out of usage for now." : ""}`
@@ -184,9 +146,10 @@ function AiRow({ ai, on }: { ai: Ai; on: On }) {
   const mine = s?.state === "in" ? s.who || "" : null;
   const line = !s ? "Installed. It doesn't say which account."
     : waiting ? <><Dots />Signing in...</>
+    : s.expired ? "Its sign-in has run out"
     : mine !== null ? (mine || "Signed in") + (others.length ? ` + ${others.length} more` : "")
     : s.state === "out" ? "Not signed in" : s.checked ? "Couldn't check the sign-in just now." : "Checking...";
-  const steps = here ? stepsHere(id) : stepsAt(on.m, id, a, on.act);
+  const steps = stepsOf(on, id);
   const notes = [cliNote(a, id), s?.offered === false && mine === null ? "Update fridae on this computer to sign in here." : "", here ? accError[id] : "", here && (acc.left || []).length ? "A removed account's folder could not be deleted and may still hold its sign-in. Delete it yourself: " + acc.left.join(", ") : "",
     mine !== null && !acc.offered && acc.why_not ? acc.why_not : ""].filter(Boolean);
   const unchecked = canRetrySignIn(s);
@@ -198,7 +161,7 @@ function AiRow({ ai, on }: { ai: Ai; on: On }) {
     } catch { setOutSaid({ k: key, t: "Couldn't reach fridae. Try again." }); }
   }}>Check again</Press>;
   const signIn = (s?.state === "out" || unchecked) && s.offered && !waiting && !s.verify
-    && (here ? !steps && <SignIn ai={id} label="Sign in" action="login" main /> : !(elsewhereSaid.get()[on.m + "|" + id] || {}).confirm && <Press cls="pill sm main" onPress={() => on.act(id, "login")}>Sign in</Press>);
+    && !steps && (here ? <SignIn ai={id} label="Sign in" action="login" main /> : <Press cls="pill sm main" onPress={() => on.act(id, "login")}>Sign in</Press>);
   const add = acc.offered && list.length < (acc.most || 20)
     && <button class="pill sm wg-add" disabled={on.busy} onClick={() => account(on.m, id, "add", "", on.again)}>+ Add account</button>;
   const where = here ? "this computer" : nameOf(on.m), key = on.m + "|" + id, asking = ask === key, outText = outSaid.k === key ? outSaid.t : "";
@@ -307,11 +270,11 @@ function Ais() {
     else if ((r.not_here || []).length) setSaid(r.not_here.join(" "));
     if (machine) setAgain((n) => n + 1); else { await host.refresh(); watchSignIns(); }
   };
-  const signInOn = (machine: string) => async (id: string, action: string, text?: string) => { await pressSignInAt(machine, id, action, text); setAgain((n) => n + 1); };
+  const signInOn = (machine: string) => async (id: string, action: string) => { await pressSignInAt(machine, id, action); setAgain((n) => n + 1); };
   const comps = [{ id: "", name: nameOf(""), dot: needsYou(mine), off: false },
     ...machines.map((m) => ({ id: m.id, name: m.name, dot: !m.online || needsYou(theirs[m.id]), off: !m.online }))];
   const cur = comps.some((c) => c.id === sel) ? sel : "", m = machines.find((x) => x.id === cur), a = cur ? theirs[cur] : mine;
-  const on: On = { m: cur, a, act: cur ? signInOn(cur) : (id, action) => pressSignIn(id, action), go: !cur || m?.online ? installOn(cur) : undefined, busy, again: () => setAgain((n) => n + 1) };
+  const on: On = { m: cur, a, act: cur ? signInOn(cur) : (id, action) => (id === "opencode" ? pressOpenCode(action) : pressSignIn(id, action)), go: !cur || m?.online ? installOn(cur) : undefined, busy, again: () => setAgain((n) => n + 1) };
   const trouble = cur ? troubleOf(cur) : "";
   const body = cur && (!m || !m.online || trouble) ? <p class="wg-off">{nameOf(cur) + (trouble === "unpaired" ? " needs pairing again. Pair it in Settings › Computers & Tools to see its AIs." : trouble === "changed" ? "'s identity changed, so fridae doesn't talk to it. Pair it again in Settings › Computers & Tools." : " is offline. Its AIs show here when it's back.")}</p>
     : !a ? <p class="wg-off"><Dots />{"Checking " + nameOf(cur) + "..."}</p>

@@ -443,11 +443,20 @@ impl Turn {
     }
 }
 
+/// Message shown when ChatGPT is not signed in.
+pub const SIGNED_OUT: &str = "ChatGPT is not signed in. Sign in, then send your message again.";
+
+/// Whether a turn's error is Codex's or OpenAI's way of saying that nobody is signed in, or no longer.
+pub fn signed_out(said: &str) -> bool {
+    let low = said.to_lowercase();
+    ["not logged in", "codex login", "status 401", "log out and sign in again", "token_expired", "token_invalidated", "refresh token was"].iter().any(|k| low.contains(k))
+}
+
 /// Plain-language explanation for recognized Codex startup stderr.
 pub fn explain(stderr: &str) -> Option<&'static str> {
     let low = stderr.to_lowercase();
     ["not logged in", "codex login", "401", "unauthorized", "authentication"].iter().any(|k| low.contains(k))
-        .then_some("ChatGPT's command-line tool is not signed in. Open a terminal, run `codex login`, sign in with your ChatGPT account, then send your message again.")
+        .then_some(SIGNED_OUT)
 }
 
 #[cfg(test)]

@@ -6,7 +6,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, withToken } from "../api";
 import { zoom } from "../review/zoom";
 import { Waiting } from "../review/Waiting";
-import { pressOpenCode, pressSignIn } from "../ai";
+import { pressAt, signInView } from "../ai";
+import { host } from "../host";
+import { SignInSteps } from "../ui/SignInSteps";
 import { H } from "./host";
 import { BotHello, ProjectBotFace } from "../manager/ProjectBotFace";
 import { byBot, managerByChat, managers } from "../manager/model";
@@ -34,7 +36,7 @@ import { doingOf, sinceOf, sumOf, turnRows } from "./doing";
 import { Settled, blocksOf } from "./Settled";
 import { PastChats, isPastChats } from "./PastChats";
 import { LearnedChip } from "./Learned";
-import { draftTargetFor } from "../remote/remote";
+import { boxStatus, draftTargetFor, readStatus } from "../remote/remote";
 import { machineOf, nameOf } from "../remote/route";
 import { stroke } from "../ui/icons";
 import { clamp, halt, quiet, still } from "../util";
@@ -184,8 +186,12 @@ function ChatError({ pt, row }: { pt: Part; row: Row }) {
   const raw = String(pt.text || "");
   const info = errorCopy(raw, H.aiName(pt.ai || H.chatAi(p)), !!pt.signIn);
   const retry = canRewind(p) && retryable(row) && row.parts.filter((x: Part) => x.k === "err").at(-1) === pt;
-  return <Coffee {...info} raw={raw} extra={en(pt)}>
-    {pt.signIn ? <SignIn ai={pt.signIn} /> : info.switchable ?
+  const { v, off, press, m, done } = useSignIn(p, pt.signIn || "");
+  if (done && (retry || p.last === "Needs attention")) { info.title = "You’re signed in"; info.body = retry ? "Try again to go on with this chat." : "Send your message again to go on."; }
+  const said = v && !done && !v.waiting && v.text !== "Not signed in." ? v.text : "";
+  const steps = v?.waiting ? <SignInSteps m={m} id={pt.signIn} login={v.login} cancel={() => press("cancel")} /> : said ? <span role="status">{said}</span> : null;
+  return <Coffee {...info} raw={raw} extra={en(pt)} steps={steps}>
+    {v && !done ? !v.waiting && <button type="button" disabled={off} onClick={() => press(v.buttons[0]?.[1] === "sure" ? "sure" : "login")}>{off ? "Starting…" : v.buttons[0]?.[0] || "Sign in"}</button> : info.switchable ?
       <button type="button" onClick={e => { e.stopPropagation(); togglePop("model"); }}>Switch model <span aria-hidden="true">→</span></button>
       : retry && <button class="coffee-retry" type="button" title="Resend your last message from this point in the chat" onClick={() => {
         const y = retryable(row);
@@ -195,10 +201,15 @@ function ChatError({ pt, row }: { pt: Part; row: Row }) {
   </Coffee>;
 }
 
-function SignIn({ ai }: { ai: string }) {
-  const [off, setOff] = useState(false);
-  const press = async () => { setOff(true); try { if (ai === "opencode") await pressOpenCode("login"); else H.say(await pressSignIn(ai, "login", true)); } finally { setOff(false); } };
-  return <button class="pill sm" disabled={off} onClick={press}>Sign in</button>;
+/* The whole sign-in, where the chat stopped for it: on the computer the chat runs on, and with a way on once it is done. */
+function useSignIn(p: any, ai: string) {
+  const m = machineOf(p.id), [looked, setLooked] = useState(false), [off, setOff] = useState(false);
+  useTick();
+  const look = () => (m ? readStatus(m, true) : host.refresh());
+  useEffect(() => { if (ai) void look().then(() => setLooked(true)); }, [ai, m]);
+  const v = ai ? signInView(m, ai, (m ? boxStatus(m) : H.status)?.ai) : null;
+  const press = async (action: string) => { setOff(true); try { await pressAt(m, ai, action); await look(); } finally { setOff(false); } };
+  return { v, off, press, m, done: !!v && looked && v.ok && !v.waiting && v.login.state !== "failed" };
 }
 
 const TYPES_PROMPT = typeof navigator !== "undefined" && /Windows/.test(navigator.userAgent);

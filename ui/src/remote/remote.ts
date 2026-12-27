@@ -7,6 +7,7 @@ import { C, carryDraft, moveAttachments } from "../chat/compose";
 import { store, type Machine } from "../store";
 import { sayChip } from "./notice";
 import { at, bare, eventFrom, isHome, machineOf, markOnline, nameOf, troubleOf, troubleSaid, withM } from "./route";
+import { setupBusy } from "../providerSetup";
 import { newId, noSlash, quiet } from "../util";
 
 const cursor: Record<string, number> = {}, boots: Record<string, string> = {}, following = new Set<string>();
@@ -240,12 +241,16 @@ export function boxStatus(m = boxMachine()): any {
   if (!s || Date.now() - s.at > 20000) readStatus(m);
   return s ? s.s : null;
 }
+let soon = 0;
 export async function readStatus(m: string, force = false) {
   if (!force && asking.has(m)) return;
   asking.add(m);
   let r: any = null; try { r = await api(at(m, "/api/status")); } catch {}
   stat[m] = { at: Date.now(), s: r?.ai ? r : stat[m]?.s ?? null };
   asking.delete(m);
+  /* a sign-in or an install going on there: looked at often, so its end shows as soon as it would here */
+  clearTimeout(soon);
+  if (setupBusy(r?.ai) && boxMachine() === m) soon = window.setTimeout(() => void readStatus(m, true), 2000);
   if (r?.ai) { poke(); window.dispatchEvent(new CustomEvent("fridae-remote-status", { detail: { machine: m, status: r } })); }
 }
 
