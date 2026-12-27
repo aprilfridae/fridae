@@ -371,7 +371,7 @@ pub fn hash(key: &str) -> String { paths::hex(&Sha256::digest(key.as_bytes())) }
 /// A message is put in a service's inbox, and the bot is woken for it. False when nothing can wake it: it finds the
 /// message when it next looks.
 fn deliver(id: &str, turn: &str, mut body: Value) -> Result<bool> {
-    let s = one(id, Clone::clone).filter(|s| !s.key_hash.is_empty()).ok_or("That bot is not connected. Connect it in Settings, Computers & Tools.")?;
+    let s = one(id, Clone::clone).filter(|s| !s.key_hash.is_empty() || !s.via.is_empty()).ok_or("That bot is not connected. Connect it in Settings, Computers & Tools.")?;
     body["turn"] = json!(turn);
     body["from"] = json!("Fridae");
     body["then"] = json!("When you are done, call the Fridae tool fridae_reply with this turn and what came of it.");
