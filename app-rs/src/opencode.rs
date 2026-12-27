@@ -1035,6 +1035,7 @@ pub fn warm_on_select(ai: Option<&str>) {
 
 /// Drops any warm MCP servers kept for `agent_id` when the chat closes or is deleted.
 pub fn forget_chat(agent_id: &str) {
+    lock(&OPENED).remove(agent_id);
     let prefix = chat_prefix(agent_id);
     let mut removals = Vec::new();
     {
@@ -1612,6 +1613,41 @@ pub fn run_for(spec: &Spec, account_dir: Option<&Path>, mut put: impl FnMut(Out)
     Ended { killed: me.killed.get(), ..ended }
 }
 
+/// Each chat's conversation that was opened before its first message, with the server and folder it is in.
+static OPENED: LazyLock<Mutex<HashMap<String, (u16, PathBuf, String)>>> = LazyLock::new(Default::default);
+/// What is opened ahead for a chat is waited for by its turn, and not done twice.
+fn opening(agent_id: &str) -> Arc<Mutex<()>> {
+    static ALL: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new(Default::default);
+    lock(&ALL).entry(agent_id.to_string()).or_default().clone()
+}
+
+/// Starts OpenCode, connects a chat's tools and opens its conversation before its message is there.
+pub fn open(spec: &Spec, account_dir: Option<&Path>) -> Result {
+    let gate = opening(&spec.agent_id);
+    let _held = lock(&gate);
+    let conn = ensure_for(&account_dir.map(Path::to_path_buf).unwrap_or_else(store))?;
+    sync_mcp_servers(&conn, spec, &mut |_| {});
+    let known = lock(&OPENED).get(&spec.agent_id).is_some_and(|(port, at, _)| *port == conn.port && *at == spec.location);
+    if spec.session.as_deref().nonempty().is_none() && !known {
+        let id = new_session(&conn, spec, &chat_rules(spec))?;
+        lock(&OPENED).insert(spec.agent_id.clone(), (conn.port, spec.location.clone(), id));
+    }
+    Ok(())
+}
+
+fn chat_rules(spec: &Spec) -> Vec<Value> {
+    let mut rules = permissions(&spec.agent_id, &spec.location, &protected(&paths::home_dir()));
+    deny_secrets(&mut rules, &paths::app_secrets(), &spec.location);
+    rules
+}
+
+fn new_session(conn: &Conn, spec: &Spec, rules: &[Value]) -> Result<String> {
+    let mut body = json!({"title": clamp_chars(&spec.title, 80), "location": {"directory": spec.location}, "permissions": rules});
+    if let Some(m) = spec.model.as_deref().and_then(model_ref) { body["model"] = m; }
+    let v = call_ok(conn, "POST", "/api/session", Some(&body), |s| s == 200, "OpenCode could not start a chat")?;
+    v["data"].str("id").owned().ok_or_else(|| format!("OpenCode could not start a chat (200): {}", said(&v)))
+}
+
 fn fail(err: impl Into<String>) -> Ended { Ended { err: err.into(), ..Ended::default() } }
 fn run_with(spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) -> Ended {
     ensure_for(&me.dir).map_or_else(fail, |conn| turn_on(&conn, spec, me, put))
@@ -1700,13 +1736,15 @@ fn turn_steps(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) 
 
 fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) -> Result<Ended> {
     let conn = conn.clone();
-    let mut rules = permissions(&spec.agent_id, &spec.location, &protected(&paths::home_dir()));
-    deny_secrets(&mut rules, &paths::app_secrets(), &spec.location);
+    let gate = opening(&spec.agent_id);
+    let held = lock(&gate);
+    let rules = chat_rules(spec);
     let model = spec.model.as_deref().and_then(model_ref);
     let (mut session, mut created_session) = (None, false);
-    if let Some(id) = spec.session.as_deref().nonempty() {
-        match call(&conn, "PATCH", &session_url(id, ""), Some(&json!({"permissions": rules}))) {
-            Ok((s, _)) if s < 300 => session = Some(id.to_string()),
+    let opened = lock(&OPENED).remove(&spec.agent_id).filter(|(port, at, _)| *port == conn.port && *at == spec.location).map(|(_, _, id)| id);
+    if let Some(id) = spec.session.clone().nonempty().or(opened) {
+        match call(&conn, "PATCH", &session_url(&id, ""), Some(&json!({"permissions": rules}))) {
+            Ok((s, _)) if s < 300 => session = Some(id),
             Ok((404, _)) => {}
             Ok((s, v)) => bail!("OpenCode could not reopen this chat ({s}): {}", said(&v)),
             Err(e) => return Err(e),
@@ -1715,14 +1753,8 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
     let session = match session {
         Some(s) => s,
         None => {
-            let mut body = json!({"title": clamp_chars(&spec.title, 80), "location": {"directory": spec.location}, "permissions": rules});
-            if let Some(m) = &model {
-                body["model"] = m.clone();
-            }
-            let v = call_ok(&conn, "POST", "/api/session", Some(&body), |s| s == 200, "OpenCode could not start a chat")?;
-            let id = v["data"].str("id").ok_or_else(|| format!("OpenCode could not start a chat (200): {}", said(&v)))?;
             created_session = true;
-            id.to_string()
+            new_session(&conn, spec, &rules)?
         }
     };
     let cached_sess = lock(&SESSION_CONFIGURED).get(&(conn.port, session.clone())).cloned();
@@ -1748,6 +1780,7 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
         put_session_cfg(&conn, &session, &format!("/api/experimental/session/{}/instructions/entries/{INSTRUCTIONS_KEY}", quote(&session)), &json!({"value": spec.instructions}), "OpenCode did not take the app's instructions")?;
     }
     lock(&SESSION_CONFIGURED).insert((conn.port, session.clone()), (spec.model.clone(), env_hash, instr_hash));
+    drop(held);
     if me.cancelled.get() {
         return Ok(Ended::default());
     }

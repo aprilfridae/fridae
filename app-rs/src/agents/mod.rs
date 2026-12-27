@@ -925,6 +925,8 @@ struct State {
     start_seen: Vec<Option<&'static str>>,
     handover_summary: Option<Stored>,
     near_window: Option<(String, u8, Option<String>)>,
+    /// the next message's process, already started
+    ahead: Option<Ahead>,
     ahead_cancel: Option<Arc<AtomicBool>>,
     ahead_gen: u64,
     ahead_tries: Option<(String, u8)>,
@@ -2687,6 +2689,45 @@ impl ClaudeLaunch {
 
 /// One turn of a kept AI: the chat, its process, that process' part in this turn, the message, what the watch of the
 /// turn goes by, and whether it is the process' first.
+#[allow(clippy::too_many_arguments)]
+fn codex_launch(exe: PathBuf, servers: Value, prompt: String, body: String, workspace: PathBuf, toolbox: Option<crate::app_mcp::Wire>, model: Option<&str>, effort: Option<&str>, codex_home: Option<PathBuf>, images: Vec<PathBuf>) -> CodexLaunch {
+    CodexLaunch { exe, workspace, servers, model: model.owned(), effort: effort.owned(), toolbox, images, keys_on: paths::env_keys_on(), allowed: paths::allowed_commands(), codex_home, prompt, body }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cursor_launch(chat: &str, exe: PathBuf, mut servers: Value, prompt: String, body: String, workspace: PathBuf, toolbox: Option<crate::app_mcp::Wire>, project: Option<&str>, model: Option<&str>, second_dir: Option<&Path>) -> CursorLaunch {
+    crate::jobs::set(&mut servers, crate::caps::call_budget("cursor", false), Some(&crate::jobs::file(chat)));
+    CursorLaunch { exe, workspace, servers, toolbox, prompt, body, project: project.nonempty().owned(), model: model.owned(), folders: cursor::folders_for(second_dir) }
+}
+
+/// A process per message that was started before its message: it waits for it on its stdin.
+struct Ahead { key: String, child: Child, at: Instant }
+impl Ahead {
+    fn key(cmd: &Command) -> String { format!("{:?} {:?} {:?} {:?}", cmd.get_program(), cmd.get_args().collect::<Vec<_>>(), cmd.get_current_dir(), cmd.get_envs().collect::<Vec<_>>()) }
+    fn start(mut cmd: Command, kind: &str) -> Option<Ahead> {
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        configure_child_cmd(&mut cmd, kind);
+        let key = Ahead::key(&cmd);
+        let child = cmd.start().ok()?;
+        crate::procs::record(kind, child.id());
+        Some(Ahead { key, child, at: Instant::now() })
+    }
+    /// The process, when it is the one this message needs and still waits.
+    fn fits(mut self, cmd: &Command) -> Option<Child> {
+        if self.key == Ahead::key(cmd) && self.at.elapsed() < AHEAD_KEEP && matches!(self.child.try_wait(), Ok(None)) { return Some(self.child); }
+        self.end();
+        None
+    }
+    fn end(mut self) { thread::spawn(move || { paths::end_trees(&[self.child.id()]); let _ = self.child.wait(); }); }
+}
+const AHEAD_KEEP: Duration = secs(20 * 60);
+
+/// What a turn is told by its switches.
+fn switches_for(selftest: bool, gemini: bool, overnight: bool) -> String {
+    [(selftest, SELF_TEST_PROMPT), (gemini, GEMINI_PROMPT), (true, AUTOPILOT_PROMPT), (overnight, OVERNIGHT_PROMPT), (true, FULL_PROMPT)]
+        .iter().filter(|(on, _)| *on).map(|(_, t)| *t).collect::<String>().replace("{work}", &PATHS.work.shown())
+}
+
 #[derive(Clone, Copy)]
 struct Run<'a> {
     a: &'a Arc<Agent>,
@@ -2703,6 +2744,8 @@ trait Kept: Clone + Send + 'static {
     fn start(&self, session: Option<&str>, key: String) -> io::Result<Arc<Live>>;
     fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String);
     fn turn(&self, run: Run<'_>) -> TurnEnd;
+    /// Opens the conversation on a process that has just started, before there is a message for it.
+    fn open(&self, _a: &Agent, _live: &Arc<Live>, _session: Option<&str>) -> bool { true }
     fn alone(&self) -> bool { false }
     #[cfg(test)]
     fn kept_command_for_test(&self) -> Option<Command> { None }
@@ -2753,7 +2796,8 @@ impl Kept for ClaudeLaunch {
 
     fn turn(&self, run: Run<'_>) -> TurnEnd {
         let Run { a, live, tp, text, last, first } = run;
-        if !first && let Some(cs) = live.state().and_then(|s| s.downcast::<ClaudeLiveState>().ok()) {
+        // (also before its first turn: one that was started ahead may have another model by now)
+        if let Some(cs) = live.state().and_then(|s| s.downcast::<ClaudeLiveState>().ok()) {
             let mut active_m = lock(&cs.model);
             if self.model != *active_m && let Some(m) = self.model.as_deref() && live.set_model(m) {
                 *active_m = self.model.clone();
@@ -2816,6 +2860,9 @@ impl CodexLaunch {
 }
 
 impl CodexLaunch {
+    fn spec(&self) -> crate::codex_live::Spec {
+        crate::codex_live::Spec { workspace: self.workspace.clone(), model: self.model.clone(), effort: self.effort.clone(), codex_home: self.codex_home.clone() }
+    }
     fn homes(&self, cmd: &mut Command) {
         configure_child_cmd(cmd, "chatgpt");
         if let Some(dir) = &self.codex_home { accounts::codex_home(cmd, dir); }
@@ -2849,16 +2896,13 @@ impl Kept for CodexLaunch {
         (cmd, text.to_string())
     }
 
+    fn open(&self, _a: &Agent, live: &Arc<Live>, session: Option<&str>) -> bool { crate::codex_live::open(live, &self.spec(), session) }
+
     fn turn(&self, run: Run<'_>) -> TurnEnd {
         let Run { a, live, tp, text, last, first } = run;
         let resume = a.lock().session.clone();
         let fresh = resume.as_deref().map(|_| fresh_start(a, "ChatGPT", &self.prompt, &self.body));
-        let spec = crate::codex_live::Spec {
-            workspace: self.workspace.clone(),
-            model: self.model.clone(),
-            effort: self.effort.clone(),
-            codex_home: self.codex_home.clone(),
-        };
+        let spec = self.spec();
         let mut host = AcpHost { a, tp, last, t: TurnEnd::default(), renote: first.then_some((live.owner, live.pid)) };
         let end = crate::codex_live::turn(live, &spec, resume.as_deref(), text, fresh.as_deref(), &self.images, &mut host);
         if !end.rejected_steers.is_empty() {
@@ -3175,6 +3219,14 @@ impl Kept for GeminiLaunch {
         }
         (t.ended, t.unfit, t.background_left) = (end.ended, end.unfit, end.background);
         t
+    }
+
+    fn open(&self, a: &Agent, live: &Arc<Live>, session: Option<&str>) -> bool {
+        let list_was = antigravity::unwrite_servers(&self.spec.cwd, &self.spec.servers);
+        antigravity::write_hooks(&self.spec.cwd, &a.id);
+        let ok = crate::acp::open(live, &self.spec, session);
+        if let Some(was) = list_was { antigravity::rewrite_list(&self.spec.cwd, &was); }
+        ok
     }
 
     fn alone(&self) -> bool { true }
@@ -5994,12 +6046,7 @@ impl Agent {
         text = expand_feature_command(&text);
         let body = text.clone();
         text = with_handover(&self.lock(), &text);
-        let switches = [(selftest, SELF_TEST_PROMPT), (gemini, GEMINI_PROMPT), (true, AUTOPILOT_PROMPT), (ask.overnight, OVERNIGHT_PROMPT), (true, FULL_PROMPT)]
-            .iter()
-            .filter(|(on, _)| *on)
-            .map(|(_, t)| *t)
-            .collect::<String>()
-            .replace("{work}", &PATHS.work.shown());
+        let switches = switches_for(selftest, gemini, ask.overnight);
         // `project` is the project the chat is in (its board, notes and rules); `here` is the folder its AI works in,
         // the project's folder in the chat's worktree when it has one
         let (project, here, role, expert_text, session, last_turn_ai, last_session_seen, last_now_hash, last_switches_hash) = {
@@ -6024,14 +6071,7 @@ impl Agent {
         }
         // Project-writing tools must see the same checkout as the worker's shell.
         let tool_folder = if role.as_deref() == Some(SWARM_ROLE) || self.tree().is_some_and(|t|t.is_jj()) { here.as_deref() } else { project.as_deref() };
-        let mut servers = mcp_servers(&self.id, &self.name(), tool_folder, role.as_deref());
-        // Use the chat's registered project for ownership and opt-in, even in a worker checkout.
-        let shorts = crate::promo_tab::access(project.as_deref());
-        configure_shorts(&mut servers, project.as_deref(), shorts);
-        let mut switches = switches + &shorts.instructions();
-        if project.as_deref().is_some_and(projects::is_game) {
-            switches.push_str(if crate::extensions::option("studioPlay") {"\nInclude screenshots with Studio playtest results when available."}else{"\nSkip automatic playtest screenshots unless requested."});
-        }
+        let (mut servers, switches) = self.servers_for(tool_folder, project.as_deref(), role.as_deref(), switches);
         let toolbox = self.toolbox_wire(&kind);
         crate::app_mcp::keys::global().touch(&self.id);
         let workspace = match (kind.as_str(), &here) {
@@ -6087,88 +6127,24 @@ impl Agent {
                 }
                 start_running(&mut st, None, None);
             }
-            let spec = opencode::Spec {
-                agent_id: self.id.clone(),
-                title: format!("Fridae · {}", self.name()),
-                location: workspace,
-                servers,
-                session,
-                model: model.owned(),
-                instructions: if toolbox.is_some() { format!("{prompt}{}", crate::app_mcp::instructions::system_text()) } else { prompt },
-                text,
-                toolbox,
-            };
+            let spec = self.opencode_spec(servers, prompt, workspace, toolbox, model, session, text);
             let me = self.clone();
             thread::spawn(move || me.read_opencode(spec, second_dir));
             return;
         }
         self.lock().hook_workspace = (kind == "gemini").then(|| workspace.clone());
-        let pictures = PATHS.work.join("tool-pictures").join(format!("{}.jsonl", paths::base_name(&self.id)));
-        let jobs = crate::jobs::file(&self.id);
         match kind.as_str() {
             "gemini" => {
-                let agy_home = second_dir.clone().or_else(agy_home);
-                if agy_home.is_some() {
-                    servers["rbxkit"]["env"]["HOME"] = json!(paths::home_dir().shown());
-                    if cfg!(windows) {
-                        servers["rbxkit"]["env"]["USERPROFILE"] = json!(paths::home_dir().shown());
-                    }
-                }
-                if second_dir.is_some() {
-                    for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
-                        if let Some(v) = env::var(k).ok().nonempty() {
-                            servers["rbxkit"]["env"][k] = json!(v);
-                        }
-                    }
-                }
-                let (mut protected, mut hidden_in) = (Vec::new(), Vec::new());
-                for place in paths::never_written(&paths::home_dir(), &[opencode::own_store()]) {
-                    match place {
-                        paths::NoWrite::Place(p) => protected.push(p),
-                        paths::NoWrite::HiddenIn(h) => hidden_in.push(h),
-                    }
-                }
-                if let Some(h) = &agy_home {
-                    hidden_in.push(h.clone());
-                    protected.push(h.join("Library"));
-                }
-                let mut launch = GeminiLaunch::new(&GeminiSettings {
-                    exe: &exe, agent_id: &self.id, workspace: &workspace, servers: &servers, model, effort,
-                    protected: &protected, hidden_in: &hidden_in,
-                    pictures: Some(&pictures), jobs: Some(&jobs),
-                    guarded: &paths::guarded_settings(), keys_on: paths::env_keys_on(),
-                    home: &agy_home.clone().unwrap_or_else(paths::home_dir),
-                    data_dir: agy_dir().filter(|_| second_dir.is_none()).as_deref(), home_env: second_dir.as_deref(),
-                });
-                launch.own_home = agy_home.filter(|_| second_dir.is_none());
-                (launch.prompt, launch.body) = (prompt, body);
-                launch.toolbox(toolbox.as_ref());
+                let launch = self.gemini_launch(&exe, servers, prompt, body, &workspace, toolbox.as_ref(), model, effort, second_dir.as_deref());
                 self.kept_turn(&launch, &text);
             }
             "chatgpt" => {
                 let images: Vec<PathBuf> = infos.iter().filter(|i| i.kind == "image").map(|i| PathBuf::from(&i.read)).collect();
-                let launch = CodexLaunch {
-                    exe,
-                    workspace,
-                    servers,
-                    model: model.owned(),
-                    effort: effort.owned(),
-                    toolbox,
-                    images,
-                    keys_on: paths::env_keys_on(),
-                    allowed: paths::allowed_commands(),
-                    codex_home: second_dir,
-                    prompt,
-                    body,
-                };
+                let launch = codex_launch(exe, servers, prompt, body, workspace, toolbox, model, effort, second_dir, images);
                 self.kept_turn(&launch, &text);
             }
             "cursor" => {
-                crate::jobs::set(&mut servers, crate::caps::call_budget("cursor", false), Some(&jobs));
-                let launch = CursorLaunch {
-                    exe, workspace, servers, toolbox, prompt, body,
-                    project: project.nonempty(), model: model.owned(), folders: cursor::folders_for(second_dir.as_deref()),
-                };
+                let launch = cursor_launch(&self.id, exe, servers, prompt, body, workspace, toolbox, project.as_deref(), model, second_dir.as_deref());
                 #[cfg(test)]
                 if LAUNCHES_FOR_TEST.with(|l| l.borrow().is_some()) {
                     return self.noted_for_test(String::new(), None, launch.per_turn(None, &text));
@@ -6176,14 +6152,6 @@ impl Agent {
                 self.own_turn("cursor", true, || launch.next(self, &text));
             }
             _ => {
-                if claude_home().is_some() {
-                    servers["rbxkit"]["env"]["HOME"] = json!(paths::home_dir().shown());
-                }
-                let mut prompt = prompt;
-                if let Some(w) = &toolbox {
-                    servers[crate::app_mcp::SERVER_NAME] = claude_toolbox_entry(w);
-                    prompt += &crate::app_mcp::instructions::system_text();
-                }
                 let missing_transcript = if ask.compact.is_some() {
                     None
                 } else {
@@ -6200,16 +6168,7 @@ impl Agent {
                         text = format!("{}\n\n{text}", same_ai_handover(&history));
                     }
                 }
-                let mut launch = ClaudeLaunch::new(&ClaudeSettings {
-                    exe: &exe, mcp_config: &write_mcp_config(&self.id, &servers), servers: &servers,
-                    allowed: &paths::allowed_commands(), denied: &claude_denied(),
-                    prompt: &prompt, prompt_file: &write_prompt_file(&self.id, &prompt),
-                    kit: &PATHS.kit, project: project.as_deref(), model, effort, work: &PATHS.work,
-                    keys_on: paths::env_keys_on(), config_dir: second_dir.as_deref(),
-                    settings: crate::steer::claude_settings(&self.id).as_deref(),
-                });
-                launch.toolbox(toolbox.as_ref());
-                launch.auto_compact = paths::compact_after();
+                let launch = self.claude_launch(&exe, servers, prompt, toolbox.as_ref(), project.as_deref(), model, effort, second_dir.as_deref());
                 self.kept_turn(&launch, &text);
             }
         }
@@ -6332,7 +6291,8 @@ impl Agent {
         configure_child_cmd(&mut cmd, kind);
         let own_list = (kind == "gemini").then(|| cmd.get_current_dir().map(|ws| (ws.to_path_buf(), antigravity::list_now(ws)))).flatten();
         let started = paths::now_secs();
-        let mut child = match cmd.start() {
+        let ahead = self.lock().ahead.take().and_then(|a| a.fits(&cmd));
+        let mut child = match ahead.map_or_else(|| cmd.start(), Ok) {
             Ok(c) => c,
             Err(e) => {
                 {
@@ -6378,6 +6338,185 @@ impl Agent {
         #[cfg(test)]
         let wanted = wanted || self.lock().kept_asked;
         crate::caps::of(&ai).live && wanted && !per_turn_forced(&ai) && self.lock().live_fails < LIVE_FAILS
+    }
+
+    /// The tools a turn's AI has, and `switches` with what belongs to them.
+    fn servers_for(&self, tool_folder: Option<&str>, project: Option<&str>, role: Option<&str>, switches: String) -> (Value, String) {
+        let mut servers = mcp_servers(&self.id, &self.name(), tool_folder, role);
+        // Use the chat's registered project for ownership and opt-in, even in a worker checkout.
+        let shorts = crate::promo_tab::access(project);
+        configure_shorts(&mut servers, project, shorts);
+        let mut switches = switches + &shorts.instructions();
+        if project.is_some_and(projects::is_game) {
+            switches.push_str(if crate::extensions::option("studioPlay") {"\nInclude screenshots with Studio playtest results when available."}else{"\nSkip automatic playtest screenshots unless requested."});
+        }
+        (servers, switches)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn claude_launch(&self, exe: &Path, mut servers: Value, mut prompt: String, toolbox: Option<&crate::app_mcp::Wire>, folder: Option<&str>, model: Option<&str>, effort: Option<&str>, config_dir: Option<&Path>) -> ClaudeLaunch {
+        if claude_home().is_some() {
+            servers["rbxkit"]["env"]["HOME"] = json!(paths::home_dir().shown());
+        }
+        if let Some(w) = toolbox {
+            servers[crate::app_mcp::SERVER_NAME] = claude_toolbox_entry(w);
+            prompt += &crate::app_mcp::instructions::system_text();
+        }
+        let mut launch = ClaudeLaunch::new(&ClaudeSettings {
+            exe, mcp_config: &write_mcp_config(&self.id, &servers), servers: &servers,
+            allowed: &paths::allowed_commands(), denied: &claude_denied(),
+            prompt: &prompt, prompt_file: &write_prompt_file(&self.id, &prompt),
+            kit: &PATHS.kit, project: folder, model, effort, work: &PATHS.work,
+            keys_on: paths::env_keys_on(), config_dir,
+            settings: crate::steer::claude_settings(&self.id).as_deref(),
+        });
+        launch.toolbox(toolbox);
+        launch.auto_compact = paths::compact_after();
+        launch
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn gemini_launch(&self, exe: &Path, mut servers: Value, prompt: String, body: String, workspace: &Path, toolbox: Option<&crate::app_mcp::Wire>, model: Option<&str>, effort: Option<&str>, second_dir: Option<&Path>) -> GeminiLaunch {
+        let pictures = PATHS.work.join("tool-pictures").join(format!("{}.jsonl", paths::base_name(&self.id)));
+        let jobs = crate::jobs::file(&self.id);
+        let agy_home = second_dir.map(Path::to_path_buf).or_else(agy_home);
+        if agy_home.is_some() {
+            servers["rbxkit"]["env"]["HOME"] = json!(paths::home_dir().shown());
+            if cfg!(windows) {
+                servers["rbxkit"]["env"]["USERPROFILE"] = json!(paths::home_dir().shown());
+            }
+        }
+        if second_dir.is_some() {
+            for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
+                if let Some(v) = env::var(k).ok().nonempty() {
+                    servers["rbxkit"]["env"][k] = json!(v);
+                }
+            }
+        }
+        let (mut protected, mut hidden_in) = (Vec::new(), Vec::new());
+        for place in paths::never_written(&paths::home_dir(), &[opencode::own_store()]) {
+            match place {
+                paths::NoWrite::Place(p) => protected.push(p),
+                paths::NoWrite::HiddenIn(h) => hidden_in.push(h),
+            }
+        }
+        if let Some(h) = &agy_home {
+            hidden_in.push(h.clone());
+            protected.push(h.join("Library"));
+        }
+        let mut launch = GeminiLaunch::new(&GeminiSettings {
+            exe, agent_id: &self.id, workspace, servers: &servers, model, effort,
+            protected: &protected, hidden_in: &hidden_in,
+            pictures: Some(&pictures), jobs: Some(&jobs),
+            guarded: &paths::guarded_settings(), keys_on: paths::env_keys_on(),
+            home: &agy_home.clone().unwrap_or_else(paths::home_dir),
+            data_dir: agy_dir().filter(|_| second_dir.is_none()).as_deref(), home_env: second_dir,
+        });
+        launch.own_home = agy_home.filter(|_| second_dir.is_none());
+        (launch.prompt, launch.body) = (prompt, body);
+        launch.toolbox(toolbox);
+        launch
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn opencode_spec(&self, servers: Value, prompt: String, location: PathBuf, toolbox: Option<crate::app_mcp::Wire>, model: Option<&str>, session: Option<String>, text: String) -> opencode::Spec {
+        opencode::Spec {
+            agent_id: self.id.clone(), title: format!("Fridae · {}", self.name()), location, servers, session, model: model.owned(),
+            instructions: if toolbox.is_some() { format!("{prompt}{}", crate::app_mcp::instructions::system_text()) } else { prompt },
+            text, toolbox,
+        }
+    }
+
+    /// The user is about to write here: the chat's AI is started now, with its tools connected and its conversation open, so
+    /// that is over when the message comes. It took from two (Claude) to twelve (Gemini) seconds of a first answer. The turn
+    /// takes what is there when it is what it would have started (`Live::matches_key`, `Ahead::key`), else it starts its own.
+    /// Only one that nobody wrote to is kept: the last.
+    pub(crate) fn warm(self: &Arc<Self>, model: Option<&str>, effort: Option<&str>) {
+        static LAST: Mutex<Option<std::sync::Weak<Agent>>> = Mutex::new(None);
+        static ONE: Mutex<()> = Mutex::new(());
+        if shutting() || !self.may_warm() { return; }
+        let (me, model, effort) = (self.clone(), model.owned(), effort.owned());
+        thread::spawn(move || {
+            let _one = lock(&ONE);
+            if !me.may_warm() { return; }
+            let before = lock(&LAST).replace(Arc::downgrade(&me)).and_then(|a| a.upgrade()).filter(|a| !Arc::ptr_eq(a, &me));
+            if let Some(a) = before { a.cool(); }
+            me.start_ahead(model.as_deref(), effort.as_deref());
+            keep_lives();
+        });
+    }
+
+    fn may_warm(&self) -> bool {
+        let st = self.lock();
+        !not_free(&st) && !st.closed && st.ahead.is_none() && st.live.as_ref().is_none_or(|l| l.exited())
+    }
+
+    /// What was started here and never written to ends.
+    fn cool(&self) {
+        let (live, ahead) = {
+            let mut st = self.lock();
+            let unused = !not_free(&st) && st.live.as_ref().is_some_and(|l| l.turns.load(Ordering::SeqCst) == 0);
+            (if unused { take_live(&mut st) } else { None }, st.ahead.take())
+        };
+        spawn_close(live);
+        if let Some(a) = ahead { a.end(); }
+    }
+
+    /// Starts what this chat's next turn would start.
+    fn start_ahead(self: &Arc<Self>, model: Option<&str>, effort: Option<&str>) -> Option<()> {
+        let kind = self.ai();
+        let exe = paths::find_ai(&kind)?;
+        let (model, _) = self.resolve_turn_model(model, false, false);
+        let effort = normalize_effort(&kind, model.as_deref(), effort);
+        let account = self.turn_account_for(&kind, model.as_deref()).1;
+        // (one account of Gemini's works at a time: another's turn is not to be disturbed)
+        if let Some(busy) = turn_gate(&self.id, &kind).and_then(|g| g.running()) && busy != account.as_deref().unwrap_or("") { return None; }
+        let second = match &account { Some(name) => Some(accounts::ready_of_until(&kind, name, &shutting)?), None => None };
+        let (project, here, role, expert, session) = {
+            let st = self.lock();
+            (st.project.clone().filter(|p| Path::new(p).is_dir()), work_of(&st).filter(|p| Path::new(p).is_dir()), st.role.clone(), st.expert_text.clone(), st.session.clone())
+        };
+        if kind == "claude" && session.as_deref().is_some_and(|s| !claude_transcript_valid(second.as_deref(), s)) { return None; }
+        let tool_folder = if self.tree().is_some_and(|t| t.is_jj()) { here.as_deref() } else { project.as_deref() };
+        let (mut servers, switches) = self.servers_for(tool_folder, project.as_deref(), role.as_deref(), switches_for(false, false, false));
+        let toolbox = self.toolbox_wire(&kind);
+        let workspace = match (kind.as_str(), &here) {
+            ("cursor", _) => cursor::workspace(&self.id),
+            (_, Some(p)) => PathBuf::from(p),
+            (_, None) => paths::work(&kind).join(&self.id),
+        };
+        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert.as_deref(), second.as_deref(), &mut servers, &workspace, session.is_some());
+        let (model, effort, folder) = (model.as_deref(), effort.as_deref(), here.as_deref());
+        match kind.as_str() {
+            "claude" => self.open_ahead(&self.claude_launch(&exe, servers, prompt, toolbox.as_ref(), folder, model, effort, second.as_deref()), session.as_deref()),
+            "chatgpt" => self.open_ahead(&codex_launch(exe, servers, prompt, String::new(), workspace, toolbox, model, effort, second, Vec::new()), session.as_deref()),
+            "gemini" => {
+                self.lock().hook_workspace = Some(workspace.clone());
+                self.open_ahead(&self.gemini_launch(&exe, servers, prompt, String::new(), &workspace, toolbox.as_ref(), model, effort, second.as_deref()), session.as_deref());
+            }
+            "opencode" => { let _ = opencode::open(&self.opencode_spec(servers, prompt, workspace, toolbox, model, session, String::new()), second.as_deref()); }
+            "cursor" => {
+                let launch = cursor_launch(&self.id, exe, servers, prompt, String::new(), workspace, toolbox, folder, model, second.as_deref());
+                if session.as_deref().is_some_and(|s| cursor::kept_chat_in(&launch.folders.0, s)) { return None; }
+                let ahead = Ahead::start(launch.per_turn(session.as_deref(), "").0, "cursor")?;
+                let late = { let mut st = self.lock(); if not_free(&st) || st.closed || shutting() { Some(ahead) } else { st.ahead.replace(ahead) } };
+                if let Some(a) = late { a.end(); }
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
+    /// A kept AI's process, and in it the conversation. A turn that comes meanwhile waits for it (they share its lines).
+    fn open_ahead<L: Kept>(self: &Arc<Self>, launch: &L, session: Option<&str>) {
+        if !self.live_allowed() { return; }
+        let Ok(live) = launch.start(session, launch.key()) else { return };
+        let kept = { let mut st = self.lock(); let ok = !not_free(&st) && !st.closed && !shutting() && st.live.as_ref().is_none_or(|l| l.exited()); if ok { st.live = Some(live.clone()); } ok };
+        if !kept { return spawn_close(Some(live)); }
+        if launch.open(self, &live, session) { return; }
+        // (unless a turn has it by now: that one sees for itself what is wrong)
+        let mine = { let mut st = self.lock(); if st.live.as_ref().is_some_and(|l| Arc::ptr_eq(l, &live)) && !not_free(&st) { take_live(&mut st) } else { None } };
+        spawn_close(mine);
     }
 
     fn live_turn<L: Kept>(self: &Arc<Self>, launch: &L, text: &str) -> bool {

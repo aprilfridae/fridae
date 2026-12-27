@@ -1312,6 +1312,10 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
             }
             json!({"ok": true, "ui_sync": crate::ui_sync::state()})
         }
+        "/api/warm" => {
+            if let Some(a) = agents::get(&text_of("agent")).filter(|a| crate::manager::is_manager(&a.id)) { a.warm(body.str("model"), body.str("effort")); }
+            ok_json()
+        }
         "/api/open-chat" => {
             let recent = body["recent"] == true;
             let agent = agents::open_chat_inner(&text_of("id"), false, recent);

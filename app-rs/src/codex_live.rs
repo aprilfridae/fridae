@@ -62,6 +62,8 @@ impl Totals {
 struct Session {
     initialized: bool,
     thread_id: Option<String>,
+    /// the thread was opened ahead: the chat has yet to hear of it
+    unsaid: bool,
     active_turn_id: Option<String>,
     prev_totals: Totals,
     in_flight_steers: HashMap<u32, String>,
@@ -441,15 +443,15 @@ impl StreamTurn {
 }
 
 /// Runs one turn on a kept `codex app-server --stdio` process.
-pub fn turn(
-    live: &Arc<Live>,
-    spec: &Spec,
-    resume: Option<&str>,
-    text: &str,
-    fresh_handover: Option<&str>,
-    images: &[PathBuf],
-    host: &mut dyn Host,
-) -> End {
+pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fresh_handover: Option<&str>, images: &[PathBuf], host: &mut dyn Host) -> End {
+    run(live, spec, resume, Some(text), fresh_handover, images, host)
+}
+
+/// Opens the thread that the next turn goes on in, with its tools, before its message is there.
+pub fn open(live: &Arc<Live>, spec: &Spec, resume: Option<&str>) -> bool { !run(live, spec, resume, None, None, &[], &mut crate::acp::Unheard).ended }
+
+/// One turn; without a `text` only what comes before it.
+fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, fresh_handover: Option<&str>, images: &[PathBuf], host: &mut dyn Host) -> End {
     let state = state_of(live);
     let rx = live.lines();
 
@@ -473,10 +475,13 @@ pub fn turn(
     }
 
     // 2. Start or resume thread once per process
-    let mut prompt_text = text.to_string();
-    let existing_thread = lock(&state.inner).thread_id.clone();
+    let mut prompt_text = text.unwrap_or("").to_string();
+    let (existing_thread, unsaid) = { let mut g = lock(&state.inner); (g.thread_id.clone(), text.is_some() && mem::take(&mut g.unsaid)) };
     let thread_id = match existing_thread {
-        Some(tid) => tid,
+        Some(tid) => {
+            if unsaid { host.out(Out::Conversation(tid.clone())); }
+            tid
+        }
         None => {
             let mut open = |old: Option<&str>| {
                 let mut params = json!({"cwd": spec.workspace.shown(), "approvalPolicy": "never", "sandbox": "danger-full-access"});
@@ -490,6 +495,7 @@ pub fn turn(
                 match open(Some(sid)) {
                     Ok(id) => thread = id,
                     // Thread missing or incompatible on disk — start a fresh thread with handover context.
+                    Err(CallErr::Rpc) if text.is_none() => return End { ended: true, ..Default::default() },
                     Err(CallErr::Rpc) => if let Some(h) = fresh_handover.nonempty() { prompt_text = h.to_string(); }
                     Err(_) => return End { ended: true, ..Default::default() },
                 }
@@ -499,11 +505,14 @@ pub fn turn(
                 let mut g = lock(&state.inner);
                 g.thread_id = Some(tid.clone());
                 g.prev_totals = Totals::default();
+                g.unsaid = text.is_none();
             }
             host.out(Out::Conversation(tid.clone()));
             tid
         }
     };
+
+    if text.is_none() { return End::default(); }
 
     // 3. Wire clean turn/interrupt stopper and send turn/start
     {

@@ -20,7 +20,7 @@ import {
   C, drafts, draftKey, keepDrafts, EFFORT_NAMES, SLASH, resolveRowPick, clampEffort, effortLevelsFor, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy,
   mentionAt, mentionsFor, modelOf, modelParts, modelRows, pickRow, pickerChat, projectOf, putChatLink, putMention, removeAtt, rowOf,
   note, send, setGeminiMode, setSelfTest, setText, skillsFor, steerOldestQueued, switchAi, tellPick, text, togglePop,
-  typed, wayName, type ModelRow,
+  typed, wayName, type ModelRow, warmBot,
 } from "./compose";
 import { FileTile } from "./Rows";
 import { relayout, scrollFromBar } from "./Timeline";
@@ -431,6 +431,8 @@ export function Dock() {
   const v = voice.use(), runs = managerByChat(managers.use(), p?.id || ""), home = homeOf(bots.use(), p?.id || ""), botRuns = home ? home.name : runs && byBot(runs) && runs.ready && runs.there ? runs.bot?.name || "Bot" : "";
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
   const inlinePaste = useRef(false);
+  // a Bot's chat that is looked at for a moment is likely to be written to
+  useEffect(() => { if (!runs || busy) return; const t = setTimeout(() => warmBot(H.agents.get(H.current)), 350); return () => clearTimeout(t); }, [p?.id, !!runs, busy]);
   const wasBusyRef = useRef<{ id: string; busy: boolean }>({ id: "", busy: false });
 
   useEffect(() => {

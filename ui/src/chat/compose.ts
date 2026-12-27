@@ -18,6 +18,7 @@ import { openRoutines, openSetup } from "../windows";
 import { onComposerSentOrCleared } from "./voice";
 import { canMultiModel, clearMultiTargets, multiTargets, setCompareMode } from "./multiModel";
 import { shortsSendOpts } from "./shortsPicks";
+import { byBot, managerByChat, managers } from "../manager/model";
 import { quiet } from "../util";
 import { remember, remembered, rememberedObject } from "../saved";
 
@@ -214,7 +215,9 @@ export function modelOf(p: any): string {
   if (ai === "opencode") return list.some((m) => m[0] === dflt) ? dflt : "";
   return list.some((m) => m[0] === dflt) ? dflt : list[0]?.[0] || "";
 }
-export const effortOf = (p: any): string => { const ai = H.chatAi(p); return chatPickOf(p, ai)?.effort || C.chosenEffort[ai] || "high"; };
+export const effortOf = (p: any): string => { const ai = H.chatAi(p); return chatPickOf(p, ai)?.effort || (leads(p) ? "low" : C.chosenEffort[ai] || "high"); };
+/** A Bot hands work out and answers at once: it thinks little unless the user picks otherwise in its chat. */
+const leads = (p: any) => !!p?.id && !!managerByChat(managers.get(), p.id);
 export function pickModel(ai: string, id: string) { setChatPick(ai, { model: id }); C.chosenModel[ai] = id; remember("models", C.chosenModel); poke(); }
 export function pickEffort(ai: string, id: string) { setChatPick(ai, { effort: id }); C.chosenEffort[ai] = id; remember("efforts", C.chosenEffort); poke(); }
 
@@ -404,6 +407,7 @@ export function fit() { const b = C.box; if (b) { b.style.height = "auto"; b.sty
 export function typed() {
   const b = C.box;
   if (!b) return;
+  if (b.value) warmBot(cur());
   keepSoon();
   const before = b.style.height;
   b.style.height = "auto";
@@ -618,7 +622,17 @@ function learnNow(p: any, source: string) {
   );
 }
 
+const warmed = new Map<string, number>();
+/** A Bot's AI is started before the message comes, which takes from two to twelve seconds off an answer, whichever AI it is. */
+export function warmBot(p: any) {
+  const m = p && managerByChat(managers.get(), p.id), now = Date.now();
+  if (!m || (byBot(m) && m.there) || p.busy || now - (warmed.get(p.id) || 0) < 60_000) return;
+  warmed.set(p.id, now);
+  api("/api/warm", { agent: p.id, model: modelOf(p) || null, effort: effortOf(p) }).catch(() => {});
+}
+
 function plainSend(p: any, said: string, ready: Att[], compactFirst?: boolean, way?: BusySend, restoreText = said, quotes: ReplyQuote[] = []) {
+  warmed.delete(p.id);
   const hadOpt = !compactFirst && !way ? optimisticUser(p.id, said) : false;
   if (!hadOpt) toLatest(tlOf(p));
   const revert = () => { if (hadOpt) rollbackOptimistic(p.id); unsent(p, restoreText, ready, quotes); };

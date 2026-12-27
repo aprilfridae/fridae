@@ -71,6 +71,14 @@ pub(crate) fn listing(def: &ToolDef) -> Value {
     })
 }
 
+/// A manager's own two tools are there from the start: Claude Code otherwise looks a tool up first, which costs each new
+/// talk some seconds before it hands anything out.
+fn listed_for(def: &ToolDef, manages: bool) -> Value {
+    let mut tool = listing(def);
+    if manages && [super::tools::manager::NAME, super::tools::ask_bot::NAME].contains(&def.name) { tool["_meta"] = json!({"anthropic/alwaysLoad": true}); }
+    tool
+}
+
 /// One request to `/mcp` from a tiny_http server.
 pub fn serve(mut req: tiny_http::Request) {
     let method = req.method().as_str().to_string();
@@ -161,7 +169,7 @@ pub(crate) fn handle_parts(method: &str, headers: &[(String, String)], body: &[u
     let result = match rpc_method.unwrap_or("") {
         "ping" => json!({}),
         "tools/list" => {
-            json!({"tools": shown(&scope.chat, exposure).iter().map(listing).collect::<Vec<_>>()})
+            json!({"tools": shown(&scope.chat, exposure).iter().map(|d| listed_for(d, crate::manager::is_manager(&scope.chat))).collect::<Vec<_>>()})
         }
         "tools/call" => {
             let Some(name) = msg["params"].str("name") else { return session_err(-32602, "Tool name is required.".into()); };

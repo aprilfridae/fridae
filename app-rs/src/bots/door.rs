@@ -40,7 +40,9 @@ pub fn start() {
     thread::spawn(|| {
         let mut said = false;
         loop {
-            match TcpListener::bind(("127.0.0.1", PORT)) {
+            // (a second app on this computer, to try things out, has a door of its own)
+            let port = env::var("FRIDAE_BOTS_PORT").ok().filter(|_| cfg!(debug_assertions)).and_then(|p| p.parse().ok()).unwrap_or(PORT);
+            match TcpListener::bind(("127.0.0.1", port)) {
                 Ok(l) => { said = false; serve(&l); }
                 Err(e) => if !mem::replace(&mut said, true) { eprintln!("[bots] The bots' door could not open on {PORT}: {e}"); },
             }
