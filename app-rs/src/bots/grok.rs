@@ -156,8 +156,14 @@ fn ask(method: &str, body: &Value) -> Result<Value> {
     }
 }
 
-/// The user's Bots there: (id, name).
-fn all() -> Result<Vec<(String, String)>> { Ok(ask("ListGrokBotAgents", &json!({}))?.items("agents").filter(|a| a["viewerIsOwner"] != false).map(|a| (a.text("agentId").to_string(), a.text("name").to_string())).filter(|a| !a.0.is_empty()).collect()) }
+/// The user's Bots there: (id, name, what they were told they are).
+fn all() -> Result<Vec<(String, String, String)>> { Ok(ask("ListGrokBotAgents", &json!({}))?.items("agents").filter(|a| a["viewerIsOwner"] != false).map(|a| (a.text("agentId").to_string(), a.text("name").to_string(), a.text("description").to_string())).filter(|a| !a.0.is_empty()).collect()) }
+/// How a Bot that this app made for a project is known again. (Two computers may each have a project of the same name: a
+/// Bot they shared would have its orders carried out on both.)
+fn mine(seat: &str) -> String {
+    let app = change(|all| { if all.mark.is_empty() { all.mark = paths::random_hex(4); } all.mark.clone() });
+    format!("[fridae {app} {}]", manager::seat_id(seat))
+}
 /// The user's own first Bot.
 pub(super) fn main_bot() -> Result<String> { ask("GetGrokBotUserRuntimeSettings", &json!({}))?["settings"].str("mainAgentId").nonempty().owned().ok_or_else(|| "Your account has no Grok Bot yet. Open Grok Bot once, then try again.".into()) }
 
@@ -167,10 +173,10 @@ const FOR_A_PROJECT: &str = include_str!("../text/grokbot.txt");
 fn part(m: &manager::Manager) -> String {
     let name = projects::name_of(manager::folder(&m.project));
     let role = if m.role.is_empty() { String::new() } else { format!("\nYou are not its only Bot. Your part, in the user's words: {}. Keep to it.", m.role) };
-    FOR_A_PROJECT.replace("{name}", &m.bot.name).replace("{project}", &name).trim().to_string() + &role
+    FOR_A_PROJECT.replace("{name}", &m.bot.name).replace("{project}", &name).trim().to_string() + &role + "\n\n" + &mine(&m.seat())
 }
 
-/// A project's Bot there, made when there is none. One that the user already has by that name is taken.
+/// A project's Bot there, made when there is none.
 pub fn ensure(seat: &str) -> Result<String> {
     static ONE: Mutex<()> = Mutex::new(());
     let ready = |m: &manager::Manager, told: &str| (!m.bot.agent.is_empty() && m.bot.told == told).then(|| m.bot.agent.clone());
@@ -182,26 +188,41 @@ pub fn ensure(seat: &str) -> Result<String> {
     let _one = lock(&ONE);
     let m = look()?;
     if let Some(id) = ready(&m, &told) { return Ok(id); }
-    let had = if m.bot.agent.is_empty() { all()?.into_iter().find(|(_, n)| n.eq_ignore_ascii_case(&m.bot.name)).map(|(id, _)| id) } else { Some(m.bot.agent.clone()) };
+    let (tag, mut name) = (mine(seat), m.bot.name.clone());
+    let had = if m.bot.agent.is_empty() {
+        let there = all()?;
+        if there.iter().any(|(_, n, d)| n.eq_ignore_ascii_case(&name) && !d.contains(&tag)) { name = format!("{name} ({})", rc::computer_name()); }
+        there.into_iter().find(|(_, _, d)| d.contains(&tag)).map(|(id, ..)| id)
+    } else { Some(m.bot.agent.clone()) };
     let made = match had {
-        Some(id) => ask("UpdateGrokBotAgent", &json!({"id": id, "name": m.bot.name, "description": what, "partialUpdate": true})).map(|_| id),
+        Some(id) => ask("UpdateGrokBotAgent", &json!({"id": id, "description": what, "partialUpdate": true})).map(|_| id),
         None => {
             manager::bot_is(seat, manager::MAKING, "");
             let id = uuid()?;
-            ask("CreateGrokBotTemporalAgent", &json!({"agentId": id, "name": m.bot.name, "title": "", "description": what, "harness": "GROK_BOT_AGENT_HARNESS_TEMPORAL", "introductionSuppressed": true, "avatarShape": "blob"}))
+            ask("CreateGrokBotTemporalAgent", &json!({"agentId": id, "name": name, "title": "", "description": what, "harness": "GROK_BOT_AGENT_HARNESS_TEMPORAL", "introductionSuppressed": true, "avatarShape": "blob"}))
                 .map(|v| v["agent"].str("agentId").unwrap_or(&id).to_string())
         }
     };
     match made {
         Ok(id) => { manager::bot_lives(seat, &id, &told); Ok(id) }
         // (deleted there meanwhile: it is made anew the next time)
-        Err(e) => { if !m.bot.agent.is_empty() && e.contains("(error 4") { manager::bot_lives(seat, "", ""); } manager::bot_is(seat, manager::FAILED, &e); Err(e) }
+        Err(e) => { if !m.bot.agent.is_empty() && gone(&e) { manager::bot_lives(seat, "", ""); } manager::bot_is(seat, manager::FAILED, &e); Err(e) }
     }
 }
-/// Deletes a Bot there: this one, or without an id the one of that name.
+/// Whether an answer means that there is no such Bot (any more): not that the user is out of runs, or signed out.
+fn gone(e: &str) -> bool { ["(error 400)", "(error 404)", "(error 409)", "(error 412)"].iter().any(|c| e.contains(c)) }
+/// `f` with a project's Bot. One that the user deleted in Grok Bot is made again, once.
+pub(super) fn with<R>(seat: &str, mut f: impl FnMut(&str) -> Result<R>) -> Result<R> {
+    let id = ensure(seat)?;
+    match f(&id) {
+        Err(e) if gone(&e) && !all()?.iter().any(|a| a.0 == id) => { manager::bot_lives(seat, "", ""); f(&ensure(seat)?) }
+        got => got,
+    }
+}
+/// Deletes a Bot there: this one, or without an id the one of that name that the old way made.
 pub(super) fn delete(id: &str, name: &str) -> Result {
     let there = all()?;
-    let Some((id, _)) = there.into_iter().find(|(i, n)| if id.is_empty() { n.eq_ignore_ascii_case(name) } else { i == id }) else { return Ok(()) };
+    let Some((id, ..)) = there.into_iter().find(|(i, n, _)| if id.is_empty() { n.eq_ignore_ascii_case(name) } else { i == id }) else { return Ok(()) };
     ask("DeleteGrokBotAgent", &json!({"id": id})).map(|_| ())
 }
 /// Every minute: the connection is there, and the key good for long.

@@ -332,7 +332,8 @@ pub fn living() -> Vec<(String, String)> { read(|all| all.iter().filter(|m| !m.o
 /// A service is spoken to directly from now on: it answers itself in every project, and each gets its Bot there.
 pub fn moves_in(service: &str) {
     let seats: Vec<String> = read(|all| all.iter().filter(|m| !m.off).map(Manager::seat).collect());
-    for s in seats { change(&s, |m| m.there = true); give_to_bot(&s, service); }
+    // (another account may be the one now: each Bot is looked for again)
+    for s in seats { change(&s, |m| { m.there = true; m.bot.agent.clear(); m.bot.told.clear(); }); give_to_bot(&s, service); }
     make_there();
 }
 /// The Bots that are not made yet are made now, one after the other, so the first word to one does not wait for that.

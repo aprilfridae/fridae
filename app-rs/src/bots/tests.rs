@@ -927,13 +927,13 @@ fn one_that_is_connected_elsewhere_does_not_run_a_project_here() {
 // ------------------------------------------------------------------------------------------ spoken to directly (`grok`)
 
 /// A stand-in for Grok Bot's server: what it was asked, the Bots it has, and a line to say something on.
-struct Stand { asked: Arc<Mutex<Vec<(String, Value)>>>, bots: Arc<Mutex<Vec<(String, String)>>>, out: Arc<Mutex<Vec<std::net::TcpStream>>>, seq: AtomicU64 }
+struct Stand { asked: Arc<Mutex<Vec<(String, Value)>>>, bots: Arc<Mutex<Vec<(String, String, String)>>>, out: Arc<Mutex<Vec<std::net::TcpStream>>>, seq: AtomicU64 }
 impl Stand {
     fn new() -> Stand {
         use std::io::BufRead;
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         *lock(&grok::STAND_IN) = format!("http://{}", l.local_addr().unwrap());
-        let s = Stand { asked: Default::default(), bots: Arc::new(Mutex::new(vec![("main-1".into(), "Jim".into())])), out: Default::default(), seq: AtomicU64::new(1) };
+        let s = Stand { asked: Default::default(), bots: Arc::new(Mutex::new(vec![("main-1".into(), "Jim".into(), String::new())])), out: Default::default(), seq: AtomicU64::new(1) };
         let (asked, bots, out) = (s.asked.clone(), s.bots.clone(), s.out.clone());
         thread::spawn(move || for c in l.incoming().flatten() {
             let (asked, bots, out) = (asked.clone(), bots.clone(), out.clone());
@@ -968,10 +968,11 @@ impl Stand {
                     }
                     let b: Value = serde_json::from_slice(&body).unwrap_or_default();
                     lock(&asked).push((what.clone(), b.clone()));
+                    if what == "SendGrokBotUserMessage" && !lock(&bots).iter().any(|(i, ..)| i == b.text("agentId")) { say(404, json!({"message": "Error"})); continue; }
                     say(200, match what.as_str() {
-                        "ListGrokBotAgents" => json!({"agents": lock(&bots).iter().map(|(i, n)| json!({"agentId": i, "name": n, "viewerIsOwner": true})).collect::<Vec<_>>()}),
-                        "CreateGrokBotTemporalAgent" => { lock(&bots).push((b.text("agentId").into(), b.text("name").into())); json!({"agent": {"agentId": b["agentId"], "name": b["name"]}}) }
-                        "DeleteGrokBotAgent" => { lock(&bots).retain(|(i, _)| i != b.text("id")); json!({}) }
+                        "ListGrokBotAgents" => json!({"agents": lock(&bots).iter().map(|(i, n, d)| json!({"agentId": i, "name": n, "description": d, "viewerIsOwner": true})).collect::<Vec<_>>()}),
+                        "CreateGrokBotTemporalAgent" => { lock(&bots).push((b.text("agentId").into(), b.text("name").into(), b.text("description").into())); json!({"agent": {"agentId": b["agentId"], "name": b["name"]}}) }
+                        "DeleteGrokBotAgent" => { lock(&bots).retain(|(i, ..)| i != b.text("id")); json!({}) }
                         "GetGrokBotUserRuntimeSettings" => json!({"settings": {"mainAgentId": "main-1"}}),
                         "SendGrokBotUserMessage" => json!({"dispatched": true, "delivery": "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_TEMPORAL"}),
                         _ => json!({}),
@@ -1106,4 +1107,25 @@ fn what_a_bot_wants_is_read_apart_from_its_words() {
     let (words, wants) = grok::orders("Done.\n```fridae\n{\"do\":\"done\",\"job\":\"j1\"},\n\n```\nMore.\n```js\nlet a;\n```");
     assert_eq!((words.as_str(), wants), ("Done.\nMore.\n```js\nlet a;\n```", vec![json!({"do": "done", "job": "j1"})]));
     assert_eq!(grok::orders("Only words.").1.len(), 0);
+}
+
+#[test]
+fn two_computers_never_share_a_bot_and_a_deleted_one_is_made_again() {
+    let _s = serial();
+    let r = Rig::new("direct-twice");
+    let g = Stand::new();
+    let name = r.m().bot.name;
+    // another computer's project of the same name has its Bot already
+    lock(&g.bots).push(("theirs".into(), name.clone(), "You are ... [fridae 0a0b0c0d p123]".into()));
+    sign_in();
+    let id = grok::ensure(&r.project).unwrap();
+    assert!(id != "theirs" && g.asked("CreateGrokBotTemporalAgent")[0].text("name").starts_with(&format!("{name} (")));
+    // forgotten here (another sign-in) it is known again by its mark
+    manager::bot_lives(&r.project, "", "");
+    assert_eq!(grok::ensure(&r.project).unwrap(), id);
+    // deleted in Grok Bot's own app
+    lock(&g.bots).retain(|(i, ..)| *i != id);
+    ask_for(&r.chat, "Look", "What is it?", "browser").unwrap();
+    let new = r.m().bot.agent;
+    assert!(new != id && g.asked("SendGrokBotUserMessage").last().unwrap()["agentId"] == new.as_str());
 }

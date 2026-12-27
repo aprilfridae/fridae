@@ -132,6 +132,8 @@ pub struct All {
     pub lead: String,
     /// how it was written: 0 before a service noted that it has been at the door
     pub form: u32,
+    /// what tells the Bots made here from those that another computer made (`grok::mine`)
+    pub mark: String,
     /// how far each Bot that is spoken to directly was heard (`grok::saw`)
     pub seen: BTreeMap<String, u64>,
 }
@@ -460,8 +462,9 @@ fn straight(s: &Service, turn: &str, body: &Value) -> Result {
     let Some(t) = one_task(turn) else { return Ok(()) };
     let went = (|| {
         if !t.delete.is_empty() { return grok::delete(body.text("agent"), &t.delete); }
-        let agent = if t.project.is_empty() { if s.main_id.is_empty() { grok::main_bot()? } else { s.main_id.clone() } } else { grok::ensure(&t.project)? };
-        grok::send(&agent, &grok::work(turn, body.text("message"))).map(|_| ())
+        let send = |agent: &str| grok::send(agent, &grok::work(turn, body.text("message"))).map(|_| ());
+        if !t.project.is_empty() { return grok::with(&t.project, send); }
+        send(&if s.main_id.is_empty() { grok::main_bot()? } else { s.main_id.clone() })
     })();
     change(|all| if let Some(t) = all.tasks.iter_mut().find(|t| t.turn == turn) { t.taken = paths::now_secs(); if !t.delete.is_empty() && went.is_ok() { t.answered = true; } });
     edit(&s.id, |s| { s.error = went.as_ref().err().cloned().unwrap_or_default(); if went.is_ok() { s.sent = paths::now_secs(); } });
@@ -625,11 +628,9 @@ pub fn turn(project: &str, chat: &str, text: &str, over: impl Fn() -> bool, mut 
     let service = if project.is_empty() { home_of(chat) } else { manager::of_project(project).map(|m| m.by) }.ok_or("No bot answers here any more.")?;
     if direct(&service) {
         let over = || over() || !runs(project, chat, &service);
-        let agent = if project.is_empty() { one(&service, |s| s.main_id.clone()).nonempty().map_or_else(grok::main_bot, Ok) } else { grok::ensure(project) };
-        let got = agent.and_then(|a| {
-            if project.is_empty() { edit(&service, |s| s.main_id.clone_from(&a)); }
-            grok::turn(&a, chat, &if project.is_empty() { text.to_string() } else { grok::message(project, text) }, &over, &mut hear)
-        });
+        let got = if project.is_empty() {
+            one(&service, |s| s.main_id.clone()).nonempty().map_or_else(grok::main_bot, Ok).and_then(|a| { edit(&service, |s| s.main_id.clone_from(&a)); grok::turn(&a, chat, text, &over, &mut hear) })
+        } else { grok::with(project, |a| grok::turn(a, chat, &grok::message(project, text), &over, &mut hear)) };
         edit(&service, |s| match &got { Err(e) => s.error.clone_from(e), Ok(Came::Told(_)) => { s.error.clear(); s.heard = paths::now_secs(); } _ => {} });
         return got;
     }
