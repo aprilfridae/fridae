@@ -136,8 +136,6 @@
 .project-strip #pd-del { width:100%; padding:0; justify-content:flex-start }
 .project-strip #pd-del .pd-danger-l { color:var(--bad-ink) }
 .project-strip .ps-line { min-height:56px }
-.project-strip .pds { padding-top:10px; margin-bottom:10px; border-top:1px solid var(--line) }
-.project-strip .pds-label { font-size:13px; font-weight:500; letter-spacing:normal; text-transform:none; color:var(--text) }
 .chat-setting-mark { display:grid; place-items:center; width:46px; height:46px; background:var(--ctl-hover); border-radius:12px; flex:none }
 .chat-setting-mark svg { width:25px; height:25px }
 .chat-settings .ps-name { font-weight:600; font-size:23px; letter-spacing:-.035em }
@@ -152,7 +150,7 @@
   .chat-settings .ps-name { font-size:19px }
   :is(.project-strip,.chat-settings) .sky-art canvas { mask-image:linear-gradient(90deg,transparent 73%,black 91%,transparent) }
   .chat-setting-mark { width:36px; height:36px }
-  .chat-setting-actions,.project-strip .pds { margin-inline:12px }
+  .chat-setting-actions { margin-inline:12px }
 }
 @media(max-width:600px) {
   .settings-crumbs .pname { padding-inline:4px }

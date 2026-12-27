@@ -1,7 +1,7 @@
 /* Keyboard shortcut definitions, platform formatting, and event matching (T3 Code defaults, MIT; THIRD_PARTY.md). */
 export const MAC = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
 
-export type Cmd = "palette" | "searchAll" | "find" | "newChat" | "newProject" | "changes" | "prevChat" | "nextChat" | "projects" | "lastProject" | "back" | "forward" | "settings" | "usage" | "routines" | "keys" | "overview" | "jump";
+export type Cmd = "palette" | "searchAll" | "find" | "newChat" | "newProject" | "changes" | "prevChat" | "nextChat" | "projects" | "lastProject" | "back" | "forward" | "settings" | "usage" | "keys" | "overview" | "jump";
 export type Shortcut = { cmd: Cmd; keys: string; what: string };
 
 export const SHORTCUTS: Shortcut[] = [
@@ -20,7 +20,6 @@ export const SHORTCUTS: Shortcut[] = [
   { cmd: "jump", keys: "mod+1…9", what: "Go to this project's first to ninth chat" },
   { cmd: "overview", keys: "mod+shift+o", what: "Overview" },
   { cmd: "usage", keys: "mod+u", what: "Stats" },
-  { cmd: "routines", keys: "mod+j", what: "Scheduled jobs" },
   { cmd: "settings", keys: "mod+,", what: "Settings" },
   { cmd: "keys", keys: "mod+/", what: "Keyboard shortcuts" },
 ];

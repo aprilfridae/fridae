@@ -306,3 +306,9 @@ test("a card in a chat from an earlier run is over, but one from outside waits f
   say({ kind: "appcard_done", card: "bot", outcome: "declined" });
   assert.equal(p.asking, false);
 });
+
+test("what came of a run reads as its name and result, also in an older chat's line", () => {
+  const p = setupPane("c-result");
+  for (const text of ["[Cronjob: Nightly tests (ok)]\nAll 214 pass", "Backup did not work: disk is full"]) event(p, { kind: "job_result", text });
+  assert.deepEqual(tlOf(p).rows.filter((x: any) => x.text).map((x: any) => x.text), ["Nightly tests: All 214 pass", "Backup did not work: disk is full"]);
+});

@@ -58,7 +58,7 @@ fn the_door_speaks_mcp_for_the_projects_it_manages() {
     assert_eq!(door::answer_for_test(S, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).0, 202);
     let names = || ask("tools/list", json!({}))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     let all = names();
-    assert!(all.len() == 2 + 21 + 8 && all[0] == "fridae_inbox", "{all:?}");
+    assert!(all.len() == 2 + 22 + 8 && all[0] == "fridae_inbox", "{all:?}");
     r.by_bot();
     assert_eq!(names(), all, "always the same list: it may be kept by the other side");
     let mine = crate::app_mcp::project_id(&r.project);
@@ -401,7 +401,7 @@ fn it_runs_the_app_from_its_own_chat() {
     assert_eq!(at_door("manager_start", json!({"project": crate::app_mcp::project_id(&r.project), "title": "x", "message": "y"}))["result"]["isError"], true);
     post(json!({"manages": true}));
     let all = names();
-    for no in ["execute_code", "background_jobs", "worktree_swarm", "ask_user", "cronjob", "pull_request", "project_manager", "bots"] {
+    for no in ["execute_code", "background_jobs", "worktree_swarm", "ask_user", "project_scripts", "pull_request", "project_manager", "bots"] {
         assert!(!all.contains(&no.to_string()));
         assert_eq!(at_door(no, json!({}))["error"]["code"], -32602, "{no}");
     }
@@ -731,4 +731,57 @@ fn a_bot_answers_here_and_only_what_needs_a_browser_goes_out() {
     assert!(r.m().bot_runs());
     let back = set("fridae");
     assert_eq!((back["manager"]["there"].as_bool(), back["manager"]["by"].as_str()), (Some(false), Some(S)), "it stays a Bot: {back}");
+}
+
+#[test]
+fn it_schedules_for_the_projects_it_runs() {
+    let _s = serial();
+    let (r, other) = (Rig::new("doorcron"), Rig::new("doorcron-other"));
+    let _bot = connected(200);
+    r.helped();
+    let (mine, theirs) = (crate::app_mcp::project_id(&r.project), crate::app_mcp::project_id(&other.project));
+    let ask = |args: Value| at_door("cronjob", args)["result"].clone();
+    let no = ask(json!({"action": "list", "project": mine}));
+    assert!(no["isError"] == true && no.to_string().contains("has not let you run Fridae"), "{no}");
+    post(json!({"manages": true}));
+
+    // nothing it is shown runs a command by itself, and nothing it sends does
+    let listed = door::answer_for_test(S, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).1["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "cronjob").unwrap().clone();
+    for word in ["script", "no_agent", "pre_check", "verify_cmd"] { assert!(!listed.to_string().contains(&format!("\"{word}\"")), "{word}: {listed}"); }
+    let made = |more: Value| { let mut b = json!({"action": "create", "project": mine, "name": "Morning look", "schedule": "daily at 9am", "prompt": "Look at the open issues."}); for (k, v) in more.as_object().unwrap() { b[k] = v.clone(); } ask(b) };
+    for more in [json!({"script": "id"}), json!({"pre_check": "id"}), json!({"no_agent": true}), json!({"stages": [{"name": "a", "prompt": "b", "verify_cmd": "id"}]})] {
+        let out = made(more.clone());
+        assert!(out["isError"] == true && out.to_string().contains("runs a command by itself"), "{more}: {out}");
+    }
+
+    // it belongs to the project, and is told in the chat of the project's Bot
+    let job = made(json!({}))["structuredContent"]["job"].clone();
+    assert!(projects::same(job["project"].as_str().unwrap(), &r.project) && job["chat_id"] == r.chat.as_str() && job["ai"].is_null(), "{job}");
+    let all = ask(json!({"action": "list", "project": mine}))["structuredContent"]["jobs"].clone();
+    assert_eq!((all.as_array().unwrap().len(), &all[0]["id"]), (1, &job["id"]));
+    assert_eq!(ask(json!({"action": "pause", "project": mine, "id": "morning look"}))["structuredContent"]["job"]["enabled"], false);
+
+    // only the projects it runs, and it says which
+    for project in [json!(theirs), json!(other.project), Value::Null] { assert_eq!(ask(json!({"action": "list", "project": project}))["isError"], true, "{project}"); }
+    crate::routines::api_post(&json!({"action": "delete", "id": job["id"]}));
+    if let Ok(home) = home(S) { drop_chat(&home); }
+}
+
+#[test]
+fn what_a_scheduled_run_hands_it_is_answered_to_the_projects_bot() {
+    let _s = serial();
+    let r = Rig::new("runhands");
+    let _bot = connected(200);
+    r.helped();
+    let job = crate::routines::api_post(&json!({"action": "create", "name": "Prices", "prompt": "Hand it to the Bot.", "project": r.project, "chat_id": r.chat, "schedule": "daily at 9am"}))["routines"][0]["id"].as_str().unwrap().to_string();
+    let run = caller(true);
+    crate::routines::run_in_for_test(&job, Some(&run.id));
+    let sent = ok(&call(&run, "ask_bot", json!({"title": "Compare prices", "task": "Look at both shops."})));
+    assert!(sent["next"].as_str().unwrap().contains("End your turn"), "{sent}");
+    crate::routines::run_in_for_test(&job, None);
+    drop_chat(&run);
+    assert_eq!(r.m().jobs.iter().map(|j| j.title.as_str()).collect::<Vec<_>>(), ["Compare prices"], "it stands among the Bot's jobs");
+    answered(S, sent["turn"].as_str().unwrap(), "The second is cheaper.", false, "").unwrap();
+    assert!(r.said_to(&r.chat).iter().any(|t| t.contains("The second is cheaper.")), "and the answer outlives the run's own chat");
+    crate::routines::api_post(&json!({"action": "delete", "id": job}));
 }

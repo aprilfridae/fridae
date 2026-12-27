@@ -72,7 +72,7 @@ const LazyMemoryPage = lazyPage(async () => {
     import("./History"),
     import("./Rag"),
     import("./Chats"),
-    import("../routines/MemoryPanel"),
+    import("./MemoryPanel"),
   ]);
   return function MemoryPage() {
     changed.use();

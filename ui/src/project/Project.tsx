@@ -21,7 +21,6 @@ import "./project.css";
 import "./panels.css";
 
 const Issues = later(() => import("./Issues").then((m) => m.Issues));
-const ProjectScripts = later(() => import("./ProjectScripts").then((m) => m.ProjectScripts));
 
 const IcoClose = stroke(15, 24, 1.6, "M18 6 6 18M6 6l12 12");
 const IcoFolder = stroke(14, 24, 1.5, "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z");
@@ -211,14 +210,10 @@ export function ProjectStrip() {
   const openWith = apps.use();
   const local = installs.use();
   const projectsList = useStore("projects");
-  const navChat = useStore((s) => s.nav.chat);
-  const chats = useStore("chats");
   const bodyRef = useRef<HTMLDivElement>(null);
 
   const pr: Project = projOf(p.path) || { path: p.path, name: p.name };
   const plugins=pr.machine ? {shorts:pr.plugin_access?.shorts===false?"off":"on",roblox:pr.plugin_access?.roblox===false?"off":"on"} : local;
-  const chatRow = navChat ? chats.find((c) => c.id === navChat) : null;
-  const scriptChatId = chatRow && pr.path && (chatRow.project === pr.path || bare(chatRow.project) === bare(pr.path)) ? chatRow.id : undefined;
   const plain = !isGame(pr);
   const found = pr.kind_set === false && !plain;
 
@@ -378,7 +373,6 @@ export function ProjectStrip() {
       </div>
       <ProjectManager key={"pm" + p.path} project={p.path} />
       <div class="ps-settings"><div class="ps-line"><span class="ps-label">Issue tracking</span><span class="grow" /><button class="pd-btn sm" id="project-issues" onClick={() => setShowIssues(true)}>Issues ›</button></div></div>
-      <ProjectScripts project={p.path} chatId={scriptChatId} />
       <div class="ps-settings">
           <div class="ps-line">
             <div id="pd-del-start" hidden={p.del}>

@@ -1,12 +1,13 @@
 //! Project setup, dev, test and cleanup scripts for worktrees and running servers, as in T3 Code's `t3.json`
-//! project actions with Fridae's own `fridae.json` and per-user local scripts.
+//! project actions with Fridae's own `fridae.json` and per-user local scripts. The user meets none of this by itself: the
+//! project's Bot lists, starts, changes and stops them (`app_mcp::tools::scripts`), and says in words what there is.
 //!
 //! - Repo config: `<project>/fridae.json` first, then `<project>/t3.json`, `{ "scripts": [...] }` (up to 50).
 //! - Local user scripts: `work/project-scripts.json`, a map from canonical project folder to scripts. A local script
 //!   with the same id replaces a repo script; otherwise it is added after them.
 //! - Each run starts `sh -lc <command>` (or `cmd /C` on Windows) in its own process group with the project's
 //!   `FRIDAE_*` environment, captures its output (last 200 lines), detects listening ports from output and (on Linux)
-//!   from the process tree's listening sockets, and announces changes on the event bus (`kind: "project_scripts"`).
+//!   from the process tree's listening sockets.
 //! - Lifecycle hooks: `on_worktree_created` runs setup scripts (sync ones block, async ones continue in the
 //!   background), `on_chat_settled` stops `stopOnSettle` scripts and starts `runOnSettle` ones in a worktree, and
 //!   `stop_for_chat` ends every script a deleted chat left running.
@@ -29,10 +30,6 @@ const POLL_EVERY: Duration = millis(1500);
 
 static LOCAL_LOCK: Mutex<()> = Mutex::new(());
 
-fn default_icon() -> String {
-    "play".into()
-}
-
 fn default_true() -> bool {
     true
 }
@@ -46,8 +43,6 @@ pub struct ProjectScript {
     pub name: String,
     #[serde(default)]
     pub command: String,
-    #[serde(default = "default_icon")]
-    pub icon: String,
     #[serde(rename = "runOnWorktreeCreate", default)]
     pub run_on_worktree_create: bool,
     #[serde(rename = "async", default = "default_true")]
@@ -63,14 +58,8 @@ pub struct ProjectScript {
     pub source: Option<String>,
 }
 
-fn valid_icon(icon: &str) -> String {
-    match icon {
-        "play" | "test" | "lint" | "configure" | "build" | "debug" => icon.to_string(),
-        _ => "play".to_string(),
-    }
-}
-
-fn slugify(raw: &str) -> String {
+/// The id a script gets from its name.
+pub fn id_for(raw: &str) -> String {
     let id = clamp_chars(&dashed(raw).to_ascii_lowercase(), 48);
     if id.is_empty() { "script".into() } else { id.trim_end_matches('-').into() }
 }
@@ -82,10 +71,9 @@ impl ProjectScript {
             self.name = "Script".into();
         }
         self.command = clamp_chars(self.command.trim(), MAX_COMMAND).trim().to_string();
-        self.icon = valid_icon(self.icon.trim());
         self.id = self.id.trim().to_string();
         if self.id.is_empty() {
-            self.id = slugify(&self.name);
+            self.id = id_for(&self.name);
         }
         self.preview_url = self.preview_url.and_then(|u| {
             let u = u.trim().to_string();
@@ -104,7 +92,6 @@ pub struct ScriptRun {
     pub run_id: String,
     pub script_id: String,
     pub name: String,
-    pub icon: String,
     pub project: String,
     pub cwd: String,
     pub chat_id: Option<String>,
@@ -176,12 +163,10 @@ fn save_local_script(project: &Path, script: ProjectScript) -> Result {
     let list = map.entry(key).or_default();
     if let Some(pos) = list.iter().position(|s| s.id == script.id) {
         list[pos] = script;
+    } else if list.len() >= MAX_SCRIPTS {
+        bail!("This project has {MAX_SCRIPTS} scripts, which is the most. Delete one first.");
     } else {
         list.push(script);
-    }
-    if list.len() > MAX_SCRIPTS {
-        let extra = list.len() - MAX_SCRIPTS;
-        list.drain(..extra);
     }
     write_local_unlocked(&map)
 }
@@ -429,26 +414,8 @@ fn lock_runs() -> MutexGuard<'static, RunMap> {
     lock(&runs())
 }
 
-fn emit_fields(project: &str, chat_id: Option<&str>, run_id: &str, status: &str, ports: &[u16]) {
-    agents::BUS.put(
-        "project_scripts",
-        json!({
-            "project": project,
-            "chat_id": chat_id,
-            "run_id": run_id,
-            "status": status,
-            "ports": ports,
-        }),
-    );
-}
-
 fn snapshot_of(arc: &Arc<Mutex<ScriptRun>>) -> ScriptRun {
     lock(&arc).clone()
-}
-
-fn emit_arc(arc: &Arc<Mutex<ScriptRun>>) {
-    let r = snapshot_of(arc);
-    emit_fields(&r.project, r.chat_id.as_deref(), &r.run_id, &r.status, &r.ports);
 }
 
 fn push_output(arc: &Arc<Mutex<ScriptRun>>, line: &str) {
@@ -478,7 +445,7 @@ fn prune_finished(map: &mut RunMap) {
     }
 }
 
-fn poll_ports(arc: Arc<Mutex<ScriptRun>>, run_id: String) {
+fn poll_ports(arc: Arc<Mutex<ScriptRun>>) {
     let mut output_ports = OutputPorts::default();
     loop {
         sleep(POLL_EVERY);
@@ -497,19 +464,8 @@ fn poll_ports(arc: Arc<Mutex<ScriptRun>>, run_id: String) {
             }
         }
         ports.sort_unstable();
-        let changed = {
-            let mut r = lock(&arc);
-            if r.status == "running" && r.ports != ports {
-                r.ports = ports;
-                true
-            } else {
-                false
-            }
-        };
-        if changed {
-            let r = snapshot_of(&arc);
-            emit_fields(&r.project, r.chat_id.as_deref(), &run_id, &r.status, &r.ports);
-        }
+        let mut r = lock(&arc);
+        if r.status == "running" { r.ports = ports; }
     }
 }
 
@@ -539,6 +495,19 @@ fn spawn_run(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option
         .captured();
     paths::quiet(&mut cmd);
     paths::own_group(&mut cmd);
+    // (the server's threads hold back the signals that end a program, and a child would too: a dev server that was told to
+    // stop would not hear it, and be killed two seconds later in the middle of what it does)
+    // SAFETY: between fork and exec only an empty signal set is made and set, which both are safe there.
+    #[cfg(unix)]
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            let mut none: libc::sigset_t = mem::zeroed();
+            libc::sigemptyset(&mut none);
+            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+            Ok(())
+        });
+    }
     let mut child = cmd.start().context("Could not start the script")?;
     let pid = child.id();
 
@@ -546,7 +515,6 @@ fn spawn_run(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option
         run_id: run_id.clone(),
         script_id: script.id.clone(),
         name: script.name.clone(),
-        icon: script.icon.clone(),
         project: project.shown(),
         cwd: cwd.shown(),
         chat_id: chat_id.owned(),
@@ -591,8 +559,7 @@ fn spawn_run(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option
     });
 
     let poll_arc = arc.clone();
-    let poll_id = run_id.clone();
-    thread::spawn(move || poll_ports(poll_arc, poll_id));
+    thread::spawn(move || poll_ports(poll_arc));
 
     let wait_arc = arc.clone();
     thread::spawn(move || {
@@ -606,40 +573,32 @@ fn spawn_run(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option
         crate::procs::forget(pid);
         let success = status.as_ref().is_ok_and(|s| s.success());
         let code = status.as_ref().ok().and_then(|s| s.code());
-        let (snapshot, was_running) = {
-            let mut r = lock(&wait_arc);
-            let was_running = r.status == "running";
-            r.exit_code = code;
-            if was_running {
-                r.status = if success { "ok".into() } else { "failed".into() };
-                r.ended_at = Some(paths::now_secs());
-                let lines: Vec<String> = r.output.iter().cloned().collect();
-                let mut ports = r.ports.clone();
-                for p in detect_ports(None, lines.iter().map(String::as_str)) {
-                    if !ports.contains(&p) {
-                        ports.push(p);
-                    }
+        let mut r = lock(&wait_arc);
+        r.exit_code = code;
+        if r.status == "running" {
+            r.status = if success { "ok".into() } else { "failed".into() };
+            r.ended_at = Some(paths::now_secs());
+            let lines: Vec<String> = r.output.iter().cloned().collect();
+            let mut ports = r.ports.clone();
+            for p in detect_ports(None, lines.iter().map(String::as_str)) {
+                if !ports.contains(&p) {
+                    ports.push(p);
                 }
-                ports.sort_unstable();
-                r.ports = ports;
             }
-            (r.clone(), was_running)
-        };
-        if was_running {
-            emit_fields(&snapshot.project, snapshot.chat_id.as_deref(), &snapshot.run_id, &snapshot.status, &snapshot.ports);
+            ports.sort_unstable();
+            r.ports = ports;
         }
     });
 
-    emit_arc(&arc);
     Ok(run_id)
 }
 
-fn get_run(run_id: &str) -> Option<ScriptRun> {
+pub fn get_run(run_id: &str) -> Option<ScriptRun> {
     let arc = { lock_runs().get(run_id).cloned() }?;
     Some(snapshot_of(&arc))
 }
 
-fn list_runs(project: &str) -> Vec<ScriptRun> {
+pub fn list_runs(project: &str) -> Vec<ScriptRun> {
     let arcs: Vec<Arc<Mutex<ScriptRun>>> = {
         let map = lock_runs();
         map.values()
@@ -658,20 +617,19 @@ fn list_runs(project: &str) -> Vec<ScriptRun> {
 /// Stop one running script: its whole process tree is ended and its status becomes `"stopped"`.
 pub fn stop_run(run_id: &str) -> bool {
     let Some(arc) = ({ lock_runs().get(run_id).cloned() }) else { return false };
-    let (pid, snapshot) = {
+    let pid = {
         let mut r = lock(&arc);
         if r.status != "running" {
             return false;
         }
         r.status = "stopped".into();
         r.ended_at = Some(paths::now_secs());
-        (r.pid, r.clone())
+        r.pid
     };
     if let Some(pid) = pid {
         paths::end_trees(&[pid]);
         crate::procs::forget(pid);
     }
-    emit_fields(&snapshot.project, snapshot.chat_id.as_deref(), &snapshot.run_id, &snapshot.status, &snapshot.ports);
     true
 }
 
@@ -697,13 +655,13 @@ fn run_and_wait(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Opt
 
 fn setup_summary(script: &ProjectScript, result: Result<ScriptRun>) -> String {
     match result {
-        Ok(r) if r.status == "ok" => format!("Ran setup script '{}'", script.name),
+        Ok(r) if r.status == "ok" => format!("Ran '{}'", script.name),
         Ok(r) => {
             let last = r.output.iter().rev().find(|l| !l.trim().is_empty()).cloned().unwrap_or_default();
             let code = r.exit_code.map(|c| c.to_string()).unwrap_or_else(|| if r.status == "stopped" { "stopped".into() } else { "1".into() });
-            format!("Setup script '{}' failed (exit {}): {}", script.name, code, last.trim())
+            format!("'{}' failed (exit {}): {}", script.name, code, last.trim())
         }
-        Err(e) => format!("Setup script '{}' failed: {}", script.name, e),
+        Err(e) => format!("'{}' failed: {}", script.name, e),
     }
 }
 
@@ -721,8 +679,8 @@ pub fn on_worktree_created(project: &Path, worktree_folder: &Path, chat_id: Opti
     for script in setup {
         if script.run_async {
             match spawn_run(project, worktree_folder, &script, chat_id, branch) {
-                Ok(_) => notes.push(format!("Started setup script '{}'", script.name)),
-                Err(e) => notes.push(format!("Setup script '{}' failed: {}", script.name, e)),
+                Ok(_) => notes.push(format!("Started '{}'", script.name)),
+                Err(e) => notes.push(format!("'{}' failed: {}", script.name, e)),
             }
         } else {
             let result = run_and_wait(project, worktree_folder, &script, chat_id, branch, RUN_TIMEOUT);
@@ -759,133 +717,33 @@ fn stop_runs(chat_id: &str, which: fn(&ScriptRun) -> bool) {
 /// Stop every running script started by this chat (when the chat is deleted).
 pub fn stop_for_chat(chat_id: &str) { stop_runs(chat_id, |_| true); }
 
-// ------------------------------------------------------------------------------------------------ HTTP API
+// ---------------------------------------------------------------------------------------------- what the Bot asks for
 
-fn api_get_for(project: &Path, project_str: &str) -> Value {
-    let (scripts, config_file) = list_scripts(project);
-    let runs = list_runs(project_str);
-    json!({"ok": true, "scripts": scripts, "runs": runs, "config_file": config_file})
+/// A chat whose own copy of the project a script runs in.
+pub struct Within { pub chat: String, pub folder: PathBuf, pub branch: Option<String> }
+
+/// Start one of the project's scripts: in the project's folder, where it outlives every chat, or in a chat's own copy of
+/// it, where it ends with that chat.
+pub fn start(project: &str, id: &str, within: Option<Within>) -> Result<ScriptRun> {
+    let project = Path::new(project);
+    let cwd = within.as_ref().map_or(project, |w| w.folder.as_path());
+    let script = list_scripts_for(project, cwd).0.into_iter().find(|s| s.id == id).ok_or("That script is no longer in the project's scripts.")?;
+    let run = spawn_run(project, cwd, &script, within.as_ref().map(|w| w.chat.as_str()), within.as_ref().and_then(|w| w.branch.as_deref()))?;
+    get_run(&run).ok_or_else(|| "The script run disappeared.".to_string())
 }
 
-/// `GET /api/project-scripts?project=...&chat=...`
-pub fn api_get(project: &str) -> Value {
-    let project = project.trim();
-    if project.is_empty() {
-        return json!({"ok": true, "scripts": [], "runs": [], "config_file": null});
-    }
-    api_get_for(Path::new(project), project)
+/// Keep a script on this computer: a new one, or in place of the one with its id (also one of `fridae.json`, which stays
+/// as it is there). Returns it as it was kept.
+pub fn save(project: &str, script: ProjectScript) -> Result<ProjectScript> {
+    let script = script.normalized(Some("local"));
+    if script.command.is_empty() { bail!("A script needs a command."); }
+    save_local_script(Path::new(project), script.clone())?;
+    Ok(script)
 }
 
-fn body_run(body: &Value) -> Value {
-    let project = body.text("project").trim();
-    if project.is_empty() {
-        return err_json("No project folder was given.");
-    }
-    let script_id = body.str("scriptId")
-        .or_else(|| body.str("script_id"))
-        .or_else(|| body.str("id"))
-        .unwrap_or("")
-        .trim();
-    if script_id.is_empty() {
-        return err_json("No script was chosen.");
-    }
-    let project_path = Path::new(project);
-    let cwd = body.filled("cwd").map(PathBuf::from).unwrap_or_else(|| project_path.to_path_buf());
-    let (scripts, _) = list_scripts_for(project_path, &cwd);
-    let Some(script) = scripts.into_iter().find(|s| s.id == script_id) else {
-        return err_json("That script is no longer in the project's scripts.");
-    };
-    let chat_id = body.filled("chat");
-    let branch = body.filled("branch");
-    match spawn_run(project_path, &cwd, &script, chat_id, branch) {
-        Ok(run_id) => {
-            let run = get_run(&run_id);
-            json!({"ok": true, "run_id": run_id, "run": run})
-        }
-        Err(e) => err_json(e),
-    }
-}
-
-fn body_save(body: &Value) -> Value {
-    let project = body.text("project").trim();
-    if project.is_empty() {
-        return err_json("No project folder was given.");
-    }
-    let path = Path::new(project);
-    let remove = body["remove"].as_bool() == Some(true) || body["delete"].as_bool() == Some(true);
-    if remove {
-        let id = body.str("id")
-            .or_else(|| body.str("scriptId"))
-            .or_else(|| body["script"].str("id"))
-            .unwrap_or("")
-            .trim();
-        if id.is_empty() {
-            return err_json("No script was chosen.");
-        }
-        match remove_local_script(path, id) {
-            Ok(_) => return api_get_for(path, project),
-            Err(e) => return err_json(e),
-        }
-    }
-    let raw = &body["script"];
-    if !raw.is_object() {
-        return err_json("No script was given.");
-    }
-    let Ok(script) = serde_json::from_value::<ProjectScript>(raw.clone()) else {
-        return err_json("That script could not be read.");
-    };
-    let mut script = script.normalized(Some("local"));
-    script.source = Some("local".into());
-    if script.command.is_empty() {
-        return err_json("A script needs a command.");
-    }
-    match save_local_script(path, script) {
-        Ok(()) => api_get_for(path, project),
-        Err(e) => err_json(e),
-    }
-}
-
-fn body_clear(body: &Value) -> Value {
-    let mut map = lock_runs();
-    if let Some(id) = body.str("runId").or_else(|| body.str("run_id")).trimmed() {
-        map.remove(id);
-        return json!({"ok": true});
-    }
-    let project = body.text("project").trim();
-    map.retain(|_, arc| {
-        let r = lock(&arc);
-        r.status == "running" || (!project.is_empty() && !projects::same(&r.project, project))
-    });
-    json!({"ok": true})
-}
-
-/// `POST /api/project-scripts` with `action`: `"run"`, `"stop"`, `"logs"`, `"save"` or `"clear"`.
-pub fn api_post(body: &Value) -> Value {
-    match body.text("action") {
-        "run" => body_run(body),
-        "stop" => {
-            let id = body.str("runId").or_else(|| body.str("run_id")).unwrap_or("").trim();
-            if id.is_empty() {
-                return err_json("No run was given.");
-            }
-            if stop_run(id) {
-                json!({"ok": true, "run": get_run(id)})
-            } else {
-                err_json("That script isn't running.")
-            }
-        }
-        "logs" => {
-            let id = body.str("runId").or_else(|| body.str("run_id")).unwrap_or("").trim();
-            match get_run(id) {
-                Some(r) => json!({"ok": true, "run_id": r.run_id, "status": r.status, "ports": r.ports, "output": r.output}),
-                None => err_json("That run is gone."),
-            }
-        }
-        "save" => body_save(body),
-        "clear" => body_clear(body),
-        _ => err_json("Unknown action."),
-    }
-}
+/// Take a script that was kept on this computer away. False when there is none by that id (one of `fridae.json` is a line
+/// in the project's own files).
+pub fn remove(project: &str, id: &str) -> Result<bool> { remove_local_script(Path::new(project), id) }
 
 #[cfg(test)]
 mod tests {
@@ -900,6 +758,12 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Keeps a script as the Bot's tool would; its id.
+    fn keep(project: &str, script: Value) -> String { save(project, serde_json::from_value(script).unwrap()).unwrap().id }
+    fn begin(project: &str, id: &str, chat: Option<&str>) -> String {
+        start(project, id, chat.map(|c| Within { chat: c.into(), folder: project.into(), branch: None })).unwrap().run_id
     }
 
     fn wait_until(ms: u64, mut f: impl FnMut() -> bool) -> bool {
@@ -921,7 +785,7 @@ mod tests {
         fs::write(
             dir.join("fridae.json"),
             r#"{ "$schema": "https://example.test/schema.json", "iconPath": "icons", "scripts": [
-                { "name": "Dev Server!", "command": "echo dev", "icon": "configure", "runOnWorktreeCreate": true, "async": false, "extraField": 1 },
+                { "name": "Dev Server!", "command": "echo dev", "runOnWorktreeCreate": true, "async": false, "extraField": 1 },
                 { "id": "custom-id", "name": "Test", "command": "echo test", "icon": "bogus" }
             ] }"#,
         )
@@ -932,11 +796,9 @@ mod tests {
         assert_eq!(scripts.len(), 2);
         assert_eq!(scripts[0].id, "dev-server");
         assert_eq!(scripts[0].source.as_deref(), Some("fridae.json"));
-        assert_eq!(scripts[0].icon, "configure");
         assert!(scripts[0].run_on_worktree_create);
         assert!(!scripts[0].run_async);
         assert_eq!(scripts[1].id, "custom-id");
-        assert_eq!(scripts[1].icon, "play");
         assert!(scripts[1].run_async, "async defaults to true");
 
         fs::remove_file(dir.join("fridae.json")).unwrap();
@@ -945,7 +807,6 @@ mod tests {
         assert_eq!(scripts.len(), 1);
         assert_eq!(scripts[0].name, "Other");
         assert_eq!(scripts[0].source.as_deref(), Some("t3.json"));
-        assert_eq!(scripts[0].icon, "play");
     }
 
     #[test]
@@ -954,42 +815,26 @@ mod tests {
         fs::write(
             dir.join("fridae.json"),
             r#"{ "scripts": [
-                { "id": "dev", "name": "Dev", "command": "echo repo", "icon": "play" },
-                { "id": "lint", "name": "Lint", "command": "echo lint", "icon": "lint" }
+                { "id": "dev", "name": "Dev", "command": "echo repo" },
+                { "id": "lint", "name": "Lint", "command": "echo lint" }
             ] }"#,
         )
         .unwrap();
         let project = dir.display().to_string();
 
         // Override the repo's "dev" and add a new local script.
-        let r = api_post(&json!({
-            "action": "save",
-            "project": project,
-            "script": { "id": "dev", "name": "Dev local", "command": "echo local", "icon": "build", "stopOnSettle": true }
-        }));
-        assert_eq!(r["ok"], true, "{r}");
-        assert_eq!(r["config_file"], "fridae.json");
-        let r = api_post(&json!({
-            "action": "save",
-            "project": project,
-            "script": { "name": "Preview!", "command": "echo preview", "previewUrl": "http://localhost:3000" }
-        }));
-        assert_eq!(r["ok"], true, "{r}");
+        keep(&project, json!({ "id": "dev", "name": "Dev local", "command": "echo local", "stopOnSettle": true }));
+        keep(&project, json!({ "name": "Preview!", "command": "echo preview", "previewUrl": "http://localhost:3000" }));
+        assert!(save(&project, serde_json::from_value(json!({"name": "Empty", "command": " "})).unwrap()).is_err());
 
-        let r = api_get(&project);
-        let scripts = r["scripts"].as_array().unwrap();
+        let (scripts, _) = list_scripts(&dir);
         assert_eq!(scripts.len(), 3);
-        let dev = scripts.iter().find(|s| s["id"] == "dev").unwrap();
-        assert_eq!(dev["name"], "Dev local");
-        assert_eq!(dev["command"], "echo local");
-        assert_eq!(dev["source"], "local");
-        let lint = scripts.iter().find(|s| s["id"] == "lint").unwrap();
-        assert_eq!(lint["source"], "fridae.json");
-        let preview = scripts.iter().find(|s| s["id"] == "preview").unwrap();
-        assert_eq!(preview["source"], "local");
-        assert_eq!(preview["previewUrl"], "http://localhost:3000");
-        assert_eq!(preview["runOnWorktreeCreate"], false);
-        assert_eq!(preview["async"], true);
+        let by = |id: &str| scripts.iter().find(|s| s.id == id).unwrap();
+        assert_eq!((by("dev").name.as_str(), by("dev").command.as_str(), by("dev").source.as_deref()), ("Dev local", "echo local", Some("local")));
+        assert_eq!(by("lint").source.as_deref(), Some("fridae.json"));
+        let preview = by("preview");
+        assert_eq!((preview.source.as_deref(), preview.preview_url.as_deref()), (Some("local"), Some("http://localhost:3000")));
+        assert!(!preview.run_on_worktree_create && preview.run_async);
 
         // Stored in the local map under the canonical project path.
         let map = read_local_unlocked();
@@ -997,13 +842,12 @@ mod tests {
         assert!(map.get(&key).is_some_and(|l| l.len() == 2));
 
         // Removing the local override brings the repo script back.
-        let r = api_post(&json!({"action": "save", "project": project, "remove": true, "id": "dev"}));
-        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!((remove(&project, "dev"), remove(&project, "lint")), (Ok(true), Ok(false)), "one of the project's own files is not ours to take away");
         let (scripts, _) = list_scripts(&dir);
         let dev = scripts.iter().find(|s| s.id == "dev").unwrap();
         assert_eq!(dev.command, "echo repo");
         assert_eq!(dev.source.as_deref(), Some("fridae.json"));
-        let _ = api_post(&json!({"action": "save", "project": project, "remove": true, "id": "preview"}));
+        let _ = remove(&project, "preview");
     }
 
     #[test]
@@ -1063,17 +907,8 @@ mod tests {
     fn runs_script_captures_output_and_port() {
         let dir = fresh_dir("run-fast");
         let project = dir.display().to_string();
-        let r = api_post(&json!({
-            "action": "save",
-            "project": project,
-            "script": { "name": "Serve", "command": if cfg!(windows) { "echo Listening on http://localhost:4321&echo hello&exit /b 0" } else { "echo 'Listening on http://localhost:4321'; echo hello; exit 0" } }
-        }));
-        assert_eq!(r["ok"], true, "{r}");
-        let script_id = r["scripts"].as_array().unwrap().iter().find(|s| s["name"] == "Serve").unwrap()["id"].as_str().unwrap().to_string();
-
-        let run = api_post(&json!({"action": "run", "project": project, "scriptId": script_id}));
-        assert_eq!(run["ok"], true, "{run}");
-        let run_id = run["run_id"].as_str().unwrap().to_string();
+        let script_id = keep(&project, json!({ "name": "Serve", "command": if cfg!(windows) { "echo Listening on http://localhost:4321&echo hello&exit /b 0" } else { "echo 'Listening on http://localhost:4321'; echo hello; exit 0" } }));
+        let run_id = begin(&project, &script_id, None);
         assert!(wait_until(8000, || {
             get_run(&run_id).is_some_and(|r| r.status != "running")
         }));
@@ -1085,59 +920,63 @@ mod tests {
         assert_eq!(done.ports, vec![4321]);
         assert_eq!(done.script_id, script_id);
         assert!(done.ended_at.is_some());
-        assert_eq!(api_get(&project)["runs"].as_array().unwrap().len(), 1);
-        let _ = api_post(&json!({"action": "save", "project": project, "remove": true, "id": script_id}));
-        let _ = api_post(&json!({"action": "clear", "runId": run_id}));
+        assert_eq!(list_runs(&project).len(), 1);
+        assert!(start(&project, "nope", None).is_err());
+        let _ = remove(&project, &script_id);
     }
 
     #[test]
     fn failed_script_records_exit_code() {
         let dir = fresh_dir("run-fail");
         let project = dir.display().to_string();
-        let r = api_post(&json!({
-            "action": "save",
-            "project": project,
-            "script": { "id": "broken", "name": "Broken", "command": if cfg!(windows) { "1>&2 echo oops&exit /b 7" } else { "echo oops >&2; exit 7" } }
-        }));
-        assert_eq!(r["ok"], true, "{r}");
-        let run = api_post(&json!({"action": "run", "project": project, "scriptId": "broken"}));
-        let run_id = run["run_id"].as_str().unwrap().to_string();
+        let id = keep(&project, json!({ "name": "Broken", "command": if cfg!(windows) { "1>&2 echo oops&exit /b 7" } else { "echo oops >&2; exit 7" } }));
+        let run_id = begin(&project, &id, None);
         assert!(wait_until(8000, || get_run(&run_id).is_some_and(|r| r.status != "running")));
         let done = get_run(&run_id).unwrap();
         assert_eq!(done.status, "failed");
         assert_eq!(done.exit_code, Some(7));
-        assert!(done.output.iter().any(|l| l.contains("oops")));
-        let logs = api_post(&json!({"action": "logs", "runId": run_id}));
-        assert_eq!(logs["status"], "failed");
-        assert_eq!(logs["output"][0], "oops");
-        let _ = api_post(&json!({"action": "save", "project": project, "remove": true, "id": "broken"}));
+        assert_eq!(done.output, ["oops"]);
+        let _ = remove(&project, &id);
     }
 
     #[test]
     fn long_running_script_stops_cleanly() {
         let dir = fresh_dir("run-stop");
         let project = dir.display().to_string();
-        let r = api_post(&json!({
-            "action": "save",
-            "project": project,
-            "script": { "id": "sleeper", "name": "Sleeper", "command": if cfg!(windows) { "echo started&ping -n 31 127.0.0.1 >nul" } else { "echo started; sleep 30" }, "stopOnSettle": true }
-        }));
-        assert_eq!(r["ok"], true, "{r}");
-        let run = api_post(&json!({"action": "run", "project": project, "scriptId": "sleeper", "chat": "chat-stop-test"}));
-        assert_eq!(run["ok"], true, "{run}");
-        let run_id = run["run_id"].as_str().unwrap().to_string();
+        let id = keep(&project, json!({ "name": "Sleeper", "command": if cfg!(windows) { "echo started&ping -n 31 127.0.0.1 >nul" } else { "echo started; sleep 30" }, "stopOnSettle": true }));
+        let run_id = begin(&project, &id, Some("chat-stop-test"));
         let pid = wait_until(4000, || get_run(&run_id).and_then(|r| r.pid).is_some()).then(|| get_run(&run_id).unwrap().pid.unwrap()).unwrap();
         assert_eq!(get_run(&run_id).unwrap().status, "running");
         assert!(wait_until(4000, || get_run(&run_id).is_some_and(|r| r.output.iter().any(|l| l == "started"))));
-        let stopped = api_post(&json!({"action": "stop", "runId": run_id}));
-        assert_eq!(stopped["ok"], true, "{stopped}");
+        assert!(stop_run(&run_id));
         assert_eq!(get_run(&run_id).unwrap().status, "stopped");
         // The process (and its process group) is gone.
         assert!(wait_until(3000, || {
             !Command::new("kill").arg("-0").arg(pid.to_string()).stderr(Stdio::null()).run_status().is_ok_and(|s| s.success())
         }));
         assert!(!stop_run(&run_id));
-        let _ = api_post(&json!({"action": "save", "project": project, "remove": true, "id": "sleeper"}));
+        let _ = remove(&project, &id);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_server_gets_to_close() {
+        let dir = fresh_dir("run-term");
+        let project = dir.display().to_string();
+        let id = keep(&project, json!({ "name": "Closes", "command": "trap 'echo closed > closed.txt; exit 0' TERM; echo up; while :; do sleep 0.05; done" }));
+        // as the server's own threads are
+        let run_id = thread::spawn(move || {
+            unsafe {
+                let mut held: libc::sigset_t = mem::zeroed();
+                libc::sigaddset(&mut held, libc::SIGTERM);
+                libc::pthread_sigmask(libc::SIG_BLOCK, &held, std::ptr::null_mut());
+            }
+            begin(&project, &id, None)
+        }).join().unwrap();
+        assert!(wait_until(4000, || get_run(&run_id).is_some_and(|r| r.output.iter().any(|l| l == "up"))));
+        assert!(stop_run(&run_id));
+        assert!(wait_until(1000, || dir.join("closed.txt").is_file()), "it heard that it should stop");
+        let _ = remove(&dir.display().to_string(), "closes");
     }
 
     #[test]
@@ -1153,9 +992,7 @@ mod tests {
         )
         .unwrap();
         let project = dir.display().to_string();
-        let a = api_post(&json!({"action": "run", "project": project, "scriptId": "stay", "chat": "chat-settle-a"}));
-        let b = api_post(&json!({"action": "run", "project": project, "scriptId": "stay-other", "chat": "chat-settle-b"}));
-        let (a_id, b_id) = (a["run_id"].as_str().unwrap().to_string(), b["run_id"].as_str().unwrap().to_string());
+        let (a_id, b_id) = (begin(&project, "stay", Some("chat-settle-a")), begin(&project, "stay-other", Some("chat-settle-b")));
         assert!(wait_until(4000, || get_run(&a_id).is_some_and(|r| r.status == "running") && get_run(&b_id).is_some_and(|r| r.status == "running")));
 
         let worktree = fresh_dir("settle-worktree");
@@ -1179,7 +1016,6 @@ mod tests {
                 {
                   "name": "Setup",
                   "command": if cfg!(windows) { "echo %FRIDAE_WORKTREE_PATH%^|%FRIDAE_PROJECT_ROOT%^|%FRIDAE_BRANCH%^|%FRIDAE_CHAT_ID%>env.txt&echo synced>setup-marker.txt" } else { "printf '%s|%s|%s|%s' \"$FRIDAE_WORKTREE_PATH\" \"$FRIDAE_PROJECT_ROOT\" \"$FRIDAE_BRANCH\" \"$FRIDAE_CHAT_ID\" > env.txt; echo synced > setup-marker.txt" },
-                  "icon": "configure",
                   "runOnWorktreeCreate": true,
                   "async": false
                 },
@@ -1198,8 +1034,8 @@ mod tests {
         .unwrap();
         let summary = on_worktree_created(&dir, &worktree, Some("chat-setup"), Some("fridae/setup-test"));
         let summary = summary.expect("a summary for the setups");
-        assert!(summary.contains("Ran setup script 'Setup'"), "{summary}");
-        assert!(summary.contains("Started setup script 'Boot'"), "{summary}");
+        assert!(summary.contains("Ran 'Setup'"), "{summary}");
+        assert!(summary.contains("Started 'Boot'"), "{summary}");
         // The synchronous script completed before on_worktree_created returned.
         assert_eq!(fs::read_to_string(worktree.join("setup-marker.txt")).unwrap().trim(), "synced");
         let env = fs::read_to_string(worktree.join("env.txt")).unwrap();
@@ -1228,7 +1064,7 @@ mod tests {
         )
         .unwrap();
         let summary = on_worktree_created(&dir, &worktree, None, None).unwrap();
-        assert!(summary.contains("Setup script 'Setup' failed (exit 3)"), "{summary}");
+        assert!(summary.contains("'Setup' failed (exit 3)"), "{summary}");
         assert!(summary.contains("broken"), "{summary}");
     }
 }

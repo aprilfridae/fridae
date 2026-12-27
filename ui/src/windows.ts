@@ -32,9 +32,3 @@ export function openUsage() {
   });
 }
 export const closeUsage = () => closeOverlay("usage", () => store.set({ usageOpen: false }));
-
-/* A chat's scheduled jobs open in the bar over it. */
-export function openRoutines() {
-  closeSetup(); closeUsage();
-  window.dispatchEvent(new Event("fridae-chat-jobs"));
-}
