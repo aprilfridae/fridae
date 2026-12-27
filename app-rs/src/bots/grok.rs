@@ -99,8 +99,9 @@ pub fn begin(done: impl FnOnce() + Send + 'static) -> Result<String> {
         if !still() { return; }
         let error = got.as_ref().err().cloned().unwrap_or_default();
         if let Ok(k) = got { keep(k); }
-        { let mut s = lock(&SIGNING); (s.1, s.2) = (false, error.clone()); }
+        // (the page hears that it is over once the projects have moved)
         if error.is_empty() { done(); }
+        { let mut s = lock(&SIGNING); if s.0 == mine { (s.1, s.2) = (false, error); } }
         super::tell_page();
     });
     Ok(link)

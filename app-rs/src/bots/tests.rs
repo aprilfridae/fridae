@@ -1068,7 +1068,7 @@ fn work_for_grok_bot_comes_back_to_the_chat_that_gave_it() {
     let (turn, _) = ask_for(&r.chat, "Look up hosting", "What does hosting cost?", "browser").unwrap();
     let id = r.m().bot.agent;
     let sent = g.asked("SendGrokBotUserMessage").remove(0);
-    assert!(sent["agentId"] == id.as_str() && sent.text("text").contains(&format!("[work {turn}]")) && sent.text("text").ends_with("What does hosting cost?"));
+    assert!(sent["agentId"] == id.as_str() && sent.text("text").contains(&format!("[work {turn}]")) && sent.text("text").ends_with("What does hosting cost?"), "{turn} for {id}: {:?}", lock(&g.asked));
     g.says(&id, &format!("[work {turn}] **9 euros** a month."));
     until("the answer", || r.said_to(&r.chat).iter().any(|t| t.starts_with("[Bot]") && t.contains("9 euros")));
     assert_eq!(r.m().jobs[0].state, manager::DONE);
