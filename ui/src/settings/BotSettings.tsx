@@ -8,7 +8,7 @@ import { BotFaceOf } from "../manager/ProjectBotFace";
 import { byBot, countJobs, countWords, managers } from "../manager/model";
 import { openManager } from "../manager/ProjectManager";
 import { closeSetup } from "../windows";
-import { askBots, bots, KINDS, kindOf, linkOf, serviceSays, type Bots, type Service } from "./bots";
+import { askBots, bots, KINDS, kindOf, serviceSays, type Bots, type Service } from "./bots";
 import "./bot.css";
 
 export function BotSettings() {
@@ -19,8 +19,8 @@ export function BotSettings() {
 }
 
 function All({ b }: { b: Bots }) {
-  const [address, setAddress] = useState(b.address), [busy, setBusy] = useState(false), [error, setError] = useState(""), [name, setName] = useState<string | null>(null);
-  /* the keys made on this page, by service: they are shown once, so a link can only be copied while the page is open */
+  const [address, setAddress] = useState(b.address), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  /* the keys made on this page, by service: they are shown once, so one can only be copied while the page is open */
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [, tick] = useState(0);
   const waits = b.services.some((s) => s.sent > s.heard || !s.ready);
@@ -36,23 +36,16 @@ function All({ b }: { b: Bots }) {
     return r;
   };
   const good = /^https:\/\/\S+\.\S+/.test(address.trim());
-  const add = async (kind: string, called: string) => { const r = await send({ address: address.trim(), add: { kind, name: called } }); if (r.ok) setName(null); };
-  const free = KINDS.filter((k) => k.id === "other" || !b.services.some((s) => s.kind === k.id));
+  const free = KINDS.filter((k) => !b.services.some((s) => s.kind === k.id));
   return (
     <div class="gb-all" id="bots-all">
-      <p class="gb-lede">Bots have a computer, a browser and your connected accounts of their own. Connect the ones you use, and each project gets a Bot that runs it.</p>
+      <p class="gb-lede">Grok Bot has a computer, a browser and your connected accounts of its own. Connect it, and each project gets a Bot there that runs it.</p>
       <div class="gb-line">
-        <label for="gb-address">The web address that leads to {b.door} here. The bots come in by it, and nothing else of fridae is behind it.</label>
+        <label for="gb-address">The web address that leads to {b.door} here. Grok Bot comes in by it, and nothing else of fridae is behind it.</label>
         <input class="field" id="gb-address" type="url" placeholder="https://" autocomplete="off" spellcheck={false} value={address} onInput={(e) => setAddress(e.currentTarget.value)} onBlur={() => { if (address.trim() !== b.address) void send({ address: address.trim() }); }} />
       </div>
-      {b.services.length > 0 && <div class="sg-list gb-services">{b.services.map((s) => <One key={s.id} s={s} b={b} busy={busy} link={keys[s.id] ? linkOf(b.address, keys[s.id]) : ""} send={send} />)}</div>}
-      <div class="gb-add" role="group" aria-label="Connect a bot">
-        {name === null ? free.map((k) => <button key={k.id} type="button" class="pill sm" id={"gb-add-" + k.id} disabled={busy || !good} title={good ? k.note : "Fill in the web address first."} onClick={() => (k.id === "other" ? setName("") : void add(k.id, k.name))}>{"+ " + k.name}</button>)
-          : <form class="gb-two" onSubmit={(e) => { e.preventDefault(); void add("other", name); }}>
-            <input class="field" id="gb-name" autofocus maxLength={40} placeholder="What is it called?" value={name} onInput={(e) => setName(e.currentTarget.value)} />
-            <button type="submit" class="pill sm" disabled={busy || !name.trim()}>Connect</button><button type="button" class="pill sm" onClick={() => setName(null)}>Cancel</button>
-          </form>}
-      </div>
+      {b.services.length > 0 && <div class="sg-list gb-services">{b.services.map((s) => <One key={s.id} s={s} b={b} busy={busy} secret={keys[s.id] || ""} send={send} />)}</div>}
+      {free.length > 0 && <div class="gb-add">{free.map((k) => <button key={k.id} type="button" class="pill sm" id={"gb-add-" + k.id} disabled={busy || !good} title={good ? k.note : "Fill in the web address first."} onClick={() => void send({ address: address.trim(), add: { kind: k.id, name: k.name } })}>{"Connect " + k.name}</button>)}</div>}
       {error && <div class="notice coffee-inline" role="alert">{error}</div>}
       {b.services.some((s) => s.ready) && <>
         <div class="gb-may">
@@ -69,7 +62,7 @@ function All({ b }: { b: Bots }) {
   );
 }
 
-function One({ s, b, busy, link, send }: { s: Service; b: Bots; busy: boolean; link: string; send(x: Record<string, unknown>): Promise<any> }) {
+function One({ s, b, busy, secret, send }: { s: Service; b: Bots; busy: boolean; secret: string; send(x: Record<string, unknown>): Promise<any> }) {
   const [change, setChange] = useState(false);
   const says = serviceSays(s, Date.now() / 1000), kind = kindOf(s.kind), open = !s.ready || change;
   // the first answer is the proof that both ways work: until then the steps stay
@@ -81,11 +74,11 @@ function One({ s, b, busy, link, send }: { s: Service; b: Bots; busy: boolean; l
       <div class="act">
         {s.ready && <button type="button" class="pill sm" disabled={busy} onClick={() => void to({ test: true })}>Test</button>}
         {s.ready && <button type="button" class="pill sm" aria-expanded={open} onClick={() => setChange(!change)}>{open ? "Close" : "Change"}</button>}
-        <button type="button" class="pill sm" disabled={busy} title="Its link stops working, and your own AIs run the projects it had." onClick={() => void to({ forget: true })}>Disconnect</button>
+        <button type="button" class="pill sm" disabled={busy} title="Its key stops working, and your own AIs run the projects it had." onClick={() => void to({ forget: true })}>Disconnect</button>
       </div>
       <div class={"wg-grow gb-grow" + (open ? " open" : "")} inert={!open}><div class="wg-grow-in">
         <p class="gb-note">{kind.note}</p>
-        <Steps s={s} b={b} busy={busy} link={link} to={to} />
+        <Steps s={s} b={b} busy={busy} secret={secret} to={to} />
         {s.ready && <div class="gb-may">
           <label for={"gb-manages-" + s.id}><span>Run fridae from {s.name} itself</span><small>Ask it there, on your phone too: it can start chats, give them work, and change projects and settings. Chats work with full access to this computer.</small></label>
           <Switch id={"gb-manages-" + s.id} on={s.manages} disabled={busy} onChange={(on) => void to({ manages: on })} />
@@ -95,19 +88,21 @@ function One({ s, b, busy, link, send }: { s: Service; b: Bots; busy: boolean; l
   );
 }
 
-function Steps({ s, b, busy, link, to }: { s: Service; b: Bots; busy: boolean; link: string; to(x: Record<string, unknown>): Promise<any> }) {
+function Steps({ s, b, busy, secret, to }: { s: Service; b: Bots; busy: boolean; secret: string; to(x: Record<string, unknown>): Promise<any> }) {
   const kind = kindOf(s.kind), [hook, setHook] = useState(s.hook), [hookKey, setHookKey] = useState(""), [copied, setCopied] = useState("");
   useEffect(() => { setHook(s.hook); }, [s.hook]);
   const copy = async (what: string, text: string) => { setCopied((await copyText(text)) ? what : ""); setTimeout(() => setCopied(""), 1600); };
+  const message = kind.message(b.address);
   return <>
-    {!link && <div class="gb-fresh"><span>For the steps it needs a link of its own, which is only shown when it is made.</span><button type="button" class="pill sm" disabled={busy} title={s.ready ? "The link it has now stops working." : ""} onClick={() => void to({ new_key: true })}>Make a new link</button></div>}
-    <ol class={"gb-steps" + (link ? "" : " off")}>
+    <ol class="gb-steps">
       {kind.steps.map((st, i) => (
         <li key={i}>
           <span>{st.say}</span>
           {st.copy && <div class="act">
-            {st.open && <a class="pill sm" role="button" aria-disabled={!link} href={link ? st.open(kind.message(link, b.address)) : undefined}>{"Open in " + kind.name}</a>}
-            <button type="button" class="pill sm" disabled={!link} onClick={() => void copy(String(i), st.copy === "link" ? link + "/mcp" : kind.message(link, b.address))}>{copied === String(i) ? "Copied" : st.copy === "link" ? "Copy the link" : "Copy the message"}</button>
+            {st.open && <a class="pill sm" role="button" href={st.open(message)}>{"Open in " + kind.name}</a>}
+            <button type="button" class="pill sm" onClick={() => void copy("message", message)}>{copied === "message" ? "Copied" : "Copy the message"}</button>
+            {secret ? <button type="button" class="pill sm" onClick={() => void copy("key", secret)}>{copied === "key" ? "Copied" : "Copy the key"}</button>
+              : <button type="button" class="pill sm" disabled={busy} title="It is only shown when it is made. The one it has now stops working." onClick={async () => { const r = await to({ new_key: true }); if (r.key) await copy("key", r.key); }}>{copied === "key" ? "Copied" : "Copy a new key"}</button>}
           </div>}
           {st.hook && <div class="gb-two">
             <input class="field" type="url" aria-label="Webhook URL" placeholder="Webhook URL" autocomplete="off" spellcheck={false} value={hook} onInput={(e) => setHook(e.currentTarget.value)} />
@@ -118,7 +113,7 @@ function Steps({ s, b, busy, link, to }: { s: Service; b: Bots; busy: boolean; l
         </li>
       ))}
     </ol>
-    {link && <p class="gb-note">Whoever has the link can put chats to work on this computer. Give it to this bot only.</p>}
+    <p class="gb-note">Whoever has the key can put chats to work on this computer. Give it to Grok Bot only.</p>
   </>;
 }
 

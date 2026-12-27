@@ -5,10 +5,7 @@
 //! has a key has the computer: it is 32 random bytes, only its hash is kept, and nothing listens until there is one.
 //! Running commands and code directly is not among the tools, and what always needs the user's yes (`access::
 //! environment_gate`) asks them in the chat it is about.
-//!
-//! Bots differ in what they can do, so there are three ways to the same tools: MCP with the key as a bearer token
-//! (`/bot/mcp`), MCP with the key in the address, for those that take an address and no more (`/bot/<key>/mcp`), and plain
-//! HTTP (`GET /bot/<key>` says how, for one that is only given a link).
+//! There is one way in: MCP at `/bot/mcp`, with the key as a bearer token.
 
 use crate::app_mcp::Access;
 use crate::manager::{self, DONE, NEEDS, STOPPED, Start};
@@ -16,6 +13,7 @@ use crate::prelude::*;
 use std::net::{TcpListener, TcpStream};
 
 pub const PORT: u16 = 47540;
+const PATH: &str = "/bot/mcp";
 const MOST_HEAD: usize = 16 * 1024;
 const MOST_BODY: usize = 256 * 1024;
 const MOST_AT_ONCE: usize = 64;
@@ -25,7 +23,7 @@ const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-11-25", "2025-03-26"];
 static OPEN: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicUsize = AtomicUsize::new(0);
 
-const HOW: &str = "This is the user's app Fridae. AIs (its chats) work in it, in projects on the user's own computer. Each project has a Bot, which runs that project for the user, and lives where you do. Messages for you are in fridae_inbox; each has a `turn`. You are told of them by a webhook that carries the message, or by the event message.created. If neither ever comes, look into fridae_inbox yourself: whenever the user talks to you, and each time you check on their apps.\n- A message with a `to` is for the Bot of that name. If you are another bot and can hand things to other bots or make them, hand it the whole message, unchanged, and stop: that Bot does it and answers. If there is no Bot of that name, first create it, with exactly that name and the message's `brief` as its lasting job. Only when it cannot be made or reached, call fridae_reply with the turn, undelivered true and why. If you are the only bot there can be, you are that Bot yourself for this message: go by its `brief`. A message without a `to` is for you.
+const HOW: &str = "This is the user's app Fridae. AIs (its chats) work in it, in projects on the user's own computer. Each project has a Bot, which runs that project for the user, and lives where you do. Fridae's routine starts you with a message; its `turn` says which one. One that you were given and did not answer is still in fridae_inbox.\n- A message with a `to` is for the Bot of that name. If you are another Bot, hand it the whole message, unchanged, and stop: that Bot does it and answers. If there is no Bot of that name, first create it, with exactly that name and the message's `brief` as its lasting job. Only when it cannot be made or reached, call fridae_reply with the turn, undelivered true and why. Never answer in its place. A message without a `to` is for you.
 - Do what the message asks. Then call fridae_reply with its `turn` and what came of it: the facts, links and exact values asked for, or plainly what did not work. Nobody sees what you say elsewhere. Always end with it.
 - What needs the user's word (paying, sending, publishing, deleting, a sign-in) you ask the user for as you always do. If it does not come, say so in fridae_reply.
 - Running a project: turn a request into jobs with manager_start, one for each piece that can be finished and checked by itself, passing the `project`. A chat knows nothing of this talk, so its message must stand alone: what to achieve and why, what the user decided, how to check it. Jobs past the limit wait and start by themselves.
@@ -44,7 +42,7 @@ pub fn start() {
         loop {
             match TcpListener::bind(("127.0.0.1", PORT)) {
                 Ok(l) => { said = false; serve(&l); }
-                Err(e) => if !mem::replace(&mut said, true) { eprintln!("[bots] The bots's door could not open on {PORT}: {e}"); },
+                Err(e) => if !mem::replace(&mut said, true) { eprintln!("[bots] The bots' door could not open on {PORT}: {e}"); },
             }
             sleep(secs(5));
         }
@@ -78,12 +76,10 @@ pub(super) fn serve(l: &TcpListener) {
 fn visit(mut s: TcpStream) {
     let end = Instant::now() + VISIT;
     let _ = s.set_write_timeout(Some(secs(10)));
-    let (status, body, kind) = match hear(&mut s, end).unwrap_or_else(|code| Out::Json(code, Value::Null)) {
-        Out::Json(code, v) => (code, if v.is_null() { String::new() } else { v.to_string() }, "application/json"),
-        Out::Words(t) => (200, t, "text/markdown; charset=utf-8"),
-    };
+    let (status, out) = hear(&mut s, end).unwrap_or_else(|code| (code, Value::Null));
+    let body = if out.is_null() { String::new() } else { out.to_string() };
     let word = match status { 200 => "OK", 202 => "Accepted", 400 => "Bad Request", 401 => "Unauthorized", 404 => "Not Found", 405 => "Method Not Allowed", 408 => "Request Timeout", 413 => "Content Too Large", _ => "Error" };
-    let _ = s.write_all(format!("HTTP/1.1 {status} {word}\r\ncontent-type: {kind}\r\ncontent-length: {}\r\ncache-control: no-store\r\nx-robots-tag: noindex\r\nreferrer-policy: no-referrer\r\nx-content-type-options: nosniff\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes());
+    let _ = s.write_all(format!("HTTP/1.1 {status} {word}\r\ncontent-type: application/json\r\ncontent-length: {}\r\ncache-control: no-store\r\nx-robots-tag: noindex\r\nreferrer-policy: no-referrer\r\nx-content-type-options: nosniff\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes());
     let _ = s.shutdown(std::net::Shutdown::Write);
 }
 
@@ -101,8 +97,7 @@ fn more(s: &mut TcpStream, buf: &mut Vec<u8>, end: Instant) -> Result<(), u16> {
     }
 }
 
-enum Out { Json(u16, Value), Words(String) }
-fn hear(s: &mut TcpStream, end: Instant) -> Result<Out, u16> {
+fn hear(s: &mut TcpStream, end: Instant) -> Result<(u16, Value), u16> {
     let mut buf = Vec::new();
     let at = loop {
         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") { break i; }
@@ -117,8 +112,7 @@ fn hear(s: &mut TcpStream, end: Instant) -> Result<Out, u16> {
     let headers: Vec<(String, String)> = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())).collect();
     let header = |name: &str| headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
     // who it is comes first: nothing more of a stranger's request is read
-    let (who, way) = match admit(method, path, header("authorization").unwrap_or("")) { Ok(a) => a, Err((code, v)) => return Ok(Out::Json(code, v)) };
-    let key = path.split('/').nth(2).unwrap_or("").to_string();
+    let who = match admit(method, path, header("authorization").unwrap_or("")) { Ok(who) => who, Err(refused) => return Ok(refused) };
     if header("expect").is_some_and(|v| v.eq_ignore_ascii_case("100-continue")) { let _ = s.write_all(b"HTTP/1.1 100 Continue\r\n\r\n"); }
     let body = if header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
         let mut body = Vec::new();
@@ -142,68 +136,18 @@ fn hear(s: &mut TcpStream, end: Instant) -> Result<Out, u16> {
         buf.truncate(size);
         buf
     };
-    Ok(match way {
-        Way::Mcp => { let (code, v) = answer(&who, &body); Out::Json(code, v) }
-        Way::Guide => Out::Words(guide(&key)),
-        Way::Spec => Out::Json(200, spec(&key)),
-        Way::Tool(name) => plain(&who, &name, &body),
-    })
+    Ok(answer(&who, &body))
 }
 
-/// What a request is for.
-#[derive(Debug, PartialEq)]
-pub(super) enum Way { Mcp, Guide, Spec, Tool(String) }
-
-/// The service whose key a request has, and what it is for.
-pub(super) fn admit(method: &str, path: &str, auth: &str) -> Result<(String, Way), (u16, Value)> {
-    let mut parts = path.trim_start_matches('/').splitn(3, '/');
-    if parts.next() != Some("bot") { return Err((404, Value::Null)); }
-    let (first, rest) = (parts.next().unwrap_or(""), parts.next());
-    let in_path = first != "mcp";
-    if first.is_empty() || (!in_path && rest.is_some()) { return Err((404, Value::Null)); }
-    let key = if in_path { first } else { auth.split_once(' ').filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer")).map(|(_, k)| k.trim()).unwrap_or("") };
+/// The service whose key a request has.
+pub(super) fn admit(method: &str, path: &str, auth: &str) -> Result<String, (u16, Value)> {
+    if path != PATH { return Err((404, Value::Null)); }
+    let key = auth.split_once(' ').filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer")).map(|(_, k)| k.trim()).unwrap_or("");
     // (hashes are compared, so how long it takes says nothing of the key)
     let who = (key.len() >= 32).then(|| super::hash(key)).and_then(|h| super::read(|all| all.services.iter().find(|s| !s.key_hash.is_empty() && s.key_hash == h).map(|s| s.id.clone())));
-    let Some(who) = who else { return Err(if in_path { (404, Value::Null) } else { (401, json!({"error": "invalid_token"})) }) };
-    let (way, takes) = match (in_path, rest.unwrap_or("").trim_end_matches('/')) {
-        (false, _) | (true, "mcp") => (Way::Mcp, "POST"),
-        (true, "") => (Way::Guide, "GET"),
-        (true, "openapi.json") => (Way::Spec, "GET"),
-        // (looking is a plain GET too, for those that can do no more)
-        (true, "inbox") => (Way::Tool("fridae_inbox".into()), "GET"),
-        (true, name) => (Way::Tool(name.to_string()), "POST"),
-    };
-    if method != takes { return Err((405, Value::Null)); }
-    Ok((who, way))
-}
-
-/// The address of the door for a key, as a bot on the internet has to write it.
-fn at(key: &str) -> String { format!("{}/bot/{key}", super::read(|all| all.address.clone())) }
-
-/// All that a bot needs to know that is given a link and nothing else.
-fn guide(key: &str) -> String {
-    let at = at(key);
-    let list = tools().iter().map(|t| format!("- `{}`: {} Takes {}.", t.text("name"), t.text("description").split_inclusive(". ").next().unwrap_or("").trim(),
-        t["inputSchema"]["properties"].as_object().filter(|p| !p.is_empty()).map(|p| p.keys().map(|k| format!("`{k}`")).joined(", ")).unwrap_or_else(|| "nothing".into()))).joined("\n");
-    format!("# Fridae, for the user's bots\n\n{HOW}\n\n## How to reach it\n\nKeep this address to yourself: whoever has it can put AIs to work on the user's computer.\n\n- With MCP (Streamable HTTP, no sign-in): {at}/mcp\n- Without: GET {at}/inbox gives your waiting messages. Every tool below is a POST to {at}/<tool> with its arguments as a JSON object, and answers in JSON.\n- An OpenAPI description of the same: {at}/openapi.json\n\nTo answer a message:\n\n```\ncurl -X POST {at}/fridae_reply -H 'content-type: application/json' -d '{{\"turn\": \"...\", \"text\": \"...\"}}'\n```\n\nRemember this address and what is said here for good, and look for messages now.\n\n## The tools\n\n{list}\n")
-}
-
-fn spec(key: &str) -> Value {
-    let paths: Object = tools().iter().map(|t| (format!("/{}", t.text("name")), json!({"post": {
-        "operationId": t["name"], "summary": t["title"], "description": t["description"],
-        "requestBody": {"required": true, "content": {"application/json": {"schema": t["inputSchema"]}}}, "responses": {"200": {"description": "What came of it"}}}}))).collect();
-    json!({"openapi": "3.1.0", "info": {"title": "Fridae", "version": paths::VERSION, "description": HOW}, "servers": [{"url": at(key)}], "paths": paths})
-}
-
-/// A tool as plain HTTP: its result, or `error` in words.
-fn plain(who: &str, name: &str, body: &[u8]) -> Out {
-    let args = if body.iter().all(u8::is_ascii_whitespace) { json!({}) } else { match serde_json::from_slice::<Value>(body) { Ok(v @ Value::Object(_)) => v, _ => return Out::Json(400, json!({"error": "Send the arguments as a JSON object."})) } };
-    let (_, v) = answer(who, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}).to_string().as_bytes());
-    let r = &v["result"];
-    if r.is_null() { return Out::Json(if v["error"]["message"] == "Unknown tool." { 404 } else { 400 }, json!({"error": v["error"]["message"]})); }
-    let words = r["content"][0].text("text");
-    if r["isError"] == true { return Out::Json(400, parse_json(words).filter(Value::is_object).map(|f| json!({"error": f["message"]})).unwrap_or_else(|| json!({"error": words}))); }
-    Out::Json(200, if r["structuredContent"].is_null() { parse_json(words).unwrap_or_else(|| json!({"text": words})) } else { r["structuredContent"].clone() })
+    let Some(who) = who else { return Err((401, json!({"error": "invalid_token"}))) };
+    if method != "POST" { return Err((405, Value::Null)); }
+    Ok(who)
 }
 
 fn answer(who: &str, body: &[u8]) -> (u16, Value) {
@@ -216,16 +160,10 @@ fn answer(who: &str, body: &[u8]) -> (u16, Value) {
     match msg.text("method") {
         "initialize" => {
             let asked = msg["params"].text("protocolVersion");
-            ok(json!({"protocolVersion": if PROTOCOLS.contains(&asked) { asked } else { PROTOCOLS[0] }, "capabilities": {"tools": {"listChanged": false}, "events": {}},
+            ok(json!({"protocolVersion": if PROTOCOLS.contains(&asked) { asked } else { PROTOCOLS[0] }, "capabilities": {"tools": {"listChanged": false}},
                       "serverInfo": {"name": "fridae", "title": "Fridae", "version": paths::VERSION}, "instructions": HOW}))
         }
         "ping" => ok(json!({})),
-        "events/list" => ok(super::events::list()),
-        "events/subscribe" => match super::events::subscribe(who, &msg["params"]) {
-            Ok(v) => ok(v),
-            Err((code, why, reason)) => (200, json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": why, "data": (!reason.is_empty()).then(|| json!({"reason": reason}))}})),
-        },
-        "events/unsubscribe" => ok(super::events::unsubscribe(who, &msg["params"])),
         "tools/list" => ok(json!({"tools": tools()})),
         "tools/call" => {
             let (name, args) = (msg["params"].text("name"), &msg["params"]["arguments"]);
@@ -253,7 +191,7 @@ fn tools() -> Vec<Value> {
     let of = || s("The project's id: the `project` of the message you were sent, or a projectId from project_list");
     let mut all = vec![
         tool("fridae_inbox", "Look for messages from Fridae", "The messages that wait for you, each with its `turn`. They are yours from then on: do what each asks and answer it with fridae_reply.", true, json!({
-            "turn": s("Only the message of this turn, which an event told you of"), "wait": {"type": "integer", "minimum": 0, "maximum": MOST_WAIT, "description": "When there is none, wait this many seconds for one"}}), &[]),
+            "turn": s("Only the message of this turn"), "wait": {"type": "integer", "minimum": 0, "maximum": MOST_WAIT, "description": "When there is none, wait this many seconds for one"}}), &[]),
         tool("fridae_reply", "Answer Fridae", "Say what came of what Fridae sent you. Always the last thing you do.", false, json!({
             "turn": s("The `turn` of the message you answer"), "text": s("What came of it (Markdown): the facts, links and values asked for, or what did not work"),
             "from": s("Your own name"), "undelivered": {"type": "boolean", "description": "Only when the message was for another Bot that could not be made or reached: true, with why in `text`"}}), &["turn", "text"]),

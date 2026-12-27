@@ -20,7 +20,7 @@
 .gb-list small.bad { color: var(--bad-ink); }
 @media (max-width: 640px) { .gb-two { grid-template-columns: minmax(0,1fr); justify-items: start; } }
 .gb-all { display: grid; padding: 2px 0 6px; }
-.gb-lede, .gb-note, .gb-may small, .gb-fresh span { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--dim); }
+.gb-lede, .gb-note, .gb-may small { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--dim); }
 .gb-lede { max-width: 62ch; }
 .gb-line { display: grid; gap: 7px; margin-top: 16px; }
 .gb-line label { font-size: 12.5px; line-height: 1.5; color: var(--dim); }
@@ -30,12 +30,9 @@
 .gb-services .gb-grow { margin-top: 0; }
 .gb-services .gb-note { margin: 14px 0 0; }
 .gb-services .gb-grow .wg-grow-in { padding-bottom: 2px; }
-.gb-fresh { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 12px; }
-.gb-steps.off { opacity: .45; }
 .gb-add { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.gb-add .gb-two { flex: 1; grid-template-columns: minmax(0,1fr) auto auto; max-width: 480px; }
 .gb-may select { min-width: 150px; }
 .gb-list { margin-top: 10px; }
 .gb-list b { font-weight: 500; }
 .gb-list small { font-size: 12.5px; }
-@media (max-width: 640px) { .gb-add .gb-two { grid-template-columns: minmax(0,1fr) auto auto; } .gb-list button { flex-wrap: wrap; padding: 7px 10px; } .gb-list small { flex-basis: 100%; padding-left: 36px; margin-top: -6px; } }
+@media (max-width: 640px) { .gb-list button { flex-wrap: wrap; padding: 7px 10px; } .gb-list small { flex-basis: 100%; padding-left: 36px; margin-top: -6px; } }

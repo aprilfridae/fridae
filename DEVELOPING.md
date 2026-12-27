@@ -2642,28 +2642,25 @@ path, `seat_id(seat)` what a bot is told. On the page it is `Manager.key`.
 
 ## Bots
 
-Agents that live with others and have a computer, a browser and the user's accounts of their own: Grok Bot, ChatGPT dots,
-Claude Duet, Muse, any other (`app-rs/src/bots/`, `ui/src/settings/{bots.ts,BotSettings.tsx}`). Their *models* are not what
-is meant: those are AIs, and picked in a chat.
+Agents that live with others and have a computer, a browser and the user's accounts of their own (`app-rs/src/bots/`,
+`ui/src/settings/{bots.ts,BotSettings.tsx}`). For now that is Grok Bot alone: the bot, not the Grok *model*, which is an AI
+and picked in a chat. ChatGPT dots, Claude Duet, Muse and any other bot are built on the branch `fridae/more-bots` (MCP
+Events, a key in the address, plain HTTP) and wait there until they have been tried.
 
 - **A service is connected once** (`Service`), in Settings, Computers & Tools, Bots, with a key of its own. What a kind of
-  bot needs from the user is `KINDS` in `bots.ts`: another kind is a few lines there, and nothing in the server.
+  bot needs from the user is `KINDS` in `bots.ts`, and which can be connected `KINDS` in `bots/mod.rs`.
   Kept in `private_dir()/bots.json` (0600).
 - **Every project has a Bot** (`manager::one_for_each`) on the service the user prefers, unless they switched that off. It
   costs nothing until it is first written to. One nobody asked for (`unasked`) and never wrote to goes when its service does.
-- **A message says who it is for.** `to` is the Bot's name and `brief` what it is there for. A service whose bots can make
-  others (Grok Bot) passes it on, and makes that Bot first when there is none; one with a single bot plays the part. So
-  nothing here has to know which kind it is, or whether the Bot still exists.
-- **Nobody can call a bot and wait.** A message goes into the service's inbox, and the bot is woken by what the service has
-  (`Wakes`): a webhook that carries it (Grok Bot, n8n and the like), or an MCP Event it subscribed to (`events.rs`; dots),
-  which only tells the turn. One with neither (Duet and Muse, December 2026) looks in by itself, and a turn for it ends at
-  once with a word on that. The answer comes by `fridae_reply` with the message's turn: one without a known turn, or of
-  another service, reaches nobody, and the same one twice counts once.
-- **The door** (`door.rs`, `127.0.0.1:47540`) is what the user's https address leads to. Never point such an address at the
-  app's own port. Three ways to the same tools: MCP with a bearer key (`/bot/mcp`), MCP with the key in the address
-  (`/bot/<key>/mcp`, for those that take an address and no more), and plain HTTP (`GET /bot/<key>` explains it all to a bot
-  that is only given a link). It reads its requests itself: tiny_http sets aside as much memory as a request says it will
-  send, which let a stranger without a key end the whole app.
+- **A message says who it is for.** `to` is the Bot's name and `brief` what it is there for. The user's main Bot
+  there passes it on, and makes that Bot first when there is none. So nothing here has to know whether it still exists.
+- **Nobody can call a bot and wait.** A Grok Bot has no API (xAI's docs, 26 December 2026). A message goes out to the webhook
+  of one of the main Bot's routines, which answers 200 and nothing more, and the answer comes by `fridae_reply` with the
+  message's turn: one without a known turn, or of another service, reaches nobody, and the same one twice counts once. One
+  that was taken and never answered is in `fridae_inbox` again after half an hour.
+- **The door** (`door.rs`, `127.0.0.1:47540`) is what the user's https address leads to: MCP at `/bot/mcp` with a bearer key,
+  nothing else. Never point such an address at the app's own port. It reads its requests itself: tiny_http sets aside as much
+  memory as a request says it will send, which let a stranger without a key end the whole app.
 - **What a bot may do**: Fridae's own tools (`FRIDAE`: chats, projects, settings, the theme) unless the user switched that
   off for its service, and the jobs of the projects whose Bot lives there. Nothing that runs commands or code itself. What
   always needs the user's yes asks in the chat it is about. A chat it starts runs Full auto, so a key is worth the computer:

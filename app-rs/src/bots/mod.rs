@@ -1,18 +1,17 @@
-//! The user's bots: agents that live with others (Grok Bot, ChatGPT dots, Claude Duet, Muse, any other) and have a
-//! computer, a browser and the user's connected accounts of their own. Each such service is connected once (`Service`).
-//! A project's Bot (`crate::manager`) lives on one of them, and so may several projects' (`turn`). Any chat can hand its
-//! project's Bot work (`ask`, the tool `ask_bot`). And a bot runs the app for the user: it has Fridae's own tools
-//! (`door`), acting for the chat it is about, or for one of its own (`home`).
+//! The user's bots: agents that live with others and have a computer, a browser and the user's connected accounts of their
+//! own. For now that is Grok Bot (`KINDS`); what others need is on the branch `fridae/more-bots`. Each such service is
+//! connected once (`Service`). A project's Bot (`crate::manager`) lives on one of them, and so may several projects'
+//! (`turn`). Any chat can hand its project's Bot work (`ask`, the tool `ask_bot`). And a bot runs the app for the user: it
+//! has Fridae's own tools (`door`), acting for the chat it is about, or for one of its own (`home`).
 //!
 //! None of them has a way to be called and waited for, so the two directions are different things. A message is put in
-//! the bot's inbox here, and it is woken for it, by what its service has (`wake`): a webhook, or an event it subscribed to
-//! (`events`). One that has neither looks into the inbox by itself. The answer comes when the bot calls `fridae_reply` at
-//! the door. A message for a project's Bot says who it is for (`to`) and what that Bot is there for (`brief`): a service
-//! whose bots can make others passes it on and makes it first when there is none, and one that has a single bot plays the
-//! part. Nothing here has to know which, or whether it still exists. Kept in `private_dir()/bots.json` (0600).
+//! the service's inbox here and carried by a webhook, which starts the user's main bot there. The answer comes when a bot
+//! calls `fridae_reply` at the door. A message for a project's Bot says who it is for (`to`) and what that Bot is there for
+//! (`brief`): the main one passes it on, and makes it first when there is none. So nothing here has to know whether it
+//! still exists. (A service without a webhook would have to look into the inbox by itself: `Wakes::Looks`.) Kept in
+//! `private_dir()/bots.json` (0600).
 
 pub mod door;
-mod events;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -40,6 +39,8 @@ const MOST_KEPT: usize = 300;
 /// A message that a bot took and did not answer is offered again after this long: what took it may have ended half way.
 const AGAIN: f64 = 30.0 * 60.0;
 const MOST_SERVICES: usize = 20;
+/// The bots that can be connected.
+const KINDS: [&str; 1] = ["grok"];
 
 /// Something a bot was sent, and whose answer it is.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -73,7 +74,7 @@ pub struct Task {
 #[serde(default)]
 pub struct Service {
     pub id: String,
-    /// "grok", "dots", "duet", "muse" or "other": which steps the page shows
+    /// one of `KINDS`: which steps the page shows
     pub kind: String,
     pub name: String,
     /// the webhook that wakes it, and what that takes as its bearer token
@@ -81,7 +82,6 @@ pub struct Service {
     pub hook_key: String,
     /// SHA-256 of the key it shows at the door; the key itself is shown once and not kept
     pub key_hash: String,
-    pub subs: Vec<events::Sub>,
     pub sent: f64,
     pub heard: f64,
     /// when it last looked into its inbox
@@ -110,7 +110,7 @@ pub struct All {
 
 /// How a service hears that there is something in its inbox.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Wakes { Hook, Event, Looks }
+pub enum Wakes { Hook, Looks }
 
 impl Task {
     /// How its answer is known in a chat's message.
@@ -121,7 +121,7 @@ impl Task {
 
 impl Service {
     fn wakes(&self) -> Wakes {
-        if !self.hook.is_empty() && !self.hook_key.is_empty() { Wakes::Hook } else if events::live(&self.subs).is_some() { Wakes::Event } else { Wakes::Looks }
+        if !self.hook.is_empty() && !self.hook_key.is_empty() { Wakes::Hook } else { Wakes::Looks }
     }
     /// Whether work can be sent to it: it can be woken, or it has been here before.
     fn ready(&self) -> bool {
@@ -131,7 +131,7 @@ impl Service {
     /// As the page has it. Keys never leave the store.
     pub fn json(&self) -> Value {
         json!({"id": self.id, "kind": self.kind, "name": self.name, "hook": self.hook, "hook_key": if self.hook_key.is_empty() { "" } else { "saved" }, "key": !self.key_hash.is_empty(),
-               "ready": self.ready(), "wakes": match self.wakes() { Wakes::Hook => "hook", Wakes::Event => "event", Wakes::Looks => "looks" },
+               "ready": self.ready(), "wakes": match self.wakes() { Wakes::Hook => "hook", Wakes::Looks => "looks" },
                "sent": self.sent, "heard": self.heard, "looked": self.looked, "error": self.error, "chat": self.chat, "manages": !self.tasks_only, "main": self.main})
     }
 }
@@ -257,14 +257,15 @@ fn set(body: &Value) -> Result<Object> {
     if let Some(on) = body["each"].as_bool() { change(|all| all.not_each = !on); if !on { manager::drop_unused(""); } }
     if let Some(l) = body.str("lead") { change(|all| all.lead = l.to_string()); }
     if body["add"].is_object() {
-        let (kind, name) = (body["add"].str("kind").unwrap_or("other"), clamp_chars(body["add"].text("name").split_whitespace().joined(" ").as_str(), 40));
+        let (kind, name) = (body["add"].text("kind"), clamp_chars(body["add"].text("name").split_whitespace().joined(" ").as_str(), 40));
+        if !KINDS.contains(&kind) { bail!("That kind of bot cannot be connected yet."); }
         if name.is_empty() { bail!("Give it a name."); }
         let key = new_key()?;
         let id = format!("s{}", &paths::random_hex(4)[..6]);
         change(|all| {
             if all.services.len() >= MOST_SERVICES { bail!("{MOST_SERVICES} is the most."); }
             if all.services.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) { bail!("There is already one called {name}."); }
-            all.services.push(Service { id: id.clone(), kind: kind.chars().take(20).collect(), name: name.clone(), key_hash: hash(&key), ..Default::default() });
+            all.services.push(Service { id: id.clone(), kind: kind.into(), name: name.clone(), key_hash: hash(&key), ..Default::default() });
             Ok::<(), String>(())
         })?;
         out.insert("service".into(), json!(id));
@@ -280,8 +281,7 @@ fn set(body: &Value) -> Result<Object> {
         edit(id, |s| {
             if let Some(h) = hook { if h != s.hook { (s.sent, s.heard) = (0.0, 0.0); } if h.is_empty() { s.hook_key.clear(); } s.hook = h; s.error.clear(); }
             if let Some(k) = hook_key { s.hook_key = k; s.error.clear(); }
-            // (whoever subscribed did so with the old key)
-            if let Some(k) = &new { s.key_hash = hash(k); s.subs.clear(); }
+            if let Some(k) = &new { s.key_hash = hash(k); }
             if let Some(on) = body["manages"].as_bool() { s.tasks_only = !on; }
             if let Some(n) = body.str("name").map(|n| clamp_chars(n.trim(), 40)).nonempty() { s.name = n; }
         });
@@ -292,7 +292,7 @@ fn set(body: &Value) -> Result<Object> {
         // (it is of no chat: its answer only shows that the way back works)
         let turn = format!("{TEST}{}", paths::random_hex(4));
         change(|all| all.tasks.push(Task { turn: turn.clone(), service: id.into(), own: true, at: paths::now_secs(), ..Default::default() }));
-        deliver(id, &turn, "A test", json!({"message": "This is a test from Fridae. Answer it with the text: Connected. And say what you are called."}))?;
+        deliver(id, &turn, json!({"message": "This is a test from Fridae. Answer it with the text: Connected. And say what you are called."}))?;
     }
     manager::one_for_each();
     Ok(out)
@@ -322,14 +322,14 @@ pub fn hash(key: &str) -> String { paths::hex(&Sha256::digest(key.as_bytes())) }
 
 /// A message is put in a service's inbox, and the bot is woken for it. False when nothing can wake it: it finds the
 /// message when it next looks.
-fn deliver(id: &str, turn: &str, title: &str, mut body: Value) -> Result<bool> {
+fn deliver(id: &str, turn: &str, mut body: Value) -> Result<bool> {
     let s = one(id, Clone::clone).filter(|s| !s.key_hash.is_empty()).ok_or("That bot is not connected. Connect it in Settings, Computers & Tools.")?;
     body["turn"] = json!(turn);
     body["from"] = json!("Fridae");
     body["then"] = json!("When you are done, call the Fridae tool fridae_reply with this turn and what came of it.");
     let how = s.wakes();
     change(|all| if let Some(t) = all.tasks.iter_mut().find(|t| t.turn == turn) { t.body = body.clone(); t.taken = if how == Wakes::Hook { paths::now_secs() } else { 0.0 }; });
-    let went = match how { Wakes::Looks => return Ok(false), Wakes::Hook => hook(&s, &body), Wakes::Event => events::send(&s, turn, title) };
+    let went = match how { Wakes::Looks => return Ok(false), Wakes::Hook => hook(&s, &body) };
     let failed = went.as_ref().err().map(|e| e.replace("{it}", &s.name));
     edit(id, |s| {
         s.error = match (&failed, went.as_ref()) { (Some(e), _) => e.clone(), (None, Ok(false)) => format!("{} did not confirm the last message. It may still answer.", s.name), _ => String::new() };
@@ -410,7 +410,7 @@ pub fn ask(chat: &str, title: &str, task: &str) -> Result<(String, bool)> {
         Ok::<(), String>(())
     })?;
     let body = addressed(&project, json!({"message": task, "role": "A chat hands you this piece of work. Do it yourself: it is not for another chat. What you pass to fridae_reply goes to that chat."}));
-    match deliver(&service, &turn, title, body) {
+    match deliver(&service, &turn, body) {
         Ok(woken) => Ok((turn, woken)),
         Err(e) => { forget_task(&turn); Err(e) }
     }
@@ -448,8 +448,7 @@ pub fn turn(project: &str, chat: &str, text: &str, over: impl Fn() -> bool) -> R
         json!({"message": text, "project": manager::seat_id(project), "projectName": projects::name_of(manager::folder(project)),
             "role": "The user wrote this to you, the project's Bot, or Fridae did ([Jobs]). Get it done with the manager_ tools, passing this project, and do yourself what needs a browser, mail or an account. The user reads what you pass to fridae_reply."})
     };
-    let title: String = text.split_whitespace().joined(" ").chars().take(80).collect();
-    let got = deliver(&service, &id, &title, addressed(project, body)).and_then(|woken| {
+    let got = deliver(&service, &id, addressed(project, body)).and_then(|woken| {
         let name = name_of(&service);
         if !woken { manager::left(project, &id); return Ok(Came::Left(format!("This waits for {name}, which looks in here by itself. To have it look now, tell it there: \"Check Fridae.\" Its answer comes here."))); }
         let end = Instant::now() + ANSWER;

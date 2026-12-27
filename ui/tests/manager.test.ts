@@ -3,7 +3,7 @@ import test from "node:test";
 import { store, type Chat } from "../src/store";
 import { countJobs, countShort, countWords, inOrder, jobNow, managerByChat, managers, moodOf, onManagerEvent, type Job, type Manager } from "../src/manager/model";
 import { standsOut } from "../src/ui/mainColor";
-import { homeOf, KINDS, kindOf, linkOf, serviceSays, type Bots, type Service } from "../src/settings/bots";
+import { homeOf, KINDS, kindOf, serviceSays, type Bots, type Service } from "../src/settings/bots";
 import { rowsOf, type ThreadCardRow } from "../src/sidebar/model";
 
 const chat = (id: string, more: Partial<Chat> = {}): Chat => ({
@@ -80,16 +80,12 @@ test("how a service stands is said in a line", () => {
   assert.match(says({ ready: true, wakes: "looks", sent: 90, heard: 5 }, 1000).text, /^Connected\. It looks in by itself/);
   assert.equal(says({ ready: true, heard: 1, error: "No." }, 1).bad, true);
 });
-test("each kind of bot is told all it needs, and Grok's message fits its link", () => {
-  const link = linkOf("https://a-rather-long-name-for-it.example-domain.com/", "k".repeat(43));
-  assert.equal(link, "https://a-rather-long-name-for-it.example-domain.com/bot/" + "k".repeat(43));
-  for (const k of KINDS) {
-    const text = k.message(link, "https://a-rather-long-name-for-it.example-domain.com");
-    assert.ok(text.includes("fridae_reply") && text.length <= 1000, k.id + " " + text.length);
-    assert.ok(text.includes(link) || k.steps.some((s) => s.copy === "link"), k.id + " gets the link somewhere");
-  }
+test("Grok Bot is told all it needs, in a message that fits its link and holds no key", () => {
+  const text = kindOf("grok").message("https://a-rather-long-name-for-it.example-domain.com/");
+  assert.ok(text.length <= 1000, String(text.length));
+  assert.ok(text.includes("https://a-rather-long-name-for-it.example-domain.com/bot/mcp ") && text.includes("fridae_reply") && text.includes("bearer token"));
   assert.ok(kindOf("grok").steps[0].open!("a b").startsWith("grokbot://app/v1/prompt?text=a%20b"));
-  assert.equal(kindOf("something new").id, "other");
+  assert.deepEqual(KINDS.map((k) => k.id), ["grok"]);
 });
 test("a service answers in its own chat while it is connected", () => {
   const all = (more: Partial<Service>): Bots => ({ address: "", door: "", each: true, lead: "s1", services: [{ ...service, ...more }] });
