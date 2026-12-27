@@ -109,7 +109,7 @@ export type FewRow = { t: "few"; key: string; n: number };
 export type DueRow = { t: "due"; key: string; name: string; time: string; state: "ran" | "failed" | "running" | "next" | "off"; first: boolean; tip: string };
 export type Row = DueRow | ThreadCardRow | ExpertRow | MoreRow | BoxRow | SecRow | FewRow;
 
-const AI_FALLBACK: Record<string, string> = { chatgpt: "ChatGPT", opencode: "OpenCode", gemini: "Gemini", cursor: "Cursor" };
+const AI_FALLBACK: Record<string, string> = { chatgpt: "ChatGPT", opencode: "OpenCode", gemini: "Gemini", cursor: "Cursor", grokbot: "Grok Bot" };
 
 const DUE_MOST = 8;
 export function rowsOf(s: Slice): Row[] {

@@ -8,8 +8,9 @@ import { at, nameOf } from "./remote/route";
 const ai = () => (store.get().status || {}).ai || {};
 const endDot = (s: string) => (/[.!?]$/.test(s) ? "" : ".");
 
+const AI_FALLBACK: Record<string, string> = { chatgpt: "ChatGPT", grokbot: "Grok Bot" };
 export function aiName(id: string) {
-  return store.get().ais.find((x) => x[0] === id)?.[1] || (id === "chatgpt" ? "ChatGPT" : "Claude");
+  return store.get().ais.find((x) => x[0] === id)?.[1] || AI_FALLBACK[id] || "Claude";
 }
 export function defaultAi() {
   const d = ai().default;

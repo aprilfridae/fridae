@@ -927,16 +927,16 @@ fn one_that_is_connected_elsewhere_does_not_run_a_project_here() {
 // ------------------------------------------------------------------------------------------ spoken to directly (`grok`)
 
 /// A stand-in for Grok Bot's server: what it was asked, the Bots it has, and a line to say something on.
-struct Stand { asked: Arc<Mutex<Vec<(String, Value)>>>, bots: Arc<Mutex<Vec<(String, String, String)>>>, out: Arc<Mutex<Vec<std::net::TcpStream>>>, seq: AtomicU64 }
+struct Stand { asked: Arc<Mutex<Vec<(String, Value)>>>, bots: Arc<Mutex<Vec<(String, String, String)>>>, out: Arc<Mutex<Vec<std::net::TcpStream>>>, seq: AtomicU64, usage: Arc<Mutex<Option<(u16, Value)>>> }
 impl Stand {
     fn new() -> Stand {
         use std::io::BufRead;
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         *lock(&grok::STAND_IN) = format!("http://{}", l.local_addr().unwrap());
-        let s = Stand { asked: Default::default(), bots: Arc::new(Mutex::new(vec![("main-1".into(), "Jim".into(), String::new())])), out: Default::default(), seq: AtomicU64::new(1) };
-        let (asked, bots, out) = (s.asked.clone(), s.bots.clone(), s.out.clone());
+        let s = Stand { asked: Default::default(), bots: Arc::new(Mutex::new(vec![("main-1".into(), "Jim".into(), String::new())])), out: Default::default(), seq: AtomicU64::new(1), usage: Default::default() };
+        let (asked, bots, out, usage) = (s.asked.clone(), s.bots.clone(), s.out.clone(), s.usage.clone());
         thread::spawn(move || for c in l.incoming().flatten() {
-            let (asked, bots, out) = (asked.clone(), bots.clone(), out.clone());
+            let (asked, bots, out, usage) = (asked.clone(), bots.clone(), out.clone(), usage.clone());
             thread::spawn(move || {
                 let mut r = io::BufReader::new(c.try_clone().unwrap());
                 loop {
@@ -969,7 +969,15 @@ impl Stand {
                     let b: Value = serde_json::from_slice(&body).unwrap_or_default();
                     lock(&asked).push((what.clone(), b.clone()));
                     if what == "SendGrokBotUserMessage" && !lock(&bots).iter().any(|(i, ..)| i == b.text("agentId")) { say(404, json!({"message": "Error"})); continue; }
+                    if matches!(what.as_str(), "GetCurrentPeriodUsage" | "GetPlanInfo")
+                        && let Some((code, v)) = lock(&usage).clone()
+                    {
+                        say(code, v);
+                        continue;
+                    }
                     say(200, match what.as_str() {
+                        "GetCurrentPeriodUsage" => json!({"billingCycleStart": "1999395199000", "billingCycleEnd": "1999999999000", "planUsage": {"totalPercentUsed": 42.5}}),
+                        "GetPlanInfo" => json!({"planInfo": {"planName": "Premium", "includedUsagePeriod": "INCLUDED_USAGE_PERIOD_WEEKLY", "includedUsageResetsAt": "1999999999000"}}),
                         "ListGrokBotAgents" => json!({"agents": lock(&bots).iter().map(|(i, n, d)| json!({"agentId": i, "name": n, "description": d, "viewerIsOwner": true})).collect::<Vec<_>>()}),
                         "CreateGrokBotTemporalAgent" => { lock(&bots).push((b.text("agentId").into(), b.text("name").into(), b.text("description").into())); json!({"agent": {"agentId": b["agentId"], "name": b["name"]}}) }
                         "DeleteGrokBotAgent" => { lock(&bots).retain(|(i, ..)| i != b.text("id")); json!({}) }
@@ -983,6 +991,8 @@ impl Stand {
         s
     }
     fn asked(&self, what: &str) -> Vec<Value> { lock(&self.asked).iter().filter(|(w, _)| w == what).map(|(_, b)| b.clone()).collect() }
+    /// The usage and plan routes answer with this instead of their usual numbers.
+    fn usage_fail(&self, code: u16, v: Value) { *lock(&self.usage) = Some((code, v)); }
     fn tell(&self, v: Value) { until("the connection", || !lock(&self.out).is_empty()); for s in lock(&self.out).iter_mut() { frame(s, &v); } }
     /// A Bot says something.
     fn says(&self, agent: &str, text: &str) {
@@ -1100,6 +1110,33 @@ fn a_direct_bot_goes_with_its_project_and_with_the_sign_in() {
     assert!(!grok::signed() && !paths::private_dir().join("grok.json").exists());
     let m = stays.m();
     assert!(!m.there && m.by == "fridae" && m.chat == stays.chat && m.json()["ready"] == true && !m.bot.name.is_empty(), "{m:?}");
+}
+
+#[test]
+fn grok_bot_usage_is_probed_from_the_same_sign_in() {
+    let _s = serial();
+    let g = Stand::new();
+    assert!(matches!(crate::limits::probe_grokbot(), Some(crate::limits::Said::None)), "signed out: no row");
+    sign_in();
+    let Some(crate::limits::Said::ProbedAs(ws, plan)) = crate::limits::probe_grokbot() else { panic!("the probe did not report Grok Bot's pool") };
+    assert_eq!(plan, "Premium");
+    assert_eq!((ws[0]["id"].as_str(), ws[0]["label"].as_str(), ws[0]["used"].as_f64(), ws[0]["resets"].as_f64(), ws[0]["length"].as_f64()),
+        (Some("weekly"), Some("Weekly"), Some(0.425), Some(1_999_999_999.0), Some(604_800.0)), "{ws:?}");
+    assert_eq!(g.asked("GetCurrentPeriodUsage").len(), 1);
+    crate::limits::note("grokbot", crate::limits::OWN, crate::limits::Said::ProbedAs(ws, plan));
+    let row = crate::limits::state()["accounts"].as_array().unwrap().iter().find(|r| r["ai"] == "grokbot").cloned().expect("Grok Bot beside the other AIs in Stats");
+    assert_eq!((row["label"].as_str(), row["windows"][0]["used"].as_f64()), (Some("Grok Bot · Premium"), Some(0.425)));
+    // a changed or failing route keeps the last numbers and reports it, never an empty pool
+    g.usage_fail(404, json!({"message": "Route not found"}));
+    let Some(crate::limits::Said::Failed(why)) = crate::limits::probe_grokbot() else { panic!("the failed probe was not reported") };
+    assert_eq!(why, "Grok Bot did not report its usage (error 404).");
+    crate::limits::note("grokbot", crate::limits::OWN, crate::limits::Said::Failed(why));
+    let row = crate::limits::state()["accounts"].as_array().unwrap().iter().find(|r| r["ai"] == "grokbot").cloned().unwrap();
+    assert_eq!((row["windows"][0]["used"].as_f64(), row["error"].as_str()), (Some(0.425), Some("Grok Bot did not report its usage (error 404).")));
+    // no numbers where numbers should be: an error, not a 0% pool
+    g.usage_fail(200, json!({"planUsage": {}}));
+    assert!(matches!(crate::limits::probe_grokbot(), Some(crate::limits::Said::Failed(m)) if m == "Grok Bot did not report its usage."));
+    crate::limits::forget("grokbot", crate::limits::OWN);
 }
 
 #[test]

@@ -400,6 +400,7 @@ fn signed_in() {
     manager::moves_in(&id);
     manager::one_for_each();
     grok::listen();
+    crate::limits::wake_watch();
 }
 /// How a connection test's id begins.
 const TEST: &str = "test-";
@@ -407,7 +408,11 @@ const TEST: &str = "test-";
 /// The user disconnected a service.
 fn forget(id: &str) {
     let Some(was) = one(id, Clone::clone) else { return };
-    if was.direct { grok::sign_out(); }
+    if was.direct {
+        grok::sign_out();
+        crate::limits::forget("grokbot", crate::limits::OWN);
+        crate::limits::wake_watch();
+    }
     let tasks: Vec<Task> = change(|all| {
         all.services.retain(|s| s.id != id);
         let (gone, kept) = mem::take(&mut all.tasks).into_iter().partition(|t| t.service == id);

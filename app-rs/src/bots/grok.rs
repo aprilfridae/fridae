@@ -137,6 +137,8 @@ pub(super) fn uuid() -> Result<String> {
 
 pub(super) const SLOW: &str = "Grok Bot did not answer in time.";
 const OUT: &str = "Grok Bot no longer knows this sign-in. Sign in again in Settings, Computers & Tools.";
+/// The account's dashboard service (plan and weekly pool), on the same server and sign-in as the Bots.
+const DASH: &str = "/aiserver.v1.DashboardService/";
 
 fn ask(method: &str, body: &Value) -> Result<Value> {
     let k = keys();
@@ -155,6 +157,32 @@ fn ask(method: &str, body: &Value) -> Result<Value> {
             bail!("Grok Bot did not take it (error {code}). {}", clamp_chars(said, 300))
         }
     }
+}
+
+/// A call to the account's dashboard service, with the sign-in the Bots use. These routes are not a public
+/// interface: a change on their side is reported plainly, never guessed at.
+fn dashboard(method: &str, body: &Value) -> Result<Value> {
+    let k = keys();
+    if k.access.is_empty() { bail!("Grok Bot is not connected. Sign in to it in Settings, Computers & Tools."); }
+    let r = CALLS.post(format!("{}{DASH}{method}", home())).header("Authorization", &format!("Bearer {}", k.access)).header("connect-protocol-version", "1")
+        .header("x-cursor-client-type", "sand").header("x-cursor-client-version", AS_APP).header("x-sand-box-namespace", "prod").send_json(body)
+        .map_err(|e| match e { ureq::Error::Timeout(_) => SLOW.to_string(), _ => "Grok Bot could not be reached.".to_string() })?;
+    let code = r.status().as_u16();
+    let v: Value = serde_json::from_reader(r.into_body().into_reader().take(16 << 20)).unwrap_or_default();
+    match code {
+        200 => Ok(v),
+        401 => bail!("{OUT}"),
+        _ => bail!("Grok Bot did not report its usage (error {code})."),
+    }
+}
+
+/// Grok Bot's weekly pool: `GetCurrentPeriodUsage` (the pool's percentage) and `GetPlanInfo` (the plan and its
+/// reset time). The pool is shared with Grok Build and the Grok apps; a missing plan still gives the pool.
+pub fn usage() -> Result<(Value, Value)> {
+    renew();
+    let period = dashboard("GetCurrentPeriodUsage", &json!({}))?;
+    let plan = dashboard("GetPlanInfo", &json!({})).unwrap_or(Value::Null);
+    Ok((period, plan))
 }
 
 /// The user's Bots there: (id, name, what they were told they are).

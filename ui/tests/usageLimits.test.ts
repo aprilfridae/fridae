@@ -47,6 +47,25 @@ test("Antigravity (Gemini) headline limit and overall percentage ignore Claude a
   assert.equal(overallLeft(merged, "gemini", usageId), 82);
 });
 
+test("Grok Bot's weekly pool appears beside the other AIs with its plan name and reset", () => {
+  const status = {
+    ai: { installed: {}, sign_in: {} },
+    limits: {
+      accounts: [{
+        ai: "grokbot", account: "own", label: "Grok Bot · Premium", checked: 5000, error: "",
+        windows: [{ id: "weekly", label: "Weekly", used: 0.005417, resets: 1798972831, length: 604800 }],
+      }],
+    },
+  };
+  const merged = mergeLimitAccounts([{ machineId: "", machineName: "here", status }]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].aiId, "grokbot");
+  assert.equal(merged[0].who, "Premium");
+  assert.equal(merged[0].tightest?.label, "Weekly");
+  assert.equal(merged[0].remaining, 99);
+  assert.equal(overallLeft(merged, "grokbot", usageId), 99);
+});
+
 test("Antigravity account with only Claude and GPT windows never promotes them to headline or breaks overallLeft", () => {
   const status = {
     ai: { installed: { gemini: true }, sign_in: {} },

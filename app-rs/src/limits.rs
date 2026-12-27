@@ -213,9 +213,29 @@ pub fn gemini_windows(line: &Value) -> Vec<Value> {
     out
 }
 
+/// Grok Bot's weekly pool, as `DashboardService/GetCurrentPeriodUsage` reports it (`totalPercentUsed` is a percentage,
+/// 0–100) with the cycle's reset time and length; `GetPlanInfo` supplies the reset time when the period has none.
+/// Empty when the pool's percentage is missing (the route changed or did not answer with numbers).
+pub fn grokbot_windows(period: &Value, plan: &Value, now: f64) -> Vec<Value> {
+    let Some(used) = period["planUsage"]["totalPercentUsed"].as_f64().filter(|u| u.is_finite() && *u >= 0.0) else { return Vec::new() };
+    let ms = |v: &Value| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok())).filter(|t| t.is_finite() && *t > 0.0).map(|t| t / 1000.0);
+    let start = ms(&period["billingCycleStart"]);
+    let end = ms(&period["billingCycleEnd"]).or_else(|| ms(&plan["planInfo"]["includedUsageResetsAt"]));
+    let length = start.zip(end).filter(|(s, e)| e > s).map_or(WEEK, |(s, e)| e - s);
+    let resets = end.filter(|e| *e > now).unwrap_or(0.0);
+    vec![window("weekly", "Weekly", used / 100.0, resets, length)]
+}
+
+/// The plan a Grok Bot seat has (for its account's name), empty when the plan route did not say.
+pub fn grokbot_plan(plan: &Value) -> String {
+    plan["planInfo"]["planName"].as_str().unwrap_or("").trim().to_string()
+}
+
 #[derive(Debug, Clone)]
 pub enum Said {
     Probed(Vec<Value>),
+    /// Probed windows for an account whose name comes with the probe (Grok Bot names its plan).
+    ProbedAs(Vec<Value>, String),
     None,
     Failed(String),
     Event(Value),
@@ -227,6 +247,7 @@ pub fn apply(store: &mut Object, ai: &str, account: &str, said: Said, now: f64) 
     match said {
         Said::None => { store.remove(&k); }
         Said::Probed(windows) => { store.insert(k, json!({"ai": ai, "account": account, "checked": now.round(), "windows": windows})); }
+        Said::ProbedAs(windows, label) => { store.insert(k, json!({"ai": ai, "account": account, "label": label, "checked": now.round(), "windows": windows})); }
         Said::Failed(why) => { store.entry(k).or_insert_with(entry)["error"] = json!(why); }
         Said::Event(event) => {
             let mut all = store.get(&k).and_then(|e| e["windows"].as_array().cloned()).unwrap_or_default();
@@ -433,7 +454,7 @@ pub fn note(ai: &str, account: &str, said: Said) {
         let k = key(ai, account);
         let had = store.get(&k).and_then(|e| e["windows"].as_array()).is_some_and(|ws| ws.iter().any(is_spent));
         let spent_before = gemini_spent_in(store, account, now);
-        let check_reset = matches!(said, Said::Probed(_) | Said::Event(_));
+        let check_reset = matches!(said, Said::Probed(_) | Said::ProbedAs(..) | Said::Event(_));
         apply(store, store_ai(ai), account, said, now);
         let flipped = ai == "gemini" && spent_before != gemini_spent_in(store, account, now);
         let clear = check_reset && store.get(&k).and_then(|e| e["windows"].as_array())
@@ -484,14 +505,21 @@ pub fn shape(store: &Object, now: f64, place: &dyn Fn(&str, &str) -> Option<(Str
     let mut rows: Vec<(u8, u8, Value)> = Vec::new();
     for e in store.values() {
         let (Some(ai), Some(account)) = (e.str("ai"), e.str("account")) else { continue };
-        let Some((label, n)) = place(ai, account) else { continue };
+        // (Grok Bot signs in as the account itself: its plan is the name it goes by)
+        let (label, n) = if ai == "grokbot" {
+            let plan = e.str("label").unwrap_or("").trim();
+            (if plan.is_empty() { "Grok Bot".to_string() } else { format!("Grok Bot · {plan}") }, 1u8)
+        } else {
+            let Some(placed) = place(ai, account) else { continue };
+            placed
+        };
         let windows: Vec<Value> = e.items("windows")
             .filter(|w| active_window(w, now))
             .map(|w| json!({"id": w["id"], "label": w["label"], "used": w["used"], "resets": w["resets"], "length": w["length"]}))
             .collect();
         let mut row = json!({"ai": ai, "account": account, "label": label, "checked": e.float("checked"), "windows": windows});
         if let Some(err) = e.str("error").nonempty() { row["error"] = json!(err); }
-        let order = ["claude", "gemini", "codex", "cursor", "opencode"].iter().position(|a| *a == ai).unwrap_or(9) as u8;
+        let order = ["claude", "gemini", "codex", "cursor", "opencode", "grokbot"].iter().position(|a| *a == ai).unwrap_or(9) as u8;
         rows.push((order, n, row));
     }
     rows.sort_by_key(|(a, n, _)| (*a, *n));
@@ -663,6 +691,20 @@ fn gemini_failed(err: &str) -> Option<Said> {
         .iter().any(|p| low.contains(p)).then_some(Said::None)
 }
 
+/// Grok Bot's weekly pool, read with the sign-in its Bots use. Signed out removes the row; a route that fails or
+/// changes leaves the last numbers with its error rather than pretending the pool is empty.
+pub fn probe_grokbot() -> Option<Said> {
+    if !crate::bots::grok::signed() { return Some(Said::None); }
+    Some(match crate::bots::grok::usage() {
+        Ok((period, plan)) => {
+            let windows = grokbot_windows(&period, &plan, paths::now_secs());
+            if windows.is_empty() { Said::Failed("Grok Bot did not report its usage.".into()) }
+            else { Said::ProbedAs(windows, grokbot_plan(&plan)) }
+        }
+        Err(why) => Said::Failed(why),
+    })
+}
+
 pub fn probe_all() -> bool {
     let mut ok = true;
     let mut keep = |ai: &str, account: &str, said: Option<Said>| {
@@ -689,6 +731,7 @@ pub fn probe_all() -> bool {
         true
     };
     if !probe_multi("claude", probe_claude) || !probe_multi("gemini", probe_gemini) || !probe_multi("codex", probe_codex) { return false; }
+    keep("grokbot", OWN, probe_grokbot());
     *lock(&LAST_PROBE) = Some(Instant::now());
     ok
 }
@@ -1131,5 +1174,47 @@ mod tests {
         assert_eq!(n, 2);
         assert!(label.starts_with("ChatGPT · "), "{label}");
         crate::accounts::stand_in(false, false);
+    }
+
+    #[test]
+    fn grok_bots_weekly_pool_is_read_as_a_fraction_with_its_reset_and_plan() {
+        let period = json!({"billingCycleStart": "1798368031363", "billingCycleEnd": "1798972831363", "planUsage": {"totalPercentUsed": 0.5417}});
+        let plan = json!({"planInfo": {"planName": "Premium", "includedUsagePeriod": "INCLUDED_USAGE_PERIOD_WEEKLY", "includedUsageResetsAt": "1798972831363"}});
+        let ws = grokbot_windows(&period, &plan, 1_798_500_000.0);
+        assert_eq!(ws.len(), 1);
+        assert_eq!((ws[0]["id"].as_str(), ws[0]["label"].as_str()), (Some("weekly"), Some("Weekly")));
+        assert!((ws[0]["used"].as_f64().unwrap() - 0.005417).abs() < 1e-9, "percent 0.5417 -> fraction 0.005417: {}", ws[0]);
+        assert_eq!((ws[0]["resets"].as_f64(), ws[0]["length"].as_f64()), (Some(1_798_972_831.0), Some(WEEK)));
+        assert_eq!(grokbot_plan(&plan), "Premium");
+        // the reset time falls back to the plan; without either cycle time the window is still a week
+        let bare = grokbot_windows(&json!({"planUsage": {"totalPercentUsed": 12.0}}), &Value::Null, 5.0);
+        assert_eq!(bare[0]["used"], json!(0.12));
+        assert_eq!((bare[0]["resets"].as_f64(), bare[0]["length"].as_f64()), (Some(0.0), Some(WEEK)));
+        assert_eq!(grokbot_plan(&Value::Null), "");
+        // a changed route without a percentage is an error to report, not a 0% pool
+        assert!(grokbot_windows(&json!({"planUsage": {}}), &plan, 0.0).is_empty());
+        assert!(grokbot_windows(&Value::Null, &plan, 0.0).is_empty());
+    }
+
+    #[test]
+    fn grok_bot_appears_in_usage_as_its_own_plan_and_keeps_its_numbers_when_the_probe_fails() {
+        let mut s = Map::new();
+        apply(&mut s, "claude", OWN, Said::Probed(vec![window("seven_day", "Weekly", 0.1, 3000.0, WEEK)]), 1000.0);
+        apply(&mut s, "grokbot", OWN, Said::ProbedAs(vec![window("weekly", "Weekly", 0.005417, 1_798_972_831.0, WEEK)], "Premium".into()), 1000.0);
+        let place = |ai: &str, _account: &str| -> Option<(String, u8)> { (ai == "claude").then(|| ("Claude · Account 1".to_string(), 1)) };
+        let v = shape(&s, 2000.0, &place);
+        let rows = v["accounts"].as_array().unwrap();
+        assert_eq!(rows.iter().map(|r| r["ai"].as_str().unwrap()).collect::<Vec<_>>(), vec!["claude", "grokbot"]);
+        assert_eq!(rows[1]["label"], json!("Grok Bot · Premium"));
+        assert_eq!(rows[1]["windows"], json!([{"id": "weekly", "label": "Weekly", "used": 0.005417, "resets": 1_798_972_831.0, "length": 604_800.0}]));
+        // a failing route keeps the last numbers and says why in the row
+        apply(&mut s, "grokbot", OWN, Said::Failed("Grok Bot did not report its usage (error 404).".into()), 1500.0);
+        let v = shape(&s, 2000.0, &place);
+        assert_eq!(v["accounts"][1]["error"], json!("Grok Bot did not report its usage (error 404)."));
+        assert_eq!(v["accounts"][1]["windows"].as_array().unwrap().len(), 1);
+        // a plan route that did not answer still names the account plainly
+        apply(&mut s, "grokbot", OWN, Said::ProbedAs(vec![window("weekly", "Weekly", 0.5, 3000.0, WEEK)], String::new()), 1600.0);
+        let v = shape(&s, 2000.0, &place);
+        assert_eq!((v["accounts"][1]["label"].as_str(), v["accounts"][1].get("error")), (Some("Grok Bot"), None));
     }
 }
