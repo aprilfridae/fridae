@@ -29,10 +29,13 @@ const read = (m: string, x: any): Manager => ({
   })),
 });
 
+/** Without a connected Grok Bot there are no Bots on the page at all: what a project had is then an ordinary chat. */
+const shows = (v: Manager) => v.on && byBot(v) && v.ready;
+
 function put(m: string, list: any[]) {
   const next: Record<string, Manager> = {};
   for (const [k, v] of Object.entries(managers.get())) if (machineOf(k) !== m) next[k] = v;
-  for (const x of list) { const v = read(m, x); if (v.on) next[v.key] = v; }
+  for (const x of list) { const v = read(m, x); if (shows(v)) next[v.key] = v; }
   managers.set(next);
 }
 
@@ -53,7 +56,7 @@ export function loadAllManagers() {
 export function onManagerEvent(e: any) {
   const m = machineOf(e.project);
   const next = { ...managers.get() }, v = read(m, { ...e.manager, project: bare(e.project) });
-  if (v.on) next[v.key] = v; else delete next[v.key];
+  if (shows(v)) next[v.key] = v; else delete next[v.key];
   managers.set(next);
 }
 

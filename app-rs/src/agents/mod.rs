@@ -6434,6 +6434,7 @@ impl Agent {
     pub(crate) fn warm(self: &Arc<Self>, model: Option<&str>, effort: Option<&str>) {
         static LAST: Mutex<Option<std::sync::Weak<Agent>>> = Mutex::new(None);
         static ONE: Mutex<()> = Mutex::new(());
+        crate::bots::road::ahead();
         if shutting() || !self.may_warm() { return; }
         let (me, model, effort) = (self.clone(), model.owned(), effort.owned());
         thread::spawn(move || {
@@ -9748,6 +9749,7 @@ pub fn shut_down() {
     drain_warm_acp();
     crate::app_mcp::keys::global().revoke_all();
     opencode::shut_down();
+    crate::bots::road::close();
     crate::signin::shut_down();
     let until = Instant::now() + secs(3);
     while all.iter().any(|a| a.lock().phase == TurnPhase::Running) && Instant::now() < until {

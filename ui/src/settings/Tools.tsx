@@ -151,7 +151,7 @@ export function Tools() {
   const [checkFast, setCheckFast] = useState(false);
   return <Group title="Tools">
     <Fold title="GitHub"><div class="sg" id="set-github"><GitHub /></div></Fold>
-    <Fold title="Bots"><div class="sg" id="set-bots"><BotSettings /></div></Fold>
+    <Fold title="Grok Bot"><div class="sg" id="set-bots"><BotSettings /></div></Fold>
     <Fold title="Antigravity accelerator" onOpenChange={setCheckFast}><AgyFast open={checkFast} /></Fold>
     <Fold title="Check tools and connect apps"><Check /></Fold>
   </Group>;

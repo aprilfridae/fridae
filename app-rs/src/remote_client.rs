@@ -91,7 +91,7 @@ pub struct Book {
 }
 
 impl Book {
-    fn lock(&self) -> MutexGuard<'_, Vec<Machine>> { lock(&self.list) }
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Vec<Machine>> { lock(&self.list) }
 
     pub fn open(path: &Path) -> Book {
         let saved: Value = store_util::read_json_or_default(path);

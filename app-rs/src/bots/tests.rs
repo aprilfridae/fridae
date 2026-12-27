@@ -470,7 +470,7 @@ fn the_user_writes_to_it_in_its_own_chat() {
 }
 
 #[test]
-fn disconnecting_gives_its_managers_back() {
+fn disconnecting_takes_its_bots_away() {
     let _s = serial();
     let r = Rig::new("forgetbot");
     let _bot = connected(200);
@@ -480,7 +480,8 @@ fn disconnecting_gives_its_managers_back() {
     off.by_bot();
     manager::turn_off(&off.project);
     post(json!({"forget": true}));
-    assert_eq!((r.m().by.as_str(), ready(S)), ("fridae", false));
+    assert!(!ready(S) && manager::of_project(&r.project).is_none(), "without a bot there are no Bots");
+    until("its chat to go", || agents::get(&r.chat).is_none());
     manager::turn_on(&off.project).unwrap();
     assert_eq!(off.m().by, "fridae", "also one that was switched off");
 }
@@ -731,4 +732,49 @@ fn a_bot_answers_here_and_only_what_needs_a_browser_goes_out() {
     assert!(r.m().bot_runs());
     let back = set("fridae");
     assert_eq!((back["manager"]["there"].as_bool(), back["manager"]["by"].as_str()), (Some(false), Some(S)), "it stays a Bot: {back}");
+}
+
+#[test]
+fn without_a_web_address_it_answers_to_one_made_for_the_message() {
+    let _s = serial();
+    let bot = connected(200);
+    let r = Rig::new("road");
+    r.helped();
+    let (turn, _) = ask(&r.chat, "Look up hosting", "What does it cost?").unwrap();
+    let (_, sent) = bot.calls.recv_timeout(secs(5)).unwrap();
+    let then = sent["then"].as_str().unwrap();
+    let to = then.split_whitespace().find(|w| w.starts_with("https://")).unwrap();
+    let path = to.strip_prefix("https://way-back.trycloudflare.com").unwrap().to_string();
+    assert!(!then.contains("fridae_reply") && path.len() > 50, "{then}");
+    assert!(!fs::read_to_string(file()).unwrap().contains(path.rsplit('/').next().unwrap()), "only its hash is kept");
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    thread::spawn(move || door::serve(&l));
+    let post = |path: &str, body: &str| knock(port, format!("POST {path} HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes());
+    assert!(post(&format!("/bot/reply/{}", "x".repeat(43)), "no").starts_with("HTTP/1.1 404"));
+    assert!(knock(port, format!("GET {path} HTTP/1.1\r\nhost: x\r\n\r\n").as_bytes()).starts_with("HTTP/1.1 404"));
+    assert!(is_open(&turn));
+    assert!(post(&path, "**9 euros** a month").starts_with("HTTP/1.1 200"));
+    assert!(!is_open(&turn));
+    until("the answer to come back", || r.said_to(&r.chat).iter().any(|t| t.contains("9 euros")));
+    assert!(post(&path, "something else").starts_with("HTTP/1.1 200"), "sent twice it counts once");
+    sleep(millis(100));
+    assert_eq!(r.said_to(&r.chat).iter().filter(|t| t.starts_with("[Bot]")).count(), 1);
+}
+
+#[test]
+fn it_works_for_a_paired_computer_too() {
+    let _s = serial();
+    let bot = connected(200);
+    let far = |b: Value| api_post(&b);
+    assert_eq!(far(json!({"relay": {"turn": "far-12345", "body": {"message": "Look it up."}}}))["ok"], true);
+    let (_, sent) = bot.calls.recv_timeout(secs(5)).unwrap();
+    assert_eq!((sent["message"].as_str(), sent["turn"].as_str()), (Some("Look it up."), Some("far-12345")));
+    assert_eq!(far(json!({"relay": {"turn": "far-12345", "body": {"message": "Look it up."}}}))["ok"], true, "asked twice, sent once");
+    assert!(bot.calls.recv_timeout(millis(300)).is_err());
+    assert!(far(json!({"answer_to": "far-12345"}))["answer"].is_null());
+    answered(S, "far-12345", "9 euros", false, "").unwrap();
+    assert_eq!(far(json!({"answer_to": "far-12345"}))["answer"], "9 euros");
+    assert_eq!(far(json!({"answer_to": "far-other"}))["gone"], true);
+    assert!(far(json!({"use": "nobody"}))["error"].as_str().unwrap().contains("no Grok Bot connected"));
 }

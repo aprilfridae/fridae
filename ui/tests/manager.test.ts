@@ -3,7 +3,7 @@ import test from "node:test";
 import { store, type Chat } from "../src/store";
 import { countJobs, countShort, countWords, inOrder, jobNow, managerByChat, managers, moodOf, onManagerEvent, type Job, type Manager } from "../src/manager/model";
 import { standsOut } from "../src/ui/mainColor";
-import { homeOf, KINDS, kindOf, serviceSays, type Bots, type Service } from "../src/settings/bots";
+import { connectorMessage, homeOf, KINDS, kindOf, serviceSays, type Bots, type Service } from "../src/settings/bots";
 import { rowsOf, type ThreadCardRow } from "../src/sidebar/model";
 
 const chat = (id: string, more: Partial<Chat> = {}): Chat => ({
@@ -46,8 +46,11 @@ test("rows go by what matters, and the newest finished one first", () => {
 test("an event replaces one project's manager, and one that is off is gone", () => {
   managers.set({});
   store.set({ machines: [{ id: "mac", name: "Mac", addr: "", port: 0, fp: "", online: true }] });
-  onManagerEvent({ project: "/p/a", manager: { on: true, chat: "c1", jobs: [{ id: "j1", title: "x", state: "working" }] } });
-  onManagerEvent({ project: "mac~/p/b", manager: { on: true, chat: "c2", jobs: [] } });
+  onManagerEvent({ project: "/p/a", manager: { on: true, by: "s1", ready: true, chat: "c1", jobs: [{ id: "j1", title: "x", state: "working" }] } });
+  onManagerEvent({ project: "/p/none", manager: { on: true, chat: "c9", by: "fridae", jobs: [] } });
+  onManagerEvent({ project: "/p/gone", manager: { on: true, chat: "c8", by: "s1", ready: false, jobs: [] } });
+  assert.deepEqual(Object.keys(managers.get()), ["/p/a"], "without a connected Grok Bot there is no Bot on the page");
+  onManagerEvent({ project: "mac~/p/b", manager: { on: true, by: "s1", ready: true, chat: "c2", jobs: [] } });
   assert.equal(managers.get()["/p/a"].jobs[0].note, "");
   assert.equal(managers.get()["mac~/p/b"].chat, "mac~c2", "another computer's chat keeps its computer");
   assert.equal(managerByChat(managers.get(), "c1")?.project, "/p/a");
@@ -83,11 +86,13 @@ test("how a service stands is said in a line", () => {
   assert.equal(says({ ready: true, sent: 90, heard: 95 }, 1000).text, "Connected.");
   assert.match(says({ ready: true, wakes: "looks", sent: 90, heard: 5 }, 1000).text, /^Connected\. It looks in by itself/);
   assert.equal(says({ ready: true, heard: 1, error: "No." }, 1).bad, true);
+  assert.equal(says({ ready: true, via: "m1", on: "dockert1" }, 1).text, "Connected on dockert1, and used from here.");
 });
 test("Grok Bot is told all it needs, in a message that fits its link and holds no key", () => {
-  const text = kindOf("grok").message("https://a-rather-long-name-for-it.example-domain.com/");
-  assert.ok(text.length <= 1000, String(text.length));
-  assert.ok(text.includes("https://a-rather-long-name-for-it.example-domain.com/bot/mcp ") && text.includes("fridae_reply") && text.includes("bearer token"));
+  const text = kindOf("grok").message(""), more = connectorMessage("https://a-rather-long-name-for-it.example-domain.com/");
+  assert.ok(text.length <= 1000 && more.length <= 1000, String(text.length));
+  assert.ok(text.includes("webhook") && !text.includes("http"), "it takes no address of the user's");
+  assert.ok(more.includes("https://a-rather-long-name-for-it.example-domain.com/bot/mcp ") && more.includes("bearer token"));
   assert.ok(kindOf("grok").steps[0].open!("a b").startsWith("grokbot://app/v1/prompt?text=a%20b"));
   assert.deepEqual(KINDS.map((k) => k.id), ["grok"]);
 });

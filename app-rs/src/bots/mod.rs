@@ -12,6 +12,8 @@
 //! `private_dir()/bots.json` (0600).
 
 pub mod door;
+pub mod far;
+pub mod road;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -61,6 +63,12 @@ pub struct Task {
     pub title: String,
     /// the row it has among the jobs of the manager that handed it over
     pub job: String,
+    /// what the address it may answer to ends in, hashed: there is one where no web address of the user's leads here
+    pub back: String,
+    /// another computer's work: its answer is kept until that one has fetched it
+    pub relay: bool,
+    /// it said that it could not do it
+    pub undelivered: bool,
     pub at: f64,
     pub answered: bool,
     /// the chat heard that it takes long
@@ -82,6 +90,8 @@ pub struct Service {
     /// the webhook that wakes it, and what that takes as its bearer token
     pub hook: String,
     pub hook_key: String,
+    /// the paired computer it is connected on, when that is not this one
+    pub via: String,
     /// SHA-256 of the key it shows at the door; the key itself is shown once and not kept
     pub key_hash: String,
     pub sent: f64,
@@ -123,17 +133,18 @@ impl Task {
 
 impl Service {
     fn wakes(&self) -> Wakes {
-        if !self.hook.is_empty() && !self.hook_key.is_empty() { Wakes::Hook } else { Wakes::Looks }
+        if !self.via.is_empty() || (!self.hook.is_empty() && !self.hook_key.is_empty()) { Wakes::Hook } else { Wakes::Looks }
     }
     /// Whether work can be sent to it: it can be woken, or it has been here before.
     fn ready(&self) -> bool {
+        if !self.via.is_empty() { return far::known(&self.via); }
         // (Grok Bot never looks in by itself: without its webhook nothing would come of a message)
         !self.key_hash.is_empty() && (self.wakes() != Wakes::Looks || (self.kind != "grok" && (self.looked > 0.0 || self.heard > 0.0)))
     }
     /// As the page has it. Keys never leave the store.
     pub fn json(&self) -> Value {
         json!({"id": self.id, "kind": self.kind, "name": self.name, "hook": self.hook, "hook_key": if self.hook_key.is_empty() { "" } else { "saved" }, "key": !self.key_hash.is_empty(),
-               "ready": self.ready(), "wakes": match self.wakes() { Wakes::Hook => "hook", Wakes::Looks => "looks" },
+               "ready": self.ready(), "via": self.via, "on": if self.via.is_empty() { String::new() } else { far::name_of(&self.via) }, "wakes": match self.wakes() { Wakes::Hook => "hook", Wakes::Looks => "looks" },
                "sent": self.sent, "heard": self.heard, "looked": self.looked, "error": self.error, "chat": self.chat, "manages": !self.tasks_only, "main": self.main})
     }
 }
@@ -142,7 +153,7 @@ impl All {
     fn get(&self, id: &str) -> Option<&Service> { self.services.iter().find(|s| s.id == id) }
     fn lead(&self) -> Option<&Service> { self.get(&self.lead).filter(|s| s.ready()).or_else(|| self.services.iter().find(|s| s.ready())) }
     fn json(&self) -> Value {
-        json!({"address": self.address, "door": format!("http://127.0.0.1:{}", door::PORT), "each": !self.not_each, "lead": self.lead().map(|s| s.id.clone()).unwrap_or_default(),
+        json!({"address": self.address, "relays": true, "door": format!("http://127.0.0.1:{}", door::PORT), "each": !self.not_each, "lead": self.lead().map(|s| s.id.clone()).unwrap_or_default(),
                "services": self.services.iter().map(Service::json).collect::<Vec<_>>()})
     }
 }
@@ -241,10 +252,40 @@ pub fn api_get() -> Value { json!({"ok": true, "bots": read(All::json)}) }
 /// For all of them: `address`, `each`, `lead`. `add` (`kind`, `name`) connects one. With `service`: `hook`, `hook_key`,
 /// `new_key`, `name`, `manages`, `test`, or `forget`.
 pub fn api_post(body: &Value) -> Value {
+    if body["relay"].is_object() { return match relay(&body["relay"]) { Ok(()) => json!({"ok": true}), Err(e) => err_json(e) }; }
+    if let Some(turn) = body.str("answer_to") { return answer_to(turn); }
+    if body["offers"] == true { return json!({"ok": true, "offers": far::offers()}); }
     match set(body) {
         Ok(more) => { let mut out = api_get(); if let Some(o) = out.as_object_mut() { o.extend(more); } out }
         Err(e) => err_json(e),
     }
+}
+
+/// Work of a paired computer's, for the bot that is connected here.
+fn relay(b: &Value) -> Result {
+    let turn = b.str("turn").filter(|t| (4..=80).contains(&t.len())).ok_or("Which turn?")?;
+    if read(|all| all.tasks.iter().any(|t| t.turn == turn)) { return Ok(()); } // (it asked twice)
+    let service = read(|all| all.services.iter().find(|s| s.via.is_empty() && s.ready()).map(|s| s.id.clone())).ok_or("No Grok Bot is connected here any more.")?;
+    change(|all| all.tasks.push(Task { turn: turn.into(), service: service.clone(), relay: true, at: paths::now_secs(), ..Default::default() }));
+    deliver(&service, turn, b["body"].clone()).map(|_| ()).inspect_err(|_| forget_task(turn))
+}
+fn answer_to(turn: &str) -> Value {
+    match one_task(turn).filter(|t| t.relay) {
+        None => json!({"ok": true, "gone": true}),
+        Some(t) if t.answered => json!({"ok": true, "answer": t.reply, "undelivered": t.undelivered}),
+        Some(_) => json!({"ok": true}),
+    }
+}
+fn is_open(turn: &str) -> bool { one_task(turn).is_some_and(|t| !t.answered) }
+/// Whether answers come back by a way that is opened for them.
+fn needs_road() -> bool { read(|all| all.address.is_empty() && all.lead().is_some_and(|s| s.via.is_empty() && s.wakes() == Wakes::Hook)) }
+/// Whether an answer may come by this address.
+pub(super) fn expects(key: &str) -> bool { let h = hash(key); read(|all| all.tasks.iter().any(|t| !t.back.is_empty() && t.back == h)) }
+/// An answer that came by the address of its own message.
+pub(super) fn came_back(key: &str, text: &str) -> Result<()> {
+    let h = hash(key);
+    let t = read(|all| all.tasks.iter().find(|t| !t.back.is_empty() && t.back == h).cloned()).ok_or("There is no such address.")?;
+    answered(&t.service, &t.turn, text, false, "")
 }
 
 fn new_key() -> Result<String> {
@@ -272,6 +313,11 @@ fn set(body: &Value) -> Result<Object> {
         })?;
         out.insert("service".into(), json!(id));
         out.insert("key".into(), json!(key));
+    }
+    if let Some(machine) = body.str("use").nonempty() {
+        // the one that is connected on a paired computer
+        if !far::offers().iter().any(|o| o["machine"] == machine) { bail!("{} has no Grok Bot connected, or cannot be reached now.", far::name_of(machine)); }
+        change(|all| if !all.services.iter().any(|s| s.via == machine) { all.services.push(Service { id: format!("s{}", &paths::random_hex(4)[..6]), kind: "grok".into(), name: "Grok Bot".into(), via: machine.into(), tasks_only: true, ..Default::default() }); });
     }
     if let Some(id) = body.str("service") {
         if !known(id) { bail!("That bot is not connected any more."); }
@@ -329,8 +375,21 @@ fn deliver(id: &str, turn: &str, mut body: Value) -> Result<bool> {
     body["turn"] = json!(turn);
     body["from"] = json!("Fridae");
     body["then"] = json!("When you are done, call the Fridae tool fridae_reply with this turn and what came of it.");
+    if !s.via.is_empty() {
+        let went = far::send(&s.via, turn, &body).map_err(|e| e.replace("{it}", &s.name));
+        edit(id, |s| { s.error = went.as_ref().err().cloned().unwrap_or_default(); if went.is_ok() { s.sent = paths::now_secs(); } });
+        went?;
+        far::watch(s.via, id.into(), turn.into());
+        return Ok(true);
+    }
+    // without a web address of the user's it cannot use Fridae's tools: it answers to an address made for this one message
+    if s.wakes() == Wakes::Hook && read(|all| all.address.is_empty()) {
+        let (to, key) = (road::address()?, new_key()?);
+        change(|all| if let Some(t) = all.tasks.iter_mut().find(|t| t.turn == turn) { t.back = hash(&key); });
+        body["then"] = json!(format!("When you are done, send what came of it (plain text or Markdown: the facts, links and values asked for, or what did not work) as the body of one HTTP POST to {to}/bot/reply/{key} . Use a command, such as: curl -sS --data-binary @answer.md '{to}/bot/reply/{key}' . If the address is not found, wait half a minute and send it again. It takes one answer, and nobody sees what you say elsewhere."));
+    }
     let how = s.wakes();
-    change(|all| if let Some(t) = all.tasks.iter_mut().find(|t| t.turn == turn) { t.body = body.clone(); t.taken = if how == Wakes::Hook { paths::now_secs() } else { 0.0 }; });
+    change(|all| if let Some(t) = all.tasks.iter_mut().find(|t| t.turn == turn) { t.body = body.clone(); if !t.back.is_empty() { t.body["then"] = Value::Null; } t.taken = if how == Wakes::Hook { paths::now_secs() } else { 0.0 }; });
     let went = match how { Wakes::Looks => return Ok(false), Wakes::Hook => hook(&s, &body) };
     let failed = went.as_ref().err().map(|e| e.replace("{it}", &s.name));
     edit(id, |s| {
@@ -512,7 +571,7 @@ pub fn answered(service: &str, turn: &str, text: &str, undelivered: bool, who: &
         if let Some(s) = all.services.iter_mut().find(|s| s.id == service) { (s.heard, s.error) = (paths::now_secs(), String::new()); }
         all.tasks.iter_mut().find(|t| !turn.is_empty() && t.turn == turn && t.service == service).map(|t| {
             let was = t.clone();
-            if !t.answered { t.answered = true; t.body = Value::Null; if !t.own { t.reply = text.clone(); } }
+            if !t.answered { t.answered = true; t.body = Value::Null; t.undelivered = undelivered; if !t.own { t.reply = text.clone(); } }
             was
         })
     });
@@ -522,7 +581,7 @@ pub fn answered(service: &str, turn: &str, text: &str, undelivered: bool, who: &
         return Ok(());
     }
     // (its client may send an answer again when it did not hear that it arrived)
-    if task.answered { return Ok(()); }
+    if task.answered || task.relay { return Ok(()); }
     let name = if task.project.is_empty() { name_of(service) } else { manager::of_project(&task.project).map(|m| m.bot.name).nonempty().unwrap_or_else(|| name_of(service)) };
     if !task.job.is_empty() { let _ = manager::own_job(&task.project, &task.job, "", "", if undelivered { manager::STOPPED } else { manager::DONE }, &manager::result_of(&text)); }
     if manager::of_project(&task.project).is_some_and(|m| m.by == service) {
@@ -615,7 +674,7 @@ fn look_for_silence(now: f64) {
 }
 
 /// Answers that had not reached their chat when the app closed.
-fn deliver_kept() { for t in read(|all| all.tasks.iter().filter(|t| !t.reply.is_empty() && !t.quiet).cloned().collect::<Vec<_>>()) { hand_back(&t); } }
+fn deliver_kept() { for t in read(|all| all.tasks.iter().filter(|t| !t.reply.is_empty() && !t.quiet && !t.relay).cloned().collect::<Vec<_>>()) { hand_back(&t); } }
 
 /// Cards that waited in a bot's chat when the app closed: nobody waits for their answer any more.
 fn close_old_cards() {
@@ -629,9 +688,23 @@ fn close_old_cards() {
     }
 }
 
+/// Work that was out when the app closed: what a paired computer does is asked for again, and what was to come back by an
+/// address of its own gets a new one, since that one closed with the app.
+fn take_up() {
+    let now = paths::now_secs();
+    for t in read(|all| all.tasks.iter().filter(|t| !t.answered && !t.quiet && now - t.at < 6.0 * 3600.0).cloned().collect::<Vec<_>>()) {
+        let Some(s) = one(&t.service, Clone::clone) else { continue };
+        if !s.via.is_empty() { if !t.own { far::watch(s.via, s.id, t.turn); } continue; }
+        if t.back.is_empty() || t.body.is_null() || t.own { continue; }
+        let mut body = t.body.clone();
+        body["again"] = json!("You were given this before, and Fridae was closed meanwhile. If you did it already, only answer it, at the address given now.");
+        let _ = deliver(&s.id, &t.turn, body);
+    }
+}
+
 pub fn start_up() {
     // (before the door opens, so none of them is a new one)
     close_old_cards();
     door::start();
-    thread::spawn(|| { sleep(secs(15)); deliver_kept(); loop { sleep(secs(60)); if !agents::shutting() { let now = paths::now_secs(); look_for_late(now); look_for_silence(now); manager::look_for_silent(now); } } });
+    thread::spawn(|| { sleep(secs(15)); deliver_kept(); take_up(); loop { sleep(secs(60)); if !agents::shutting() { let now = paths::now_secs(); look_for_late(now); look_for_silence(now); road::look(read(|all| all.tasks.iter().any(|t| !t.back.is_empty() && !t.answered && now - t.at < 6.0 * 3600.0))); manager::look_for_silent(now); } } });
 }

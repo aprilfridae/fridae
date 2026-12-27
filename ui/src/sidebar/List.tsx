@@ -14,7 +14,7 @@ import { ExpertRowView, FewRowView, MoreRowView, SecRowView, ThreadCardRowView }
 import { markRead, settling } from "./org";
 import { draftMarks } from "../chat/draftMarks";
 import { managers } from "../manager/model";
-import { bots } from "../settings/bots";
+import { anyBot, bots } from "../settings/bots";
 import { halt, listen, noSlash } from "../util";
 
 const navNow = () => store.get().nav;
@@ -63,7 +63,7 @@ export function List() {
   if (grow.size && list.current) endEase();
   const at = document.activeElement as HTMLElement | null;
   const had = list.current && at && list.current.contains(at) ? at.dataset.k || "" : "";
-  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, here, defaultAi, scope, query, drafts, managers: runs, homes, bots: !!lists });
+  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, here, defaultAi, scope, query, drafts, managers: runs, homes, bots: anyBot(lists) });
 
   useLayoutEffect(() => {
     const el = list.current;

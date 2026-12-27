@@ -24,7 +24,8 @@ import { openProject } from "../project/strip";
 import { draftMarks, NEW } from "../chat/draftMarks";
 import { isHome, machineOf, nameOf, troubleOf } from "../remote/route";
 import { solid, stroke } from "../ui/icons";
-import { managerOf, managersReady } from "../manager/model";
+import { managerOf } from "../manager/model";
+import { anyBot, bots } from "../settings/bots";
 import { openManager } from "../manager/ProjectManager";
 import { halt, listen, noSlash, quiet, valOf } from "../util";
 
@@ -378,9 +379,9 @@ export function ProjectBar() {
           <button type="button" class="pa-act" data-open-main="" onClick={() => openChatDraft(path)}>
             {ComposeIcon}<span>New chat</span>
           </button>
-          {managersReady.get()[machineOf(path)] && (
+          {(managerOf(path) || (!machineOf(path) && anyBot(bots.get()))) && (
             <button type="button" class="pa-act" onClick={() => { closeSidebarTray(); void openManager(path); }}>
-              {ManagerIcon}<span>{managerOf(path) ? "Open its manager" : "Add a manager"}</span>
+              {ManagerIcon}<span>{managerOf(path) ? "Open its Bot" : "Give it a Bot"}</span>
             </button>
           )}
         </div>

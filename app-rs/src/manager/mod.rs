@@ -432,21 +432,32 @@ pub fn for_bot(project: &str, service: &str) -> Result {
     }
     Ok(())
 }
-/// A service was disconnected: the user's own AIs run what it had. (Also what is switched off, for when it is on again.)
+/// A service was disconnected. Its Bots go on with another that is connected; without one they go, since there are no Bots
+/// then: a chat that somebody wrote in is closed and stays in the history. (What the user had switched off stays off.)
 pub fn service_left(service: &str) {
     drop_unused(service);
+    let next = bots::lead();
     let had = {
         let mut all = lock(&STORE);
         let list = all.get_or_insert_with(load);
-        let had: Vec<(Manager, bool)> = list.iter_mut().filter(|m| m.by == service).map(|m| { m.by = "fridae".into(); let there = mem::take(&mut m.there); (m.clone(), there) }).collect();
-        if !had.is_empty() { save(list); }
+        let had: Vec<Manager> = list.iter().filter(|m| m.by == service && !m.off).cloned().collect();
+        match &next {
+            Some(n) => list.iter_mut().filter(|m| m.by == service).for_each(|m| m.by.clone_from(n)),
+            None => { list.retain(|m| m.by != service || m.off); list.iter_mut().filter(|m| m.by == service).for_each(|m| (m.by, m.there) = ("fridae".into(), false)); }
+        }
+        save(list);
         had
     };
-    for (m, there) in had.into_iter().filter(|(m, _)| !m.off) {
-        tell(&m.seat(), &m.json());
-        if !there { continue; }
-        changed_hands(&m.seat());
-        left_bot(m.chat, m.bot.name);
+    for m in had {
+        if next.is_some() { if let Some(m) = of_project(&m.seat()) { tell(&m.seat(), &m.json()); } changed_hands(&m.seat()); continue; }
+        tell(&m.seat(), &gone_json(&m.seat()));
+        // (its open turn sees that nobody answers there any more, and ends)
+        thread::spawn(move || {
+            let Some(a) = agents::get(&m.chat) else { return };
+            let end = Instant::now() + secs(10);
+            while a.is_working() && Instant::now() < end { sleep(millis(50)); }
+            if a.has_talk() { if a.is_working() { a.stop_with_helpers(); } let _ = agents::archive_chat(&m.chat); } else { agents::remove_agent(&m.chat); }
+        });
     }
 }
 /// The seats whose Bot lives on a service.

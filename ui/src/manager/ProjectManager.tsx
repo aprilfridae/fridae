@@ -5,7 +5,7 @@ import { machineOf } from "../remote/route";
 import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
 import { BotFaceOf, ProjectFace } from "./ProjectBotFace";
-import { bots } from "../settings/bots";
+import { anyBot, bots } from "../settings/bots";
 import { newBot } from "./NewBot";
 import { stroke } from "../ui/icons";
 import { AI_NAME } from "../ui/AiLogo";
@@ -31,7 +31,7 @@ export function ProjectManager({ project }: { project: string }) {
   const all = managers.use(), ready = managersReady.use()[machineOf(project)], m = all[project] || null, lists = bots.use();
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   useEffect(() => { void loadManagers(machineOf(project)); setError(""); }, [project]);
-  if (ready === false) return null;
+  if (ready === false || (!m && (machineOf(project) || !anyBot(lists)))) return null;
   const change = async (body: Record<string, unknown>) => {
     setBusy(true); setError("");
     const r = await askManager(project, body);
