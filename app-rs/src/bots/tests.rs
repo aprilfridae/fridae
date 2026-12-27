@@ -1129,3 +1129,39 @@ fn two_computers_never_share_a_bot_and_a_deleted_one_is_made_again() {
     let new = r.m().bot.agent;
     assert!(new != id && g.asked("SendGrokBotUserMessage").last().unwrap()["agentId"] == new.as_str());
 }
+
+#[test]
+fn what_a_bot_does_is_said_in_any_language() {
+    for (said, want) in [("is opening the page", "Opening the page"), ("is ", ""), ("", ""), ("\u{fc}berpr\u{fc}ft es", "\u{dc}berpr\u{fc}ft es"), ("\u{6b63}\u{5728}", "\u{6b63}\u{5728}"), ("\u{1f600} x", "\u{1f600} x")] { assert_eq!(grok::what_it_does(said), want); }
+}
+
+#[test]
+fn nothing_a_bot_says_is_lost_at_the_ends_of_a_turn() {
+    let _s = serial();
+    let r = Rig::new("direct-ends");
+    let g = Stand::new();
+    sign_in();
+    // the user does not let it in from its own app: what it wants in its project is another matter
+    let service = lead().unwrap();
+    api_post(&json!({"service": service, "manages": false}));
+    let id = grok::ensure(&r.project).unwrap();
+    let made = door::order(&service, &r.project, "cronjob", json!({"action": "create", "name": "Mine", "schedule": "daily at 9am", "prompt": "x"}), true).unwrap();
+    crate::routines::api_post(&json!({"action": "delete", "id": made["job"]["id"]}));
+    let chat = r.chat.clone();
+    let t = thread::spawn(move || write(&chat, "Go."));
+    until("the message", || !g.asked("SendGrokBotUserMessage").is_empty());
+    // the end of something it did by itself is not the end of this
+    g.tell(json!({"agentState": {"live": [{"agentId": id, "lastTurnSettlement": {"turnId": "x", "outcome": "success"}}]}}));
+    sleep(millis(400));
+    assert!(agents::get(&r.chat).unwrap().is_working());
+    // stopped by the user in the moment it speaks
+    g.says(&id, "Half of it.");
+    agents::get(&r.chat).unwrap().stop();
+    t.join().unwrap();
+    until("the turn to end", || !agents::get(&r.chat).unwrap().is_working());
+    assert_eq!(replies(&r.chat), ["Half of it."]);
+    // back to one of the user's AIs: nothing of the Bot's is left to be tidied up at the next start
+    manager::api_post(&json!({"project": r.project, "action": "set", "by": "fridae"}));
+    let m = r.m();
+    assert!(!m.there && m.bot.state.is_empty() && m.bot.made && m.json()["ready"] == true, "{m:?}");
+}

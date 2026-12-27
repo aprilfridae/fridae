@@ -462,7 +462,7 @@ fn straight(s: &Service, turn: &str, body: &Value) -> Result {
     let Some(t) = one_task(turn) else { return Ok(()) };
     let went = (|| {
         if !t.delete.is_empty() { return grok::delete(body.text("agent"), &t.delete); }
-        let send = |agent: &str| grok::send(agent, &grok::work(turn, body.text("message"))).map(|_| ());
+        let send = |agent: &str| match grok::send(agent, &grok::work(turn, body.text("message")), &grok::uuid()?) { Err(e) if e == grok::SLOW => Ok(()), went => went };
         if !t.project.is_empty() { return grok::with(&t.project, send); }
         send(&if s.main_id.is_empty() { grok::main_bot()? } else { s.main_id.clone() })
     })();

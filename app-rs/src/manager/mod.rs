@@ -156,8 +156,8 @@ impl Manager {
         json!({
             "project": self.project, "id": self.id, "role": self.role, "name": self.bot.name, "on": true, "chat": self.chat, "by": if self.by_bot() { &self.by } else { "fridae" }, "at_once": self.at_once(),
             "jobs": self.jobs.iter().map(|j| json!({"id": j.id, "title": j.title, "chat": j.chat, "state": j.state, "note": j.note, "after": j.after, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own)})).collect::<Vec<_>>(),
-            "ready": !self.by_bot() || self.helped(), "there": self.there && self.by_bot(),
-            "bot": json!({"name": self.bot.name, "state": if !self.there || !self.by_bot() { READY } else if self.bot.state.is_empty() { "new" } else { &self.bot.state }, "error": self.bot.error}),
+            "ready": true, "there": self.bot_runs(),
+            "bot": json!({"name": self.bot.name, "state": if !self.bot_runs() { READY } else if self.bot.state.is_empty() { "new" } else { &self.bot.state }, "error": self.bot.error}),
         })
     }
 
@@ -972,7 +972,7 @@ pub fn api_post(body: &Value) -> Value {
             // (one of the user's AIs answers there: its Bot still does what needs a browser or an account)
             let was = of_project(project).filter(|m| m.bot_runs() && by.is_some_and(|b| b != m.by)).map(|m| m.bot.name);
             let ok = change(project, |m| {
-                if let Some(b) = by { m.there = b != "fridae"; }
+                if let Some(b) = by { m.there = b != "fridae"; if !m.there { m.bot.forget_state(); } }
                 m.unasked = false;
                 if let Some(n) = body["at_once"].as_u64() { m.at_once = (n as u32).clamp(1, MOST_AT_ONCE); }
                 m.chat.clone()

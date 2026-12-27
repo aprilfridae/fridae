@@ -326,7 +326,6 @@ pub(super) fn order(who: &str, seat: &str, name: &str, mut args: Value, app: boo
     let id = manager::seat_id(seat);
     let got = if app {
         if !FRIDAE.contains(&name) { bail!("There is no tool {name} for you."); }
-        if !super::manages(who) { bail!("The user has not let you run Fridae."); }
         if name == cron::NAME { args["project"] = json!(id); }
         let home = manager::of_project(seat).and_then(|m| agents::get(&m.chat).or_else(|| agents::open_chat(&m.chat))).ok_or("The project's chat is gone.")?;
         app_tool_in(who, &home, name, &args).map_err(|(_, why)| why)?
