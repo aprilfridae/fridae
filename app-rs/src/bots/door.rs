@@ -172,6 +172,7 @@ fn answer(who: &str, body: &[u8]) -> (u16, Value) {
                 return match app_tool(who, name, args) { Ok(v) => ok(v), Err((code, why)) => no(code, &why) };
             }
             let Some(got) = call(who, name, args) else { return no(-32602, "Unknown tool.") };
+            if matches!(name, "manager_overview" | "manager_read") && let Ok(v) = &got && let Some(m) = manager::seats_of(who).into_iter().find(|s| manager::seat_id(s) == args.text("project")).and_then(|s| manager::of_project(&s)) { manager::saw(&m.chat, v); }
             ok(match got {
                 Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}], "structuredContent": v, "isError": false}),
                 Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),

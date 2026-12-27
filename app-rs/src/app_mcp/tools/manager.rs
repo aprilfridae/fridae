@@ -43,7 +43,7 @@ fn run(call: &Call, args: &Object) -> Outcome {
     let m = manager::of_chat(&caller.agent.id).ok_or_else(|| fail("capability_denied", "This chat is not a project's manager."))?;
     let gone = || -> Failure { invalid("There is no job with that id, or it has not started yet. See overview.") };
     match action.as_str() {
-        "overview" => Ok(manager::overview(&m.seat())),
+        "overview" => { let v = manager::overview(&m.seat()); manager::saw(&m.chat, &v); Ok(v) }
         "start" => {
             let title = need(args, "title", "Pass `title`.")?.to_string();
             let message = opt_text(args, "message")?.filter(|t| !t.trim().is_empty()).ok_or_else(|| invalid("Pass `message`."))?;

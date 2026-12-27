@@ -164,6 +164,36 @@ fn nothing_is_sent_while_it_works() {
 }
 
 #[test]
+fn a_result_it_read_in_its_own_turn_is_not_told_again() {
+    let _s = serial();
+    let r = Rig::new("saw");
+    let lead = agents::get(&r.chat).unwrap();
+    let says = |j: &Job, text: &str| { agents::get(&j.chat).unwrap().put("text", json!({"text": text})); chat_ended(&j.chat, &Outcome::Done, text); };
+    let (a, b, c) = (r.start("Count", &[]), r.start("Long", &[]), r.start("Later", &[]));
+    let next = r.start("After the count", &[&a.id]);
+    // shown outside a turn: the user has not heard of it
+    says(&a, "There are 12 files.");
+    saw(&r.chat, &overview(&r.project));
+    assert!(!r.job(&a.id).told);
+    lead.set_running_for_test(true);
+    says(&b, &"A long report. ".repeat(60));
+    saw(&r.chat, &overview(&r.project));
+    assert_eq!((r.job(&a.id).told, r.job(&b.id).told), (true, false), "of the long one it saw only the beginning");
+    says(&c, "Done after it looked.");
+    // the turn failed: nobody heard anything of it
+    chat_ended(&r.chat, &Outcome::Failed, "");
+    assert!(r.job(&a.id).news && !r.job(&a.id).told);
+    saw(&r.chat, &json!({"reply": "There are 12 files."}));
+    lead.set_running_for_test(false);
+    chat_ended(&r.chat, &Outcome::Done, "12");
+    assert!(r.job(&a.id).checked && r.job(&next.id).state != WAITING, "it has looked at it, so what comes after starts");
+    until("the manager to be told of the others", || !r.said_to(&r.chat).is_empty());
+    sleep(GATHER * 3);
+    let told = r.said_to(&r.chat).join("\n");
+    assert!(told.contains("Long (job") && told.contains("Later (job") && !told.contains("Count (job"), "{told}");
+}
+
+#[test]
 fn two_ais_do_not_talk_all_night() {
     let _s = serial();
     let r = Rig::new("rounds");

@@ -2624,7 +2624,8 @@ A project can have one chat that the user tells what they need, and that gets it
   well since (`checked`), so it can send work back before anything is built on it.
 - **Nobody waits or polls.** `Agent::after_turn` says when a chat stopped (`chat_ended`). Chats that stop within four seconds
   are told in one message, never while the manager works (its turn's end asks again). What it has yet to hear is kept with
-  the jobs (`news`, `told`) and is gone only after a turn that went well, so a usage limit or a restart loses nothing. A chat
+  the jobs (`news`, `told`) and is gone only after a turn that went well, so a usage limit or a restart loses nothing. A job
+  whose whole last reply it read inside such a turn counts as told too (`saw`), or the user would hear of it twice. A chat
   the user stopped is not reported. A job that stopped 12 times without a word from the user no longer wakes it, and nor
   does anything after 40 reports: AIs could go on all night.
 - **Work before it.** Each job has its own worktree, made from the main branch, so what an earlier job did is missing from it

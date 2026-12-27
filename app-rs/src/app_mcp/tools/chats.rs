@@ -370,7 +370,9 @@ fn read(call: &Call, args: &Object) -> Outcome {
     let around = opt_int(args, "around", 0, i64::MAX)?.map(|a| a as usize);
     let radius = opt_int(args, "radius", 1, 50)?.unwrap_or(6) as usize;
     let part = Part { activity: view == "activity", item: text(args, "itemId"), offset: if args.contains_key("itemId") { offset } else { 0 }, limit, max, after, before, around, radius };
-    read_part(&chat, &events, 0, &part).ok_or_else(|| invalid(NOT_IN_VIEW))
+    let got = read_part(&chat, &events, 0, &part).ok_or_else(|| invalid(NOT_IN_VIEW))?;
+    crate::manager::saw(&call.scope.chat, &got);
+    Ok(got)
 }
 
 /// Which items of a chat `chat_read` is asked for, and how much of each.

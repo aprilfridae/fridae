@@ -275,6 +275,20 @@ fn settle(m: &mut Manager, good: bool) {
         if good { j.news = false; j.checked |= j.state == DONE; }
     }
 }
+/// The manager was shown this inside a turn of its own. A job whose whole last reply is in it needs no telling once that
+/// turn went well: the user would read the same result twice. (Part of a reply is not enough to judge the work by, and
+/// what a bot looks at outside a turn the user has not been told.)
+pub fn saw(chat: &str, shown: &Value) {
+    let Some(m) = of_chat(chat).filter(|m| m.jobs.iter().any(|j| j.news && !j.told)) else { return };
+    if !agents::get(chat).is_some_and(|a| a.is_working()) { return; }
+    let shown = shown.to_string();
+    let whole = |j: &&Job| {
+        let said = Value::from(last_words(&j.chat).trim()).to_string();
+        said.len() > 2 && shown.contains(&said) // (with its quotes: all of a text, not words inside another)
+    };
+    let ids: Vec<String> = m.jobs.iter().filter(|j| j.news && !j.told && [DONE, NEEDS, STOPPED].contains(&j.state.as_str())).filter(whole).map(|j| j.id.clone()).collect();
+    if !ids.is_empty() { change(&m.seat(), |m| m.jobs.iter_mut().filter(|j| ids.contains(&j.id)).for_each(|j| j.told = true)); }
+}
 /// Somebody else answers in its chat from now on: what waits for the one before is taken back, and told anew.
 fn changed_hands(project: &str) {
     if let Some(chat) = change(project, |m| { m.left.clear(); settle(m, false); m.chat.clone() }) { bots::take_back(&chat); }
