@@ -67,6 +67,7 @@ def bundle(watch=False):
              "--alias:three=" + os.path.join(UI, "vendor", "three", "three.module.js"),
              "--minify", "--target=es2020", "--legal-comments=none", "--outfile=" + OUT_3D]
     tail = ["--watch", "--log-level=info"] if watch else ["--log-level=warning"]
+    cmd.append("--define:__FRIDAE_3D__=" + json.dumps(""))
     if watch:
         side = subprocess.Popen(three + tail, cwd=KIT)
         try:
@@ -76,7 +77,10 @@ def bundle(watch=False):
         return
     meta_path = os.path.join(UI, ".esbuild-meta.json")
     try:
-        for one in (cmd + ["--metafile=" + meta_path], three):
+        for one in (three, cmd):   # the 3D views first: the page's code names them by their content
+            if one is cmd:
+                cmd[-1] = "--define:__FRIDAE_3D__=" + json.dumps(content_id(OUT_3D))
+                cmd.append("--metafile=" + meta_path)
             if subprocess.run(one + tail, cwd=KIT).returncode:
                 sys.exit("The front end did not bundle (ui/src): see the errors above")
         chunks = []
@@ -94,6 +98,7 @@ def bundle(watch=False):
     finally:
         if os.path.exists(meta_path):
             os.remove(meta_path)
+    name_by_content()
     write_manifest()
     print("Bundled ui/app.js (%.1f KB, %d chunks), ui/app.css (%.1f KB) and ui/graph3d.js (%.1f KB)."
           % (os.path.getsize(OUT_JS) / 1024, len(chunks), os.path.getsize(OUT_CSS) / 1024, os.path.getsize(OUT_3D) / 1024))
@@ -143,6 +148,36 @@ def update_boot_preloads(meta_path):
     tags = "\n".join(f'<link rel="modulepreload" href="chunks/{name}">' for name in order)
     block = f"{start_mark}\n{tags}\n{end_mark}" if tags else f"{start_mark}{end_mark}"
     updated = html[:a] + block + html[b + len(end_mark):]
+    if updated != html:
+        with open(idx_path, "w", encoding="utf-8") as fh:
+            fh.write(updated)
+
+
+def content_id(path):
+    """The start of a file's SHA-256, which ui/manifest.json holds whole."""
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()[:12]
+
+
+def name_by_content():
+    """`app.js?v=<content>` in index.html, and the same for app.css and themes.js: these keep their names from one build to
+    the next, and WebKit takes a script it still has in memory without asking the server, a page that was just loaded again
+    too. It then ran the old code beside the new styles until the app was restarted. index.html itself is always asked for."""
+    idx_path = os.path.join(UI, "index.html")
+    if not os.path.isfile(idx_path):
+        return
+    for name in os.listdir(CHUNKS_DIR):   # one that imports app.js by its bare name would run the page a second time
+        with open(os.path.join(CHUNKS_DIR, name), encoding="utf-8") as fh:
+            if re.search(r"""(from|import)\s*\(?["']\.\./app\.js""", fh.read()):
+                sys.exit("ui/chunks/%s imports app.js: see name_by_content in ui/build.py" % name)
+    with open(idx_path, "r", encoding="utf-8") as fh:
+        html = fh.read()
+    updated = html
+    for name in ("app.js", "app.css", "themes.js"):
+        pattern = r'(?<=")%s(\?v=[0-9a-f]+)?(?=")' % re.escape(name)
+        if not re.search(pattern, updated):
+            sys.exit("ui/index.html does not load %s" % name)
+        updated = re.sub(pattern, "%s?v=%s" % (name, content_id(os.path.join(UI, name))), updated)
     if updated != html:
         with open(idx_path, "w", encoding="utf-8") as fh:
             fh.write(updated)

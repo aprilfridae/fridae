@@ -36,7 +36,7 @@ const mk = (k: string, more?: Record<string, any>): Row => {
 };
 export function newTl(): Timeline { return { id: ++ids, rows: [], subs: new Set(), follow: true, anchor: null, snapSeq: 0 }; }
 export const tlOf = (p: any): Timeline => p.tl || (p.tl = newTl());
-const changed = (tl: Timeline) => tl.subs.forEach((f) => f());
+export const changed = (tl: Timeline) => tl.subs.forEach((f) => f());
 export function touch(row: Row | null | undefined) { if (!row) return; row.v++; row.on?.(); }
 export function partChanged(row: Row | null | undefined, pt: Part) { pt.v++; touch(row); }
 function put(tl: Timeline, row: Row) { tl.rows.push(row); changed(tl); return row; }

@@ -24,7 +24,8 @@ import {
   openWaiting, paintNeeds, paintProject, paintSideSoon, projectDeleted, projectRenamed, refresh,
   reloadReview, reloadSaved, runState, rvAnswered, savePlace, say, sayTop, select, setView, showAll,
   showDraft, showNewProject, showProject, sideToStore } from "./nav";
-import { listen } from "../util";
+import { checkFresh, freshPage, takePlace, watchHands, type Place } from "./fresh";
+import { openUsage } from "../windows";
 
 function overviewNote(e: any) {
   if (!e.agent || (e.kind !== "tool" && e.kind !== "user")) return;
@@ -68,28 +69,7 @@ function hotSwapAppCss(hash: string) {
   return true;
 }
 
-let uiReloadTimer: any = 0;
-let uiReloadBound: (() => void) | null = null;
-function scheduleLiveUiReload(hash: string) {
-  const key = hash || String(Date.now());
-  try { if (sessionStorage.getItem("fridae_ui_hash") === key) return; } catch {}
-  const fire = () => {
-    clearTimeout(uiReloadTimer);
-    if (uiReloadBound) { uiReloadBound(); uiReloadBound = null; }
-    try { sessionStorage.setItem("fridae_ui_hash", key); } catch {}
-    fridaeApp().chat.keepDrafts();
-    sayTop("Updated fridae UI — reloading…");
-    setTimeout(() => location.reload(), 220);
-  };
-  const b = document.getElementById("box") as HTMLTextAreaElement | null;
-  if (!b || document.activeElement !== b || !b.value.trim()) { fire(); return; }
-  /* User is actively typing a message: wait until a 2s typing pause or blur so we never interrupt mid-word */
-  if (uiReloadBound) { uiReloadBound(); uiReloadBound = null; }
-  const bump = () => { clearTimeout(uiReloadTimer); uiReloadTimer = setTimeout(fire, 2000); };
-  const offs = [listen(b, "input", bump), listen(b, "blur", () => fire())];
-  uiReloadBound = () => offs.forEach((off) => off());
-  bump();
-}
+const sayNew = () => sayTop("Fridae has a new version of its window. Loading it…");
 
 type BatchEffects = { pokeCurrent: boolean; syncSide: boolean; needHistory: boolean; needRefresh: boolean };
 const newBatch = (): BatchEffects => ({ pokeCurrent: false, syncSide: false, needHistory: false, needRefresh: false });
@@ -128,8 +108,8 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects
   user_css: (e, live) => { if (live) applyUserCss(e); },
   ui_updated: (e, live) => {
     if (!live) return;
-    if (e.css_only && hotSwapAppCss(String(e.hash || ""))) { sayTop("Updated fridae styles."); return; }
-    scheduleLiveUiReload(String(e.hash || ""));
+    if (e.css_only && hotSwapAppCss(String(e.hash || ""))) { sayTop("Updated fridae styles."); void checkFresh(sayNew); return; }
+    freshPage(String(e.hash || Date.now()), sayNew);
   },
   update_restarting: (e, live) => {
     if (!live) return;
@@ -205,10 +185,26 @@ function remoteEvents(list: any[]) {
   sideToStore();
 }
 
+/* Back to where the user was before this page loaded itself again. */
+function backTo(place: Place, known: (k: string) => boolean): boolean {
+  const chat = place.chat && app.agents.has(place.chat) ? place.chat : null;
+  if (!chat && (place.proj === null || !known(place.proj))) return false;
+  if (chat) { select(chat); setView(place.view); }
+  else {
+    showProject(place.proj!, place.view);
+    if (place.draft) showDraft(place.proj!);
+    else if (place.chat) app.pendingSelect = { id: place.chat, tab: place.view };   /* another computer's chat: its events come next */
+  }
+  if (place.settings) openSetup(place.settings); else if (place.usage) openUsage();
+  return true;
+}
+
 function bootView() {
   const list = app.projects.projects || [], hasLoose = [...app.agents.values()].some((p) => isChat(p) && !p.project && p.started);
   if (!list.length && !app.status?.first_run && !hasLoose) { showNewProject(); return; }
   const known = (k: string) => (k === "" ? !!(app.status?.first_run || hasLoose) : list.some((x: any) => x.path === k));
+  const place = takePlace();
+  if (place && backTo(place, known)) return place;
   let key = app.curProj !== null && known(app.curProj) ? app.curProj : null;
   if (key === null) {
     const p = [...app.agents.values()].filter((x) => isChat(x) && x.started && x.project).pop();
@@ -241,6 +237,7 @@ async function poll() {
       app.bootMark = r.events.at(-1)?.id || 0;
       resync = false;
       void loadManagers(); // what changed in the lost stretch
+      void checkFresh(sayNew);
     }
     const batch = newBatch();
     for (const e of r.events) {
@@ -268,7 +265,7 @@ async function poll() {
     flushBatch(batch);
     if (r.events.length > 40) f.chat.calm();
     if (r.events.length) f.chat.waiting();
-    if (first) { app.bootMark = app.after; bootView(); f.chat.toLatest(); swarmPrime(); f.remote.start(); }
+    if (first) { app.bootMark = app.after; const place = bootView(); f.chat.toLatest(); if (place?.at && place.chat === app.current) f.chat.goPlace(place.at); swarmPrime(); setTimeout(() => void checkFresh(sayNew), 3000); f.remote.start(); }
     return true;
   };
   if (ONCE) {
@@ -365,7 +362,7 @@ export function bootApp() {
   f.store.set({ theme: { ...themeChoice } });
   for (const [name, id] of MOUNTS) f.mount(name, docEl(id));
   setScale(app.scale);
-  bindBoardAndGlobalListeners();
+  bindBoardAndGlobalListeners(); watchHands();
 
   Promise.all([refresh().catch(() => {}), loadProjects().then(() => loadReview()), loadManagers()]).then(() => poll());
   f.api("/api/user-theme").then((r: any) => { if (r?.ok) applyUserCss(r); }, () => {});
@@ -378,7 +375,7 @@ export function bootApp() {
       const st = app.status.update?.status; stTick += 1500;
       if (st === "downloading" || st === "checking" || stTick >= 15000) { stTick = 0; refresh(); }
     }, 1500);
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) { stTick = 0; refresh(); loadReview(); } });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) { stTick = 0; refresh(); loadReview(); void checkFresh(sayNew); } });
     setInterval(() => {
       if (document.hidden || !app.projects.length) return;
       const p = app.view === "chat" && app.current && app.agents.get(app.current);

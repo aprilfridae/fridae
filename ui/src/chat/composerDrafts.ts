@@ -83,6 +83,8 @@ export class ComposerDrafts<T> {
   }
 
   /** An attachment belongs to the draft it was added to, wherever the user is by the time its upload ends. */
+  /** Whether files wait to be sent with any of them. */
+  files() { return this.current.pending.length > 0 || [...this.saved.values()].some((d) => d.pending.length > 0); }
   private ownerOf(a: T) { return this.current.pending.includes(a) ? this.current : [...this.saved.values()].find((d) => d.pending.includes(a)); }
   has(a: T) { return !!this.ownerOf(a); }
   take(a: T) {
