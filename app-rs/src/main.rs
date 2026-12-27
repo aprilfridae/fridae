@@ -51,6 +51,8 @@ mod learning;
 mod limits;
 mod live;
 mod media;
+mod bots;
+mod manager;
 mod memory;
 mod multi_send;
 mod notes;
@@ -193,6 +195,8 @@ fn app_start() -> Option<String> {
     agents::restore_open();
     worktree_cleanup::start_watcher();
     pulls::start_watcher();
+    manager::start_up();
+    bots::start_up();
     memory::migrate::ensure_migrated();
     // the knowledge index chosen in Setup (Off / Light / Heavy): its service starts in the background, and is ended
     // on quit (`agents::shut_down` -> `rag::shut_down`)

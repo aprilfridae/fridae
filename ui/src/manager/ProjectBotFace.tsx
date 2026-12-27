@@ -1,0 +1,31 @@
+/* The face of a project's Bot, in the project's main colour, and how it is just now. */
+import { useStore } from "../store";
+import { BotFace, type Mood } from "../ui/BotFace";
+import { useMainColor } from "../ui/mainColor";
+import type { ProjectBadge } from "../sidebar/badge";
+import { projectBadgeFor } from "../sidebar/ProjectBar";
+import { byBot, countJobs, managers, moodOf, projectName, type Manager } from "./model";
+
+export const BadgeFace = ({ badge, size, mood, done }: { badge: ProjectBadge; size: number; mood?: Mood; done?: number }) => <BotFace color={useMainColor(badge)} size={size} mood={mood} done={done} />;
+
+/** A project's face, in no particular mood. */
+export function ProjectFace({ project, size, mood, done }: { project: string; size: number; mood?: Mood; done?: number }) {
+  return <BadgeFace badge={projectBadgeFor(useStore("projects"), project, projectName(project))} size={size} mood={mood} done={done} />;
+}
+export function BotFaceOf({ m, size }: { m: Manager; size: number }) {
+  const n = countJobs(m, useStore("chats"));
+  return <ProjectFace project={m.project} size={size} mood={moodOf(m, n)} done={n.done} />;
+}
+/** By the Bot's name, for where only that is known: over its replies (`still`: as it was said, not how it is now). */
+export function ProjectBotFace({ bot, size, still }: { bot: string; size: number; still?: boolean }) {
+  const m = Object.values(managers.use()).find((x) => byBot(x) && x.bot?.name === bot);
+  return !m ? null : still ? <ProjectFace project={m.project} size={size} /> : <BotFaceOf m={m} size={size} />;
+}
+/** A Bot's chat before the first word in it. */
+export function BotHello({ m, cls }: { m: Manager; cls: string }) {
+  return <div class={cls + " bot-hello"}>
+    <BotFaceOf m={m} size={72} />
+    <h1>{m.bot?.name}</h1>
+    <p class="lede">{m.role ? m.role + "." : `Tell it what you need for ${projectName(m.project)}. It puts chats to work, does what needs a browser, your mail or your accounts itself, and reports back here.`}</p>
+  </div>;
+}

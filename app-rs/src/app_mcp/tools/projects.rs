@@ -53,6 +53,8 @@ fn item(d: &Value) -> Value {
 
 /// The folder of the project an id names (a project whose folder is gone is not listed, as on the page).
 pub(crate) fn path_of(id: &str) -> Option<String> {
+    // (a project's further Bot is told its own id after a colon: `manager::seat_id`)
+    let id = id.split(':').next().unwrap_or("");
     projects::list().iter().filter_map(|p| p.str("path")).find(|p| project_id(p) == id.trim()).owned()
 }
 

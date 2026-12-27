@@ -531,6 +531,7 @@ fn renamed(list: Vec<Value>, path: &str, name: &str) -> Result<Vec<Value>> {
 
 pub fn forget(path: &str) {
     for saved in saved_paths().iter().filter(|p| same(p, path)) { crate::issues::forget(saved); }
+    crate::manager::forget(path);
     edit_ok(|l| l.into_iter().filter(|p| !same(p.text("path"), path)).collect());
 }
 
@@ -678,6 +679,7 @@ pub fn add_with_git(path: &str, kind: Option<&str>, init_git: bool) -> Result<Va
     remember(&name, &path, kind);
     let mut p = describe(&path);
     if !note.is_empty() { p["note"] = json!(note); }
+    crate::manager::one_for_each();
     Ok(p)
 }
 

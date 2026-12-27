@@ -122,7 +122,7 @@
 /* The two names stay in place while their drawers trade places. */
 .st-crumb.settings-crumbs { gap:4px; margin-left:-8px }
 .settings-crumbs .pname { font:inherit; letter-spacing:inherit; margin:0; padding:6px 8px; max-width:none }
-.settings-crumbs #b-proj { flex:0 0 auto; max-width:48%; min-width:52px }
+.settings-crumbs #b-proj { flex:0 0 auto; max-width:clamp(104px,24vw,320px); min-width:52px }
 .settings-crumbs #b-proj:only-child { max-width:100% }
 .settings-crumbs>svg { flex:none; color:var(--dim) }
 .settings-crumbs #b-proj { color:var(--dim) }

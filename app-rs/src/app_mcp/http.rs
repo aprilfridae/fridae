@@ -63,7 +63,7 @@ fn lists(header: &str, media: &str) -> bool {
     header.split(',').any(|part| part.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case(media))
 }
 
-fn listing(def: &ToolDef) -> Value {
+pub(crate) fn listing(def: &ToolDef) -> Value {
     json!({
         "name": def.name, "title": def.title, "description": def.description, "inputSchema": (def.schema)(),
         "annotations": {"title": def.title, "readOnlyHint": def.hints.read_only, "destructiveHint": def.hints.destructive,
@@ -161,8 +161,7 @@ pub(crate) fn handle_parts(method: &str, headers: &[(String, String)], body: &[u
     let result = match rpc_method.unwrap_or("") {
         "ping" => json!({}),
         "tools/list" => {
-            let is_standing = crate::server_agents::is_standing_chat(&scope.chat);
-            json!({"tools": listable().iter().filter(|d| exposure::listed(exposure, d.name) && (!d.name.starts_with("director_") || is_standing)).map(listing).collect::<Vec<_>>()})
+            json!({"tools": shown(&scope.chat, exposure).iter().map(listing).collect::<Vec<_>>()})
         }
         "tools/call" => {
             let Some(name) = msg["params"].str("name") else { return session_err(-32602, "Tool name is required.".into()); };
@@ -206,6 +205,18 @@ fn end_session(sid: Option<&str>, key_hash: &str) -> Reply {
 #[cfg(test)]
 pub(crate) fn in_flight_for_test(sid: &str, id_json: &str) -> bool {
     sessions(|all| all.get(sid).is_some_and(|s| s.in_flight.contains_key(id_json)))
+}
+
+/// The tools a chat is shown: a manager's only to a manager, a bot's only once one is connected. (Both are shown even
+/// where the others wait to be searched for: they are the reason such a chat works as it does.)
+pub(crate) fn shown(chat: &str, mode: exposure::Mode) -> Vec<crate::app_mcp::ToolDef> {
+    use super::tools::{ask_bot, manager};
+    let (standing, manages, bot) = (crate::server_agents::is_standing_chat(chat), crate::manager::is_manager(chat), crate::bots::lead().is_some());
+    listable().into_iter().filter(|d| match d.name {
+        manager::NAME => manages,
+        ask_bot::NAME => bot,
+        n => exposure::listed(mode, n) && (standing || !n.starts_with("director_")),
+    }).collect()
 }
 
 #[cfg(test)]

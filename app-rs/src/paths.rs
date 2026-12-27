@@ -824,7 +824,7 @@ pub fn app_secrets() -> Vec<PathBuf> {
         // On macOS the private dir is ~/Library/Application Support/Fridae Studios, which also holds OpenCode's
         // store (and its spilled tool output the model is told to read) and added-account state. Deny the private
         // secrets there one by one instead of the whole folder, so OpenCode can still read its own data folder.
-        for name in ["server-hooks.json", "server-agents.json", "task-queue.json", "chat-relay", "shorts-connections.json", "elevenlabs.json"] {
+        for name in ["server-hooks.json", "managers.json", "server-agents.json", "task-queue.json", "chat-relay", "shorts-connections.json", "elevenlabs.json"] {
             push(private_dir().join(name));
         }
         push(crate::memory::store_dir());

@@ -1,3 +1,4 @@
+import { NewBot } from "../manager/NewBot";
 import { CompactNav, desk } from "./CompactNav";
 import { useEffect, useLayoutEffect } from "preact/hooks";
 import { useStore } from "../store";
@@ -43,5 +44,5 @@ export function Sidebar() {
 }
 
 export function SideOver() {
-  return <><CompactNav /><ProjectMenu /><DeleteProject /><DeleteChat /><SetupWizard /></>;
+  return <><CompactNav /><ProjectMenu /><DeleteProject /><DeleteChat /><NewBot /><SetupWizard /></>;
 }

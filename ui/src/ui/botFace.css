@@ -1,0 +1,2 @@
+/* The Bots' faces. How they move is in botMotion.ts. */
+.bot-face { flex: none; display: block; overflow: visible; }

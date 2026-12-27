@@ -8,6 +8,8 @@ import { zoom } from "../review/zoom";
 import { Waiting } from "../review/Waiting";
 import { pressOpenCode, pressSignIn } from "../ai";
 import { H } from "./host";
+import { BotHello, ProjectBotFace } from "../manager/ProjectBotFace";
+import { byBot, managerByChat, managers } from "../manager/model";
 import { canSteer } from "./busySend";
 import { revealRow } from "./Timeline";
 import { askNight, loadOlder, drop, fresh, frontCard, nightOpen, paintNightTag, partChanged, tlOf, toLatest, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
@@ -303,7 +305,7 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
   return null;
 }, (a, b) => a.pt === b.pt && a.v === b.v);
 
-const TurnLabel = ({ row }: { row: Row }) => <div class="label">{row.label}{row.acct && <span class="acct">{" · " + row.acct}</span>}</div>;
+const TurnLabel = ({ row }: { row: Row }) => <div class="label">{row.label && <ProjectBotFace bot={row.label} size={22} still />}{row.label}{row.acct && <span class="acct">{" · " + row.acct}</span>}</div>;
 
 function EmptyTurn({ row }: { row: Row }) {
   useChatStatusTick(row.p);
@@ -429,6 +431,8 @@ function Hello({ row }: { row: Row }) {
   useTick();
   const p = row.p, dt = p?.draft ? draftTargetFor(p.key) : null, m = p?.draft ? (dt ? dt.to : machineOf(p.key)) : "";
   const lede = p?.draft && p?.project && (dt || m) ? `A new chat for ${p.project.name} on ${nameOf(m)}.` : row.lede || "Say it in plain words. I show you what I made before calling it done.";
+  const bot = managerByChat(managers.use(), p?.id || "");
+  if (bot && byBot(bot)) return <BotHello m={bot} cls={"hello" + en(row)} />;
   return (
     <div class={"hello" + en(row)}>
       <img class="sigil" src="/logo.png" alt="" /><h1>What are we <span>building today?</span></h1>

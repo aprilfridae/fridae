@@ -116,7 +116,10 @@ fn search_handler(call: &Call, args: &Object) -> Outcome {
     if query.chars().count() > 500 {
         return Err(invalid("query must be at most 500 characters."));
     }
-    Ok(json!({"tools": search(query, call.exposure, crate::server_agents::is_standing_chat(&call.scope.chat))}))
+    let mut found = search(query, call.exposure, crate::server_agents::is_standing_chat(&call.scope.chat));
+    if !crate::manager::is_manager(&call.scope.chat) { found.retain(|t| t["name"] != super::tools::manager::NAME); }
+    if !crate::bots::lead().is_some() { found.retain(|t| t["name"] != super::tools::ask_bot::NAME); }
+    Ok(json!({"tools": found}))
 }
 
 fn call_schema() -> Value {
