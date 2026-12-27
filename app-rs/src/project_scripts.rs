@@ -709,13 +709,18 @@ pub fn on_chat_settled(chat_id: &str, project: Option<&Path>, worktree_folder: O
 
 /// Stops the running scripts this chat started, of those that `which` picks.
 fn stop_runs(chat_id: &str, which: fn(&ScriptRun) -> bool) {
-    let picked = |run: &ScriptRun| run.status == "running" && run.chat_id.as_deref() == Some(chat_id) && which(run);
+    stop_those(|run| run.chat_id.as_deref() == Some(chat_id) && which(run));
+}
+fn stop_those(which: impl Fn(&ScriptRun) -> bool) {
+    let picked = |run: &ScriptRun| run.status == "running" && which(run);
     let ids: Vec<String> = lock_runs().iter().filter(|(_, run)| picked(&lock(run))).map(|(id, _)| id.clone()).collect();
     for id in ids { stop_run(&id); }
 }
 
 /// Stop every running script started by this chat (when the chat is deleted).
 pub fn stop_for_chat(chat_id: &str) { stop_runs(chat_id, |_| true); }
+/// Stop every running script of a project (when the project is deleted).
+pub fn stop_for_project(project: &str) { stop_those(|run| projects::same(&run.project, project)); }
 
 // ---------------------------------------------------------------------------------------------- what the Bot asks for
 

@@ -136,7 +136,7 @@ Where things live:
     `List.tsx` (the list and its keys), `rows.tsx` (one small component per kind of row, each a `memo`), `model.ts`
     (the rows as plain values, worked out from the store), `fold.ts` (whose experts are shown, which projects are
     open and which boxes folded, kept on this computer), `order.ts` (the order the user dragged each box's projects
-    into, and the boxes themselves), `drag.ts` (dragging a project, or a box by its heading; Alt+↑/↓) and `ease.ts` (a list easing open and shut), `ProjectMenu.tsx` (the right-click menu of every row: project, chat, expert, No project), `Rename.tsx` (a project's or a chat's name, typed where it stands), `DeleteProject.tsx`, `DeleteChat.tsx` (a chat or expert, here or on another computer, to Deleted), `Foot.tsx` (the
+    into, and the boxes themselves), `drag.ts` (dragging a project, or a box by its heading; Alt+↑/↓) and `ease.ts` (a list easing open and shut), `ProjectMenu.tsx` (the right-click menu of every row: project, chat, expert, No project), `Rename.tsx` (a project's or a chat's name, typed where it stands), `DeleteProject.tsx` (the one question before a project is deleted, from its menu and its panel), `DeleteChat.tsx` (a chat or expert, here or on another computer, to Deleted), `Foot.tsx` (the
     update button, the control center: one switch of the app's places, Chat, Overview, Settings, Usage and, while a
     game is in front, Promos at the end, which grows in and shrinks away; the one in front lit; there is no other
     switch of places, none in the top bar, which only says where you are; then the dot), `Grip.tsx` and `width.ts` (the width: the handle, and
@@ -2702,6 +2702,29 @@ settings of its own (`add_one`, `ui/src/manager/NewBot.tsx`: the + over the chat
 a `project` takes a *seat*: the project's path for its first one, and path + U+001F + id for another. `folder(seat)` is the
 path, `seat_id(seat)` what a bot is told. On the page it is `Manager.key`.
 
+## Deleting a project
+
+There is one way, **Delete**, and it takes everything: the folder, the chats (to Deleted, as a chat the user deletes), their
+worktrees and the project's Bots. `agents::delete_project` does it on one computer, `project_delete.rs` on all of them.
+
+- **It cannot fail for the project.** One that is on the list always leaves it. What became of the files is told in a sentence
+  (`projects::Files`): a folder that is gone, moved or on a disk that is not there has nothing to throw away; one that holds
+  the home folder, Fridae's own folders or another project stays (`trash_refusal_with`), and so does what a project that is a
+  link leads to. One that is not on the list is gone already. `trash` in the request is from older pages and is ignored.
+- **In this order**: its managers go quiet (`manager::leaving`: they would start the next job for each chat that is stopped),
+  its chats and scripts are stopped, the worktrees go while their repository is still there, then the chats, the folder, the
+  list, the Bots.
+- **Where files go**: the system's trash. A Linux computer without `gio` or `kioclient`, or with one that refuses this disk,
+  gets `trash.rs`: the freedesktop trash in the home folder, or for good when that is on another disk. What Fridae put there is
+  noted in `private_dir()/trash.json` and goes for good after 7 days, only while its .trashinfo is word for word the same.
+- **Several computers.** A sidebar row stands for the copies of one name on every computer (`copiesOf` in
+  `ui/src/project/remove.ts`), so deleting only one left the row there. The question names each computer and its folder, all
+  picked. The page asks its own app once (`POST /api/project-delete`, not for paired computers), which asks the others. One that
+  does not answer waits in `private_dir()/project-deletes.json`, is asked again by the 20-second round, and is left out of
+  the page's lists meanwhile (`leaving` in `/api/projects`). Should another project be in that folder by then, it is left alone.
+- **An older app over there** knows `{action: "delete", trash: true}` alone, and refuses a missing folder, a computer without a
+  trash and a chat that works. The first two are asked again without `trash`, the last waits. Its chats are deleted one by one.
+
 ## Bots
 
 Agents that live with others and have a computer, a browser and the user's accounts of their own (`app-rs/src/bots/`,
@@ -2716,6 +2739,9 @@ Events, a key in the address, plain HTTP) and wait there until they have been tr
   costs nothing until it is first written to. One nobody asked for (`unasked`) and never wrote to goes when its service does.
 - **A message says who it is for**, when a project's Bot answers there itself. `to` is the Bot's name and `brief` what it is there for. The user's main Bot
   there passes it on, and makes that Bot first when there is none. So nothing here has to know whether it still exists.
+- **A Bot goes with its project** (or alone, `remove_one`). Nothing can delete a Grok Bot from here, so the user's main Bot is
+  told to, by its name (`delete_bot`): only for one that was made there (`Bot::made`, which outlives `state`), never while a
+  project has a Bot of that name. It is a `Task` of no chat, tried again for two weeks until it went out.
 - **Nobody can call a bot and wait.** A Grok Bot has no API (xAI's docs, 26 December 2026). A message goes out to the webhook
   of one of the main Bot's routines, which answers 200 and nothing more, and the answer comes by `fridae_reply` with the
   message's turn: one without a known turn, or of another service, reaches nobody, and the same one twice counts once. One

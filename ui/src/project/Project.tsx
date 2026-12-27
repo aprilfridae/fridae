@@ -14,6 +14,7 @@ import { apps, filesName, openIn } from "./apps";
 import { openProjectDoc } from "./projectDoc";
 import { bare, machineOf } from "../remote/route";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
+import { askDelete } from "../sidebar/DeleteProject";
 import { imageFileToIconDataUrl, PresetGlyph, PROJECT_COLORS, PROJECT_ICON_PRESETS, ProjectBadgeMark } from "../ui/projectIcon";
 import { Segmented } from "../ui/Segmented";
 import { stroke } from "../ui/icons";
@@ -218,8 +219,6 @@ export function ProjectStrip() {
   const found = pr.kind_set === false && !plain;
 
   const badge = projectBadgeFor(projectsList, pr.path, pr.name || p.name);
-  const no = useRef<HTMLButtonElement>(null);
-  const del = useRef<HTMLButtonElement>(null);
 
   const kind = async (k: string) => {
     const r = await api("/api/project", { action: "kind", path: p.path, kind: k });
@@ -228,32 +227,6 @@ export function ProjectStrip() {
       return;
     }
     await host.loadProjects();
-  };
-
-  const ask = (on: boolean) => {
-    set({ del: on, delOut: on ? "" : pd.get().delOut });
-    setTimeout(() => (on ? no : del).current?.focus(), 0);
-  };
-
-  const remove = async (trash: boolean) => {
-    const path = p.path;
-    const name = pr.name || p.name;
-    set({ delBusy: true });
-    let r: any;
-    try {
-      r = await api("/api/project", { action: "delete", path, trash });
-    } catch (e) {
-      r = { ok: false, error: "The app did not answer" };
-    }
-    set({ delBusy: false });
-    if (!r.ok) {
-      set({ delOut: r.error || "That did not work" });
-      return;
-    }
-    set({ del: false });
-    closeProject();
-    await host.projectDeleted(path);
-    host.sayTop((name || "The project") + (trash ? " is in the Trash." : " is no longer in fridae. Its folder is untouched."));
   };
 
   const copyPath = async () => {
@@ -375,37 +348,15 @@ export function ProjectStrip() {
       <div class="ps-settings"><div class="ps-line"><span class="ps-label">Issue tracking</span><span class="grow" /><button class="pd-btn sm" id="project-issues" onClick={() => setShowIssues(true)}>Issues ›</button></div></div>
       <div class="ps-settings">
           <div class="ps-line">
-            <div id="pd-del-start" hidden={p.del}>
-              <button type="button" class="pd-danger-bar" id="pd-del" ref={del} onClick={() => ask(true)}>
+            <div id="pd-del-start">
+              <button type="button" class="pd-danger-bar" id="pd-del" onClick={() => askDelete(p.path)}>
                 <span class="pd-danger-l">
                   {IcoTrash}
-                  <span>Remove project</span>
+                  <span>Delete project…</span>
                 </span>
               </button>
             </div>
           </div>
-          <section class="pd-danger-open" id="pd-del-ask" hidden={!p.del}>
-            <div class="pd-danger-title">
-              {IcoTrash}
-              <span>Remove project</span>
-            </div>
-            <p class="pd-danger-copy">Remove it from fridae and keep its files, or move its folder to the Trash. Existing chats stay in your history.</p>
-            <div class="pd-danger-acts">
-              <button type="button" class="pd-btn sm" id="pd-del-list" disabled={p.delBusy} onClick={() => void remove(false)}>
-                Remove from fridae
-              </button>
-              <button type="button" class="pd-btn sm danger-fill" id="pd-del-trash" disabled={p.delBusy} onClick={() => void remove(true)}>
-                Move to Trash
-              </button>
-              <button type="button" class="pd-btn sm quiet" id="pd-del-no" ref={no} onClick={() => ask(false)}>
-                Cancel
-              </button>
-            </div>
-          </section>
-
-          <p class="sub" id="pd-del-out" hidden={!p.delOut}>
-            {p.delOut}
-          </p>
           {p.out && <p role="alert">{p.out}</p>}
       </div>
     </div>

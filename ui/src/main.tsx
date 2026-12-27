@@ -39,7 +39,7 @@ import { api } from "./api";
 import { pal } from "./palette/state";
 import { installKeys, run as runCommand } from "./palette/commands";
 import * as remoteRoute from "./remote/route";
-import { boxStatus, start as startRemote, withHistory, withProjects } from "./remote/remote";
+import { boxStatus, projectsGone, start as startRemote, withHistory, withProjects } from "./remote/remote";
 
 let ovMod: { stats?: () => any; kstats?: (w?: boolean, h?: string) => any } = {};
 
@@ -87,7 +87,7 @@ w.fridae = {
   overview: { stats: () => ovMod.stats?.() ?? null, knowledge: (where?: boolean, how?: string) => ovMod.kstats?.(where, how) ?? null },
   settings: { open: openSettings, close: closeSettings, show: showPage, rag: () => import("./settings/Rag").then((m) => m.loadRag()) },
   usage: { load: loadUsage, soon: loadUsageSoon }, skills: { open: skOpen, count: skCount },
-  remote: { start: startRemote, withProjects, withHistory, boxStatus, machineOf: remoteRoute.machineOf, bare: remoteRoute.bare, homeOf: remoteRoute.homeOf, isHome: remoteRoute.isHome, at: remoteRoute.at },
+  remote: { start: startRemote, withProjects, withHistory, projectsGone, boxStatus, machineOf: remoteRoute.machineOf, bare: remoteRoute.bare, homeOf: remoteRoute.homeOf, isHome: remoteRoute.isHome, at: remoteRoute.at },
 };
 
 setUpFrame();

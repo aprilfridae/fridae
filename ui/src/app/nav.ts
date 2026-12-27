@@ -12,6 +12,7 @@ import { nameKey } from "../sidebar/model";
 import { setProjectScope } from "../sidebar/scope";
 import { boxStatus as remoteBoxStatus, clearDraftTarget, draftTargetFor, prepareDraftProject, readStatus } from "../remote/remote";
 import { bare } from "../remote/route";
+import { pd } from "../project/strip";
 import {acceptPlugins,installs} from "../settings/catalog";
 import { doingOf } from "../chat/doing";
 import { startTreeDraft, wantsTree, workspaceFor } from "../chat/treePref";
@@ -285,10 +286,16 @@ export async function projectRenamed(path: string, name: string) {
   for (const p of app.agents.values()) if (p.project && samePath(p.project.path, path)) p.project.name = name;
   await loadProjects(); reviewToStore();
 }
-export async function projectDeleted(path: string) {
-  try { app.projects = await readProjects(); } catch {}
-  delete app.rvAll[path];
-  if (app.curProj === path || app.homeProj === path) {
+export async function projectDeleted(paths: string[]) {
+  /* a list that was asked for before this must not bring them back (`projSeq`), nor one a computer is slow to send */
+  const mine = ++projSeq, gone = (p: string | null | undefined) => !!p && paths.some((x) => samePath(x, p));
+  fridaeApp().remote.projectsGone(paths);
+  app.projects = { ...app.projects, projects: projList().filter((x: any) => !gone(x.path)) };
+  try { const r = await readProjects(); if (mine === projSeq) app.projects = r; } catch {}
+  for (const p of paths) delete app.rvAll[p];
+  if (gone(pd.get().path)) closeProject();
+  void reloadSaved();
+  if (gone(app.curProj) || gone(app.homeProj)) {
     const rest = projList();
     if (rest.length > 0) { setProjectScope(nameKey(rest[0])); showProject(rest[0].path, "chat"); }
     else { setProjectScope(""); app.homeProj = null; showNewProject(); }
@@ -328,7 +335,8 @@ let sayTimer: any = 0;
 export function say(text: string, more?: HTMLElement) {
   const hostEl = (app.view === "chat" && composerEl()) || document.querySelector(".stage");
   if (!hostEl) return;
-  const feedback = hostEl.querySelector("[data-composer-feedback]");
+  /* (the message box is in the page on every view, hidden: only in a chat can it say something) */
+  const feedback = app.view === "chat" && hostEl.querySelector("[data-composer-feedback]");
   if (feedback) {
     clearTimeout(sayTimer);
     sayTip.classList.remove("on");
