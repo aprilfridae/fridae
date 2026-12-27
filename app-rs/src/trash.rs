@@ -54,13 +54,23 @@ fn info_of(dir: &Path, now: f64) -> String {
     format!("[Trash Info]\nPath={}\nDeletionDate={when}\n", escaped(dir))
 }
 
-/// The folder goes to the trash (true), or for good when it cannot (false): the trash is on another disk, or that is full.
-pub fn put(dir: &Path) -> Result<bool> {
+/// The folder goes to the trash: the user's own, or else one on the disk it is on. It is never deleted here: when neither
+/// takes it (a full disk, a place that may not be written in) it stays, and the user is told why.
+pub fn put(dir: &Path) -> Result {
     let _one = lock(&LIST);
-    match keep(dir, &home_trash(), paths::now_secs()) {
-        Ok(()) => Ok(true),
-        Err(_) => for_good(dir).map(|()| false),
-    }
+    let now = paths::now_secs();
+    let Err(why) = keep(dir, &home_trash(), now) else { return Ok(()) };
+    #[cfg(unix)]
+    if let Some(near) = near_trash(dir) && keep(dir, &near, now).is_ok() { return Ok(()); }
+    Err(why)
+}
+/// The trash of the disk a folder is on, as other programs have it: `.Trash-<user>` at that disk's top.
+#[cfg(unix)]
+fn near_trash(dir: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(dir).ok()?;
+    let top = dir.ancestors().skip(1).take_while(|p| fs::metadata(p).is_ok_and(|m| m.dev() == meta.dev())).last()?;
+    Some(top.join(format!(".Trash-{}", fs::metadata(paths::home_dir()).ok()?.uid())))
 }
 
 fn keep(dir: &Path, trash: &Path, now: f64) -> Result {
@@ -155,13 +165,13 @@ mod tests {
     #[test]
     fn a_folder_goes_to_the_trash_and_after_a_week_for_good() {
         let (a, b) = (folder("Süß & co"), paths::now_secs());
-        assert_eq!(put(&a), Ok(true));
+        assert_eq!(put(&a), Ok(()));
         let e = mine("Süß & co").remove(0);
         assert!(!a.exists() && e.files().join("src/a.txt").is_file());
         let info = fs::read_to_string(e.note()).unwrap();
         assert!(info.starts_with("[Trash Info]\nPath=/") && info.contains("/S%C3%BC%C3%9F%20%26%20co\nDeletionDate=2"), "{info}");
         // the same name again gets a place of its own
-        assert_eq!(put(&folder("Süß & co")), Ok(true));
+        assert_eq!(put(&folder("Süß & co")), Ok(()));
         assert_eq!(mine("Süß & co").iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Süß & co", "Süß & co 2"]);
         empty(b + 6.0 * DAY);
         assert!(e.files().is_dir(), "a week is a week");
@@ -172,8 +182,8 @@ mod tests {
     #[test]
     fn what_was_put_back_or_is_somebody_elses_stays() {
         let now = paths::now_secs();
-        assert_eq!(put(&folder("Back")), Ok(true));
-        assert_eq!(put(&folder("Theirs")), Ok(true));
+        assert_eq!(put(&folder("Back")), Ok(()));
+        assert_eq!(put(&folder("Theirs")), Ok(()));
         let (back, theirs) = (mine("Back").remove(0), mine("Theirs").remove(0));
         // put back by a file manager, and another folder of that name thrown away by the user since
         fs::remove_file(back.note()).unwrap();
@@ -184,12 +194,14 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn without_a_place_in_the_trash_it_goes_for_good_and_a_link_is_not_followed() {
+    fn what_no_trash_takes_stays_and_a_link_is_not_followed() {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let (d, other) = (folder("Locked"), folder("Other"));
         symlink(&other, d.join("link")).unwrap();
         fs::set_permissions(d.join("src"), fs::Permissions::from_mode(0o500)).unwrap();
-        assert!(keep(&d, Path::new("/proc/nowhere"), 0.0).is_err() && d.exists());
+        assert!(keep(&d, Path::new("/proc/nowhere"), 0.0).is_err() && d.exists(), "it is never deleted because no trash takes it");
+        let near = near_trash(&d).unwrap();
+        assert!(near.file_name().unwrap().to_string_lossy().starts_with(".Trash-") && !d.starts_with(near.parent().unwrap().join("x")));
         for_good(&d).unwrap();
         assert!(!d.exists() && other.join("src/a.txt").is_file());
         for_good(&d).unwrap();

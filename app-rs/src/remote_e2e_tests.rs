@@ -610,13 +610,14 @@ fn remote_e2e_a_computer_that_is_away_deletes_its_copy_when_it_is_back() {
     let _one = DELETES.lock().unwrap_or_else(|e| e.into_inner());
     let (h, book, asked) = other_app("delete-away", |url, sent| match url {
         "/api/project" => (200, crate::project_delete::here(sent["path"].as_str().unwrap())),
-        "/api/projects" => (200, json!({"projects": [{"path": "/home/me/isles", "name": "Another one"}]})),
+        "/api/projects" => (200, json!({"projects": [{"path": "/home/me/isles", "name": "Another one"}, {"path": "/home/me/again", "name": "again", "added": crate::paths::now_secs() + 60.0}]})),
         _ => (404, json!({"error": "not found"})),
     });
     let theirs = a_project("away");
     book.set_port(HOST_ID, TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
     assert_eq!(delete_on(&book, "away", &[(HOST_ID, &theirs)]), "away will be deleted on Desk when that computer is back.");
     delete_on(&book, "isles", &[(HOST_ID, "/home/me/isles")]);
+    delete_on(&book, "again", &[(HOST_ID, "/home/me/again")]);
     assert!(waits_for(&theirs) && std::path::Path::new(&theirs).is_dir());
     let kept = std::fs::read_to_string(crate::paths::private_dir().join("project-deletes.json")).unwrap();
     assert!(kept.contains("remote-e2e-project-away"), "a restart does not lose it: {kept}");
@@ -629,6 +630,8 @@ fn remote_e2e_a_computer_that_is_away_deletes_its_copy_when_it_is_back() {
     assert!(!waits_for(&theirs) && !std::path::Path::new(&theirs).exists() && !crate::projects::known(&theirs));
     // a folder that holds another project by now is not what the user deleted
     assert!(!waits_for("/home/me/isles") && !asked.lock().unwrap().iter().any(|(_, sent)| sent["path"] == "/home/me/isles"));
+    // nor is one of the same name that was made there since
+    assert!(!waits_for("/home/me/again") && !asked.lock().unwrap().iter().any(|(_, sent)| sent["path"] == "/home/me/again"));
 }
 
 #[test]

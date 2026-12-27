@@ -73,7 +73,7 @@ function RunBy({ m, busy, change, small }: { m: Manager; busy: boolean; change(b
   const ai = useStore((s) => s.chats.find((c) => c.id === m.chat)?.ai || ""), all = status?.ai || {};
   const here = ["claude", "chatgpt", "gemini"].filter((id) => all.installed?.[id] && (!all.offered || all.offered.includes(id)));
   const [moving, setMoving] = useState(""), [error, setError] = useState("");
-  const lists = bots.use(), services = !machine && lists ? lists.services.filter((s) => s.ready || s.id === m.by) : [];
+  const lists = bots.use(), services = !machine && lists ? lists.services.filter((s) => (s.ready || s.id === m.by) && !s.via) : [];
   const now = byBot(m) && m.there ? m.by : here.includes(ai) ? ai : null, isAi = (id: string) => here.includes(id);
   const pick = async (id: string) => {
     if (id === now) return;

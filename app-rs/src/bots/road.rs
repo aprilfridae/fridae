@@ -37,8 +37,8 @@ pub(super) fn address() -> Result<String> {
     // (it is read to its end, or the program would stop on a full pipe)
     thread::spawn(move || for line in err.into_iter().flat_map(|e| io::BufReader::new(e).lines()).map_while(|l| l.ok()) { let _ = tx.send(line); });
     let (end, mut url) = (Instant::now() + OPENS, None);
-    while let Some(left) = end.checked_duration_since(Instant::now()) {
-        let Ok(line) = rx.recv_timeout(left) else { break };
+    while let Some(left) = end.checked_duration_since(Instant::now()).filter(|_| !agents::shutting()) {
+        let line = match rx.recv_timeout(left.min(millis(500))) { Ok(l) => l, Err(mpsc::RecvTimeoutError::Timeout) => continue, Err(_) => break };
         if url.is_none() { url = address_in(&line); }
         if url.is_some() && line.contains("Registered tunnel connection") { break; }
     }
@@ -47,6 +47,7 @@ pub(super) fn address() -> Result<String> {
         bail!("The way back for the Bot's answer could not be opened. Check this computer's internet connection and try again.");
     };
     wait_until_known(&url);
+    if agents::shutting() { let _ = child.kill(); let _ = child.wait(); bail!("Fridae is closing."); }
     *road = Some(Road { child, url: url.clone(), used: Instant::now() });
     Ok(url)
 }
@@ -60,7 +61,8 @@ pub(super) fn look(out: bool) {
     let Some(r) = road.as_mut() else { return };
     if out { r.used = Instant::now(); } else if r.used.elapsed() > REST { close_it(road.take()); }
 }
-pub fn close() { close_it(lock(&ROAD).take()); }
+/// (Never waited for: while it is being opened, `address` itself sees that the app closes.)
+pub fn close() { if let Ok(mut r) = ROAD.try_lock() { close_it(r.take()); } }
 fn close_it(r: Option<Road>) { if let Some(mut r) = r { let _ = r.child.kill(); let _ = r.child.wait(); crate::procs::forget(r.child.id()); } }
 
 /// A new name takes a moment to be known, and who asks for it too early is told for a minute that there is none: so it is
@@ -69,7 +71,7 @@ fn wait_until_known(url: &str) {
     let host = url.trim_start_matches("https://");
     let web = crate::remote_common::http_client(5).build().new_agent();
     for _ in 0..10 {
-        sleep(secs(2));
+        for _ in 0..8 { if agents::shutting() { return; } sleep(millis(250)); }
         let said = web.get(format!("https://cloudflare-dns.com/dns-query?name={host}&type=A")).header("Accept", "application/dns-json").call().ok().and_then(|r| serde_json::from_reader::<_, Value>(r.into_body().into_reader()).ok());
         if said.is_some_and(|v| v.items("Answer").next().is_some()) { return; }
     }

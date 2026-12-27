@@ -370,7 +370,7 @@ fn describe_with(path: &str, saved_list: &[Value]) -> Value {
         "box": place, "box_set": box_set.is_some(),
         "icon": icon, "icon_color": icon_color,
         "exists": dir.is_dir(), "git": dir.join(".git").exists(), "bible": bible_path(&dir).is_some(),
-        "id": pid, "projectId": pid,
+        "id": pid, "projectId": pid, "added": entry.map_or(Value::Null, |p| p["added"].clone()),
     })
 }
 
@@ -393,11 +393,15 @@ fn remember(name: &str, path: &str, kind: Option<&str>) { edit_ok(|l| remembered
 fn remembered(list: Vec<Value>, name: &str, path: &str, kind: Option<&str>) -> Vec<Value> {
     let old = list.iter().find(|p| same(p.text("path"), path));
     let (was, place) = (old.and_then(|p| kind_word(p.str("kind"))), old.and_then(|p| box_word(p.str("box"))));
+    let old_added = old.map(|p| p["added"].clone());
     let old_shorts = old.and_then(|p| p["shorts"].as_bool());
     let old_icon = old.and_then(|p| p.str("icon")).nonempty().owned();
     let old_color = old.and_then(|p| p.str("icon_color")).nonempty().owned();
     let mut list: Vec<Value> = list.into_iter().filter(|p| !same(p.text("path"), path)).collect();
     let mut entry = json!({"name": name, "path": path});
+    // (when it came on the list: a deletion that waited for this computer must not take what was made there since)
+    let added = match old_added { Some(was) => was, None => json!(paths::now_secs()) };
+    if !added.is_null() { entry["added"] = added; }
     if let Some(k) = kind_word(kind).or(was) { entry["kind"] = json!(k); }
     if let Some(s) = old_shorts { entry["shorts"] = json!(s); }
     if let Some(b) = place { entry["box"] = json!(b); }
@@ -588,7 +592,6 @@ pub enum Files {
     Trash,
     /// in the trash of a computer that has no program for one: gone for good in a week (`trash`)
     Week,
-    Deleted,
     /// there was no folder: gone, moved, or on a disk that is not there
     None,
     /// they had to stay: the folder, and why
@@ -601,13 +604,12 @@ impl Files {
         match self {
             Files::Trash => format!("Its files are in the {}.", if cfg!(windows) { "Recycle Bin" } else { "Trash" }),
             Files::Week => format!("Its files are in the Trash for {} days.", crate::trash::DAYS),
-            Files::Deleted => "Its files are deleted for good.".into(),
             Files::None => "Its folder was not there any more.".into(),
             Files::Stay(dir, why) => format!("Its files stay in {dir}: {}.", why.trim_end_matches('.')),
         }
     }
     pub fn word(&self) -> &'static str {
-        match self { Files::Trash | Files::Week => "trash", Files::Deleted => "deleted", Files::None => "none", Files::Stay(..) => "stay" }
+        match self { Files::Trash | Files::Week => "trash", Files::None => "none", Files::Stay(..) => "stay" }
     }
 }
 
@@ -618,7 +620,7 @@ pub(crate) fn throw_away(dir: &Path) -> Result<Files> {
     let went = if cfg!(test) { Err(String::new()) } else { to_trash(dir) };
     match went {
         Ok(()) => Ok(Files::Trash),
-        Err(_) if cfg!(test) || cfg!(target_os = "linux") => crate::trash::put(dir).map(|kept| if kept { Files::Week } else { Files::Deleted }),
+        Err(_) if cfg!(test) || cfg!(target_os = "linux") => crate::trash::put(dir).map(|()| Files::Week),
         Err(why) => Err(why),
     }
 }

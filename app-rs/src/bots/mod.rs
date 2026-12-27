@@ -95,6 +95,8 @@ pub struct Service {
     /// the webhook that wakes it, and what that takes as its bearer token
     pub hook: String,
     pub hook_key: String,
+    /// it has been at the door with its key: it can use Fridae's tools, and so answer with them
+    pub tools: bool,
     /// the paired computer it is connected on, when that is not this one
     pub via: String,
     /// SHA-256 of the key it shows at the door; the key itself is shown once and not kept
@@ -123,6 +125,8 @@ pub struct All {
     pub not_each: bool,
     /// the service new Bots live on, when the user said which
     pub lead: String,
+    /// how it was written: 0 before a service noted that it has been at the door
+    pub form: u32,
 }
 
 /// How a service hears that there is something in its inbox.
@@ -155,6 +159,11 @@ impl Service {
 }
 
 impl All {
+    /// Until then the only way for an answer was the door.
+    fn brought_up(mut self) -> All {
+        if self.form == 0 { for s in &mut self.services { s.tools |= s.heard > 0.0 && !self.address.is_empty(); } self.form = 1; }
+        self
+    }
     fn get(&self, id: &str) -> Option<&Service> { self.services.iter().find(|s| s.id == id) }
     fn lead(&self) -> Option<&Service> { self.get(&self.lead).filter(|s| s.ready()).or_else(|| self.services.iter().find(|s| s.ready())) }
     fn json(&self) -> Value {
@@ -179,7 +188,7 @@ fn load() -> All {
         // never written over: the file is put aside, so what is in it can be saved
         let _ = fs::rename(file(), file().with_extension(format!("json.broken-{}", paths::now_secs() as u64)));
         All::default()
-    })
+    }).brought_up()
 }
 
 fn read<R>(f: impl FnOnce(&All) -> R) -> R { f(lock(&STORE).get_or_insert_with(load)) }
@@ -213,6 +222,8 @@ pub fn ready(id: &str) -> bool { one(id, Service::ready) == Some(true) }
 /// The service new Bots live on: the one the user picked, else the first that works.
 pub fn lead() -> Option<String> { read(|all| all.lead().map(|s| s.id.clone())) }
 pub fn known(id: &str) -> bool { one(id, |_| ()).is_some() }
+/// Whether it is connected on another computer: its tools lead to the projects there.
+pub fn elsewhere(id: &str) -> bool { one(id, |s| !s.via.is_empty()) == Some(true) }
 /// What a service is called.
 pub fn name_of(id: &str) -> String { one(id, |s| s.name.clone()).unwrap_or_else(|| "The bot".into()) }
 /// Whether a chat still waits for something it handed over. (One that takes too long is no longer waited for.)
@@ -283,7 +294,9 @@ fn answer_to(turn: &str) -> Value {
 }
 fn is_open(turn: &str) -> bool { one_task(turn).is_some_and(|t| !t.answered) }
 /// Whether answers come back by a way that is opened for them.
-fn needs_road() -> bool { read(|all| all.address.is_empty() && all.lead().is_some_and(|s| s.via.is_empty() && s.wakes() == Wakes::Hook)) }
+fn needs_road() -> bool { read(|all| all.lead().is_some_and(|s| s.via.is_empty() && s.wakes() == Wakes::Hook && !(s.tools && !all.address.is_empty()))) }
+/// A service was at the door with its key.
+pub(super) fn at_the_door(id: &str) { if one(id, |s| s.tools) == Some(false) { edit(id, |s| s.tools = true); } }
 /// Whether an answer may come by this address.
 pub(super) fn expects(key: &str) -> bool { let h = hash(key); read(|all| all.tasks.iter().any(|t| !t.back.is_empty() && t.back == h)) }
 /// An answer that came by the address of its own message.
@@ -388,7 +401,7 @@ fn deliver(id: &str, turn: &str, mut body: Value) -> Result<bool> {
         return Ok(true);
     }
     // without a web address of the user's it cannot use Fridae's tools: it answers to an address made for this one message
-    if s.wakes() == Wakes::Hook && read(|all| all.address.is_empty()) {
+    if s.wakes() == Wakes::Hook && !(s.tools && read(|all| !all.address.is_empty())) {
         let (to, key) = (road::address()?, new_key()?);
         change(|all| if let Some(t) = all.tasks.iter_mut().find(|t| t.turn == turn) { t.back = hash(&key); });
         body["then"] = json!(format!("When you are done, send what came of it (plain text or Markdown: the facts, links and values asked for, or what did not work) as the body of one HTTP POST to {to}/bot/reply/{key} . Use a command, such as: curl -sS --data-binary @answer.md '{to}/bot/reply/{key}' . If the address is not found, wait half a minute and send it again. It takes one answer, and nobody sees what you say elsewhere."));

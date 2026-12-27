@@ -151,6 +151,7 @@ fn hear(s: &mut TcpStream, end: Instant) -> Result<(u16, Value), u16> {
         let text = parse_json(&text).and_then(|v| v.str("text").owned()).unwrap_or(text);
         return Ok(match super::came_back(key, &text) { Ok(()) => (200, json!({"ok": true})), Err(e) => (400, json!({"error": e})) });
     }
+    super::at_the_door(&who);
     Ok(answer(&who, &body))
 }
 

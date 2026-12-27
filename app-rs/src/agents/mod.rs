@@ -940,6 +940,8 @@ struct State {
     near_window: Option<(String, u8, Option<String>)>,
     /// the next message's process, already started
     ahead: Option<Ahead>,
+    /// an account is picked for an AI that is started ahead of its message
+    no_message_yet: bool,
     ahead_cancel: Option<Arc<AtomicBool>>,
     ahead_gen: u64,
     ahead_tries: Option<(String, u8)>,
@@ -1744,7 +1746,8 @@ fn handover_text(log: &[Value], from: &str, cap: usize) -> String {
 }
 
 fn handover_before_last_user(st: &mut State, from: &str, only_if_none: bool) -> bool {
-    let upto = st.log.last_user();
+    // (when an AI is started ahead there is no new message yet: all of it was said before)
+    let upto = if st.no_message_yet { st.log.len() } else { st.log.last_user() };
     let had = st.log[..upto].iter().any(|e| is_user(e) || e["kind"] == "text");
     if had && (!only_if_none || st.handover.is_none()) {
         hand_over(st, upto, from, true);
@@ -3390,6 +3393,7 @@ pub(crate) fn keep_lives() {
                     return;
                 }
                 close_idle_lives(agents(), claude_live::IDLE, claude_live::KEEP);
+                for a in agents_and_closing() { let old = { let mut st = a.lock(); if st.closed || st.ahead.as_ref().is_some_and(|p| p.at.elapsed() > AHEAD_KEEP) { st.ahead.take() } else { None } }; if let Some(p) = old { p.end(); } }
                 idle_compactions(agents(), &paths::compact_idle(), paths::now_secs(), |a| a.compact("idle").is_ok());
                 let now = paths::now_secs();
                 let open_list = agents();
@@ -6482,7 +6486,9 @@ impl Agent {
         let exe = paths::find_ai(&kind)?;
         let (model, _) = self.resolve_turn_model(model, false, false);
         let effort = normalize_effort(&kind, model.as_deref(), effort);
+        self.lock().no_message_yet = true;
         let account = self.turn_account_for(&kind, model.as_deref()).1;
+        self.lock().no_message_yet = false;
         // (one account of Gemini's works at a time: another's turn is not to be disturbed)
         if let Some(busy) = turn_gate(&self.id, &kind).and_then(|g| g.running()) && busy != account.as_deref().unwrap_or("") { return None; }
         let second = match &account { Some(name) => Some(accounts::ready_of_until(&kind, name, &shutting)?), None => None };
@@ -9551,6 +9557,8 @@ pub fn delete_project(path: &str) -> projects::Files {
     let end = Instant::now() + if cfg!(test) { millis(300) } else { secs(10) };
     while open.iter().any(|a| a.worker_pending()) && Instant::now() < end { sleep(millis(50)); }
     crate::project_scripts::stop_for_project(&saved);
+    // (left behind they would start again in whatever is made at that path one day)
+    for r in crate::routines::all_of(Some(&saved)) { crate::routines::api_post(&json!({"action": "delete", "id": r.id})); }
     let mut chats: Vec<String> = open.iter().map(|a| a.id.clone()).collect();
     let saved_ones = crate::chat_db::ChatDb::shared().in_projects(in_it);
     chats.extend(saved_ones.into_iter().filter(|id| !open.iter().any(|a| a.id == *id)));
@@ -9770,6 +9778,7 @@ pub fn shut_down() {
         paths::end_trees(&groups);
     }
     end_kept(&all, &turns);
+    for a in &all { if let Some(p) = a.lock().ahead.take() { p.end(); } }
     drain_warm_acp();
     crate::app_mcp::keys::global().revoke_all();
     opencode::shut_down();

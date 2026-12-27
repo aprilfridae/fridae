@@ -893,3 +893,28 @@ fn a_goodbye_that_does_not_get_through_is_kept_and_a_living_bot_is_spared() {
     say_goodbyes(paths::now_secs() + GIVE_UP + 1.0);
     assert!(goodbyes().is_empty());
 }
+
+#[test]
+fn it_answers_with_the_tools_only_once_it_was_at_the_door() {
+    let _s = serial();
+    let bot = connected(200);
+    let r = Rig::new("tools");
+    r.helped();
+    api_post(&json!({"address": "https://bots.example.com"}));
+    let then = |n: &str| { ask(&r.chat, n, "Look it up.").unwrap(); bot.calls.recv_timeout(secs(5)).unwrap().1["then"].as_str().unwrap().to_string() };
+    assert!(then("One").contains("/bot/reply/"), "an address alone does not mean that it can use the tools");
+    at_the_door(S);
+    assert!(then("Two").contains("fridae_reply"));
+    api_post(&json!({"address": ""}));
+    // written before this was noted
+    let old = All { address: "https://x.example".into(), services: vec![Service { heard: 5.0, ..Default::default() }, Service::default()], ..Default::default() }.brought_up();
+    assert_eq!((old.services[0].tools, old.services[1].tools, old.form), (true, false, 1));
+}
+
+#[test]
+fn one_that_is_connected_elsewhere_does_not_run_a_project_here() {
+    let _s = serial();
+    let _bot = connected(200);
+    change(|all| all.services.push(Service { id: "far".into(), kind: "grok".into(), name: "Far".into(), via: "m1".into(), ..Default::default() }));
+    assert!(elsewhere("far") && !elsewhere(S));
+}

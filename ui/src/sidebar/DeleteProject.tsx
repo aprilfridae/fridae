@@ -18,7 +18,8 @@ export function DeleteProject() {
   const [kept, setKept] = useState<string[]>([]), [busy, setBusy] = useState(false), [err, setErr] = useState("");
   useLayoutEffect(() => {
     if (!a.on) return;
-    setKept([]); setBusy(false); setErr("");
+    // (one of the same name on another computer may be something else, or somebody else's: it is ticked by hand)
+    setKept(a.copies.filter((p) => p !== a.path && p !== a.copies[0])); setBusy(false); setErr("");
     document.getElementById("pj-del-no")?.focus();
   }, [a.n]);
 

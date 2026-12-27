@@ -4,7 +4,7 @@
 import { api, TOKEN } from "../api";
 import { cell, store } from "../store";
 import { host } from "../host";
-import { machineOf } from "../remote/route";
+import { at, bare, machineOf } from "../remote/route";
 import { redraw } from "./fold";
 import { clockTime, dayMonth, daysAway } from "../util";
 import { remember, rememberedObject } from "../saved";
@@ -99,11 +99,11 @@ let settleTimer = 0;
 const UNDO_MS = 5000;
 const clear = (n: number) => { if (settling.get().n !== n) return; settling.set({ ids: [], names: [], n: n + 1, done: false }); redraw.poke(); };
 
-/* The close, sent so that it still goes out while the page is being left. */
+/* The close, sent to the computer the chat is on, so that it still goes out while the page is being left. */
 async function closeChat(id: string): Promise<boolean> {
   try {
-    const r = await fetch("/api/remove", {
-      method: "POST", keepalive: true, body: JSON.stringify({ agent: id }),
+    const r = await fetch(at(machineOf(id), "/api/remove"), {
+      method: "POST", keepalive: true, body: JSON.stringify({ agent: bare(id) }),
       headers: { "X-Fridae-Web": "1", "Content-Type": "application/json", ...(TOKEN ? { "X-Token": TOKEN } : {}) },
     });
     return !!(await r.json())?.ok;

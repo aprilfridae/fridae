@@ -26,6 +26,8 @@ struct Wait {
 }
 impl Wait { fn is(&self, machine: &str, path: &str) -> bool { self.machine == machine && projects::same(&self.path, path) } }
 
+/// How long a computer that is away is waited for.
+const GIVE_UP: f64 = 14.0 * 86_400.0;
 static WAITS: Mutex<Option<Vec<Wait>>> = Mutex::new(None);
 fn file() -> PathBuf { paths::private_dir().join(FILE) }
 fn load() -> Vec<Wait> { read_json(file()).and_then(|v| v.as_array().map(|l| l.iter().filter_map(from_json_lenient::<Wait>).filter(|w| !w.machine.is_empty() && !w.path.is_empty()).collect())).unwrap_or_default() }
@@ -144,7 +146,9 @@ fn said(name: &str, mine: &[String], theirs: &[(String, &There)]) -> String {
 pub(crate) fn catch_up(book: &Book) {
     for w in waits() {
         // (one that was removed from this computer's list is nobody's to ask any more)
-        let done = match book.there(&w.machine) { None => true, Some(false) => false, Some(true) => settle(book, &w) };
+        // (what waited this long may be about a folder that is something else by now)
+        let old = paths::now_secs() - w.at > GIVE_UP;
+        let done = old || match book.there(&w.machine) { None => true, Some(false) => false, Some(true) => settle(book, &w) };
         if !done { continue; }
         change(|list| list.retain(|x| *x != w));
         crate::app_mcp::events::projects_changed();
@@ -156,7 +160,9 @@ fn settle(book: &Book, w: &Wait) -> bool {
     // another project is in that folder by now: it is not what the user deleted
     let called = |name: &str| name.trim().to_lowercase();
     let other = r.items("projects").any(|p| projects::same(p.text("path"), &w.path) && called(p.text("name")) != called(&w.name));
-    other || matches!(there(book, &w.machine, &w.path), There::Gone(_))
+    // or one of the same name was made there since
+    let newer = r.items("projects").any(|p| projects::same(p.text("path"), &w.path) && p["added"].as_f64().is_some_and(|t| t > w.at));
+    other || newer || matches!(there(book, &w.machine, &w.path), There::Gone(_))
 }
 
 /// What waited when the app closed: the round that asks for it runs from the start then.

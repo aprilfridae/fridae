@@ -176,14 +176,14 @@ export function ProjectMenu() {
         {chat && c!.open && item("Rename", () => renameChat(path))}
         {mine && item(pinned ? "Unpin" : "Pin to top", () => { void runChatOp("pin:" + path, "/api/chat-pin", { id: path, on: !pinned }, pinned ? "Could not unpin the chat." : "Could not pin the chat."); back(); })}
         {org && item(unread ? "Mark read" : "Mark unread", () => { void setUnread(path, !unread); back(); })}
-        {(mine || (here && !c!.busy)) && <hr />}
-        {mine && item(c!.busy ? "Stop and settle" : "Settle", () => settleChats([path]))}
+        {((chat && c!.open) || (here && !c!.busy)) && <hr />}
+        {chat && c!.open && item(c!.busy ? "Stop and settle" : "Settle", () => settleChats([path]))}
         {org && asleep && item("Wake now", () => { void wakeChat(path); back(); })}
         {here && !c!.busy && item("Archive", () => void archiveChat(path, c!.name))}
         {(org || moves.length > 0) && <hr />}
         {org && go("Add to group…", "g")}
         {moves.length > 0 && go("Move to", "mv")}
-        {(m.kind === "x" || (chat && !here)) && !isDir && c?.open && item(c.busy ? "Stop and close" : "Close", () => { void api("/api/remove", { agent: path }); back(); })}
+        {m.kind === "x" && c?.open && item(c.busy ? "Stop and close" : "Close", () => { void api("/api/remove", { agent: path }); back(); })}
         {!isDir && c && <><hr />{item(m.kind === "x" ? "Delete expert…" : "Delete chat…", () => askDeleteChat(path), "danger")}</>}
       </>
     );

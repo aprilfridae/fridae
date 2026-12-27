@@ -920,6 +920,7 @@ pub fn api_post(body: &Value) -> Value {
         "set" => {
             let by = body.str("by").filter(|b| !b.is_empty());
             if by.is_some_and(|b| b != "fridae" && !bots::ready(b)) { return err_json("That bot is not connected yet. Connect it in Settings, Computers & Tools."); }
+            if by.is_some_and(bots::elsewhere) { return err_json("That Grok Bot is connected on another computer, so it can do work for this project but not run it."); }
             // (one of the user's AIs answers there: its Bot still does what needs a browser or an account)
             let was = of_project(project).filter(|m| m.bot_runs() && by.is_some_and(|b| b != m.by)).map(|m| m.bot.name);
             let ok = change(project, |m| {
