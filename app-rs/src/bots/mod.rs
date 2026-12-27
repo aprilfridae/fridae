@@ -70,6 +70,11 @@ pub struct Task {
     pub reply: String,
     /// the user stopped or closed the chat since: the answer is shown there, but starts nothing before the chat is written to again
     pub quiet: bool,
+    /// it is of no chat: the main bot is to delete the Bot of this name, whose project the user deleted
+    pub delete: String,
+    /// when that is sent (again); 0 once it went out
+    pub next: f64,
+    pub tries: usize,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -371,6 +376,7 @@ fn is_mail(t: &Task, id: &str, now: f64) -> bool { t.service == id && !t.answere
 pub fn has_mail(id: &str) -> bool { let now = paths::now_secs(); read(|all| all.tasks.iter().any(|t| is_mail(t, id, now))) }
 /// What waits for a service's bots, oldest first. They have it from now on; what they never answer comes again later.
 pub fn inbox(id: &str) -> Vec<Value> {
+    spare_the_living();
     let now = paths::now_secs();
     change(|all| {
         if let Some(s) = all.services.iter_mut().find(|s| s.id == id) { s.looked = now; }
@@ -386,8 +392,49 @@ pub fn inbox(id: &str) -> Vec<Value> {
 pub fn message(id: &str, turn: &str) -> Option<Value> {
     change(|all| all.tasks.iter_mut().find(|t| t.service == id && t.turn == turn && !t.answered && !t.body.is_null()).map(|t| { t.taken = paths::now_secs(); t.body.clone() }))
 }
+/// How long a message that did not go out waits for its next try, by how often it failed.
+const LATER: [f64; 4] = [60.0, 600.0, 3600.0, 6.0 * 3600.0];
+/// After this long it is given up on.
+const GIVE_UP: f64 = 14.0 * 24.0 * 3600.0;
+/// A Bot made on a service is deleted there. No app can do that itself: the user's main bot is told to. Kept until it went
+/// out, so neither a restart nor a service that cannot be reached loses it. `why`: the sentence it begins with.
+pub fn delete_bot(service: &str, name: &str, why: &str) {
+    let now = paths::now_secs();
+    change(|all| {
+        if all.tasks.iter().any(|t| t.delete == name && t.service == service && !t.answered) { return; }
+        let turn = paths::random_hex(4);
+        all.tasks.push(Task { turn: turn.clone(), service: service.into(), own: true, delete: name.into(), at: now, next: now, body: goodbye(&turn, name, why), ..Default::default() });
+    });
+    #[cfg(not(test))]
+    thread::spawn(|| say_goodbyes(paths::now_secs()));
+}
+fn goodbye(turn: &str, name: &str, why: &str) -> Value {
+    json!({"message": format!("{why} Delete my Bot named \"{name}\" for good, if there is one. Delete no other Bot. Then answer with fridae_reply."), "turn": turn, "from": "Fridae"})
+}
+/// A Bot whose name a project uses (again) is not to be deleted: what says so is taken back.
+fn spare_the_living() {
+    let names: Vec<String> = read(|all| all.tasks.iter().filter(|t| !t.delete.is_empty() && !t.answered).map(|t| t.delete.clone()).collect());
+    let living: Vec<String> = names.into_iter().filter(|n| manager::named(n)).collect();
+    if !living.is_empty() { change(|all| all.tasks.retain(|t| t.answered || !living.contains(&t.delete))); }
+}
+/// Send what is due of `delete_bot`.
+fn say_goodbyes(now: f64) {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = lock(&ONE);
+    if !read(|all| all.tasks.iter().any(|t| !t.delete.is_empty())) { return; }
+    spare_the_living();
+    change(|all| all.tasks.retain(|t| t.delete.is_empty() || t.answered || now - t.at < GIVE_UP));
+    for t in read(|all| all.tasks.iter().filter(|t| t.next > 0.0 && t.next <= now && !t.answered).cloned().collect::<Vec<_>>()) {
+        let went = deliver(&t.service, &t.turn, t.body.clone()).is_ok();
+        change(|all| if let Some(t) = all.tasks.iter_mut().find(|x| x.turn == t.turn) {
+            t.next = if went { 0.0 } else { now + LATER[t.tries.min(LATER.len() - 1)] };
+            t.tries += 1;
+        });
+    }
+}
+
 /// The messages of a chat that its bot has not seen yet are taken back: the user stopped it, or somebody else answers there.
-pub fn take_back(chat: &str) { change(|all| all.tasks.retain(|t| !(t.own && t.chat == chat && t.taken == 0.0 && !t.answered))); }
+pub fn take_back(chat: &str) { change(|all| all.tasks.retain(|t| !(t.own && t.delete.is_empty() && t.chat == chat && t.taken == 0.0 && !t.answered))); }
 
 /// The Bot a chat's work goes to: the one that gave the chat its work, else the first one of its project. With the seat
 /// (empty without a project) comes the service.
@@ -521,8 +568,8 @@ pub fn answered(service: &str, turn: &str, text: &str, undelivered: bool, who: &
         if !who.trim().is_empty() { edit(service, |s| s.main = clamp_chars(who.trim(), 60)); }
         return Ok(());
     }
-    // (its client may send an answer again when it did not hear that it arrived)
-    if task.answered { return Ok(()); }
+    // (its client may send an answer again when it did not hear that it arrived; a Bot that is gone has no chat to tell)
+    if task.answered || !task.delete.is_empty() { return Ok(()); }
     let name = if task.project.is_empty() { name_of(service) } else { manager::of_project(&task.project).map(|m| m.bot.name).nonempty().unwrap_or_else(|| name_of(service)) };
     if !task.job.is_empty() { let _ = manager::own_job(&task.project, &task.job, "", "", if undelivered { manager::STOPPED } else { manager::DONE }, &manager::result_of(&text)); }
     if manager::of_project(&task.project).is_some_and(|m| m.by == service) {
@@ -607,7 +654,7 @@ fn look_for_late(now: f64) {
 
 /// What the user wrote to a bot that looks in by itself, and that got no answer for a day: its chat says so once.
 fn look_for_silence(now: f64) {
-    let quiet = |t: &Task| t.own && !t.answered && !t.late && !t.turn.starts_with(TEST) && now - t.at >= LATE[1];
+    let quiet = |t: &Task| t.own && !t.answered && !t.late && t.delete.is_empty() && !t.turn.starts_with(TEST) && now - t.at >= LATE[1];
     if !read(|all| all.tasks.iter().any(quiet)) { return; }
     let all: Vec<Task> = change(|all| all.tasks.iter_mut().filter(|t| quiet(t)).map(|t| { t.late = true; t.clone() }).collect());
     let mut told = HashSet::new();
@@ -633,5 +680,5 @@ pub fn start_up() {
     // (before the door opens, so none of them is a new one)
     close_old_cards();
     door::start();
-    thread::spawn(|| { sleep(secs(15)); deliver_kept(); loop { sleep(secs(60)); if !agents::shutting() { let now = paths::now_secs(); look_for_late(now); look_for_silence(now); manager::look_for_silent(now); } } });
+    thread::spawn(|| { sleep(secs(15)); deliver_kept(); loop { sleep(secs(60)); if !agents::shutting() { let now = paths::now_secs(); look_for_late(now); look_for_silence(now); say_goodbyes(now); manager::look_for_silent(now); } } });
 }

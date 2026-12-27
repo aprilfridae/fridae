@@ -2946,35 +2946,70 @@ fn a_chat_not_started_yet_just_changes_project_and_a_helper_never_moves() {
     assert!(h.move_to_project(&to).is_err());
 }
 
+/// A project of a test in a folder of its own.
+fn project_for(test: &str, name: &str) -> (PathBuf, String) {
+    let dir = paths::test_dir(test).join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notes.txt"), "x").unwrap();
+    let path = dir.display().to_string();
+    crate::projects::add_with_git(&path, Some("plain"), false).unwrap();
+    (dir, path)
+}
+fn chat_in(path: &str) -> Arc<Agent> {
+    let a = new_agent(None);
+    a.st.lock().unwrap().project = Some(path.to_string());
+    a.put("user", json!({"text": "Make a door"}));
+    a
+}
+
 #[test]
-fn deleting_a_project_closes_its_open_chats_as_the_user_would_and_leaves_the_others() {
-    let dir = paths::test_dir("deleted-project").join("Castle");
-    let other_dir = paths::test_dir("deleted-project").join("Lake");
-    for d in [&dir, &other_dir] {
-        std::fs::create_dir_all(d).unwrap();
-    }
-    let (path, other_path) = (dir.display().to_string(), other_dir.display().to_string());
-    crate::projects::add(&path, Some("plain")).unwrap();
-    let chat_in = |p: &str| {
-        let a = new_agent(None);
-        a.st.lock().unwrap().project = Some(p.to_string());
-        a.put("user", json!({"text": "Make a door"}));
-        a
-    };
-    let (one, two, other) = (chat_in(&path), chat_in(&path), chat_in(&other_path));
-    let open = |a: &Arc<Agent>| agents().iter().any(|b| b.id == a.id);
-    // one of its chats working: nothing happens
+fn deleting_a_project_takes_its_chats_and_its_folder_and_leaves_the_others() {
+    let ((dir, path), (other_dir, other_path)) = (project_for("deleted-project", "Castle"), project_for("deleted-project", "Lake"));
+    let (one, two, other, closed) = (chat_in(&path), chat_in(&path), chat_in(&other_path), chat_in(&path));
+    remove_agent(&closed.id);
+    assert!(chat_exists(&closed.id));
+    // one of its chats works, and has more to do: it is stopped, and no reason to keep the project
     one.st.lock().unwrap().phase = TurnPhase::Running;
-    assert!(delete_project(&path, false).is_err());
-    assert!(open(&one) && open(&two));
-    one.st.lock().unwrap().phase = TurnPhase::Idle;
-    // both idle: the project goes, and its two chats close; the other project's chat stays open
-    delete_project(&path, false).unwrap();
-    assert!(!open(&one) && !open(&two) && open(&other));
-    assert!(one.st.lock().unwrap().closed && two.st.lock().unwrap().closed && !other.st.lock().unwrap().closed);
-    // as a chat the user closed: its log is kept among the saved chats
-    assert!(chat_exists(&one.id));
+    one.queue_first("and a window", Ask::default());
+    assert_eq!(delete_project(&path), projects::Files::Week);
+    assert!(!dir.exists() && other_dir.exists() && !projects::known(&path) && projects::known(&other_path));
+    for a in [&one, &two, &closed] {
+        assert!(get(&a.id).is_none() && !chat_exists(&a.id), "gone from the open and the saved ones");
+        assert!(crate::chat_db::ChatDb::shared().list_summaries("deleted", &[], None).iter().any(|c| c["id"] == a.id.as_str()), "as a chat the user deleted: it can be put back");
+    }
+    assert!(get(&other.id).is_some());
+    // again, as a second window or a slow answer would ask: that is no error
+    assert_eq!(delete_project(&path), projects::Files::None);
     remove_agent(&other.id);
+    projects::forget(&other_path);
+}
+
+#[test]
+fn a_project_without_its_folder_is_taken_off_the_list_with_its_chats() {
+    let (dir, path) = project_for("folder-gone", "Moved");
+    let a = chat_in(&path);
+    std::fs::rename(&dir, dir.with_file_name("Elsewhere")).unwrap();
+    let files = delete_project(&path);
+    assert_eq!((files.said().as_str(), files), ("Its folder was not there any more.", projects::Files::None));
+    assert!(!projects::known(&path) && get(&a.id).is_none() && dir.with_file_name("Elsewhere").is_dir());
+}
+
+#[test]
+fn a_deleted_projects_worktrees_go_with_it() {
+    let (dir, path) = project_for("deleted-trees", "Repo");
+    let git = |at: &Path, args: &[&str]| assert!(projects::git_in(at, args).0, "{args:?}");
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "one"]);
+    let mk = |id: &str| crate::chat_tree::create_using(&dir, id, "git").unwrap();
+    let (one, two) = (mk("c1-gone"), mk("c2-gone"));
+    let (a, b) = (chat_in(&path), chat_in(&path));
+    a.st.lock().unwrap().tree = Some(one.clone());
+    b.st.lock().unwrap().tree = Some(two.clone());
+    // one that git no longer knows (its repository was made anew) goes too
+    std::fs::write(Path::new(&two.path).join(".git"), "gitdir: /nowhere").unwrap();
+    assert_eq!(delete_project(&path), projects::Files::Week);
+    assert!(!Path::new(&one.path).exists() && !Path::new(&two.path).exists() && !dir.exists());
 }
 
 #[test]

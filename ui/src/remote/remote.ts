@@ -11,6 +11,8 @@ import { newId, noSlash, quiet } from "../util";
 
 const cursor: Record<string, number> = {}, boots: Record<string, string> = {}, following = new Set<string>();
 const projs: Record<string, any[]> = {}, hist: Record<string, { chats: any[]; deleted: any[] }> = {};
+/** Deleted here, and still to be deleted on a computer that is away (the app's list, `project_delete::leaving`). */
+let leaving = new Set<string>();
 const stat: Record<string, { at: number; s: any }> = {}, muxDown: Record<string, boolean> = {}, wakers: Record<string, () => void> = {}, asking = new Set<string>();
 let muxUnsupported = false, muxStarted = false, cameFrom: string | null = null, started = false;
 
@@ -168,15 +170,22 @@ async function fetchOnline(path: string, onReply: (id: string, r: any) => void) 
   await Promise.all(ms.map(async (x) => { if (!x.online) return; try { const r = await api(at(x.id, path)); if (r) onReply(x.id, r); } catch {} }));
   return ms;
 }
+const isLeaving = (path: any) => typeof path === "string" && leaving.has(noSlash(path));
+/** Off what is remembered of each computer, which stands in for one that does not answer. */
+export function projectsGone(paths: string[]) {
+  const gone = new Set(paths.map(noSlash));
+  for (const m in projs) projs[m] = projs[m].filter((x) => !gone.has(noSlash(x.path)));
+}
 export async function withProjects(reply: any) {
   const ms = await fetchOnline("/api/projects", (id, r) => { if (Array.isArray(r.projects)) projs[id] = r.projects; });
-  const more = ms.flatMap((x) => projs[x.id] || []);
+  if (Array.isArray(reply?.leaving)) leaving = new Set(reply.leaving.map((x: any) => noSlash(withM(String(x.machine), String(x.path)))));
+  const more = ms.flatMap((x) => projs[x.id] || []).filter((x: any) => !isLeaving(x.path));
   return more.length ? { ...reply, projects: (reply.projects || []).concat(more) } : reply;
 }
 export async function withHistory(saved: any) {
   const ms = await fetchOnline("/api/history", (id, r) => { if (Array.isArray(r.chats)) hist[id] = { chats: r.chats, deleted: r.deleted || [] }; });
   const hs = ms.map((x) => hist[x.id]).filter(Boolean);
-  return hs.length ? { ...saved, chats: (saved.chats || []).concat(...hs.map((h) => h.chats)), deleted: (saved.deleted || []).concat(...hs.map((h) => h.deleted)) } : saved;
+  return hs.length ? { ...saved, chats: (saved.chats || []).concat(...hs.map((h) => h.chats.filter((c: any) => !isLeaving(c.project)))), deleted: (saved.deleted || []).concat(...hs.map((h) => h.deleted)) } : saved;
 }
 
 export type DraftTarget = { from: string; sourcePath: string; projectName: string; to: string };

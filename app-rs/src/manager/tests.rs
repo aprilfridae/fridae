@@ -550,3 +550,21 @@ fn a_chat_that_is_made_again_keeps_its_bots_name() {
     assert_eq!(agents::get(&made[0]).unwrap().name(), "Scout");
     remove_one(&two.seat());
 }
+
+#[test]
+fn a_deleted_project_starts_nothing_while_its_chats_are_stopped() {
+    let _s = serial();
+    let r = Rig::new("deleted");
+    api_post(&json!({"project": r.project, "action": "set", "at_once": 1}));
+    let (a, _b) = (r.start("One", &[]), r.start("Two", &[]));
+    agents::get(&a.chat).unwrap().set_running_for_test(true);
+    let n = bus_len();
+    let before: HashSet<String> = agents::agents().iter().map(|a| a.id.clone()).collect();
+    agents::delete_project(&r.project);
+    chat_ended(&a.chat, &Outcome::Stopped, "");
+    sleep(GATHER * 2);
+    assert!(agents::get(&a.chat).is_none() && agents::get(&r.chat).is_none() && lock(&SAID).iter().all(|(_, t, _)| !t.contains("Do Two")));
+    assert!(agents::agents().iter().all(|a| before.contains(&a.id) || a.project().is_none()), "no chat is made for the job that waited, nor for the manager");
+    assert!(!fs::read_to_string(file()).unwrap().contains("manager-deleted"));
+    assert!(bus_since(n).iter().any(|e| e["kind"] == "manager" && e["manager"]["on"] == false) && bus_since(n).iter().any(|e| e["kind"] == "projects_changed"));
+}

@@ -19,7 +19,7 @@ export type Host = {
   openWaiting(path: string, id?: string): void;
   projectRenamed(path: string, name: string): Promise<void>;
   ink(): string;
-  projectDeleted(path: string): Promise<void>;
+  projectDeleted(paths: string[]): Promise<void>;
   say(text: string): void;
   sayTop(text: string, more?: HTMLElement): void;
   anyBusy(): boolean;

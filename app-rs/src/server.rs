@@ -609,7 +609,7 @@ fn view(path: &str, url: &str) -> Option<Value> {
             let project = agents::get(&chat).and_then(|a| a.work_folder()).or_else(|| crate::turns::saved_project(&chat));
             crate::turns::api(project.as_deref(), rc::query_param(url, "before").unwrap_or(""), rc::query_param(url, "after").unwrap_or(""))
         }
-        "/api/projects" => json!({"projects": projects::list(), "official_plugins":crate::extensions::status(), "default_parent": projects::default_parent().shown(), "default_parent_plain": projects::default_parent_plain().shown(), "git": projects::git_installed()}),
+        "/api/projects" => json!({"projects": projects::list(), "leaving": crate::project_delete::leaving(), "official_plugins":crate::extensions::status(), "default_parent": projects::default_parent().shown(), "default_parent_plain": projects::default_parent_plain().shown(), "git": projects::git_installed()}),
         "/api/codemap" => {
             let project = qp(url, "path");
             if project.is_empty() || !paths::on_local_disk(&project) || !projects::known(&project) { json!({"none": true, "ok": false, "error": "Unknown project."}) } else { crate::codemap::view(&project) }
@@ -938,6 +938,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/shorts/schedule" => crate::shorts_publish::api_post_schedule(body),
         "/api/shorts/stats" => crate::shorts_publish::api_stats(body),
         "/api/project-copy" => crate::project_copy::api(body),
+        "/api/project-delete" => crate::project_delete::api(body),
         "/api/alerts" => crate::alerts::set(body),
         "/api/background-mode" => paths::set_background_mode(body),
         "/api/prompt-suggestions" => paths::set_prompt_suggestions(body),
@@ -1136,7 +1137,8 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
                 "read" => projects::read_bible(&path),
                 "apps" => json!({"ok": true, "apps": projects::open_with()}),
                 "forget" => { projects::forget(&path); ok_json() }
-                "delete" => ok_err(agents::delete_project(&path, flag("trash"))),
+                // (older pages and apps say with `trash` whether the files go too: they always do)
+                "delete" => crate::project_delete::here(&path),
                 _ => err_json("Unknown action."),
             }
         }

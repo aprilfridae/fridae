@@ -9518,27 +9518,36 @@ pub fn restore_chat(chat_id: &str) -> bool {
         }
 }
 
-/// Delete a project after ensuring none of its open chats are busy, then close its idle chats.
-pub fn delete_project(path: &str, trash: bool) -> Result {
-    let in_it = |a: &Arc<Agent>| a.project().is_some_and(|p| projects::same(&p, path));
-    if agents().iter().any(|a| a.busy() && in_it(a)) {
-        bail!("A chat is working in this project. Stop it first.");
+/// Delete a project with all that is its own: its folder, its chats with their worktrees, and its Bots. Chats that work are
+/// stopped first. One that is not on the list is gone already, which is what was asked for.
+pub fn delete_project(path: &str) -> projects::Files {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = lock(&ONE);
+    let Some(saved) = projects::saved_as(path) else { return projects::Files::None };
+    let in_it = |p: &str| projects::same(p, &saved) || projects::same(p, path);
+    // (its manager first: it would start the next job in the place of each chat that is stopped)
+    crate::manager::leaving(&saved);
+    let open: Vec<Arc<Agent>> = agents().into_iter().filter(|a| a.project().is_some_and(|p| in_it(&p))).collect();
+    for a in &open {
+        a.lock().queue.clear(); // what waits there would start its next turn
+        a.stop_with_helpers();
     }
-    // its chats' worktrees go first, while the repository they hang off is still there
-    for a in agents().into_iter().filter(in_it) {
-        if let Some((tree, project, name)) = own_tree(Some(&a), &a.id)
-            && let Err(e) = crate::chat_tree::release(Path::new(&project), &tree, &name)
-        {
-            eprintln!("[chat_tree] a worktree of the deleted project stays: {e}");
-        }
-    }
-    projects::delete(path, trash)?;
-    for a in agents().into_iter().filter(in_it) {
-        if !a.busy() {
-            remove_agent(&a.id);
-        }
-    }
-    Ok(())
+    let end = Instant::now() + if cfg!(test) { millis(300) } else { secs(10) };
+    while open.iter().any(|a| a.worker_pending()) && Instant::now() < end { sleep(millis(50)); }
+    crate::project_scripts::stop_for_project(&saved);
+    let mut chats: Vec<String> = open.iter().map(|a| a.id.clone()).collect();
+    let saved_ones = crate::chat_db::ChatDb::shared().in_projects(in_it);
+    chats.extend(saved_ones.into_iter().filter(|id| !open.iter().any(|a| a.id == *id)));
+    chats.retain(|id| !is_protected_standing_chat(id));
+    // its chats' worktrees go while the repository they hang off is still there: their work is on its branches then
+    let trees: Vec<_> = chats.iter().filter_map(|id| own_tree(get(id).as_ref(), id)).collect();
+    for (tree, project, name) in &trees { let_go(project, tree, name, "deleted project's"); }
+    for id in &chats { delete_chat(id); }
+    for (tree, ..) in &trees { crate::chat_tree::throw_away(tree); }
+    let files = projects::delete(&saved);
+    crate::app_mcp::events::projects_changed();
+    BUS.put("history_changed", json!({}));
+    files
 }
 
 /// Permanently delete a non-persistent helper/subagent chat (open or saved).

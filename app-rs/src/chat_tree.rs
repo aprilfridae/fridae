@@ -485,6 +485,16 @@ pub fn release(project: &Path, tree: &ChatTree, chat_name: &str) -> Result {
     if ok || !path.exists() { Ok(()) } else { Err(format!("Git could not remove the chat's worktree: {}", why.trim())) }
 }
 
+/// What is left of a worktree whose project is deleted (`release` keeps one it could not commit, or whose repository is
+/// gone) goes where the project's files go.
+pub(crate) fn throw_away(tree: &ChatTree) {
+    let path = Path::new(&tree.path);
+    if !under_root(path) { return; }
+    if path.is_dir() && let Err(e) = projects::throw_away(path) { eprintln!("[chat_tree] a deleted project's worktree stays: {e}"); }
+    // (the folder of the repository's worktrees, once it is empty)
+    if let Some(all) = path.parent().filter(|p| under_root(p)) { let _ = fs::remove_dir(all); }
+}
+
 /// The worktree has the chat's own branch checked out (not a detached HEAD a stopped rebase or a checkout left, nor
 /// another branch): what is committed there is what its pull request sends.
 pub(crate) fn valid_worker(tree: &ChatTree) -> bool {

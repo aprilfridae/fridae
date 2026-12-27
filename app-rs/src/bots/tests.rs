@@ -422,7 +422,7 @@ fn it_runs_the_app_from_its_own_chat() {
     let no = at_door("project_delete", json!({"projectId": id, "force": true}));
     assert!(no.to_string().contains("declined") && projects::known(&r.project), "{no}");
     let card = card.join().unwrap();
-    assert!(card["title"] == "Remove project" && card["outside"] == true, "{card}");
+    assert!(card["title"] == "Delete project" && card["outside"] == true, "{card}");
     // one that was open when the app closed is closed at the next start
     home.put("appcard", json!({"card": "left", "title": "Remove project", "outside": true}));
     close_old_cards();
@@ -731,4 +731,66 @@ fn a_bot_answers_here_and_only_what_needs_a_browser_goes_out() {
     assert!(r.m().bot_runs());
     let back = set("fridae");
     assert_eq!((back["manager"]["there"].as_bool(), back["manager"]["by"].as_str()), (Some(false), Some(S)), "it stays a Bot: {back}");
+}
+
+/// The bots that are to be deleted on the service, and whether the message has yet to go out.
+fn goodbyes() -> Vec<(String, bool)> { read(|all| all.tasks.iter().filter(|t| !t.delete.is_empty() && !t.answered).map(|t| (t.delete.clone(), t.next > 0.0)).collect()) }
+
+#[test]
+fn a_deleted_projects_bot_is_deleted_where_it_was_made() {
+    let _s = serial();
+    let bot = connected(200);
+    let (r, never) = (Rig::new("goodbye"), Rig::new("goodbye-never"));
+    r.by_bot();
+    never.helped();
+    manager::bot_is(&r.project, manager::READY, "");
+    let name = r.m().bot.name;
+    // one of the user's AIs answers there since: the Bot is still on the service
+    manager::api_post(&json!({"project": r.project, "action": "set", "by": "fridae"}));
+    agents::delete_project(&never.project);
+    assert!(goodbyes().is_empty(), "one that was never made there is nobody to delete");
+    agents::delete_project(&r.project);
+    assert!(manager::of_project(&r.project).is_none() && agents::get(&r.chat).is_none());
+    assert_eq!(goodbyes(), [(name.clone(), true)]);
+    say_goodbyes(paths::now_secs() + 1.0);
+    let (_, body) = bot.calls.recv_timeout(secs(10)).unwrap();
+    let project = paths::base_name(&r.project);
+    assert_eq!(body["message"], format!("The user deleted the project \"{project}\" in Fridae. Delete my Bot named \"{name}\" for good, if there is one. Delete no other Bot. Then answer with fridae_reply."));
+    assert!(body["to"].is_null(), "it is for the main bot");
+    // it goes out once, and its answer is of no chat
+    say_goodbyes(paths::now_secs() + 1e5);
+    assert!(bot.calls.try_recv().is_err());
+    answered(S, body["turn"].as_str().unwrap(), "Deleted.", false, "Jim").unwrap();
+    assert!(goodbyes().is_empty());
+}
+
+#[test]
+fn a_goodbye_that_does_not_get_through_is_kept_and_a_living_bot_is_spared() {
+    let _s = serial();
+    let _refuses = connected(500);
+    let r = Rig::new("goodbye-later");
+    let more = manager::add_one(&r.project, "Scout", "Answers mail", Some(S)).unwrap();
+    manager::api_post(&json!({"project": r.project, "bot": more.id, "action": "set", "by": S}));
+    manager::bot_is(&more.seat(), manager::READY, "");
+    assert!(manager::remove_one(&more.seat()));
+    let now = paths::now_secs() + 1.0;
+    say_goodbyes(now);
+    assert_eq!(goodbyes(), [("Scout".to_string(), true)]);
+    // as after a restart
+    let saved: All = from_json_lenient(&read_json(file()).unwrap()).unwrap();
+    let t = saved.tasks.iter().find(|t| t.delete == "Scout").unwrap();
+    assert!(t.tries == 1 && t.next == now + 60.0 && t.body["message"].as_str().unwrap().starts_with("The user deleted your Bot \"Scout\" in Fridae. Delete my Bot named \"Scout\""), "{t:?}");
+    say_goodbyes(now + 30.0);
+    assert_eq!(read(|all| all.tasks.iter().find(|t| t.delete == "Scout").unwrap().tries), 1, "not before its time");
+    let _takes = connected(200);
+    // a project has a Bot of that name again
+    let again = manager::add_one(&r.project, "scout", "", Some(S)).unwrap();
+    say_goodbyes(now + 120.0);
+    assert!(goodbyes().is_empty() && _takes.calls.try_recv().is_err());
+    manager::remove_one(&again.seat());
+    assert!(goodbyes().is_empty(), "and that one was not made there yet");
+    // given up on after two weeks
+    delete_bot(S, "Nobody", "x");
+    say_goodbyes(paths::now_secs() + GIVE_UP + 1.0);
+    assert!(goodbyes().is_empty());
 }

@@ -79,6 +79,14 @@ pub struct Bot {
     /// "" (not made yet), "making", "ready" (it has answered) or "failed"
     pub state: String,
     pub error: String,
+    /// it was made on the user's service, whatever `state` says since: it is deleted there with its project
+    pub made: bool,
+}
+impl Bot {
+    /// Whether the service may have it: it answered, or was sent something and has not said that it could not be made.
+    fn there(&self) -> bool { self.made || self.state == READY || self.state == MAKING }
+    /// Nothing is known of it any more, but that it was made.
+    fn forget_state(&mut self) { self.made = self.there(); self.state.clear(); self.error.clear(); }
 }
 pub const MAKING: &str = "making";
 pub const READY: &str = "ready";
@@ -258,10 +266,10 @@ fn bot_name(project: &str) -> String {
 fn give_to_bot(project: &str, service: &str) {
     let name = bot_name(project);
     let chat = change(project, |m| {
-        if m.by != service { m.bot.state.clear(); m.bot.error.clear(); }
+        if m.by != service { m.bot.forget_state(); }
         m.by = service.into();
         if m.bot.name.is_empty() { m.bot = Bot { name, ..Default::default() }; }
-        if m.bot.state == FAILED { m.bot.state.clear(); m.bot.error.clear(); }
+        if m.bot.state == FAILED { m.bot.forget_state(); }
         (m.chat.clone(), m.bot.name.clone())
     });
     if let Some((chat, name)) = chat && let Some(a) = agents::get(&chat) && a.name() == PLAIN { a.rename(&name); a.save(); }
@@ -302,7 +310,7 @@ fn changed_hands(project: &str) {
 }
 /// What is known of a project's Bot.
 pub fn bot_is(project: &str, state: &str, error: &str) {
-    change(project, |m| if m.there && m.by_bot() { m.bot.state = state.into(); m.bot.error = clamp_chars(error.trim(), 300); });
+    change(project, |m| if m.there && m.by_bot() { m.bot.state = state.into(); m.bot.error = clamp_chars(error.trim(), 300); m.bot.made |= state == READY; });
 }
 /// Every project that has no manager gets a Bot. (One the user switched off stays off.)
 pub fn one_for_each() {
@@ -350,6 +358,7 @@ pub fn remove_one(seat: &str) -> bool {
     };
     let Some(m) = gone else { return false };
     tell(seat, &gone_json(seat));
+    delete_there(&m, &format!("The user deleted your Bot \"{}\" in Fridae.", m.bot.name));
     match agents::get(&m.chat) {
         Some(a) if !a.has_talk() => { agents::remove_agent(&m.chat); }
         Some(_) if m.there => left_bot(m.chat, m.bot.name),
@@ -359,7 +368,7 @@ pub fn remove_one(seat: &str) -> bool {
 }
 /// Bots that nobody asked for and that were never written to go, as if they had not been there. Of one service, or "" for all.
 pub fn drop_unused(service: &str) {
-    let unused: Vec<Manager> = read(|all| all.iter().filter(|m| m.unasked && !m.off && m.by_bot() && (service.is_empty() || m.by == service) && m.bot.state.is_empty() && m.jobs.is_empty() && !agents::get(&m.chat).is_some_and(|a| a.has_talk())).cloned().collect());
+    let unused: Vec<Manager> = read(|all| all.iter().filter(|m| m.unasked && !m.off && m.by_bot() && (service.is_empty() || m.by == service) && !m.bot.made && m.bot.state.is_empty() && m.jobs.is_empty() && !agents::get(&m.chat).is_some_and(|a| a.has_talk())).cloned().collect());
     for m in unused {
         { let mut all = lock(&STORE); let list = all.get_or_insert_with(load); list.retain(|x| x.seat() != m.seat()); save(list); }
         tell(&m.seat(), &gone_json(&m.seat()));
@@ -454,15 +463,41 @@ pub fn seats_of(service: &str) -> Vec<String> { read(|all| all.iter().filter(|m|
 /// The chats that a bot runs.
 pub fn bot_chats() -> Vec<String> { read(|all| all.iter().filter(|m| m.there && m.by_bot()).map(|m| m.chat.clone()).collect()) }
 
-/// The project left the app: nothing of its manager is kept.
-pub fn forget(project: &str) {
-    for seat in read(|all| all.iter().filter(|m| projects::same(&m.project, project)).map(Manager::seat).collect::<Vec<_>>()) { turn_off(&seat); }
-    let mut all = lock(&STORE);
-    let list = all.get_or_insert_with(load);
-    let n = list.len();
-    list.retain(|m| !projects::same(&m.project, project));
-    if list.len() != n { save(list); }
+/// A project is being deleted: from now on nothing is started or reported there, while its chats are stopped. (Unlike
+/// `turn_off` nobody takes the talk over: the chat goes too.)
+pub fn leaving(project: &str) {
+    let seats: Vec<String> = {
+        let mut all = lock(&STORE);
+        let list = all.get_or_insert_with(load);
+        let on: Vec<String> = list.iter_mut().filter(|m| !m.off && projects::same(&m.project, project)).map(|m| { m.off = true; m.seat() }).collect();
+        if !on.is_empty() { save(list); }
+        on
+    };
+    for seat in seats { tell(&seat, &gone_json(&seat)); }
 }
+/// The project left the app: nothing of its managers is kept, here or on the service their Bots live on.
+#[cfg(test)]
+pub fn forget(project: &str) { forget_as(project, &projects::name_of(project)); }
+/// `name`: what the project was called, since it is off the list by now.
+pub fn forget_as(project: &str, name: &str) {
+    leaving(project);
+    let gone: Vec<Manager> = {
+        let mut all = lock(&STORE);
+        let list = all.get_or_insert_with(load);
+        let (gone, kept): (Vec<_>, Vec<_>) = mem::take(list).into_iter().partition(|m| projects::same(&m.project, project));
+        *list = kept;
+        if !gone.is_empty() { save(list); }
+        gone
+    };
+    for m in gone { delete_there(&m, &format!("The user deleted the project \"{name}\" in Fridae.")); }
+}
+/// The user's service deletes a Bot that was made there. (Without one connected there is nobody to tell.)
+fn delete_there(m: &Manager, why: &str) {
+    if !m.bot.there() || m.bot.name.is_empty() { return; }
+    if let Some(service) = Some(m.by.clone()).filter(|b| bots::known(b)).or_else(bots::lead) { bots::delete_bot(&service, &m.bot.name, why); }
+}
+/// Whether a project still has a Bot of this name, also one that is switched off.
+pub fn named(name: &str) -> bool { read(|all| all.iter().any(|m| m.bot.name.eq_ignore_ascii_case(name))) }
 
 /// Jobs that are down as working while their chat is not: it was cut off, or ended while nobody listened.
 fn catch_up(m: &Manager) {
@@ -833,7 +868,7 @@ pub fn start_up() {
         // Bots of 3.0.37's first day: every turn of theirs went out. From now on one of the user's AIs answers at once,
         // and is handed what was said.
         for m in read(|all| all.iter().filter(|m| !m.off && !m.there && m.by_bot() && !m.bot.state.is_empty()).cloned().collect::<Vec<_>>()) {
-            change(&m.seat(), |m| { m.bot.state.clear(); m.bot.error.clear(); });
+            change(&m.seat(), |m| m.bot.forget_state());
             if agents::get(&m.chat).is_some_and(|a| a.has_talk()) { left_bot(m.chat, m.bot.name); }
         }
         sleep(secs(20));
