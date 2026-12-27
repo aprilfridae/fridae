@@ -36,3 +36,4 @@
 .gb-list b { font-weight: 500; }
 .gb-list small { font-size: 12.5px; }
 @media (max-width: 640px) { .gb-list button { flex-wrap: wrap; padding: 7px 10px; } .gb-list small { flex-basis: 100%; padding-left: 36px; margin-top: -6px; } }
+.gb-act { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 8px; }

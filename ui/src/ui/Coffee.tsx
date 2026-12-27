@@ -35,8 +35,8 @@ export function errorCopy(raw: string, ai = "The model", signIn = false) {
     ? text : "Check the details before trying again.");
 }
 
-export function Coffee({ icon, title, body, raw, children, extra = "" }: {
-  icon: ErrorIcon; title: string; body: string; raw?: string; children?: ComponentChildren; extra?: string;
+export function Coffee({ icon, title, body, raw, children, steps, extra = "" }: {
+  icon: ErrorIcon; title: string; body: string; raw?: string; children?: ComponentChildren; steps?: ComponentChildren; extra?: string;
 }) {
   const [open, setOpen] = useState(false);
   const details = raw?.trim() && raw.trim() !== body;
@@ -45,6 +45,7 @@ export function Coffee({ icon, title, body, raw, children, extra = "" }: {
     <div class="coffee-copy">
       <strong>{title}</strong>
       <div>{body}</div>
+      {steps && <div class="coffee-steps">{steps}</div>}
       {(children || details) && <div class="coffee-actions">
         {children}
         {details && <button type="button" class="coffee-more" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Hide details" : "Details"}</button>}

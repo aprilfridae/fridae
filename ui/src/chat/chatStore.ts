@@ -36,7 +36,7 @@ const mk = (k: string, more?: Record<string, any>): Row => {
 };
 export function newTl(): Timeline { return { id: ++ids, rows: [], subs: new Set(), follow: true, anchor: null, snapSeq: 0 }; }
 export const tlOf = (p: any): Timeline => p.tl || (p.tl = newTl());
-const changed = (tl: Timeline) => tl.subs.forEach((f) => f());
+export const changed = (tl: Timeline) => tl.subs.forEach((f) => f());
 export function touch(row: Row | null | undefined) { if (!row) return; row.v++; row.on?.(); }
 export function partChanged(row: Row | null | undefined, pt: Part) { pt.v++; touch(row); }
 function put(tl: Timeline, row: Row) { tl.rows.push(row); changed(tl); return row; }
@@ -618,7 +618,8 @@ export function event(p: any, e: any): string | void {
     }
     case "renamed": p.name = e.name; break;
     case "tree": p.tree = { wanted: !!e.wanted, method:e.method, tree: e.tree || null, borrowed: !!e.borrowed, pull: e.pull || null }; if (e.agent === H.current) poke(); break;
-    case "job_result": put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); break;
+    /* (older lines began with a label in brackets: only the name and what came of it are shown) */
+    case "job_result": put(tl, mk("tag", { cls: "tag ai-tag", text: String(e.text || "").replace(/^\[[^:\]]+: (.+) \(\w+\)\]\n/, "$1: ") })); break;
     case "tree_note": put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); p.turn = null; break;
     case "account":
       p.account = e.account; p.accountPick = 0;
@@ -764,7 +765,7 @@ export function event(p: any, e: any): string | void {
     case "blocked": case "refused": break;
     case "error":
       closeStreaming(p, "prose");
-      add(p, part("err", { text: e.text, ai: H.chatAi(p), signIn: e.sign_in && live ? e.sign_in : "", cut: !!e.cut }));
+      add(p, part("err", { text: e.text, ai: H.chatAi(p), signIn: e.sign_in || "", cut: !!e.cut }));
       p.last = e.text === "Stopped." || e.cut ? "Stopped" : "Needs attention"; break;
     case "handed_back": p.last = p.last === "Stopped" ? "Stopped" : "Done"; break;
     case "starting": {

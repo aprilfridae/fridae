@@ -33,3 +33,8 @@ test("no two shortcuts share their keys", () => {
   assert.equal(new Set(SHORTCUTS.map((s) => s.keys)).size, SHORTCUTS.length);
   assert.equal(label("esc esc").toLowerCase(), "esc esc");
 });
+
+test("nothing on the keyboard leads to timed jobs or scripts: those are told to the project's Bot", () => {
+  assert.equal(match(key("j", "KeyJ")), null);
+  assert.ok(!SHORTCUTS.some((s) => /routine|cron|schedul|script/i.test(s.cmd + s.what)));
+});

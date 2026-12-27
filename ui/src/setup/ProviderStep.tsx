@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { host } from "../host";
 import { store, useStore, type Ai } from "../store";
-import { linkLine, noticeOf, openLink, pressOpenCode, pressSignIn, signInConfirm, watchSignIns } from "../ai";
+import { linkLine, noticeOf, openLink, pressOpenCode, pressSignIn, sendCode, signInConfirm, watchSignIns } from "../ai";
 import { firstDefault, providerAction, readyProviders, setupBusy, setupChoices } from "../providerSetup";
 import { AiLogo } from "../ui/AiLogo";
 import { Arrow, Chevron, stroke } from "../ui/icons";
@@ -24,12 +24,9 @@ function Handoff({ provider: [id, name], ai, busy, act, back, error }: {
   const note = noticeOf(id);
   const send = async () => {
     if (!paste.trim()) return;
-    try {
-      const r = await api("/api/signin", { ai: id, action: "paste", text: paste.trim() });
-      if (!r?.ok) { setIssue(r?.error || "The code wasn't accepted. Try again."); return; }
-      setPaste(""); setIssue("");
-      await host.refresh(); watchSignIns();
-    } catch { setIssue("Couldn't reach fridae. Try again."); }
+    const wrong = await sendCode("", id, paste.trim());
+    setIssue(wrong);
+    if (!wrong) setPaste("");
   };
   const message = waiting && (login.link || oc)
     ? (code ? "Enter this code in your browser. This window will update when you’re signed in." : linkLine(id, login, true))
@@ -41,7 +38,7 @@ function Handoff({ provider: [id, name], ai, busy, act, back, error }: {
       <h1 id="ob-title" tabIndex={-1}>Sign in to {name}</h1>
       <p role="status">{message}</p>
       {code && <div class="ob-token"><code>{code}</code><CopyBtn text={code} label="Copy code" /></div>}
-      {waiting && login.url && !login.pasted && <Press cls="pill main" onPress={() => openLink(login.url)}>Open sign-in page {Arrow}</Press>}
+      {waiting && login.url && !login.pasted && <div class="ob-open"><Press cls="pill main" onPress={() => openLink(login.url)}>Open sign-in page {Arrow}</Press><CopyBtn text={login.url} label="Copy link" /></div>}
       {needsPaste && <div class="ob-paste">
         <input class="field" type="text" value={paste} autoComplete="off" spellcheck={false} maxLength={4096} aria-label="Sign-in code or link" placeholder="Paste the code or link here" onInput={e => setPaste(e.currentTarget.value)} />
         <Press disabled={!paste.trim()} onPress={send}>Done</Press>

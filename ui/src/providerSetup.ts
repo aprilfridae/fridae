@@ -14,7 +14,7 @@ export function readyProviders(a: any): string[] {
     if (id.includes(":") || !a.installed[id] || (Array.isArray(a.offered) && !a.offered.includes(id))) return false;
     if (id === "opencode") return !!a.opencode?.signed_in?.length && a.opencode.known !== false && a.opencode.checked !== false && a.opencode.login?.state !== "waiting";
     const s = a.sign_in?.[id];
-    return s?.offered && !s.verify && s.state === "in" && s.login?.state !== "waiting";
+    return s?.offered && !s.verify && !s.expired && s.state === "in" && s.login?.state !== "waiting";
   });
 }
 
@@ -61,7 +61,7 @@ export function providerAction(a: any, id: string) {
     if (s?.known !== false && s?.signed_in?.length && s.checked !== false) return "connected";
     if (s?.checked === false && s?.login?.state === "done") return "checking";
   } else {
-    if (s?.state === "in") return "connected";
+    if (s?.state === "in" && !s.expired) return "connected";
     if (!s?.offered) return "manual";
     if (s.state === "unknown" && !s.checked && s.login?.state !== "failed") return "checking";
   }

@@ -15,7 +15,8 @@ import { openProject } from "../project/strip";
 import { moveChat, moveTargets } from "./moveChat";
 import { stroke } from "../ui/icons";
 import { moveProjectBox } from "./ProjectBar";
-import { managerOf, managersReady } from "../manager/model";
+import { managerOf } from "../manager/model";
+import { anyBot, bots } from "../settings/bots";
 import { openManager } from "../manager/ProjectManager";
 
 type At = Element | { x: number; y: number };
@@ -175,14 +176,14 @@ export function ProjectMenu() {
         {chat && c!.open && item("Rename", () => renameChat(path))}
         {mine && item(pinned ? "Unpin" : "Pin to top", () => { void runChatOp("pin:" + path, "/api/chat-pin", { id: path, on: !pinned }, pinned ? "Could not unpin the chat." : "Could not pin the chat."); back(); })}
         {org && item(unread ? "Mark read" : "Mark unread", () => { void setUnread(path, !unread); back(); })}
-        {(mine || (here && !c!.busy)) && <hr />}
-        {mine && item(c!.busy ? "Stop and settle" : "Settle", () => settleChats([path]))}
+        {((chat && c!.open) || (here && !c!.busy)) && <hr />}
+        {chat && c!.open && item(c!.busy ? "Stop and settle" : "Settle", () => settleChats([path]))}
         {org && asleep && item("Wake now", () => { void wakeChat(path); back(); })}
         {here && !c!.busy && item("Archive", () => void archiveChat(path, c!.name))}
         {(org || moves.length > 0) && <hr />}
         {org && go("Add to group…", "g")}
         {moves.length > 0 && go("Move to", "mv")}
-        {(m.kind === "x" || (chat && !here)) && !isDir && c?.open && item(c.busy ? "Stop and close" : "Close", () => { void api("/api/remove", { agent: path }); back(); })}
+        {m.kind === "x" && c?.open && item(c.busy ? "Stop and close" : "Close", () => { void api("/api/remove", { agent: path }); back(); })}
         {!isDir && c && <><hr />{item(m.kind === "x" ? "Delete expert…" : "Delete chat…", () => askDeleteChat(path), "danger")}</>}
       </>
     );
@@ -192,7 +193,7 @@ export function ProjectMenu() {
     body = path !== "" && (
       <>
         {item("New chat", () => { closeSidebarTray(); host.newChat(path); })}
-        {managersReady.get()[machineOf(path)] && item(managerOf(path) ? "Open its manager" : "Add a manager", () => { closeSidebarTray(); void openManager(path); })}
+        {(managerOf(path) || (!machineOf(path) && anyBot(bots.get()))) && item(managerOf(path) ? "Open its Bot" : "Give it a Bot", () => { closeSidebarTray(); void openManager(path); })}
         <hr />
         {item("Rename", () => renameProject(path))}
         {item("Change icon…", () => openProject({ path, pickIcon: true }))}

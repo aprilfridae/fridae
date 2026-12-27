@@ -1195,6 +1195,12 @@ impl ChatDb {
         self.look(|conn| query_summaries_locked(conn, state, &open_set, archived))
     }
 
+    /// The saved chats of the projects that `which` picks, all of them (`list_summaries` stops at the newest).
+    pub fn in_projects(&self, which: impl Fn(&str) -> bool) -> Vec<String> {
+        let all = self.look(|conn| rows(conn, "SELECT id, project FROM chats WHERE state = 'active' AND persistent = 0 AND project IS NOT NULL", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))));
+        all.into_iter().filter(|(_, p)| which(p)).map(|(id, _)| id).collect()
+    }
+
     #[cfg(test)]
     pub fn list_split_summaries(&self, open: &[String]) -> (Vec<Value>, Vec<Value>) {
         let (active, archived, _) = self.list_history_bundle(open);

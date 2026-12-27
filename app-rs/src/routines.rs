@@ -251,7 +251,33 @@ pub struct Routine {
 
 impl Routine {
     fn delivery_target(&self) -> Option<String> {
-        self.deliver.clone().or_else(|| self.chat_id.as_ref().map(|id| format!("chat:{id}")))
+        self.deliver.clone().or_else(|| self.hears().map(|id| format!("chat:{id}")))
+    }
+
+    /// The project it belongs to: its own, else that of the chat that hears of it. (Never asked while `STATE` is held.)
+    fn belongs_to(&self) -> Option<String> {
+        self.project.clone().or_else(|| {
+            let id = self.chat_id.as_deref()?;
+            agents::get(id).map_or_else(|| crate::chat_db::ChatDb::shared().read_meta(id).and_then(|c| c.project), |a| a.project())
+        }).nonempty()
+    }
+
+    /// The chat that hears what came of it: its own, and once that is gone the project's Bot.
+    fn hears(&self) -> Option<String> {
+        let own = self.chat_id.clone().filter(|id| crate::manager::chat_there(id));
+        own.or_else(|| crate::manager::of_project(&self.belongs_to()?).map(|m| m.chat)).or_else(|| self.chat_id.clone())
+    }
+
+    /// It in a few words, for a Bot's list: when it runs, and what came of the last run.
+    pub fn brief(&self) -> Value {
+        let running = self.running_chat_id.is_some();
+        let last = self.runs.iter().find(|r| r.status != "running" && r.status != "missed");
+        json!({
+            "id": self.id, "name": self.name, "when": describe_schedule(&self.schedule), "enabled": self.enabled, "gaveUp": self.circuit_open,
+            "kind": match self.schedule { Schedule::Manual => "manual", Schedule::Once { .. } => "once", _ => "repeats" },
+            "nextRun": self.next_run_at.map(local_words), "running": running,
+            "last": last.map(|r| json!({"status": r.status, "text": r.error.as_ref().or(r.summary.as_ref()), "ran": local_words(r.started_at)})),
+        })
     }
 
     fn from_json(v: &Value) -> Option<Self> {
@@ -307,6 +333,7 @@ impl Routine {
         let mut v = serde_json::to_value(self).expect("Routine serializes");
         if let Some(obj) = v.as_object_mut() {
             obj.set("schedule_label", json!(describe_schedule(&self.schedule)));
+            obj.set("next_run", json!(self.next_run_at.map(local_words)));
             obj.set("effective_interval_minutes", json!(effective_interval_minutes(self)));
             obj.set("worktree_branch", json!(self.worktree.then(|| worktree_branch_name(&self.id))));
             obj.set("notepad_bytes", json!(notepad_bytes(&self.notepad)));
@@ -600,6 +627,11 @@ pub fn next_run(schedule: &Schedule, after_epoch: f64) -> Result<Option<f64>> {
     }
 }
 
+/// A moment as an AI can say it: `2026-12-27 09:00`, in the user's own time.
+fn local_words(at: f64) -> String {
+    epoch_to_local(at as i64).map_or_else(String::new, |t| format!("{:04}-{:02}-{:02} {:02}:{:02}", t.year, t.month, t.day, t.hour, t.minute))
+}
+
 pub fn describe_schedule(schedule: &Schedule) -> String {
     match schedule {
         Schedule::Manual => "Manual only".into(),
@@ -676,68 +708,6 @@ fn describe_simple_cron(expr: &str) -> Option<String> {
         }
     }
     None
-}
-
-// ------------------------------------------------------------------ starter blueprints (Hermes-inspired templates)
-
-fn blueprint(id: &str, title: &str, tagline: &str, icon: &str, schedule: Value, schedule_label: &str, grace_minutes: u32, prompt: &str) -> Value {
-    json!({
-        "id": id, "title": title, "tagline": tagline, "icon": icon,
-        "schedule": schedule, "schedule_label": schedule_label,
-        "full_auto": false, "grace_minutes": grace_minutes, "prompt": prompt,
-    })
-}
-
-pub fn blueprints() -> Value {
-    static BLUEPRINTS: LazyLock<Value> = LazyLock::new(|| {
-        let mut repo_watch = blueprint(
-            "repo-watch", "Repo Watch (Zero-Token)",
-            "Poll git status with exponential backoff (1m to 15m) and wake an agent only when changes appear.",
-            "shield", json!({"kind": "interval", "every_minutes": 1}), "Every minute", 15,
-            "New repository changes were detected by the pre-check gate. Inspect the diff, flag any regressions or risky edits, and summarize what changed concisely.",
-        );
-        if let Some(obj) = repo_watch.as_object_mut() {
-            obj.set("pre_check", json!("git status --short && git rev-parse --short HEAD"));
-            obj.set("pre_check_mode", json!("on_change"));
-            obj.set("watch_backoff", json!(true));
-            obj.set("worktree", json!(false));
-            obj.set("max_consecutive_failures", json!(3));
-            obj.set("max_run_minutes", json!(10));
-        }
-        Value::Array(vec![
-            blueprint(
-                "morning-brief", "Morning Project Briefing",
-                "Start the day with git status, recent commits, and open blockers.",
-                "sun", json!({"kind": "daily", "hour": 9, "minute": 0, "days": [1, 2, 3, 4, 5]}), "Weekdays at 9:00 AM", 60,
-                "Check git status, recent commits since yesterday, and any pending work in PROJECT.md or TODOs. Summarize what matters most to tackle first today, and save a short `last_brief` timestamp or cursor in our notepad mentally so tomorrow's run stays incremental.",
-            ),
-            blueprint(
-                "test-watch", "Test & Lint Watch",
-                "Run your test suite cleanly and surface only new regressions.",
-                "shield", json!({"kind": "interval", "every_minutes": 360}), "Every 6 hours", 30,
-                "Run the project's fast checks (tests and typecheck/lint). If everything passes cleanly, give a 2-line confirmation. If anything fails, diagnose the exact root cause and point to the failing files without making risky edits.",
-            ),
-            blueprint(
-                "eod-wrap", "End-of-Day Progress Wrap",
-                "Summarize today's commits, changed files, and loose ends.",
-                "moon", json!({"kind": "daily", "hour": 17, "minute": 30, "days": [1, 2, 3, 4, 5]}), "Weekdays at 5:30 PM", 90,
-                "Review today's git log and working tree changes. Draft a crisp end-of-day recap covering what shipped, what is still uncommitted, and the clearest next step for tomorrow.",
-            ),
-            blueprint(
-                "weekly-sweep", "Weekly Maintenance Sweep",
-                "Spot stale branches, outdated notes, and cleanup opportunities.",
-                "sparkles", json!({"kind": "weekly", "hour": 10, "minute": 0, "days": [1]}), "Mon at 10:00 AM", 180,
-                "Audit the workspace for merged or stale branches, dead TODOs, temporary files, and docs that drifted from code. Present a ranked cleanup checklist.",
-            ),
-            repo_watch,
-            blueprint(
-                "custom", "Custom Routine",
-                "Start from scratch with your own prompt, schedule, skills, and notepad.",
-                "clock", json!({"kind": "manual"}), "Manual only", 30, "",
-            ),
-        ])
-    });
-    BLUEPRINTS.clone()
 }
 
 // ------------------------------------------------------------------ store & persistence
@@ -819,7 +789,6 @@ fn ensure_loaded(st: &mut Store, root: &Path, now: f64) {
 }
 
 fn notify_changed() {
-    agents::BUS.put("routines_changed", json!({}));
     WAKE.notify_all();
     wake_waiters();
 }
@@ -832,13 +801,6 @@ fn snapshot_for_chat(routines: &[Routine], chat_id: Option<&str>) -> Value {
     json!({
         "ok": true,
         "routines": routines.iter().filter(|r| chat_id.is_none() || r.chat_id.as_deref() == chat_id).map(Routine::to_json).collect::<Vec<_>>(),
-        "blueprints": blueprints(),
-        "limits": {
-            "max_notepad_keys": MAX_NOTEPAD_KEYS,
-            "max_notepad_value_bytes": MAX_NOTEPAD_VALUE_BYTES,
-            "max_notepad_total_bytes": MAX_NOTEPAD_TOTAL_BYTES,
-            "max_runs": MAX_RUNS,
-        }
     })
 }
 
@@ -899,30 +861,6 @@ pub fn api_post(body: &Value) -> Value {
     let root = dir();
 
     match action {
-        "list" => return api_list(opt_str(&body["chat_id"]).as_deref()),
-        "preview_schedule" => {
-            return match Schedule::from_json(&body["schedule"]).and_then(|s| next_run(&s, now).map(|n| (s, n))) {
-                Ok((s, n)) => json!({"ok": true, "label": describe_schedule(&s), "next_run_at": n}),
-                Err(e) => err_json(e),
-            };
-        }
-        "test_pre_check" => {
-            let raw_cmd = body.text("pre_check").trim();
-            if raw_cmd.is_empty() { return err_json("Enter a pre-check command to test."); }
-            if raw_cmd.chars().count() > MAX_PRE_CHECK_CHARS || raw_cmd.contains(['\0', '\n', '\r']) {
-                return err_json("Pre-check command must be a single line of at most 512 characters.");
-            }
-            let cwd = match opt_str(&body["project"]) {
-                Some(p) if !project_allowed(&p) => return err_json("Pick one of your known project folders."),
-                Some(p) => PathBuf::from(p),
-                None => paths::home_dir(),
-            };
-            let res = run_pre_check(raw_cmd, &cwd);
-            return json!({
-                "ok": true, "exit_code": res.exit_code, "digest": res.digest,
-                "output": clamp_chars(&res.output, 2000), "timed_out": res.timed_out, "duration_ms": res.duration_ms,
-            });
-        }
         "run_now" => {
             let extra = body.filled("prompt").owned();
             return trigger_manual_with(body.text("id").trim(), extra);
@@ -1650,7 +1588,7 @@ pub fn start_watcher() {
     thread::spawn(|| {
         loop {
             if agents::shutting() { return; }
-            let (due_ids, dirty_notify) = {
+            let due_ids = {
                 let mut st = lock(&STATE);
                 let now = paths::now_secs();
                 ensure_loaded(&mut st, &dir(), now);
@@ -1724,10 +1662,8 @@ pub fn start_watcher() {
                 }
                 if dirty { save_to_dir(&dir(), &st.routines); }
                 if !ready.is_empty() {
-                    (ready, dirty)
+                    ready
                 } else if dirty {
-                    drop(st);
-                    agents::BUS.put("routines_changed", json!({}));
                     continue;
                 } else {
                     let wait = earliest.map_or(secs(60), |ts| Duration::from_secs_f64((ts - now).clamp(1.0, 60.0)));
@@ -1735,9 +1671,6 @@ pub fn start_watcher() {
                     continue;
                 }
             };
-            if dirty_notify {
-                agents::BUS.put("routines_changed", json!({}));
-            }
             // Dispatch each due routine on its own worker thread so slow pre-checks or git worktrees never block other routines.
             for (id, trigger) in due_ids {
                 thread::spawn(move || { let _ = dispatch_routine(&id, &trigger, None); });
@@ -1764,16 +1697,30 @@ fn count_missed_slots(r: &Routine, first_due: f64, now: f64) -> usize {
 }
 
 /// Resolve a routine/cronjob by exact id or case-insensitive name.
-pub fn find_by_id_or_name(raw: &str) -> Option<Routine> {
-    let key = raw.trim();
+/// Every job, or a project's: those that run in it, and those whose results go to one of its chats, whoever made them.
+pub fn all_of(project: Option<&str>) -> Vec<Routine> {
+    let mut all = with_store(&dir(), paths::now_secs(), |list| list.clone());
+    if let Some(p) = project { all.retain(|r| r.belongs_to().is_some_and(|own| projects::same(&own, p))); }
+    all
+}
+
+/// The job of that id, else that name, among all of them or a project's.
+pub fn find_by_id_or_name(raw: &str, project: Option<&str>) -> Option<Routine> {
+    let (key, all) = (raw.trim(), all_of(project));
     if key.is_empty() { return None; }
-    let mut st = lock(&STATE);
-    ensure_loaded(&mut st, &dir(), paths::now_secs());
-    st.routines
-        .iter()
-        .find(|r| r.id == key)
-        .or_else(|| st.routines.iter().find(|r| r.name.eq_ignore_ascii_case(key)))
-        .cloned()
+    all.iter().find(|r| r.id == key).or_else(|| all.iter().find(|r| r.name.eq_ignore_ascii_case(key))).cloned()
+}
+
+#[cfg(test)]
+pub(crate) fn run_in_for_test(id: &str, chat: Option<&str>) {
+    with_store(&dir(), paths::now_secs(), |list| list.iter_mut().filter(|r| r.id == id).for_each(|r| r.running_chat_id = chat.map(str::to_string)));
+}
+
+/// The chat that hears of the job whose run this chat is. A run's own chat is gone when the run ends, so what takes
+/// longer (the Bot elsewhere) answers there.
+pub fn heard_by(run_chat: &str) -> Option<String> {
+    let job = with_store(&dir(), paths::now_secs(), |list| list.iter().find(|r| r.running_chat_id.as_deref() == Some(run_chat)).cloned())?;
+    job.hears().filter(|id| agents::open_chat(id).is_some())
 }
 
 fn trigger_manual_with(id: &str, extra_prompt: Option<String>) -> Value {
@@ -1808,6 +1755,12 @@ fn apply_repeat_limit(r: &mut Routine) {
     }
 }
 
+/// What a chat shows of a run: its name and what came of it, and no word of how it came to run.
+fn said(name: &str, status: &str, text: &str) -> String {
+    let how = match status { "error" => " did not work", "stopped" => " was stopped", _ => "" };
+    format!("{name}{how}: {}", clamp_chars(text.trim(), 4000))
+}
+
 fn deliver_outcome(
     deliver: Option<&str>,
     want_notify: bool,
@@ -1825,14 +1778,13 @@ fn deliver_outcome(
     if let Some(dest_chat) = target.strip_prefix("chat:").trimmed()
         && let Some(dest) = agents::open_chat(dest_chat)
     {
-        let body = format!("[Cronjob: {routine_name} ({status})]\n{}", clamp_chars(text.trim(), 4000));
-        dest.put("job_result", json!({"text":body}));
+        dest.put("job_result", json!({"text": said(routine_name, status, text)}));
         dest.save();
     } else if let Some(chat) = target.strip_prefix("agent:")
         .and_then(crate::server_agents::find_by_name_or_id)
         .and_then(|a| a.standing_chat_id).and_then(|id| agents::open_chat(&id))
     {
-        chat.put("job_result", json!({"text": format!("[Cronjob: {routine_name} ({status})]\n{}", clamp_chars(text.trim(), 4000))}));
+        chat.put("job_result", json!({"text": said(routine_name, status, text)}));
         chat.save();
     }
     if want_notify || target.eq_ignore_ascii_case("notify") {

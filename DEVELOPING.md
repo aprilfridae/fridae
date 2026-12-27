@@ -136,7 +136,7 @@ Where things live:
     `List.tsx` (the list and its keys), `rows.tsx` (one small component per kind of row, each a `memo`), `model.ts`
     (the rows as plain values, worked out from the store), `fold.ts` (whose experts are shown, which projects are
     open and which boxes folded, kept on this computer), `order.ts` (the order the user dragged each box's projects
-    into, and the boxes themselves), `drag.ts` (dragging a project, or a box by its heading; Alt+↑/↓) and `ease.ts` (a list easing open and shut), `ProjectMenu.tsx` (the right-click menu of every row: project, chat, expert, No project), `Rename.tsx` (a project's or a chat's name, typed where it stands), `DeleteProject.tsx`, `DeleteChat.tsx` (a chat or expert, here or on another computer, to Deleted), `Foot.tsx` (the
+    into, and the boxes themselves), `drag.ts` (dragging a project, or a box by its heading; Alt+↑/↓) and `ease.ts` (a list easing open and shut), `ProjectMenu.tsx` (the right-click menu of every row: project, chat, expert, No project), `Rename.tsx` (a project's or a chat's name, typed where it stands), `DeleteProject.tsx` (the one question before a project is deleted, from its menu and its panel), `DeleteChat.tsx` (a chat or expert, here or on another computer, to Deleted), `Foot.tsx` (the
     update button, the control center: one switch of the app's places, Chat, Overview, Settings, Usage and, while a
     game is in front, Promos at the end, which grows in and shrinks away; the one in front lit; there is no other
     switch of places, none in the top bar, which only says where you are; then the dot), `Grip.tsx` and `width.ts` (the width: the handle, and
@@ -222,6 +222,27 @@ CSS variables; no component library, no CSS framework. `app.css` is loaded after
 that moves now wins over a rule of the same weight left in `index.html`: move the rules that go together (a media
 query's part for that screen too), and leave what other screens share where it is.
 
+### A new page under an open one (LAN UI Sync)
+
+The files of an open page can be replaced at any time. A desktop copy takes the paired server's page every 5 seconds
+(`app-rs/src/ui_sync.rs`, into `private_dir()/ui-live`), and a server watches its own `ui` folder. Both then send
+`ui_updated`, and the page loads itself again. Fridae itself is not restarted.
+
+- **A file whose name stays is asked for by its content** (`app.js?v=<start of its SHA-256>`; `name_by_content` in
+  `ui/build.py`, also for `app.css`, `themes.js` and `graph3d.js`). WebKit, so the Mac app, takes a script it still has in memory
+  without asking the server, in a page that was just loaded again too, whatever `no-cache` says. It ran the old code beside the
+  new styles, the chunks that code asked for were gone, and presses did nothing until the app was restarted (seen in
+  Playwright's WebKit, 2026-12-26; Chromium asks). Never load such a file by its bare name.
+- **It goes at a quiet moment** (`ui/src/app/fresh.ts`, `inHand`): not under a press, within two seconds of a key, with a
+  recording or an unsent file in the message box, or with words in another field or a selection (those two for five minutes).
+- **It comes back to where the user was**: `keepPlace` on `pagehide`, `takePlace` in `bootView`: the chat, the place in it,
+  the view, open Settings or Stats. Drafts are kept by the message box.
+- **News can be missed**, while a page loads or in a lost stretch of events. `checkFresh` compares the page's own version with
+  `/api/ui-sync/manifest` after the start, after such a stretch and when the window is seen again. A version is tried once.
+- **The version before stays** in `ui-live.prev`, for its chunks alone, until the next one. A chunk that is gone all the same
+  loads the page again (`ui/later.tsx`), and says so if that did not help.
+- A server's `ui` folder may be replaced whole or written file by file: pages hear of it once it is what its `manifest.json` says.
+
 ### The chat (`ui/src/chat/`)
 
 The bar over the tabs, the bar above the conversation, the conversation and the message box. `index.html` keeps two
@@ -265,7 +286,8 @@ empty elements for it (`#top` and `#chat-main`), mounts `chat-top` and `chat` in
   a second): an endless CSS animation of anything but `opacity` or `transform` has the browser style and paint the page
   at every refresh of the screen, 144 times a second on a 144 Hz one. The light over the status words is therefore
   stepped by the stars' loop (`shine` in `Twinkle.tsx`). No rule may match on `[style]`: inside `:has()` it makes every
-  inline style that is written, anywhere, restyle all that is around it.
+  inline style that is written, anywhere, restyle all that is around it. Every `Pace` of the same length draws in the same
+  frame (`Beat`): two loops of thirty frames a second that each kept their own time cost sixty.
 - **What a working chat is doing** (`doing.ts`) is one line in plain words, never a list of steps: a list fills the page
   and says less. `doingOf` gives it to the line under the chat (`NowLine`), the message box and the sidebar's cards. A
   step is said in the AI's own words when it sent some (`say` on a `tool` event: Claude's `description`), else by its
@@ -1486,28 +1508,45 @@ comments and tests only). (OpenCode is different: Fridae's own copy, see the nex
   login`, `cursor-agent login`, and for Gemini `agy acp` with `initialize` and then `authenticate` for the method
   `oauth-personal` ("Log in with Google", from the `authMethods` agy lists). Each tool opens the browser itself and
   waits for it to come back (Claude Code and agy give the page a `localhost` address to return to; Cursor's link carries
-  a challenge and an id instead); nothing is typed. Claude Code also prints a link and "Paste code here if prompted"
-  for a browser on another computer: the app has no place to paste one and shows no link (a link's query is a secret
-  of that sign-in), so that way is not offered; the waiting line says to cancel and try again if no page opened.
-  When the tool ends, whatever it said, the app asks who is signed in and goes by that. A sign-in nobody finishes is
-  ended after ten minutes, and when the app quits. A press while one waits ends it and starts afresh (two presses
-  within three seconds are one).
+  a challenge and an id instead). The link it prints is on the page too, to open or copy when no browser opened, and
+  Claude Code's comes with a box, since the page behind its link shows a code to paste.
+  A press while one waits ends it and starts afresh (two presses within three seconds, from two windows too, are one,
+  and both answer with its link).
+- **No sign-in stands still** (`watch_login`, `login_due`, `login_ended`): one nobody finishes is ended after ten
+  minutes (ChatGPT's after fifteen, as long as its code is good for), one the link way that gave no page after 45
+  seconds, each said as a failed one with its reason. A pasted code nothing came of for 45 seconds, or that the tool
+  refused while it still waits, brings the box back with why. A tool that says someone is signed in (asked every 12
+  seconds, twice in a row, only when nobody was before; never agy) has finished, though its sign-in may never end.
+  What a tool prints is read by `each_line`: line ends, a spinner's returns, a prompt with no line end, bytes that
+  are no text. `reason` keeps the line that says what went wrong, without colours, "Error:" or a program's insides.
+- **"Signed in" is the tool's own word**: when it ends, whatever it said, the app asks who is signed in, up to four
+  times over five seconds as a keychain takes its time. Nobody: the sign-in failed, and says so. The answer to a
+  question from before a sign-out is dropped (`Entry::probe`). A failed try over a sign-in that still works is said for
+  two minutes, with who is still signed in.
+- **A sign-in that ran out** (`turn_refused`, `expired` in the status): a tool only looks at its disk, so it goes on
+  saying "signed in" when the service refuses it. A turn that fails that way marks it: the page asks for a new sign-in
+  and one press starts it, with nothing to confirm. A turn that goes well takes the mark back (`turn_went_well`).
+- **After a sign-in** what chats on that account kept open is let go (`agents::signed_in_again`): a kept process holds
+  the sign-in it began with. A turn that runs is left alone. Models and limits are asked for again.
 - **Never over a sign-in that is there without a second press.** These sign-ins are the user's own, also outside
   Fridae, and finishing a new one replaces the old. So a press first asks the tool who is signed in. Only "nobody"
-  starts the sign-in; any other answer comes back as `confirm` with a line that says so ("Claude says it is signed in
+  starts the sign-in (and no answer, for an added account or one just known to be signed out: there is nothing to
+  lose); any other answer comes back as `confirm` with a line that says so ("Claude says it is signed in
   as ... Signing in again replaces that sign-in, also outside Fridae. Press again to go on."), and the second press
   sends `sure`. Not measured: whether a tool keeps the old sign-in when a new one is started and cancelled (it takes
   a sign-in to lose). It can be measured safely on a second account's folder once the user has signed one in.
-- **The page**: `status.ai.sign_in` (`offered`, `state`, `who`, `kept_key`, `login`). `aiNotice(ai)` shows "Not signed
-  in." with Sign in, "Sign in on the page that opened in your browser. If none opened, cancel and try again." with
-  Cancel (first, whatever the status says), the confirm line with "Sign in anyway", or "The sign-in did not finish.
-  Try again.", in the picker and in the AI's row in Setup, Connections, whose own line adds "Signed in as <account>."
+- **The page**: `status.ai.sign_in` (`offered`, `state`, `who`, `expired`, `kept_key`, `login`). `signInView(computer, ai)`
+  in `ui/src/ai.ts` says where a sign-in stands, the same for Settings, the model picker and the error in a chat;
+  `ui/src/ui/SignInSteps.tsx` shows one that waits: the line, the code, the box, the link (open or copy), Cancel. A
+  chat's error does the whole sign-in in place, on the computer the chat runs on, and ends in "You're signed in" with
+  Try again.
   With a key on this computer that the switch keeps from the AI, "Not signed in." names the switch.
 - **A failed turn** (`signin::failure`, `Agent::put_failure`, the error event's `sign_in`): only Claude Code's plain
   "Not logged in" becomes "Claude is not signed in. Sign in, then send your message again." with the button. Its
   other lines that end in "Please run /login" (a key that is not valid, an account without access) keep the tool's
   words, and get the button only when the last status was an account's, not a key's or a gateway's. Cursor's and
-  Gemini's signed-out lines are the app's own, with the button.
+  Gemini's signed-out lines are the app's own, with the button, and so are ChatGPT's (`codex::signed_out`) and
+  OpenCode's (`opencode::SIGNED_OUT`), which used to send people to a terminal or to Setup.
 - **The button starts one kind of sign-in**: the tool's default (a Claude account, a Cursor account, a Google
   account). People on an API key, a company gateway or an Enterprise plan sign in in the tool itself; the Guide says so.
 - **Windows** offers sign-in for installed CLIs. Cursor can be installed and authenticated, but is excluded
@@ -2616,15 +2655,16 @@ order of its calls follow t3code's OpenCode 2.x provider (ideas, not code; see T
 A project can have one chat that the user tells what they need, and that gets it done through the project's other chats
 (`app-rs/src/manager/`, `ui/src/manager/`). It is off until it is switched on in the project's panel or menu.
 
-- **It is a chat, not a kind of agent.** An ordinary chat with standing instructions (`text/manager.txt`) and one more tool,
-  `project_manager`, which only a manager's chat is shown. It has no panel of its own: the separate always-on agents were
+- **It is a chat, not a kind of agent.** An ordinary chat with standing instructions (`text/manager.txt`) and two more tools,
+  `project_manager` and `project_scripts`, which only a manager's chat is shown. It has no panel of its own: the separate always-on agents were
   removed for being a second place for the same thing.
 - **Jobs** (`Job`) are kept in `private_dir()/managers.json` (0600), not in the chat. Past "Chats at once" they wait and start
   by themselves (`pump`). One that comes `after` others starts once those are done *and* the manager had a turn that went
   well since (`checked`), so it can send work back before anything is built on it.
 - **Nobody waits or polls.** `Agent::after_turn` says when a chat stopped (`chat_ended`). Chats that stop within four seconds
   are told in one message, never while the manager works (its turn's end asks again). What it has yet to hear is kept with
-  the jobs (`news`, `told`) and is gone only after a turn that went well, so a usage limit or a restart loses nothing. A chat
+  the jobs (`news`, `told`) and is gone only after a turn that went well, so a usage limit or a restart loses nothing. A job
+  whose whole last reply it read inside such a turn counts as told too (`saw`), or the user would hear of it twice. A chat
   the user stopped is not reported. A job that stopped 12 times without a word from the user no longer wakes it, and nor
   does anything after 40 reports: AIs could go on all night.
 - **Work before it.** Each job has its own worktree, made from the main branch, so what an earlier job did is missing from it
@@ -2632,13 +2672,58 @@ A project can have one chat that the user tells what they need, and that gets it
   uncommitted is committed on its own branch.
 - **The page** shows the jobs over the message box, one row for a chat and never a chat's steps, and the manager's card above
   the sidebar's sections.
+- **Schedules and scripts are the Bot's.** The user has no page, command or shortcut for them: they say what should run and
+  when, and the Bot sees to it and says in words what there is. What runs them is as it was: `routines.rs` (`work/routines/routines.json`) and
+  `project_scripts.rs` (`fridae.json`, `t3.json` and `work/project-scripts.json`, with their set-up and clean-up of a chat's
+  worktree). Neither has an address of its own on the page's server any more.
+  - `cronjob` is every chat's. For a manager it has all the jobs of its project and no others (`cron::Reach`): those with
+    that `project`, and those told in one of its chats, whoever made them. What it makes belongs to the project and is told
+    in its chat; a job whose chat is gone is told in the first Bot's (`Routine::hears`).
+  - `project_scripts` starts a script in the project's folder, where it outlives every chat, or with `chatId` in a chat's own
+    copy, where it ends with the chat. Deleting a job or a script asks with a card, as every delete by an AI does.
+  - A manager has both from the start (`MANAGERS` in `app_mcp/http.rs`); Gemini gets a short form of `cronjob`, since it
+    cuts a long list.
+  - A run's own chat is gone when the run ends. So `ask_bot` in one is answered to the chat that hears of the job
+    (`routines::heard_by`): that is how work with a browser or an account runs on a schedule.
+  - **Nothing on the page names them**: no list, mark or notice. What came of a run is a plain line in its chat (`routines::said`),
+    and the tool's rows and cards there say "job" and "command".
+  - **A project without a Bot** keeps its schedules running: a job's own chat and the alert say what came of it, and any chat
+    can still change it with `cronjob`. The same goes for jobs of no project.
 
-**Who runs it** is picked in the project's panel: one of the user's bots, once connected, or Claude, ChatGPT or Gemini.
+**Who answers** is picked in the project's panel: Claude, ChatGPT or Gemini here, or the user's Grok Bot itself (`Manager.there`).
+Here is the default, for speed: measured on 26 December 2026 with a real Grok Bot, a one-word answer took 46 s by way of the main
+Bot and the project's own one, 11 s from the main Bot, and 2 s from Claude here. Others measured the same for a bot that
+passes messages on (github.com/ramarivera/grok-bot-bridge: 44 and 47 s). It is a Bot either way (`Manager.by`): what needs a
+browser, mail or an account goes out with `ask_bot`, to the main Bot and with no other in between, and stands among the jobs
+by itself (`Task.job`).
 
 **More than one.** A project has a first manager and may have more, each with a name, a part of the work, a chat, jobs and
 settings of its own (`add_one`, `ui/src/manager/NewBot.tsx`: the + over the chats). Everything in `manager/mod.rs` that takes
 a `project` takes a *seat*: the project's path for its first one, and path + U+001F + id for another. `folder(seat)` is the
 path, `seat_id(seat)` what a bot is told. On the page it is `Manager.key`.
+
+## Deleting a project
+
+There is one way, **Delete**, and it takes everything: the folder, the chats (to Deleted, as a chat the user deletes), their
+worktrees and the project's Bots. `agents::delete_project` does it on one computer, `project_delete.rs` on all of them.
+
+- **It cannot fail for the project.** One that is on the list always leaves it. What became of the files is told in a sentence
+  (`projects::Files`): a folder that is gone, moved or on a disk that is not there has nothing to throw away; one that holds
+  the home folder, Fridae's own folders or another project stays (`trash_refusal_with`), and so does what a project that is a
+  link leads to. One that is not on the list is gone already. `trash` in the request is from older pages and is ignored.
+- **In this order**: its managers go quiet (`manager::leaving`: they would start the next job for each chat that is stopped),
+  its chats and scripts are stopped, the worktrees go while their repository is still there, then the chats, the folder, the
+  list, the Bots.
+- **Where files go**: the system's trash. A Linux computer without `gio` or `kioclient`, or with one that refuses this disk,
+  gets `trash.rs`: the freedesktop trash in the home folder, or for good when that is on another disk. What Fridae put there is
+  noted in `private_dir()/trash.json` and goes for good after 7 days, only while its .trashinfo is word for word the same.
+- **Several computers.** A sidebar row stands for the copies of one name on every computer (`copiesOf` in
+  `ui/src/project/remove.ts`), so deleting only one left the row there. The question names each computer and its folder, all
+  picked. The page asks its own app once (`POST /api/project-delete`, not for paired computers), which asks the others. One that
+  does not answer waits in `private_dir()/project-deletes.json`, is asked again by the 20-second round, and is left out of
+  the page's lists meanwhile (`leaving` in `/api/projects`). Should another project be in that folder by then, it is left alone.
+- **An older app over there** knows `{action: "delete", trash: true}` alone, and refuses a missing folder, a computer without a
+  trash and a chat that works. The first two are asked again without `trash`, the last waits. Its chats are deleted one by one.
 
 ## Bots
 
@@ -2652,8 +2737,11 @@ Events, a key in the address, plain HTTP) and wait there until they have been tr
   Kept in `private_dir()/bots.json` (0600).
 - **Every project has a Bot** (`manager::one_for_each`) on the service the user prefers, unless they switched that off. It
   costs nothing until it is first written to. One nobody asked for (`unasked`) and never wrote to goes when its service does.
-- **A message says who it is for.** `to` is the Bot's name and `brief` what it is there for. The user's main Bot
+- **A message says who it is for**, when a project's Bot answers there itself. `to` is the Bot's name and `brief` what it is there for. The user's main Bot
   there passes it on, and makes that Bot first when there is none. So nothing here has to know whether it still exists.
+- **A Bot goes with its project** (or alone, `remove_one`). Nothing can delete a Grok Bot from here, so the user's main Bot is
+  told to, by its name (`delete_bot`): only for one that was made there (`Bot::made`, which outlives `state`), never while a
+  project has a Bot of that name. It is a `Task` of no chat, tried again for two weeks until it went out.
 - **Nobody can call a bot and wait.** A Grok Bot has no API (xAI's docs, 26 December 2026). A message goes out to the webhook
   of one of the main Bot's routines, which answers 200 and nothing more, and the answer comes by `fridae_reply` with the
   message's turn: one without a known turn, or of another service, reaches nobody, and the same one twice counts once. One
@@ -2661,8 +2749,9 @@ Events, a key in the address, plain HTTP) and wait there until they have been tr
 - **The door** (`door.rs`, `127.0.0.1:47540`) is what the user's https address leads to: MCP at `/bot/mcp` with a bearer key,
   nothing else. Never point such an address at the app's own port. It reads its requests itself: tiny_http sets aside as much
   memory as a request says it will send, which let a stranger without a key end the whole app.
-- **What a bot may do**: Fridae's own tools (`FRIDAE`: chats, projects, settings, the theme) unless the user switched that
-  off for its service, and the jobs of the projects whose Bot lives there. Nothing that runs commands or code itself. What
+- **What a bot may do**: Fridae's own tools (`FRIDAE`: chats, projects, settings, the theme, and `cronjob` for the projects it
+  runs) unless the user switched that off for its service, and the jobs of the projects whose Bot lives there. Nothing that
+  runs commands or code itself: not `project_scripts`, and `cronjob` there refuses `script`, `no_agent` and `verify_cmd`. What
   always needs the user's yes asks in the chat it is about. A chat it starts runs Full auto, so a key is worth the computer:
   32 random bytes, shown once, kept as a hash.
 - **Any chat can hand its project's Bot work** with the tool `ask_bot`, shown only once one is connected. The answer is kept
@@ -2671,7 +2760,9 @@ Events, a key in the address, plain HTTP) and wait there until they have been tr
 
 **Their faces** (`ui/src/ui/BotFace.tsx`, `botMotion.ts`) are all the same circle in the project's main colour
 (`mainColor.ts`). `Life` is one face worked out from time alone, and tested so; one loop draws those in sight and sleeps
-until the next blink.
+until the next blink. They are on the page all day, so they must cost next to nothing: thirty frames a second (more only while
+they follow the pointer, hop or are glad), nothing written that did not change, and less looking round once the pointer has
+been still for twenty seconds (`quiet`). Six of them on a page where nothing happened took a quarter of a core before that.
 
 ## The learning loop
 

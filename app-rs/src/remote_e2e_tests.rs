@@ -222,11 +222,13 @@ struct Host {
     _key: TestKey,
 }
 
-fn host(name: &str) -> Host {
+fn host(name: &str) -> Host { host_before(name, host_local) }
+/// The same, in front of a local server of the test's own (`local`, which gets the host's folder and gives its port).
+fn host_before(name: &str, local: impl FnOnce(std::path::PathBuf) -> u16) -> Host {
     let dir = fresh(&format!("remote-e2e-host-{name}"));
     let key = TestKey(format!("Fridae remote control test {}", rc::random_hex(4)));
     let cert = cert::load_or_make(&dir, &key.0).expect("a test certificate");
-    let local = host_local(dir.clone());
+    let local = local(dir.clone());
     let pairing = Arc::new(Mutex::new(Pairing::load(&dir)));
     let offers = Arc::new(Book::open(&dir.join("machines.json")));
     let kept = offers.clone();
@@ -544,4 +546,121 @@ fn remote_e2e_keepalive_pools_tls_and_rediscovers_moved_port() {
     assert_eq!(now["port"], h1.port);
     assert_eq!(now["online"], true);
     assert_eq!(page(port, "GET", &format!("{m}/api/echo"), &[], b"").status, 200);
+}
+
+// ---- deleting a project on several computers (`project_delete`) ----
+
+/// What waits to be deleted is one list for the app: these tests take turns with it.
+static DELETES: Mutex<()> = Mutex::new(());
+type Asked = Arc<Mutex<Vec<(String, Value)>>>;
+
+/// The other computer's app, answering as `says` does ((status, body) for a path and what was sent), and what it was asked.
+fn other_app(name: &str, says: impl Fn(&str, &Value) -> (u16, Value) + Send + 'static) -> (Host, Arc<Book>, Asked) {
+    let asked: Asked = Arc::default();
+    let kept = asked.clone();
+    let h = host_before(name, move |_| {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        thread::spawn(move || for mut req in server.incoming_requests() {
+            let mut body = String::new();
+            let _ = req.as_reader().read_to_string(&mut body);
+            let sent: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let (status, said) = says(req.url(), &sent);
+            if req.method() == &tiny_http::Method::Post { kept.lock().unwrap().push((req.url().to_string(), sent)); }
+            let _ = req.respond(tiny_http::Response::from_string(said.to_string()).with_status_code(status).with_header(header("Content-Type", "application/json")));
+        });
+        port
+    });
+    let book = client_book(name);
+    find_and_pair(&h, &book, &rc::identity());
+    (h, book, asked)
+}
+/// A project in a folder of its own, saved in this app's list (which both computers of a test share).
+fn a_project(name: &str) -> String {
+    let dir = fresh(&format!("remote-e2e-project-{name}"));
+    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    let path = dir.display().to_string();
+    crate::projects::add_with_git(&path, Some("plain"), false).unwrap();
+    path
+}
+fn delete_on(book: &Book, name: &str, copies: &[(&str, &str)]) -> String {
+    let r = crate::project_delete::on_all(book, &json!({"name": name, "copies": copies.iter().map(|c| json!({"machine": c.0, "path": c.1})).collect::<Vec<_>>()}));
+    assert_eq!(r["ok"], true, "{r}");
+    r["said"].as_str().unwrap().to_string()
+}
+fn waits_for(path: &str) -> bool { crate::project_delete::leaving().as_array().unwrap().iter().any(|w| w["path"] == path) }
+
+#[test]
+fn remote_e2e_a_project_is_deleted_on_every_computer_it_is_on() {
+    let _one = DELETES.lock().unwrap_or_else(|e| e.into_inner());
+    // the other computer's app is as new as this one
+    let (_h, book, asked) = other_app("delete-both", |url, sent| if url == "/api/project" { (200, crate::project_delete::here(sent["path"].as_str().unwrap())) } else { (404, json!({"error": "not found"})) });
+    let (mine, theirs) = (a_project("tide-here"), a_project("tide-there"));
+    let said = delete_on(&book, "tide", &[("", &mine), (HOST_ID, &theirs)]);
+    assert_eq!(said, "tide is deleted. Its files are in the Trash for 7 days.");
+    for p in [&mine, &theirs] { assert!(!std::path::Path::new(p).exists() && !crate::projects::known(p) && !waits_for(p), "{p}"); }
+    assert_eq!(asked.lock().unwrap()[0].1, json!({"action": "delete", "path": theirs, "trash": true}), "what an older app understands too");
+    // a computer that is no longer paired here: nobody to ask, and no error
+    assert_eq!(delete_on(&book, "tide", &[("nobody", "/x/tide")]), "tide is deleted.");
+    assert!(!waits_for("/x/tide"));
+}
+
+#[test]
+fn remote_e2e_a_computer_that_is_away_deletes_its_copy_when_it_is_back() {
+    let _one = DELETES.lock().unwrap_or_else(|e| e.into_inner());
+    let (h, book, asked) = other_app("delete-away", |url, sent| match url {
+        "/api/project" => (200, crate::project_delete::here(sent["path"].as_str().unwrap())),
+        "/api/projects" => (200, json!({"projects": [{"path": "/home/me/isles", "name": "Another one"}, {"path": "/home/me/again", "name": "again", "added": crate::paths::now_secs() + 60.0}]})),
+        _ => (404, json!({"error": "not found"})),
+    });
+    let theirs = a_project("away");
+    book.set_port(HOST_ID, TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
+    assert_eq!(delete_on(&book, "away", &[(HOST_ID, &theirs)]), "away will be deleted on Desk when that computer is back.");
+    delete_on(&book, "isles", &[(HOST_ID, "/home/me/isles")]);
+    delete_on(&book, "again", &[(HOST_ID, "/home/me/again")]);
+    assert!(waits_for(&theirs) && std::path::Path::new(&theirs).is_dir());
+    let kept = std::fs::read_to_string(crate::paths::private_dir().join("project-deletes.json")).unwrap();
+    assert!(kept.contains("remote-e2e-project-away"), "a restart does not lose it: {kept}");
+    // still away: it goes on waiting
+    crate::project_delete::catch_up(&book);
+    assert!(waits_for(&theirs));
+    book.set_port(HOST_ID, h.port);
+    remote_client::check_all_within(&book, Duration::from_secs(5));
+    crate::project_delete::catch_up(&book);
+    assert!(!waits_for(&theirs) && !std::path::Path::new(&theirs).exists() && !crate::projects::known(&theirs));
+    // a folder that holds another project by now is not what the user deleted
+    assert!(!waits_for("/home/me/isles") && !asked.lock().unwrap().iter().any(|(_, sent)| sent["path"] == "/home/me/isles"));
+    // nor is one of the same name that was made there since
+    assert!(!waits_for("/home/me/again") && !asked.lock().unwrap().iter().any(|(_, sent)| sent["path"] == "/home/me/again"));
+}
+
+#[test]
+fn remote_e2e_an_older_app_deletes_a_project_as_far_as_it_can() {
+    let _one = DELETES.lock().unwrap_or_else(|e| e.into_inner());
+    let busy = Arc::new(Mutex::new(true));
+    let works = busy.clone();
+    // 3.0.37, word for word
+    let (_h, book, asked) = other_app("delete-old", move |url, sent| match (url, sent["path"].as_str().unwrap_or(""), sent["trash"] == true) {
+        ("/api/project", "/p/gone", true) => (200, json!({"ok": false, "error": "That folder is no longer there. Remove it from Fridae instead."})),
+        ("/api/project", "/p/server", true) => (200, json!({"ok": false, "error": "Fridae found no way to move folders to the Trash on this computer. Remove the project from Fridae, then move its folder to the Trash in your file manager."})),
+        ("/api/project", "/p/unknown", _) => (200, json!({"ok": false, "error": "That is not one of your projects."})),
+        ("/api/project", "/p/busy", _) if *works.lock().unwrap() => (200, json!({"ok": false, "error": "A chat is working in this project. Stop it first."})),
+        ("/api/project", ..) | ("/api/delete-chat", ..) => (200, json!({"ok": true})),
+        ("/api/history", ..) => (200, json!({"chats": [{"id": "c1", "project": "/p/fine"}, {"id": "c2", "project": "/p/other"}]})),
+        ("/api/projects", ..) => (200, json!({"projects": [{"path": "/p/busy", "name": "busy"}]})),
+        _ => (404, json!({"error": "not found"})),
+    });
+    let sent = |path: &str| asked.lock().unwrap().iter().filter(|(_, s)| s["path"] == path).map(|(_, s)| s["trash"] == true).collect::<Vec<_>>();
+    assert_eq!(delete_on(&book, "fine", &[(HOST_ID, "/p/fine")]), "fine is deleted.");
+    assert_eq!(asked.lock().unwrap().iter().filter(|(u, _)| u == "/api/delete-chat").map(|(_, s)| s.clone()).collect::<Vec<_>>(), [json!({"id": "c1", "confirm": "delete"})], "its chats, and no other");
+    assert_eq!(delete_on(&book, "gone", &[(HOST_ID, "/p/gone")]), "gone is deleted.");
+    assert_eq!(sent("/p/gone"), [true, false]);
+    assert_eq!(delete_on(&book, "server", &[(HOST_ID, "/p/server")]), "server is deleted. On Desk its files stay in /p/server: fridae on that computer needs its update to delete them.");
+    assert_eq!(delete_on(&book, "unknown", &[(HOST_ID, "/p/unknown")]), "unknown is deleted.");
+    assert_eq!(delete_on(&book, "busy", &[(HOST_ID, "/p/busy")]), "busy will be deleted on Desk when its chat there is finished.");
+    crate::project_delete::catch_up(&book);
+    assert!(waits_for("/p/busy"));
+    *busy.lock().unwrap() = false;
+    crate::project_delete::catch_up(&book);
+    assert!(!waits_for("/p/busy"));
 }

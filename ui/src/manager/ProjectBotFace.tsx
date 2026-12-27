@@ -13,8 +13,8 @@ export function ProjectFace({ project, size, mood, done }: { project: string; si
   return <BadgeFace badge={projectBadgeFor(useStore("projects"), project, projectName(project))} size={size} mood={mood} done={done} />;
 }
 export function BotFaceOf({ m, size }: { m: Manager; size: number }) {
-  const n = countJobs(m, useStore("chats"));
-  return <ProjectFace project={m.project} size={size} mood={moodOf(m, n)} done={n.done} />;
+  const chats = useStore("chats"), n = countJobs(m, chats);
+  return <ProjectFace project={m.project} size={size} mood={moodOf(m, n, !!chats.find((c) => c.id === m.chat)?.busy)} done={n.done} />;
 }
 /** By the Bot's name, for where only that is known: over its replies (`still`: as it was said, not how it is now). */
 export function ProjectBotFace({ bot, size, still }: { bot: string; size: number; still?: boolean }) {
@@ -26,6 +26,6 @@ export function BotHello({ m, cls }: { m: Manager; cls: string }) {
   return <div class={cls + " bot-hello"}>
     <BotFaceOf m={m} size={72} />
     <h1>{m.bot?.name}</h1>
-    <p class="lede">{m.role ? m.role + "." : `Tell it what you need for ${projectName(m.project)}. It puts chats to work, does what needs a browser, your mail or your accounts itself, and reports back here.`}</p>
+    <p class="lede">{m.role ? m.role + "." : `Tell it what you need for ${projectName(m.project)}. It puts chats to work, gets what needs a browser, your mail or your accounts done, and reports back here.`}</p>
   </div>;
 }

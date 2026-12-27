@@ -45,7 +45,7 @@ export function NewBot() {
       <label class="nb-f"><span>Name</span><input class="field" id="nb-name" maxLength={40} autocomplete="off" placeholder="Scout" value={name} onInput={(e) => setName(e.currentTarget.value)} onKeyDown={enter} /></label>
       <label class="nb-f"><span>What is it for?</span><input class="field" id="nb-role" maxLength={300} autocomplete="off" placeholder="Answers support mail" value={role} onInput={(e) => setRole(e.currentTarget.value)} onKeyDown={enter} /></label>
       {!a.project && <label class="nb-f"><span>Project</span><select class="r-sel" id="nb-project" value={project} onChange={(e) => setProject(e.currentTarget.value)}>{here.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}</select></label>}
-      {ready.length > 0 && <label class="nb-f"><span>Lives on</span><select class="r-sel" id="nb-by" value={by || lead} onChange={(e) => setBy(e.currentTarget.value)}>{ready.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}<option value="fridae">This computer, with one of your AIs</option></select></label>}
+      {ready.length > 1 && <label class="nb-f"><span>Browser and accounts</span><select class="r-sel" id="nb-by" value={by || lead} onChange={(e) => setBy(e.currentTarget.value)}>{ready.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>}
     </ModalShell>
   );
 }

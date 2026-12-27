@@ -3,6 +3,7 @@
 use std::{
     io::{BufRead, BufReader},
     process::ChildStdin,
+    sync::atomic::AtomicU64,
 };
 
 use crate::prelude::*;
@@ -15,6 +16,15 @@ const LOGIN_WAIT: Duration = secs(10 * 60);
 pub const CHECK_WAIT: Duration = secs(30);
 const SAME_CLICK: Duration = secs(3);
 const LINK_WAIT: Duration = secs(8);
+/// A tool that has shown no page to sign in on by now is not going to.
+const LINK_GIVE_UP: Duration = secs(45);
+/// How long a pasted code may be looked at before the box comes back.
+const PASTE_WAIT: Duration = secs(45);
+/// How often a waiting sign-in is looked at, and its tool asked whether it is done after all.
+const LOOK: Duration = if cfg!(test) { millis(100) } else { secs(1) };
+const ASK_MEANWHILE: Duration = if cfg!(test) { millis(300) } else { secs(12) };
+/// How long the reason of a sign-in that failed over one that still works stays on the page.
+const FAILED_SHOWN: Duration = secs(2 * 60);
 pub const PASTE_MOST: usize = 4096;
 const CLAUDE_KEY_METHODS: [&str; 4] = ["api_key", "oauth_token", "api_key_helper", "third_party"];
 const CLAUDE_SIGNED_OUT: &str = "Claude is not signed in. Sign in, then send your message again.";
@@ -71,6 +81,8 @@ pub struct Answer {
 
 #[derive(Default)]
 struct Login {
+    /// Which sign-in this is: whatever an older one still has to say is not about it.
+    run: u64,
     pid: Option<u32>,
     state: &'static str,
     message: String,
@@ -80,10 +92,16 @@ struct Login {
     code: String,
     input: Option<ChildStdin>,
     pasted: bool,
+    pasted_at: Option<Instant>,
+    ended: Option<Instant>,
 }
 
 #[derive(Default)]
 struct Entry {
+    /// The question that is out: an answer to an older one (from before a sign-out, say) is not taken.
+    probe: u64,
+    /// The service refused this sign-in in a turn. The tool goes on calling it signed in: it only looks at its disk.
+    refused: bool,
     known: Known,
     by_key: bool,
     verify: bool,
@@ -95,6 +113,11 @@ struct Entry {
 }
 
 static STATE: Mutex<Option<HashMap<&'static str, Entry>>> = Mutex::new(None);
+
+fn next_run() -> u64 {
+    static RUN: AtomicU64 = AtomicU64::new(1);
+    RUN.fetch_add(1, Ordering::SeqCst)
+}
 
 fn with<R>(ai: &str, f: impl FnOnce(&mut Entry) -> R) -> Option<R> {
     let key = valid(ai)?;
@@ -125,6 +148,15 @@ pub fn same_as_first(id: &str) -> bool {
     let earlier: Vec<String> = accounts::list(ai).into_iter().take_while(|n| n != name).map(|n| accounts::id_of(ai, &n)).collect();
     same_identity(&identity(ai), &mine) || earlier.iter().any(|e| same_identity(&identity(e), &mine))
 }
+
+/// A turn failed because the service refused this sign-in. The next press starts a new one without asking twice.
+pub fn turn_refused(id: &str) {
+    with(id, |e| e.refused = true);
+    check(id, true);
+}
+
+/// A turn went well: whatever was refused before, this sign-in works.
+pub fn turn_went_well(id: &str) { with(id, |e| e.refused = false); }
 
 pub fn known_out(id: &str) -> bool { with(id, |e| e.known == Known::Out).unwrap_or(false) }
 
@@ -345,29 +377,30 @@ fn due(known: &Known, asked_ago: Option<Duration>, asking: bool, logging_in: boo
 pub fn check(ai: &str, now: bool) {
     let Some(ai) = valid(ai) else { return };
     let go = with(ai, |e| {
-        if e.login.state == "waiting" { return false; }
+        if e.login.state == "waiting" { return None; }
         if now && e.asking {
             e.again = true;
-            return false;
+            return None;
         }
         let go = now || due(timer_known(e), e.asked.map(|t| t.elapsed()), e.asking, e.login.state == "waiting");
-        if go { e.asking = true; e.asked = Some(Instant::now()); }
-        go
+        if go { e.asking = true; e.asked = Some(Instant::now()); e.probe = next_run(); }
+        go.then_some(e.probe)
     });
-    if go != Some(true) { return; }
+    let Some(probe) = go.flatten() else { return };
     thread::spawn(move || {
         let mut forced = now;
         loop {
             let mut answer = ask(ai);
-            // Give a freshly completed login one chance to finish writing its credentials.
+            // A freshly completed login may still be writing its credentials (a keychain takes its time).
             let confirming = |e: &mut Entry| e.login.state == "done" && !e.again && e.known == Known::Unknown;
-            if forced && !answer.verify && !matches!(answer.known, Known::In(_)) && with(ai, confirming) == Some(true) {
-                sleep(millis(800));
+            for wait in [800, 1500, 3000] {
+                if !forced || answer.verify || matches!(answer.known, Known::In(_)) || with(ai, confirming) != Some(true) { break; }
+                sleep(millis(wait));
                 if with(ai, confirming) == Some(true) { answer = ask(ai); }
             }
             #[cfg(not(test))]
             let refresh_claude_models = ai == "claude" && matches!(&answer.known, Known::In(_));
-            let again = with(ai, |e| take_answer_with(e, answer, forced));
+            let again = with(ai, |e| e.probe == probe && take_answer_with(e, answer, forced));
             #[cfg(not(test))]
             save_boot_cache();
             #[cfg(not(test))]
@@ -396,6 +429,13 @@ fn take_answer_with(e: &mut Entry, answer: Answer, forced: bool) -> bool {
         e.asking = false;
         return false;
     }
+    // The tool ended its sign-in well, and yet nobody is signed in: that is no success, whatever it said.
+    if e.login.state == "done" && e.known == Known::Unknown && answer.known == Known::Out {
+        e.login.state = "failed";
+        e.login.ended = Some(Instant::now());
+        e.login.message = NOBODY.to_string();
+    }
+    if answer.known == Known::Out { e.refused = false; }
     e.known = answer.known;
     e.by_key = answer.by_key;
     e.verify = answer.verify;
@@ -403,6 +443,8 @@ fn take_answer_with(e: &mut Entry, answer: Answer, forced: bool) -> bool {
     e.asking = false;
     false
 }
+
+const NOBODY: &str = "it ended, but nobody is signed in";
 
 #[cfg(not(test))]
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -507,6 +549,8 @@ pub struct StandIn {
     pub rest: Option<Answer>,
     pub logout: Option<String>,
     pub agy_login: Option<bool>,
+    pub missing: bool,
+    pub slow: Duration,
 }
 #[cfg(test)]
 pub static STAND_IN: Mutex<Option<StandIn>> = Mutex::new(None);
@@ -515,7 +559,12 @@ pub static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn ask(ai: &str) -> Answer {
     #[cfg(test)]
-    return STAND_IN.lock().unwrap().as_ref().and_then(|s| s.status.get(ai).cloned().or_else(|| s.rest.clone())).unwrap_or_default();
+    {
+        let said = STAND_IN.lock().unwrap().as_ref().map(|s| (s.slow, s.status.get(ai).cloned().or_else(|| s.rest.clone()).unwrap_or_default()));
+        let (slow, answer) = said.unwrap_or_default();
+        sleep(slow);
+        return answer;
+    }
     #[allow(unreachable_code)]
     {
         let gemini = |account: Option<&str>| antigravity::ask_models(account).map(|(out, err, ok, who)| as_whom(parse_agy(&out, &err, ok), who)).unwrap_or_default();
@@ -598,7 +647,8 @@ fn poll_accounts(now: bool) {
 pub fn start() {
     #[cfg(not(test))]
     hydrate_boot_cache();
-    poll_accounts(true);
+    // (not forced: a computer still busy starting up gives no answer, which must not undo who was signed in before)
+    poll_accounts(false);
 }
 
 pub fn refresh() {
@@ -613,12 +663,14 @@ pub struct Failure {
 
 fn failure_of(ai: &str, said: &str, by_key: bool, offered: bool) -> Failure {
     let as_said = |sign_in: bool| Failure { text: said.to_string(), sign_in };
+    if tool(ai) == "opencode" && said == crate::opencode::SIGNED_OUT { return as_said(true); }
     if !offered { return as_said(false); }
     let low = said.trim().to_lowercase();
     match tool(ai) {
         "claude" if low.starts_with("not logged in") => Failure { text: if extra(ai).is_some() { signed_out_line(ai) } else { CLAUDE_SIGNED_OUT.to_string() }, sign_in: true },
         "claude" if low.contains("please run /login") => as_said(!by_key),
         "cursor" => as_said(said == crate::cursor::SIGNED_OUT),
+        "chatgpt" if !by_key && (said == crate::codex::SIGNED_OUT || crate::codex::signed_out(said)) => Failure { text: signed_out_line(ai), sign_in: true },
         "gemini" if extra(ai).is_some() && said == antigravity::SIGNED_OUT => Failure { text: signed_out_line(ai), sign_in: true },
         "gemini" => as_said(said == antigravity::SIGNED_OUT),
         _ => as_said(false),
@@ -663,15 +715,56 @@ fn acp_line(line: &str) -> Acp {
     }
 }
 
-fn reason(line: &str) -> Option<String> {
-    let plain = plain(line);
+/// What went wrong, when a line of a tool says so: in its own words, without its colours, its "Error:" or its insides.
+pub(crate) fn reason(line: &str) -> Option<String> {
+    let plain = plain(&crate::opencode::strip_ansi(line));
     let low = plain.to_lowercase();
     let wrong = ["error", "fail", "denied", "expired", "invalid", "could not", "couldn't", "cannot", "unable", "not accepted", "wasn't accepted", "cancelled"].iter().any(|w| low.contains(w));
-    (wrong && !low.contains("http://") && !low.contains("https://")).then(|| clamp_chars(&plain, 200))
+    if !wrong || low.contains("http://") || low.contains("https://") { return None; }
+    if ["invalid_grant", "malformed auth code"].iter().any(|w| low.contains(w)) {
+        return Some("That code was not accepted. It may be old, used already or cut short.".to_string());
+    }
+    if low.starts_with("at ") || low.contains("panicked at") || plain.starts_with(['{', '[', '<']) { return None; }
+    let said = if low.starts_with("error:") { plain["error:".len()..].trim() } else { plain.as_str() };
+    (!said.is_empty()).then(|| clamp_chars(said, 200))
+}
+
+/// Calls `each` with every line of `pipe`: ended by a line end or written over by a spinner, or left standing for a
+/// moment as a prompt does. A byte that is no text does not end the reading (`lines()` stopped there, and the tool
+/// with it, at its next word).
+pub(crate) fn each_line(mut pipe: impl Read + Send + 'static, mut each: impl FnMut(&str)) {
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        while let Ok(n) = pipe.read(&mut chunk) {
+            if n == 0 || tx.send(chunk[..n].to_vec()).is_err() { break; }
+        }
+    });
+    let (mut held, mut said) = (Vec::<u8>::new(), 0);
+    loop {
+        match rx.recv_timeout(if held.len() > said { millis(250) } else { secs(3600) }) {
+            Ok(more) => {
+                held.extend(more);
+                while let Some(end) = held.iter().position(|b| matches!(b, b'\n' | b'\r')) {
+                    let line: Vec<u8> = held.drain(..=end).collect();
+                    each(&String::from_utf8_lossy(&line[..end]));
+                    said = 0;
+                }
+                if held.len() > 64 * 1024 { held.clear(); said = 0; }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => if held.len() > said { each(&String::from_utf8_lossy(&held)); said = held.len(); },
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if held.len() > said { each(&String::from_utf8_lossy(&held)); }
+                return;
+            }
+        }
+    }
 }
 
 fn link_way(ai: &str, elsewhere: bool) -> bool { elsewhere || crate::remote_host::headless() || matches!(tool(ai), "chatgpt" | "opencode") }
 fn pastes(ai: &str) -> bool { matches!(tool(ai), "claude" | "gemini") }
+/// ChatGPT's code is good for a quarter of an hour, so its sign-in waits as long.
+fn login_wait(ai: &str) -> Duration { if tool(ai) == "chatgpt" { secs(15 * 60) } else { LOGIN_WAIT } }
 
 /// Whether `exe` (`agy`) supports direct `agy login` / `agy login --no-browser` (agy 1.6+),
 /// which opens Google OAuth directly instead of `agy acp`'s embedded `http://127.0.0.1:<port>/onboarding` Hub SPA.
@@ -829,13 +922,18 @@ fn link_line(ai: &str, line: &str) -> (Option<String>, Option<String>) {
     (url, (tool(ai) == "chatgpt" && code_like).then(|| word.to_string()))
 }
 
-fn note_link(ai: &str, pid: u32, line: &str) {
-    let (url, code) = link_line(ai, line);
-    if url.is_none() && code.is_none() { return; }
+fn note_line(ai: &str, run: u64, line: &str) {
+    let ((url, code), wrong) = (link_line(ai, line), reason(line));
+    if url.is_none() && code.is_none() && wrong.is_none() { return; }
     with(ai, |e| {
-        if e.login.pid != Some(pid) { return; }
+        if e.login.run != run || e.login.state != "waiting" { return; }
         if let Some(u) = url.filter(|_| e.login.url.is_empty()) { e.login.url = u; }
         if let Some(c) = code { e.login.code = c; }
+        // it said no to what was pasted and still waits: the box is there again, with why
+        if let Some(why) = wrong.filter(|_| e.login.pasted) {
+            e.login.pasted = false;
+            e.login.message = why;
+        }
     });
 }
 
@@ -857,7 +955,11 @@ pub fn login_paste(ai: &str, text: &str) -> Value {
     let sent = with(ai, |e| {
         let Some(input) = e.login.input.as_mut().filter(|_| e.login.state == "waiting") else { return false };
         let ok = writeln!(input, "{line}").and_then(|_| input.flush()).is_ok();
-        e.login.pasted |= ok;
+        if ok {
+            e.login.pasted = true;
+            e.login.pasted_at = Some(Instant::now());
+            e.login.message.clear();
+        }
         ok
     });
     if sent != Some(true) {
@@ -887,18 +989,76 @@ pub fn add_account(ai: &str, elsewhere: bool) -> Value {
     }
 }
 
+fn missing(ai: &str) -> bool {
+    #[cfg(test)]
+    return STAND_IN.lock().unwrap().as_ref().is_some_and(|s| s.missing) && !ai.is_empty();
+    // (where it was found is remembered a while: an update or a removal since then leaves a path to nothing)
+    #[cfg(not(test))]
+    paths::find_ai(tool(ai)).is_none_or(|exe| !exe.exists())
+}
+
+/// Waits, a moment, for the page (and the code) of a sign-in that gives one, so the press answers with it.
+fn wait_for_link(ai: &str, run: u64) {
+    let (until, wants_code) = (Instant::now() + LINK_WAIT, matches!(tool(ai), "chatgpt" | "opencode"));
+    while Instant::now() < until
+        && with(ai, |e| e.login.run == run && e.login.state == "waiting" && (e.login.url.is_empty() || (wants_code && e.login.code.is_empty()))) == Some(true)
+    {
+        sleep(millis(50));
+    }
+}
+
+/// The tool's sign-in, started. One that was updated a moment ago is looked for again: the program that was found
+/// before can be gone, or still being written.
+fn start_tool(ai: &str, link: bool, agy_login: bool, takes_input: bool) -> Result<Child> {
+    let label = agents::ai_label(tool(ai));
+    let mut tries = 0;
+    loop {
+        let mut cmd = login_command(ai, link, agy_login)?;
+        cmd.stdin(if takes_input { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+        paths::quiet(&mut cmd);
+        paths::own_group(&mut cmd);
+        match cmd.start() {
+            Ok(child) => return Ok(child),
+            Err(err) if tries < 3 && matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::ExecutableFileBusy | io::ErrorKind::PermissionDenied) => {
+                tries += 1;
+                paths::clear_which_cache();
+                sleep(millis(400));
+            }
+            Err(_) => bail!("{label}'s program did not start. Install {label} again, then sign in."),
+        }
+    }
+}
+
 pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
     let Some(ai) = valid(ai).filter(|a| offered(a)) else { return err_json("Fridae cannot start that sign-in here.") };
-    match with(ai, |e| (e.login.state == "waiting").then(|| e.login.since.map(|t| t.elapsed()).unwrap_or_default())).flatten() {
-        Some(age) if age < SAME_CLICK => return login_state(ai),
+    if missing(ai) {
+        paths::clear_which_cache();
+        if missing(ai) { return err_json(format!("{} is not installed on this computer. Install it first.", agents::ai_label(tool(ai)))); }
+    }
+    match with(ai, |e| (e.login.state == "waiting").then(|| (e.login.run, e.login.link, e.login.since.map(|t| t.elapsed()).unwrap_or_default()))).flatten() {
+        // the same click twice, or a click here and one on the phone: one sign-in, and both get its page
+        Some((run, link, age)) if age < SAME_CLICK => {
+            if link { wait_for_link(ai, run); }
+            return login_state(ai);
+        }
         Some(_) => end_login(ai),
         None => {}
     }
-    if !sure {
+    // (one the service has refused is no sign-in to lose)
+    if !sure && with(ai, |e| e.refused) != Some(true) {
         let answer = ask(ai);
         let known = answer.known.clone();
-        with(ai, |e| { e.known = answer.known; e.by_key = answer.by_key; e.account_id = answer.account_id; e.asked = Some(Instant::now()); });
-        if known != Known::Out {
+        let was_out = with(ai, |e| {
+            let was_out = e.known == Known::Out;
+            if known != Known::Unknown || !matches!(e.known, Known::In(_)) {
+                (e.known, e.by_key, e.account_id) = (answer.known, answer.by_key, answer.account_id);
+            }
+            e.asked = Some(Instant::now());
+            was_out
+        }) == Some(true);
+        // No answer is no reason to ask twice about an account of the app's own, or one just known to be signed out.
+        let free = known == Known::Out || (known == Known::Unknown && (was_out || extra(ai).is_some()));
+        if !free {
             let mut v = login_state(ai);
             v["ok"] = json!(false);
             v["confirm"] = json!(true);
@@ -909,49 +1069,61 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
     let link = link_way(ai, elsewhere);
     let use_agy_login = tool(ai) == "gemini" && agy_supports_login();
     let acp = tool(ai) == "gemini" && !link && !use_agy_login;
-    let capture_url = link || use_agy_login;
-    let mut child = {
-        let mut g = lock(&STATE);
-        let e = g.get_or_insert_with(HashMap::new).entry(ai).or_default();
-        if e.login.state == "waiting" { drop(g); return login_state(ai); }
-        let mut cmd = match login_command(ai, link, use_agy_login) { Ok(c) => c, Err(why) => return err_json(why) };
-        cmd.stdin(if acp || (link && pastes(ai)) { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-        paths::quiet(&mut cmd);
-        paths::own_group(&mut cmd);
-        let mut child = match cmd.start() {
-            Ok(c) => c,
-            Err(err) => return err_json(format!("Could not start {}: {err}", agents::ai_label(tool(ai)))),
-        };
-        procs::record("signin", child.id());
-        let input = if acp { None } else { child.stdin.take() };
-        e.login = Login { pid: Some(child.id()), state: "waiting", since: Some(Instant::now()), link, input, ..Default::default() };
-        child
+    // Claude Code listens for its page and reads a code at once: where no browser opened, its link still works.
+    let takes_code = (link && pastes(ai)) || tool(ai) == "claude";
+    let run = next_run();
+    // The place is taken first and the program started after, so the status never waits for a program to start.
+    let taken = with(ai, |e| {
+        if e.login.state == "waiting" { return Err((e.login.run, e.login.link)); }
+        let before = e.known.clone();
+        e.login = Login { run, state: "waiting", since: Some(Instant::now()), link, ..Default::default() };
+        Ok(before)
+    });
+    let before = match taken {
+        Some(Ok(before)) => before,
+        Some(Err((other, others_link))) => {
+            if others_link { wait_for_link(ai, other); }
+            return login_state(ai);
+        }
+        None => return err_json("Fridae cannot start that sign-in here."),
+    };
+    let mut child = match start_tool(ai, link, use_agy_login, acp || takes_code) {
+        Ok(c) => c,
+        Err(why) => {
+            with(ai, |e| if e.login.run == run { e.login = Login::default(); });
+            return err_json(why);
+        }
     };
     let pid = child.id();
+    procs::record("signin", pid);
+    let mut input = if acp { None } else { child.stdin.take() };
+    let still_wanted = with(ai, |e| {
+        let mine = e.login.run == run && e.login.state == "waiting";
+        if mine { (e.login.pid, e.login.input) = (Some(pid), input.take()); }
+        mine
+    }) == Some(true);
+    // cancelled while it was starting
+    if !still_wanted { paths::end_trees(&[pid]); }
     // The last reason a pipe of the tool gave, once it closes.
-    fn last_reason(pipe: Option<impl Read + Send + 'static>, mut each: impl FnMut(&str) + Send + 'static) -> mpsc::Receiver<String> {
+    let last_reason = |pipe: Option<Box<dyn Read + Send>>| {
         let (tx, rx) = mpsc::channel();
         if let Some(pipe) = pipe {
             thread::spawn(move || {
                 let mut last = String::new();
-                for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                    each(&line);
-                    if let Some(r) = reason(&line) { last = r; }
-                }
+                each_line(pipe, |line| {
+                    note_line(ai, run, line);
+                    if let Some(r) = reason(line) { last = r; }
+                });
                 let _ = tx.send(last);
             });
         }
         rx
-    }
-    let look_for_link = move |line: &str| if capture_url { note_link(ai, pid, line) };
-    let said_rx = last_reason(child.stderr.take(), look_for_link);
-    thread::spawn(move || {
-        sleep(LOGIN_WAIT);
-        if with(ai, |e| e.login.pid == Some(pid) && e.login.state == "waiting") == Some(true) { login_cancel(ai); }
-    });
+    };
+    let said_rx = last_reason(child.stderr.take().map(|p| Box::new(p) as _));
+    thread::spawn(move || watch_login(ai, run, before == Known::Out));
     let (mut stdin, mut stdout) = (child.stdin.take(), child.stdout.take());
     // Only the Gemini ACP exchange requires stdin and stdout to drive completion.
-    let out_rx = last_reason(if acp { None } else { stdout.take() }, look_for_link);
+    let out_rx = last_reason(if acp { None } else { stdout.take().map(|p| Box::new(p) as _) });
     thread::spawn(move || {
         let mut answered = None;
         if acp && let Some(input) = stdin.as_mut() { let _ = writeln!(input, "{}", acp_initialize()); let _ = input.flush(); }
@@ -974,51 +1146,98 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
             (true, None) => (false, String::new()),
             _ => (exited, if last.is_empty() { on_err } else { last }),
         };
-        let mine = with(ai, |e| {
-            let mine = e.login.pid == Some(pid);
-            if mine {
-                e.login.pid = None;
-                e.login.input = None;
-                if e.login.state == "waiting" {
-                    e.login.state = if ok { "done" } else { "failed" };
-                    e.login.message = if ok { String::new() } else { why };
-                    e.known = Known::Unknown;
-                    e.asked = None;
-                }
-            }
-            mine
-        });
-        if mine == Some(true) {
-            if ok && let Some(("opencode", name)) = extra(ai)
-                && let Some(dir) = accounts::folder_of("opencode", name) {
-                crate::opencode::forget_profile(&dir);
-            }
-            check(ai, true);
-            if ok && tool(ai) == "chatgpt" {
-                crate::codex::load_models();
-                crate::limits::wake_watch();
-            }
-        }
+        login_ended(ai, run, ok, why);
     });
-    if link {
-        let (until, wants_code) = (Instant::now() + LINK_WAIT, matches!(tool(ai), "chatgpt" | "opencode"));
-        while Instant::now() < until
-            && with(ai, |e| e.login.pid == Some(pid) && e.login.state == "waiting" && (e.login.url.is_empty() || (wants_code && e.login.code.is_empty()))) == Some(true)
-        {
-            sleep(millis(50));
-        }
-    }
+    if link { wait_for_link(ai, run); }
     login_state(ai)
 }
 
+/// The end of sign-in `run`, told once: by its tool ending, or by whoever ended the tool.
+fn login_ended(ai: &'static str, run: u64, ok: bool, why: String) {
+    let pid = with(ai, |e| {
+        if e.login.run != run || e.login.state != "waiting" { return None; }
+        let pid = e.login.pid.take();
+        e.login = Login { run, state: if ok { "done" } else { "failed" }, message: if ok { String::new() } else { why }, ended: Some(Instant::now()), ..Default::default() };
+        if ok { e.refused = false; }
+        e.known = Known::Unknown;
+        e.asked = None;
+        Some(pid)
+    }).flatten();
+    let Some(pid) = pid else { return };
+    if let Some(pid) = pid { paths::end_trees(&[pid]); }
+    if ok {
+        // what a chat kept open still holds the old sign-in, or none: its next message starts afresh
+        #[cfg(not(test))]
+        agents::signed_in_again(tool(ai), extra(ai).map(|(_, name)| name));
+        if let Some(("opencode", name)) = extra(ai)
+            && let Some(dir) = accounts::folder_of("opencode", name) {
+            crate::opencode::forget_profile(&dir);
+        }
+    }
+    check(ai, true);
+    // (a test asks no real program)
+    if ok && !cfg!(test) {
+        match tool(ai) {
+            "chatgpt" => crate::codex::load_models(),
+            "cursor" => crate::cursor::load_models(),
+            _ => {}
+        }
+        crate::limits::wake_watch();
+    }
+}
+
+/// What is due for a sign-in that waits: nothing, its end (and why), or the box for its code again.
+#[derive(Debug, PartialEq)]
+enum Due { Nothing, End(String), Box }
+
+fn login_due(ai: &str, l: &Login) -> Due {
+    let (since, limit) = (l.since.map(|t| t.elapsed()).unwrap_or_default(), login_wait(ai));
+    if since >= limit {
+        Due::End(format!("nobody finished it within {} minutes", limit.as_secs() / 60))
+    } else if l.link && l.url.is_empty() && since >= LINK_GIVE_UP {
+        Due::End(format!("{} did not give its sign-in page", agents::ai_label(tool(ai))))
+    } else if l.pasted && l.pasted_at.is_some_and(|t| t.elapsed() >= PASTE_WAIT) {
+        Due::Box
+    } else {
+        Due::Nothing
+    }
+}
+
+/// Looks after a waiting sign-in, so none waits for ever. `was_out`: nobody was signed in when it began, so a tool
+/// that says someone is (twice, as it may still be writing) has finished, whether or not its sign-in ever ends.
+fn watch_login(ai: &'static str, run: u64, was_out: bool) {
+    // (agy's status reaches for Google and only one runs at a time, so it is not asked meanwhile)
+    let (ask_too, mut asked, mut seen) = (was_out && tool(ai) != "gemini", Instant::now(), false);
+    loop {
+        sleep(LOOK);
+        let due = with(ai, |e| (e.login.run == run && e.login.state == "waiting").then(|| {
+            let due = login_due(ai, &e.login);
+            if due == Due::Box {
+                e.login.pasted = false;
+                e.login.message = "Nothing came of that code yet. Paste it again, or cancel and start again.".to_string();
+            }
+            due
+        })).flatten();
+        match due {
+            None => return,
+            Some(Due::End(why)) => return login_ended(ai, run, false, why),
+            Some(_) => {}
+        }
+        if ask_too && asked.elapsed() >= ASK_MEANWHILE {
+            let now_in = matches!(ask(ai).known, Known::In(_));
+            if now_in && seen { return login_ended(ai, run, true, String::new()); }
+            (seen, asked) = (now_in, Instant::now());
+        }
+    }
+}
+
+/// Ends a sign-in, with all the page showed of it. Its place is free at once: ending the program can take seconds, and
+/// a new sign-in may have begun by then, which nothing here touches.
 fn end_login(ai: &str) {
     let pid = with(ai, |e| {
-        if e.login.state == "waiting" { e.login.state = ""; }
-        e.login.input = None;
-        e.login.url.clear();
-        e.login.code.clear();
-        e.login.pasted = false;
-        e.login.pid.take()
+        let pid = e.login.pid.take();
+        e.login = Login::default();
+        pid
     }).flatten();
     if let Some(pid) = pid {
         paths::end_trees(&[pid]);
@@ -1093,7 +1312,9 @@ fn state_of(e: &Entry, offered: bool, kept_key: bool) -> Value {
         Known::Unknown => ("unknown", None),
     };
     let checked = e.asked.is_some() && !e.asking;
-    let mut login = json!({"state": e.login.state, "message": e.login.message});
+    // one that failed over a sign-in that still works is said for a while, not for ever
+    let past = e.login.state == "failed" && matches!(e.known, Known::In(_)) && !e.refused && e.login.ended.is_none_or(|t| t.elapsed() >= FAILED_SHOWN);
+    let mut login = if past { json!({"state": "", "message": ""}) } else { json!({"state": e.login.state, "message": e.login.message}) };
     if e.login.link && e.login.state == "waiting" {
         login["link"] = json!(true);
         login["url"] = json!(e.login.url);
@@ -1102,8 +1323,11 @@ fn state_of(e: &Entry, offered: bool, kept_key: bool) -> Value {
         login["pasted"] = json!(e.login.pasted);
     } else if e.login.state == "waiting" && !e.login.url.is_empty() {
         login["url"] = json!(e.login.url);
+        login["paste"] = json!(e.login.input.is_some());
+        login["pasted"] = json!(e.login.pasted);
     }
     let mut out = json!({"offered": offered, "state": state, "who": who, "kept_key": kept_key, "verify": e.verify, "checked": checked, "login": login});
+    if e.refused && !e.by_key && matches!(e.known, Known::In(_)) { out["expired"] = json!(true); }
     if matches!(e.known, Known::In(_))
         && let Some(aid) = e.account_id.as_deref().nonblank()
     {
@@ -1477,7 +1701,7 @@ mod tests {
             assert_eq!(reason(line), None, "{line}: what a sign-in says while all is well is no reason for its failing");
         }
         // stand-ins (no sign-in was seen to fail): a line that says what went wrong is kept, a link never
-        assert_eq!(reason("  Error: the sign-in was denied\u{202e}  ").as_deref(), Some("Error: the sign-in was denied"));
+        assert_eq!(reason("  Error: the sign-in was denied\u{202e}  ").as_deref(), Some("the sign-in was denied"));
         assert_eq!(reason("Login failed. Try again at https://cursor.com/login?x=1"), None);
         assert_eq!(reason("   "), None);
     }
@@ -1536,7 +1760,7 @@ mod tests {
     /// A stand-in tool for the tests below, and the state as a fresh app has it.
     #[cfg(unix)]
     fn stand_in(status: Known, login: Option<&str>) {
-        *STAND_IN.lock().unwrap() = Some(StandIn { status: ids().into_iter().map(|a| (a, Answer { known: status.clone(), ..Default::default() })).collect(), login: login.map(str::to_string), rest: None, logout: None, agy_login: None });
+        *STAND_IN.lock().unwrap() = Some(StandIn { status: ids().into_iter().map(|a| (a, Answer { known: status.clone(), ..Default::default() })).collect(), login: login.map(str::to_string), rest: None, logout: None, ..Default::default() });
         *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
@@ -1653,7 +1877,7 @@ mod tests {
         stand_in(Known::Out, Some("echo 'Error: the sign-in was denied'; exit 1"));
         login_start("cursor", true, false);
         wait_for("the failed sign-in's end", || login_state("cursor")["login"]["state"] == "failed");
-        assert_eq!(login_state("cursor")["login"]["message"], "Error: the sign-in was denied");
+        assert_eq!(login_state("cursor")["login"]["message"], "the sign-in was denied");
         // with no stand-in a test can start no sign-in at all
         stand_in(Known::Out, None);
         assert_eq!(login_start("claude", true, false), json!({"ok": false, "error": "Tests start no sign-in."}));
@@ -1839,7 +2063,6 @@ mod tests {
         stand_in(Known::Out, Some("[ \"$FRIDAE_SIGNIN_WAY\" = browser ] || exit 3; echo 'Opening browser to sign in'; sleep 60"));
         let here = login_start("claude", false, false);
         assert_eq!((here["login"]["state"].as_str(), here["login"].get("link")), (Some("waiting"), None), "{here}");
-        assert_eq!(login_paste("claude", "abc")["ok"], false, "the desktop way takes nothing pasted");
         shut_down();
         *STAND_IN.lock().unwrap() = None;
     }
@@ -1925,6 +2148,230 @@ mod tests {
         let mut quick = Command::new("/bin/sh");
         quick.args(["-c", "echo out; echo err >&2; exit 1"]);
         assert_eq!(run_limited(quick, Duration::from_secs(10)), Some(("out\n".to_string(), "err\n".to_string(), false)));
+    }
+
+    // ---- what made signing in feel broken (26 December 2026): each of these stood still, lied or blocked the next try
+
+    /// A sign-in started long ago, as the clock has it.
+    #[cfg(unix)]
+    fn long_ago(ai: &str, ago: Duration) { with(ai, |e| e.login.since = Instant::now().checked_sub(ago)); }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_in_nobody_finished_says_so_and_the_next_press_starts_a_new_one() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        stand_in(Known::Out, Some("echo 'Waiting for browser authentication...'; sleep 60"));
+        login_start("cursor", false, false);
+        let old = with("cursor", |e| e.login.pid).flatten().unwrap();
+        long_ago("cursor", secs(20 * 60));
+        wait_for("the end of a sign-in that took too long", || login_state("cursor")["login"]["state"] == "failed");
+        assert!(login_state("cursor")["login"]["message"].as_str().unwrap().contains("10 minutes"), "{}", login_state("cursor"));
+        wait_for("its process is gone", || !alive(old));
+        assert_eq!(login_start("cursor", false, false)["login"]["state"], "waiting", "Try again works");
+        shut_down();
+        *STAND_IN.lock().unwrap() = None;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tool_that_never_shows_its_page_does_not_stay_on_starting() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        stand_in(Known::Out, Some("echo 'Starting login process...'; sleep 60"));
+        login_start("cursor", false, true);
+        assert_eq!(login_state("cursor")["login"]["url"], "");
+        long_ago("cursor", secs(60));
+        wait_for("said that no page came", || login_state("cursor")["login"]["state"] == "failed");
+        assert_eq!(login_state("cursor")["login"]["message"], "Cursor did not give its sign-in page");
+        shut_down();
+        *STAND_IN.lock().unwrap() = None;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_found_whatever_way_the_tool_prints_it() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // a byte that is no text first (it ended the reading), then a link with no line end behind it (it waited for one)
+        stand_in(Known::Out, Some("printf 'caf\\351\\n'; printf 'Visit: https://claude.ai/oauth/authorize?state=y'; sleep 60"));
+        assert_eq!(login_start("claude", false, true)["login"]["url"], "https://claude.ai/oauth/authorize?state=y");
+        // a link that is a terminal hyperlink, after a line a spinner writes over
+        stand_in(Known::Out, Some("printf 'wait\\r\\033]8;;https://cursor.com/login?a=1\\007https://cursor.com/login?a=1\\033]8;;\\007\\r'; sleep 60"));
+        assert_eq!(login_start("cursor", false, true)["login"]["url"], "https://cursor.com/login?a=1");
+        shut_down();
+        *STAND_IN.lock().unwrap() = None;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_code_the_tool_refuses_can_be_pasted_again() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // a tool that asks again after a wrong code, in place of ending
+        stand_in(Known::Out, Some("echo 'https://claude.ai/oauth/authorize?state=y'; read a; echo 'Invalid code, paste it again'; read b; [ \"$b\" = good ] && exit 0; exit 1"));
+        login_start("claude", false, true);
+        assert_eq!(login_paste("claude", "bad")["ok"], true);
+        wait_for("the box is back", || login_state("claude")["login"]["pasted"] == false);
+        assert_eq!((login_state("claude")["login"]["state"].as_str(), login_state("claude")["login"]["message"].as_str()), (Some("waiting"), Some("Invalid code, paste it again")));
+        STAND_IN.lock().unwrap().as_mut().unwrap().status.insert("claude", Answer { known: Known::In(None), ..Default::default() });
+        assert_eq!(login_paste("claude", "good")["ok"], true);
+        wait_for("signed in", || login_state("claude")["state"] == "in");
+        *STAND_IN.lock().unwrap() = None;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signed_in_is_only_said_when_the_tool_says_so() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // the tool ends well and still has nobody signed in: that did not work, and says so
+        stand_in(Known::Out, Some("exit 0"));
+        login_start("cursor", false, false);
+        wait_for("said it did not take", || login_state("cursor")["login"]["state"] == "failed");
+        assert_eq!((login_state("cursor")["state"].as_str(), login_state("cursor")["login"]["message"].as_str()), (Some("out"), Some("it ended, but nobody is signed in")));
+        // one whose sign-in is written down a moment after it ends is waited for
+        stand_in(Known::Out, Some("exit 0"));
+        login_start("claude", false, false);
+        sleep(millis(1500));
+        STAND_IN.lock().unwrap().as_mut().unwrap().status.insert("claude", Answer { known: Known::In(Some("late@example.com".into())), ..Default::default() });
+        wait_for("the late one is seen", || login_state("claude")["who"] == "late@example.com");
+        assert_eq!(login_state("claude")["login"]["state"], "done");
+        *STAND_IN.lock().unwrap() = None;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_sign_in_is_seen_though_its_tool_never_ends() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        stand_in(Known::Out, Some("sleep 60"));
+        login_start("claude", false, false);
+        let pid = with("claude", |e| e.login.pid).flatten().unwrap();
+        STAND_IN.lock().unwrap().as_mut().unwrap().status.insert("claude", Answer { known: Known::In(Some("me@example.com".into())), ..Default::default() });
+        wait_for("seen", || login_state("claude")["state"] == "in" && login_state("claude")["login"]["state"] == "done");
+        wait_for("its process is ended", || !alive(pid));
+        *STAND_IN.lock().unwrap() = None;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claudes_sign_in_here_gives_its_link_and_takes_a_code_too() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // no browser opened on this computer: the link is there to open or copy, and the page it leads to shows a code
+        stand_in(Known::Out, Some("[ \"$FRIDAE_SIGNIN_WAY\" = browser ] || exit 3; echo 'https://claude.ai/oauth/authorize?state=y'; read a; [ \"$a\" = abc ] || exit 1"));
+        login_start("claude", false, false);
+        wait_for("the link", || login_state("claude")["login"]["url"] == "https://claude.ai/oauth/authorize?state=y");
+        assert_eq!((login_state("claude")["login"].get("link"), login_state("claude")["login"]["paste"].as_bool()), (None, Some(true)), "still the browser's way first");
+        assert_eq!(login_paste("claude", "abc")["login"]["pasted"], true);
+        wait_for("its end", || login_state("claude")["login"]["state"] != "waiting");
+        shut_down();
+        *STAND_IN.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn why_a_sign_in_failed_is_said_in_plain_words() {
+        assert_eq!(reason("\u{1b}[31mError: the sign-in was denied\u{1b}[0m").as_deref(), Some("the sign-in was denied"));
+        assert_eq!(reason("couldn't log in: token exchange failed: oauth2: \"invalid_grant\" \"Malformed auth code.\"").as_deref(), Some("That code was not accepted. It may be old, used already or cut short."));
+        for raw in ["    at failWith (file.js:1:2)", "{\"error\":{\"code\":1}}", "thread 'main' panicked at src/x.rs: failed"] {
+            assert_eq!(reason(raw), None, "{raw}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_is_not_there_is_said_before_anything_is_asked() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        stand_in(Known::Unknown, Some("sleep 60"));
+        STAND_IN.lock().unwrap().as_mut().unwrap().missing = true;
+        assert_eq!(login_start("cursor", false, false), json!({"ok": false, "error": "Cursor is not installed on this computer. Install it first."}));
+        *STAND_IN.lock().unwrap() = None;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_from_before_a_sign_out_does_not_bring_the_account_back() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        stand_in(Known::In(Some("old@example.com".into())), None);
+        STAND_IN.lock().unwrap().as_mut().unwrap().slow = millis(600);
+        check("cursor", true);
+        sleep(millis(100));
+        {
+            let mut g = STAND_IN.lock().unwrap();
+            let s = g.as_mut().unwrap();
+            s.slow = Duration::ZERO;
+            s.logout = Some("exit 0".into());
+            s.status.insert("cursor", Answer { known: Known::Out, ..Default::default() });
+        }
+        assert_eq!(logout("cursor")["ok"], true);
+        wait_for("signed out", || login_state("cursor")["state"] == "out");
+        sleep(millis(900));
+        assert_eq!(login_state("cursor")["state"], "out", "the old answer came in late and was dropped");
+        *STAND_IN.lock().unwrap() = None;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_presses_at_once_are_one_sign_in_and_both_get_its_page() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        stand_in(Known::Out, Some("sleep 0.5; echo 'https://auth.openai.com/codex/device'; echo ABCD-EFGHI; sleep 60"));
+        let presses: Vec<_> = (0..3).map(|_| thread::spawn(|| login_start("chatgpt", false, true))).collect();
+        let said: Vec<Value> = presses.into_iter().map(|p| p.join().unwrap()).collect();
+        assert!(said.iter().all(|s| s["ok"] == true && s["login"]["code"] == "ABCD-EFGHI"), "{said:?}");
+        // two AIs, and an AI's own account beside an added one, sign in side by side
+        assert_eq!(login_start("cursor", false, false)["login"]["state"], "waiting");
+        assert_eq!(login_state("chatgpt")["login"]["code"], "ABCD-EFGHI", "the other one goes on");
+        shut_down();
+        *STAND_IN.lock().unwrap() = None;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_press_right_after_cancel_is_not_cancelled_with_it() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // a tool that takes its time to end
+        stand_in(Known::Out, Some("trap '' TERM; echo on; sleep 60 & wait; sleep 60"));
+        login_start("cursor", false, false);
+        sleep(millis(300));
+        let cancel = thread::spawn(|| login_cancel("cursor"));
+        wait_for("its place is free", || login_state("cursor")["login"]["state"] == "");
+        assert_eq!(login_start("cursor", false, false)["login"]["state"], "waiting");
+        cancel.join().unwrap();
+        assert_eq!(login_state("cursor")["login"]["state"], "waiting", "the new one goes on");
+        shut_down();
+        *STAND_IN.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn what_a_waiting_sign_in_is_due_for() {
+        let ago = |s: u64| Instant::now().checked_sub(secs(s));
+        let l = |since: u64| Login { state: "waiting", since: ago(since), link: true, url: "https://x".into(), ..Default::default() };
+        assert_eq!(login_due("claude", &l(599)), Due::Nothing);
+        assert_eq!(login_due("claude", &l(600)), Due::End("nobody finished it within 10 minutes".into()));
+        assert_eq!(login_due("chatgpt", &l(899)), Due::Nothing, "as long as its code is good for");
+        assert_eq!(login_due("chatgpt", &l(900)), Due::End("nobody finished it within 15 minutes".into()));
+        assert_eq!(login_due("cursor", &Login { url: String::new(), ..l(45) }), Due::End("Cursor did not give its sign-in page".into()));
+        assert_eq!(login_due("cursor", &Login { url: String::new(), link: false, ..l(45) }), Due::Nothing, "its own browser page may be open all the same");
+        assert_eq!(login_due("claude", &Login { pasted: true, pasted_at: ago(10), ..l(60) }), Due::Nothing);
+        assert_eq!(login_due("claude", &Login { pasted: true, pasted_at: ago(45), ..l(60) }), Due::Box);
+    }
+
+    #[test]
+    fn a_failed_try_over_a_sign_in_that_works_is_said_for_a_while() {
+        let e = |ended: u64, refused: bool| Entry { known: Known::In(None), refused, login: Login { state: "failed", message: "x".into(), ended: Instant::now().checked_sub(secs(ended)), ..Default::default() }, ..Default::default() };
+        assert_eq!(state_of(&e(5, false), true, false)["login"]["state"], "failed");
+        assert_eq!(state_of(&e(600, false), true, false)["login"]["state"], "");
+        assert_eq!((state_of(&e(600, true), true, false)["login"]["state"].as_str(), state_of(&e(600, true), true, false)["expired"].as_bool()), (Some("failed"), Some(true)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_added_account_starts_its_sign_in_on_the_first_press_whatever_its_tool_says() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::accounts::stand_in_many(&[]);
+        stand_in(Known::Out, Some("sleep 60"));
+        STAND_IN.lock().unwrap().as_mut().unwrap().rest = Some(Answer::default());
+        // its folder was made a moment ago: there is no sign-in in it to lose, so nothing to press twice for
+        let added = add_account("claude", false);
+        assert_eq!((added["ok"].as_bool(), added["login"]["state"].as_str()), (Some(true), Some("waiting")), "{added}");
+        shut_down();
+        let name = added["id"].as_str().unwrap().split_once(':').unwrap().1.to_string();
+        assert_eq!(crate::accounts::remove("claude", &name), None);
+        *STAND_IN.lock().unwrap() = None;
     }
 
     #[test]

@@ -55,3 +55,9 @@ test("the eyes stay on the face, and it comes to rest", () => {
   assert.ok(still / all > 0.6, `rests ${Math.round((100 * still) / all)}% of the time`);
   assert.ok(stillPose("asleep").arc && !stillPose("busy").arc);
 });
+test("on a page left alone it hardly moves", () => {
+  const l = live("calm"); l.quiet = true; let moves = 0, all = 0;
+  run(l, 120, null, () => { all++; if (!l.rests) moves++; });
+  assert.ok(moves / all < 0.12, `moves ${Math.round((100 * moves) / all)}% of the time`);
+  assert.ok(moves > 0, "but it still blinks");
+});

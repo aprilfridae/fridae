@@ -637,6 +637,8 @@ pub fn close_session(live: &Arc<Live>) {
 struct Session {
     id: String,
     can_close: bool,
+    /// it has had a message: the first one brings the app's instructions
+    prompted: AtomicBool,
     commands: Mutex<Option<Vec<String>>>,
     model: Mutex<Option<String>>,
     reported_model: Mutex<Option<String>>,
@@ -730,7 +732,29 @@ pub fn is_conversation_notice(text: &str) -> bool {
 
 /// Runs one turn on a kept ACP process (initializing/resuming if needed, then streaming `session/prompt`).
 pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fresh: Option<&str>, host: &mut dyn Host) -> End {
-    let mut text = text;
+    run(live, spec, resume, Some(text), fresh, host)
+}
+
+/// Nobody hears what is done before a message is there.
+pub(crate) struct Unheard;
+impl Host for Unheard {
+    fn out(&mut self, _: Out) {}
+    fn heard(&mut self) {}
+    fn taken(&mut self) {}
+    fn activity(&mut self, _: bool, _: bool) {}
+    fn began(&mut self) {}
+    fn end(&mut self) {}
+    fn stopped(&mut self) -> bool { false }
+    fn note(&mut self, _: &str) {}
+}
+
+/// Opens the conversation that the next turn goes on in, with its tools, before its message is there.
+pub fn open(live: &Arc<Live>, spec: &Spec, resume: Option<&str>) -> bool { !run(live, spec, resume, None, None, &mut Unheard).ended }
+
+/// One turn; without a `text` only what comes before it.
+fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, fresh: Option<&str>, host: &mut dyn Host) -> End {
+    let ahead = text.is_none();
+    let mut text = text.unwrap_or("");
     let rx = live.lines();
     let mut c = Client { live, host, commands: None };
     let gone = |c: &mut Client, unfit: bool| {
@@ -739,7 +763,6 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
     };
     let known = live.state().and_then(|s| s.downcast::<Session>().ok());
     let pre_init = known.is_none().then(|| live.state().and_then(|s| s.downcast::<PreInit>().ok()).map(|p| (p.0, p.1))).flatten();
-    let new_session = known.is_none();
     let session = match known {
         Some(s) => {
             c.host.heard();
@@ -783,7 +806,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                         tried = c.call(&rx, "session/resume", place(Some(id)));
                     }
                     match tried {
-                        Err(CallError::Rpc(e)) if lost_session(&e) => {
+                        Err(CallError::Rpc(e)) if lost_session(&e) && !ahead => {
                             c.host.out(Out::Error(if let Some(first) = fresh { text = first; GEMINI_RENEWED } else { LOST_CONVERSATION }.into()));
                             c.call(&rx, "session/new", place(None))
                         }
@@ -829,7 +852,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
             }
             if !mode_ok(&settled) { return gone(&mut c, false); }
             let s = Arc::new(Session {
-                id, can_close, commands: Mutex::new(c.commands.take()),
+                id, can_close, prompted: AtomicBool::new(false), commands: Mutex::new(c.commands.take()),
                 model: Mutex::new(spec.model.clone()), effort: Mutex::new(spec.effort.clone()),
                 reported_model: Mutex::new(effective_model),
             });
@@ -839,6 +862,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
             s
         }
     };
+    if ahead { return End::default(); }
     c.host.out(Out::Conversation(session.id.clone()));
     let cmds = lock(&session.commands).clone();
     if let Some(list) = cmds { c.host.out(Out::Commands(list)); }
@@ -868,7 +892,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
     }
     let began = SystemTime::now();
     let prompt = live.next_request();
-    let text = first_prompt(text, spec.toolbox.as_ref(), new_session);
+    let text = first_prompt(text, spec.toolbox.as_ref(), !session.prompted.swap(true, Ordering::SeqCst));
     if !c.send(&rpc_req(prompt, "session/prompt", json!({"sessionId": session.id, "prompt": [{"type": "text", "text": text}]}))) {
         return gone(&mut c, false);
     }

@@ -17,8 +17,10 @@ impl Rig {
         start(&self.project, Start { title: title.into(), message: format!("Do {title}."), after: after.iter().map(|s| s.to_string()).collect(), ai: Some("claude".into()), ..Default::default() }).unwrap()
     }
     pub(crate) fn said_to(&self, chat: &str) -> Vec<String> { lock(&SAID).iter().filter(|(c, _, _)| c == chat).map(|(_, t, _)| t.clone()).collect() }
-    /// A bot runs it, once that is connected.
-    pub(crate) fn by_bot(&self) { give_to_bot(&self.project, "grok"); }
+    /// A bot takes its turns, once that is connected.
+    pub(crate) fn by_bot(&self) { change(&self.project, |m| m.there = true); give_to_bot(&self.project, "grok"); }
+    /// One of the user's AIs answers there, and a bot does what needs a browser or an account.
+    pub(crate) fn helped(&self) { give_to_bot(&self.project, "grok"); }
 }
 impl Drop for Rig {
     fn drop(&mut self) {
@@ -161,6 +163,36 @@ fn nothing_is_sent_while_it_works() {
     chat_ended(&r.chat, &Outcome::Done, "ok");
     assert!(!r.job(&a.id).checked, "it was not told of it in that turn");
     until("the manager to be told", || r.said_to(&r.chat).len() == 1);
+}
+
+#[test]
+fn a_result_it_read_in_its_own_turn_is_not_told_again() {
+    let _s = serial();
+    let r = Rig::new("saw");
+    let lead = agents::get(&r.chat).unwrap();
+    let says = |j: &Job, text: &str| { agents::get(&j.chat).unwrap().put("text", json!({"text": text})); chat_ended(&j.chat, &Outcome::Done, text); };
+    let (a, b, c) = (r.start("Count", &[]), r.start("Long", &[]), r.start("Later", &[]));
+    let next = r.start("After the count", &[&a.id]);
+    // shown outside a turn: the user has not heard of it
+    says(&a, "There are 12 files.");
+    saw(&r.chat, &overview(&r.project));
+    assert!(!r.job(&a.id).told);
+    lead.set_running_for_test(true);
+    says(&b, &"A long report. ".repeat(60));
+    saw(&r.chat, &overview(&r.project));
+    assert_eq!((r.job(&a.id).told, r.job(&b.id).told), (true, false), "of the long one it saw only the beginning");
+    says(&c, "Done after it looked.");
+    // the turn failed: nobody heard anything of it
+    chat_ended(&r.chat, &Outcome::Failed, "");
+    assert!(r.job(&a.id).news && !r.job(&a.id).told);
+    saw(&r.chat, &json!({"reply": "There are 12 files."}));
+    lead.set_running_for_test(false);
+    chat_ended(&r.chat, &Outcome::Done, "12");
+    assert!(r.job(&a.id).checked && r.job(&next.id).state != WAITING, "it has looked at it, so what comes after starts");
+    until("the manager to be told of the others", || !r.said_to(&r.chat).is_empty());
+    sleep(GATHER * 3);
+    let told = r.said_to(&r.chat).join("\n");
+    assert!(told.contains("Long (job") && told.contains("Later (job") && !told.contains("Count (job"), "{told}");
 }
 
 #[test]
@@ -399,7 +431,7 @@ fn every_project_has_a_bot_once_it_is_connected() {
     let m = of_project(&project).expect("it got one by being added");
     let name = format!("{} Bot", projects::name_of(&project));
     assert_eq!((m.by.as_str(), m.bot.name.as_str(), m.bot.state.as_str()), ("grok", name.as_str(), ""));
-    assert_eq!((agents::get(&m.chat).unwrap().name(), m.json()["bot"]["state"].clone()), (name, json!("new")));
+    assert_eq!((agents::get(&m.chat).unwrap().name(), m.json()["bot"]["state"].clone()), (name, json!("ready")), "one of the user's AIs answers there: nothing has to be made first");
     // switched off it stays off
     turn_off(&project);
     one_for_each();
@@ -517,4 +549,120 @@ fn a_chat_that_is_made_again_keeps_its_bots_name() {
     assert!(made.iter().all(|c| *c == made[0]), "asked for more than once at a time it is made once: {made:?}");
     assert_eq!(agents::get(&made[0]).unwrap().name(), "Scout");
     remove_one(&two.seat());
+}
+
+/// What the lead's chat is shown, by name.
+fn shown_to(chat: &str, mode: crate::app_mcp::exposure::Mode) -> Vec<&'static str> { crate::app_mcp::http::shown(chat, mode).iter().map(|d| d.name).collect() }
+
+#[test]
+fn a_manager_has_every_schedule_of_its_project_and_no_other() {
+    let _s = serial();
+    let (r, elsewhere) = (Rig::new("cron"), Rig::new("cron-other"));
+    let (lead, theirs, chat) = (agents::get(&r.chat).unwrap(), agents::get(&elsewhere.chat).unwrap(), caller(true));
+    for a in [&lead, &theirs] { a.set_running_for_test(true); }
+    chat.set_running_for_test(false);
+    chat.set_project(&r.project);
+    chat.set_running_for_test(true);
+    use crate::app_mcp::exposure::Mode;
+    for mode in [Mode::Full, Mode::DeferredProxy] { assert!(["cronjob", "project_scripts", "project_manager"].iter().all(|n| shown_to(&r.chat, mode).contains(n)), "there from the start"); }
+    assert!(!shown_to(&chat.id, Mode::Full).contains(&"project_scripts") && !shown_to(&chat.id, Mode::DeferredProxy).contains(&"cronjob"));
+
+    // (Antigravity cuts a long list: what a manager starts with there stays short)
+    let size = crate::app_mcp::http::list_size_for_test(&r.chat);
+    assert!(size < 10_000, "{size} bytes");
+
+    // one a chat made, one the project had before it had a Bot, and one of the same name elsewhere
+    let made = |a: &Agent, args: Value| { let mut args = args; args["action"] = json!("create"); ok(&call(a, "cronjob", args))["job"].clone() };
+    let by_chat = made(&chat, json!({"name": "Nightly", "schedule": "daily at 21:00", "prompt": "Run the tests."}));
+    let old = crate::routines::api_post(&json!({"action": "create", "name": "Old one", "prompt": "Look.", "project": r.project, "schedule": {"kind": "interval", "every_minutes": 60}}))["routines"][0].clone();
+    let other = made(&theirs, json!({"name": "Nightly", "schedule": "daily at 21:00", "prompt": "Theirs."}));
+    let listed = || ok(&call(&lead, "cronjob", json!({"action": "list"})))["jobs"].as_array().unwrap().clone();
+    let ids = |all: &[Value]| all.iter().map(|j| j["id"].as_str().unwrap().to_string()).collect::<HashSet<_>>();
+    assert_eq!(ids(&listed()), HashSet::from([by_chat["id"].as_str().unwrap().into(), old["id"].as_str().unwrap().into()]));
+    let line = listed().into_iter().find(|j| j["id"] == by_chat["id"]).unwrap();
+    assert!(line["when"] == "Every day at 9:00 PM" && line["nextRun"].as_str().unwrap().ends_with(" 21:00") && line["last"].is_null(), "{line}");
+
+    // a job it makes belongs to the project and is told in its chat, however it was asked
+    let mine = made(&lead, json!({"name": "Weekly look", "schedule": "every monday 9am", "prompt": "Look.", "project": crate::app_mcp::project_id(&r.project)}));
+    assert!(projects::same(mine["project"].as_str().unwrap(), &r.project) && mine["chat_id"] == r.chat.as_str() && mine["ai"] == "claude" && mine["next_run"].as_str().unwrap().ends_with(" 09:00"), "{mine}");
+    assert_eq!(err(&call(&lead, "cronjob", json!({"action": "create", "name": "x", "prompt": "y", "project": elsewhere.project}))).0, "capability_denied");
+
+    let mix = call(&lead, "cronjob", json!({"action": "create", "name": "x", "prompt": "y", "context_from": [other["id"]]}));
+    assert!(err(&mix).1.contains("No scheduled job matching"), "nor read what another project's job wrote down: {mix}");
+
+    // by name it means its own; the other project's it cannot touch even by id
+    assert_eq!(ok(&call(&lead, "cronjob", json!({"action": "pause", "id": "nightly"})))["job"]["id"], by_chat["id"]);
+    assert_eq!(ok(&call(&lead, "cronjob", json!({"action": "update", "id": old["id"], "schedule": "every 2h"})))["job"]["schedule"]["every_minutes"], 120);
+    for action in ["get", "pause", "run", "remove", "update", "cancel"] { assert_eq!(call(&lead, "cronjob", json!({"action": action, "id": other["id"]}))["isError"], true, "{action}"); }
+    assert!(crate::routines::find_by_id_or_name(other["id"].as_str().unwrap(), None).unwrap().enabled, "and it goes on as it was");
+    // any other chat has all of them, as before
+    assert_eq!(ok(&call(&chat, "cronjob", json!({"action": "get", "id": other["id"]})))["job"]["id"], other["id"]);
+
+    let card = answer_card(&lead, true);
+    ok(&call(&lead, "cronjob", json!({"action": "remove", "id": mine["id"]})));
+    card.join().unwrap();
+
+    // switched off, nothing of it stops
+    ok(&call(&lead, "cronjob", json!({"action": "resume", "id": by_chat["id"]})));
+    turn_off(&r.project);
+    assert!(crate::routines::find_by_id_or_name(by_chat["id"].as_str().unwrap(), None).unwrap().next_run_at.is_some());
+    turn_on(&r.project).unwrap();
+    for id in [&by_chat["id"], &old["id"], &other["id"]] { crate::routines::api_post(&json!({"action": "delete", "id": id})); }
+    for a in [&lead, &theirs] { a.set_running_for_test(false); }
+    drop_chat(&chat);
+}
+
+#[test]
+fn scripts_are_the_managers_to_run() {
+    let _s = serial();
+    let r = Rig::new("scripts");
+    let (lead, other) = (agents::get(&r.chat).unwrap(), caller(true));
+    lead.set_running_for_test(true);
+    assert_eq!(err(&call(&other, "project_scripts", json!({"action": "list"}))).0, "capability_denied");
+    drop_chat(&other);
+    let ask = |args: Value| call(&lead, "project_scripts", args);
+    let (serve, quiet) = if cfg!(windows) { ("echo Listening on http://localhost:4321&ping -n 31 127.0.0.1 >nul", "exit /b 3") } else { ("echo 'Listening on http://localhost:4321'; sleep 30", "echo no such file >&2; exit 3") };
+    assert_eq!(ok(&ask(json!({"action": "save", "name": "Dev server", "command": serve})))["script"]["id"], "dev-server");
+    assert!(err(&ask(json!({"action": "save", "name": "Dev Server", "command": "echo"}))).1.contains("There is one by that name"), "never in place of another by accident");
+    let changed = ok(&ask(json!({"action": "save", "script": "dev server", "previewUrl": "http://localhost:4321/app"})))["script"].clone();
+    assert!(changed["command"] == serve && changed["previewUrl"] == "http://localhost:4321/app", "the rest stays: {changed}");
+    let run = ok(&ask(json!({"action": "start", "script": "Dev server"})))["run"].clone();
+    assert!(run["state"] == "running" && run["ports"] == json!([4321]) && run["chatId"].is_null(), "it outlives the chat: {run}");
+    assert_eq!(ok(&ask(json!({"action": "start", "script": "dev-server"})))["already"], true, "not twice");
+    assert!(ok(&ask(json!({"action": "logs", "script": "dev-server"})))["output"][0].as_str().unwrap().contains("4321"));
+    assert_eq!(ok(&ask(json!({"action": "list"})))["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(ok(&ask(json!({"action": "stop", "script": "dev-server"})))["stopped"], 1);
+    assert!(ask(json!({"action": "stop", "script": "dev-server"}))["isError"] == true);
+    // one that ends at once says why
+    ok(&ask(json!({"action": "save", "name": "Build", "command": quiet})));
+    let run = ok(&ask(json!({"action": "start", "script": "build"})))["run"].clone();
+    assert!(run["state"] == "failed" && run["exitCode"] == 3, "{run}");
+    // one of the project's own files is not taken away
+    fs::write(Path::new(&r.project).join("fridae.json"), r#"{"scripts": [{"name": "Lint", "command": "echo lint"}]}"#).unwrap();
+    assert!(err(&ask(json!({"action": "delete", "script": "lint"}))).1.contains("fridae.json"));
+    for id in ["build", "dev-server"] {
+        let card = answer_card(&lead, true);
+        ok(&ask(json!({"action": "delete", "script": id})));
+        assert_eq!(card.join().unwrap()["title"], "Delete command");
+    }
+    assert_eq!(ok(&ask(json!({"action": "list"})))["scripts"].as_array().unwrap().len(), 1);
+    lead.set_running_for_test(false);
+}
+
+#[test]
+fn a_deleted_project_starts_nothing_while_its_chats_are_stopped() {
+    let _s = serial();
+    let r = Rig::new("deleted");
+    api_post(&json!({"project": r.project, "action": "set", "at_once": 1}));
+    let (a, _b) = (r.start("One", &[]), r.start("Two", &[]));
+    agents::get(&a.chat).unwrap().set_running_for_test(true);
+    let n = bus_len();
+    let before: HashSet<String> = agents::agents().iter().map(|a| a.id.clone()).collect();
+    agents::delete_project(&r.project);
+    chat_ended(&a.chat, &Outcome::Stopped, "");
+    sleep(GATHER * 2);
+    assert!(agents::get(&a.chat).is_none() && agents::get(&r.chat).is_none() && lock(&SAID).iter().all(|(_, t, _)| !t.contains("Do Two")));
+    assert!(agents::agents().iter().all(|a| before.contains(&a.id) || a.project().is_none()), "no chat is made for the job that waited, nor for the manager");
+    assert!(!fs::read_to_string(file()).unwrap().contains("manager-deleted"));
+    assert!(bus_since(n).iter().any(|e| e["kind"] == "manager" && e["manager"]["on"] == false) && bus_since(n).iter().any(|e| e["kind"] == "projects_changed"));
 }

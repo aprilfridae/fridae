@@ -3,11 +3,12 @@ import { bots, homeOf } from "../settings/bots";
 import { byBot, managerByChat, managers } from "../manager/model";
 import { AiLogo } from "../ui/AiLogo";
 import { ProjectBotFace } from "../manager/ProjectBotFace";
-import { CopyBtn } from "../ui/controls";
+import { Press } from "../ui/controls";
 import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
-import { noticeOf, openLink, pressOpenCode, pressSignIn, pressSignInAt } from "../ai";
+import { pressAt, signInView } from "../ai";
+import { SignInSteps } from "../ui/SignInSteps";
 import { MAC } from "../palette/keys";
 import { store, useStore } from "../store";
 import { isChat } from "../sidebar/model";
@@ -20,7 +21,7 @@ import {
   C, drafts, draftKey, keepDrafts, EFFORT_NAMES, SLASH, resolveRowPick, clampEffort, effortLevelsFor, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy,
   mentionAt, mentionsFor, modelOf, modelParts, modelRows, pickRow, pickerChat, projectOf, putChatLink, putMention, removeAtt, rowOf,
   note, send, setGeminiMode, setSelfTest, setText, skillsFor, steerOldestQueued, switchAi, tellPick, text, togglePop,
-  typed, wayName, type ModelRow,
+  typed, wayName, type ModelRow, warmBot,
 } from "./compose";
 import { FileTile } from "./Rows";
 import { relayout, scrollFromBar } from "./Timeline";
@@ -46,7 +47,7 @@ import { shortAgo } from "../sidebar/badge";
 import { VoiceBar, VoiceDraft } from "./VoiceBar";
 import { ComposerActions, DraftMic } from "./ComposerActions";
 import { V, cancelVoice } from "./voiceNote";
-import { openRoutines, openSetup } from "../windows";
+import { openSetup } from "../windows";
 import { speakReplyIfWanted, stopVoice, toggleVoice, toggleVoiceMode, toggleVoiceSpeak, voice } from "./voice";
 import { ShortsChips, StyleMenu, VoiceMenu } from "./ShortsMenus";
 import { solid, stroke } from "../ui/icons";
@@ -73,7 +74,6 @@ const COMMANDS: [string, string, string?][] = [
   ["/recall", "Search permanent memory, notes, and past chats"],
   ["/plan", "Inspect the codebase and draft a step-by-step plan before editing"],
   ["/review", "Run an adversarial correctness & security critic review"],
-  ["/cron", "Schedule work and manage jobs in this chat"],
   ["/skills", "Browse & install Hermes-compatible SKILL.md skills"],
   ["/learn", "Save what this chat taught fridae"],
   ["/learn <folder or link>", "Turn docs or code into one skill", "/learn "],
@@ -86,7 +86,7 @@ const GAME_COMMANDS: [string, string, string?][] = [
   ["/particle", "A white shape on clear, for particle effects"],
   ["/decal", "A coloured picture on clear: a crack, a stain, a sign"],
 ];
-const WHOLE = new Set(["/compact", "/learn", "/cron", "/skills", "/voice"]);
+const WHOLE = new Set(["/compact", "/learn", "/skills", "/voice"]);
 const PICTURE = new Set(["/texture", "/particle", "/decal"]);
 const slash = { on: false, sel: 0, stash: false }, MOST = 40;
 type Hit = { key: string; code: string; what: string; group: string; tip?: string; note?: boolean; pick(): void };
@@ -95,15 +95,13 @@ function slashHits(p: any): Hit[] {
   const v = text(), project = projectOf(p);
   if (SLASH.test(v)) {
     const q = v.slice(1).toLowerCase(), ai = H.chatAi(p), game = !!project && H.isGameProj(project);
-    const baseCmds = COMMANDS.filter(([cmd]) => cmd !== "/cron" || p);
-    const allCmds = game ? baseCmds.concat(GAME_COMMANDS) : baseCmds;
+    const allCmds = game ? COMMANDS.concat(GAME_COMMANDS) : COMMANDS;
     const cmds: Hit[] = allCmds
       .filter((c) => c[0].startsWith(v.toLowerCase()) || (!!c[2] && v.length > 1 && c[2].startsWith(v.toLowerCase())))
       .map(([cmd, what, put]) => ({
         key: cmd, code: cmd, group: "Commands",
         what: cmd === "/skills" ? "Browse & manage your skills" : PICTURE.has(cmd) ? what + ". Then say what it shows." : what,
         pick: () => {
-          if (cmd === "/cron") { setText("", false); closePops(); openRoutines(); return; }
           if (cmd === "/skills") { setText("", false); openSetup("skills"); return; }
           if (cmd === "/btw") { setText("", false); closePops(); openBtw(p); return; }
           if (cmd === "/voice") { setText("", false); closePops(); toggleVoice(); return; }
@@ -160,22 +158,11 @@ function ExpertBar({ h }: { h: any }) {
 
 let presses = 0;
 function Notice({ ai }: { ai: string }) {
-  const m = boxMachine(), status = m ? boxStatus()?.ai : H.status?.ai, s = status ? noticeOf(ai, m ? status : undefined) : null;
-  const login = ai === "opencode" ? status?.opencode?.login : status?.sign_in?.[ai]?.login;
-  const code = login?.state === "waiting" && login?.code ? String(login.code) : "";
-  const text = s && code ? "On the sign-in page, enter this code:" : s?.text || "";
-  return <div class="notice" id="model-notice">{s && <span class="nt" key={presses + s.text}><span>{text}</span>{code && <><span class="wg-code">{code}</span><CopyBtn text={code} label="Copy code" /></>}{s.buttons.map(([label, action]) => <NoticeButton machine={m} url={login?.url} ai={ai} label={label} action={action} />)}</span>}</div>;
-}
-function NoticeButton({ machine, url, ai, label, action }: { machine: string; url: string; ai: string; label: string; action: string }) {
-  const [off, setOff] = useState(false);
-  const press = async () => {
-    setOff(true); presses++;
-    try {
-      if (machine) { await (action === "open" ? openLink(url) : pressSignInAt(machine, ai, action)); await readStatus(machine, true); }
-      else await (ai === "opencode" ? pressOpenCode(action) : pressSignIn(ai, action));
-    } finally { setOff(false); }
-  };
-  return <button class="pill sm" disabled={off} onClick={press}>{label}</button>;
+  const m = boxMachine(), status = m ? boxStatus()?.ai : H.status?.ai;
+  const v = status?.installed?.[ai] ? signInView(m, ai, status) : null;
+  const press = async (action: string) => { presses++; await pressAt(m, ai, action); if (m) await readStatus(m, true); };
+  return <div class="notice" id="model-notice">{v && (v.waiting ? <SignInSteps m={m} id={ai} login={v.login} cancel={() => press("cancel")} />
+    : v.text && <span class="nt" key={presses + v.text}><span>{v.text}</span>{v.buttons.map(([label, action]) => <Press onPress={() => press(action)}>{label}</Press>)}</span>)}</div>;
 }
 
 function choiceFor(p: any) {
@@ -428,9 +415,11 @@ function QuotesTray({ quotes }: { quotes: ReplyQuote[] }) {
 export function Dock() {
   useTick();
   const followUp = useStore("followUp"), p = H.agents.get(H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
-  const v = voice.use(), runs = managerByChat(managers.use(), p?.id || ""), home = homeOf(bots.use(), p?.id || ""), botRuns = home ? home.name : runs && byBot(runs) && runs.ready ? runs.bot?.name || "Bot" : "";
+  const v = voice.use(), runs = managerByChat(managers.use(), p?.id || ""), home = homeOf(bots.use(), p?.id || ""), botRuns = home ? home.name : runs && byBot(runs) && runs.ready && runs.there ? runs.bot?.name || "Bot" : "";
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
   const inlinePaste = useRef(false);
+  // a Bot's chat that is looked at for a moment is likely to be written to
+  useEffect(() => { if (!runs || busy) return; const t = setTimeout(() => warmBot(H.agents.get(H.current)), 350); return () => clearTimeout(t); }, [p?.id, !!runs, busy]);
   const wasBusyRef = useRef<{ id: string; busy: boolean }>({ id: "", busy: false });
 
   useEffect(() => {
@@ -537,7 +526,7 @@ export function Dock() {
   const copying = !p && isDraftCopying();
   const uploading = C.pending.some(a => !a.name && !a.failed);
   let now = null;
-  if (busy) now = p.now && p.now === p.startLabel ? <span class="now starting"><AiLogo ai={ai} size={14} /><span class="starting-label">{p.now}</span></span> : <span class="now">{doingOf(p).now}</span>;
+  if (busy) now = botRuns && p.now === p.startLabel ? <span class="now">Working</span> : p.now && p.now === p.startLabel ? <span class="now starting"><AiLogo ai={ai} size={14} /><span class="starting-label">{p.now}</span></span> : <span class="now">{doingOf(p).now}</span>;
   else if (copying) now = <span class="now">{draftCopyLine()}</span>;
   else if (st.plugin?.connected && st.plugin.selection?.count && H.isGameProj(p ? p.project : H.curProj)) {
     const it = st.plugin.selection.items || [], first = it[0] ? `${it[0].path.split(".").pop()} (${it[0].class})` : "";

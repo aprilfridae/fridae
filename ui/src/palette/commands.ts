@@ -2,7 +2,7 @@
 import { store } from "../store";
 import { host } from "../host";
 import { H } from "../chat/host";
-import { closeSetup, closeUsage, openRoutines, openSetup, openUsage } from "../windows";
+import { closeSetup, closeUsage, openSetup, openUsage } from "../windows";
 import { match, type Cmd } from "./keys";
 import { openPalette, pal, closePalette } from "./state";
 import { findOpen } from "../chat/finder";
@@ -47,7 +47,6 @@ export function run(cmd: Cmd, n?: number) {
   if (cmd === "newProject") return host.showNewProject();
   if (cmd === "overview") return host.showAll();
   if (cmd === "usage") return openUsage();
-  if (cmd === "routines") { openRoutines(); return; }
   if (cmd === "settings") return openSetup();
   const list = projectChats(); if (!list.length) return;
   const i = list.findIndex((c) => c.id === H.current);
@@ -55,7 +54,7 @@ export function run(cmd: Cmd, n?: number) {
   if (to) host.openChatById(to.id);
 }
 
-const OVER_OK = new Set<Cmd>(["palette", "searchAll", "keys", "settings", "usage", "routines", "overview", "newProject", "projects", "lastProject", "back", "forward"]);
+const OVER_OK = new Set<Cmd>(["palette", "searchAll", "keys", "settings", "usage", "overview", "newProject", "projects", "lastProject", "back", "forward"]);
 export function installKeys() {
   document.addEventListener("keydown", (e) => {
     if (e.defaultPrevented) return;

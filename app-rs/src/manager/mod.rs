@@ -1,8 +1,8 @@
 //! A project's manager: one chat of the project that the user tells what they need. It starts the project's other chats
 //! as jobs, is woken when one of them stops, and reports back. Any AI can run it, or a bot that lives elsewhere (`crate::bots`).
 //!
-//! It is an ordinary chat with standing instructions (`text/manager.txt`) and one more tool (`project_manager`), not a
-//! kind of agent of its own. Kept in `private_dir()/managers.json` (0600).
+//! It is an ordinary chat with standing instructions (`text/manager.txt`) and two more tools (`project_manager`,
+//! `project_scripts`), not a kind of agent of its own. Kept in `private_dir()/managers.json` (0600).
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -79,6 +79,14 @@ pub struct Bot {
     /// "" (not made yet), "making", "ready" (it has answered) or "failed"
     pub state: String,
     pub error: String,
+    /// it was made on the user's service, whatever `state` says since: it is deleted there with its project
+    pub made: bool,
+}
+impl Bot {
+    /// Whether the service may have it: it answered, or was sent something and has not said that it could not be made.
+    fn there(&self) -> bool { self.made || self.state == READY || self.state == MAKING }
+    /// Nothing is known of it any more, but that it was made.
+    fn forget_state(&mut self) { self.made = self.there(); self.state.clear(); self.error.clear(); }
 }
 pub const MAKING: &str = "making";
 pub const READY: &str = "ready";
@@ -93,8 +101,11 @@ pub struct Manager {
     /// what the user made this one for, in their words
     pub role: String,
     pub chat: String,
-    /// "fridae" (one of the user's AIs, picked in the chat as in any other), or the service its Bot lives on
+    /// the service its Bot works on: what needs a browser or the user's accounts goes there. "fridae" without one
     pub by: String,
+    /// every turn of its chat is that service's too. Else one of the user's AIs answers in it, picked as in any chat: at
+    /// once, where a message that goes out and comes back takes a Grok Bot from ten seconds to a minute
+    pub there: bool,
     pub at_once: u32,
     pub jobs: Vec<Job>,
     pub bot: Bot,
@@ -127,8 +138,10 @@ impl Manager {
     fn working(&self) -> usize { self.jobs.iter().filter(|j| j.state == WORKING && j.own.is_empty()).count() }
     /// Whether it is given to a bot, and not to one of the user's AIs.
     fn by_bot(&self) -> bool { !self.by.is_empty() && self.by != "fridae" }
-    /// Whether that bot takes its turns: it is still connected.
-    pub fn bot_runs(&self) -> bool { self.by_bot() && bots::ready(&self.by) }
+    /// Whether that bot is still connected, and so can be given work.
+    pub fn helped(&self) -> bool { self.by_bot() && bots::ready(&self.by) }
+    /// Whether it takes the chat's turns itself.
+    pub fn bot_runs(&self) -> bool { self.there && self.helped() }
 
     /// Whether everything a job waits for is finished and looked at. (One that was dropped is no longer waited for.)
     fn ready(&self, j: &Job) -> bool {
@@ -140,8 +153,8 @@ impl Manager {
         json!({
             "project": self.project, "id": self.id, "role": self.role, "name": self.bot.name, "on": true, "chat": self.chat, "by": if self.by_bot() { &self.by } else { "fridae" }, "at_once": self.at_once(),
             "jobs": self.jobs.iter().map(|j| json!({"id": j.id, "title": j.title, "chat": j.chat, "state": j.state, "note": j.note, "after": j.after, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own)})).collect::<Vec<_>>(),
-            "ready": self.bot_runs(),
-            "bot": self.by_bot().then(|| json!({"name": self.bot.name, "state": if self.bot.state.is_empty() { "new" } else { &self.bot.state }, "error": self.bot.error})),
+            "ready": self.helped(), "there": self.there,
+            "bot": self.by_bot().then(|| json!({"name": self.bot.name, "state": if !self.there { READY } else if self.bot.state.is_empty() { "new" } else { &self.bot.state }, "error": self.bot.error})),
         })
     }
 
@@ -224,13 +237,14 @@ pub fn leader_of(chat: &str) -> Option<String> { job_of(chat).map(|(seat, _)| se
 /// What the manager's chat is told on top of every chat's instructions.
 pub fn prompt(chat: &str) -> String {
     let Some(m) = of_chat(chat) else { return String::new() };
+    let name = if m.by_bot() { format!("\n- The user calls you \"{}\", and this project's Bot.\n", m.bot.name) } else { String::new() };
     let role = if m.role.is_empty() { String::new() } else { format!("\n- The user made you, \"{}\", for this: {}. Another manager has the rest of the project, so keep to your part.\n", m.bot.name, m.role) };
-    PROMPT.to_string() + &role
+    PROMPT.to_string() + &name + &role
 }
 
 // ------------------------------------------------------------------------------------------------------- on and off
 
-fn chat_there(id: &str) -> bool { !id.is_empty() && (agents::get(id).is_some() || crate::chat_db::ChatDb::shared().read_meta(id).is_some()) }
+pub(crate) fn chat_there(id: &str) -> bool { !id.is_empty() && (agents::get(id).is_some() || crate::chat_db::ChatDb::shared().read_meta(id).is_some()) }
 
 fn new_chat(project: &str) -> String {
     let name = read(|all| all.iter().find(|m| m.sits(project)).map(|m| m.bot.name.clone())).nonempty().unwrap_or_else(|| PLAIN.into());
@@ -252,10 +266,10 @@ fn bot_name(project: &str) -> String {
 fn give_to_bot(project: &str, service: &str) {
     let name = bot_name(project);
     let chat = change(project, |m| {
-        if m.by != service { m.bot.state.clear(); m.bot.error.clear(); }
+        if m.by != service { m.bot.forget_state(); }
         m.by = service.into();
         if m.bot.name.is_empty() { m.bot = Bot { name, ..Default::default() }; }
-        if m.bot.state == FAILED { m.bot.state.clear(); m.bot.error.clear(); }
+        if m.bot.state == FAILED { m.bot.forget_state(); }
         (m.chat.clone(), m.bot.name.clone())
     });
     if let Some((chat, name)) = chat && let Some(a) = agents::get(&chat) && a.name() == PLAIN { a.rename(&name); a.save(); }
@@ -275,6 +289,20 @@ fn settle(m: &mut Manager, good: bool) {
         if good { j.news = false; j.checked |= j.state == DONE; }
     }
 }
+/// The manager was shown this inside a turn of its own. A job whose whole last reply is in it needs no telling once that
+/// turn went well: the user would read the same result twice. (Part of a reply is not enough to judge the work by, and
+/// what a bot looks at outside a turn the user has not been told.)
+pub fn saw(chat: &str, shown: &Value) {
+    let Some(m) = of_chat(chat).filter(|m| m.jobs.iter().any(|j| j.news && !j.told)) else { return };
+    if !agents::get(chat).is_some_and(|a| a.is_working()) { return; }
+    let shown = shown.to_string();
+    let whole = |j: &&Job| {
+        let said = Value::from(last_words(&j.chat).trim()).to_string();
+        said.len() > 2 && shown.contains(&said) // (with its quotes: all of a text, not words inside another)
+    };
+    let ids: Vec<String> = m.jobs.iter().filter(|j| j.news && !j.told && [DONE, NEEDS, STOPPED].contains(&j.state.as_str())).filter(whole).map(|j| j.id.clone()).collect();
+    if !ids.is_empty() { change(&m.seat(), |m| m.jobs.iter_mut().filter(|j| ids.contains(&j.id)).for_each(|j| j.told = true)); }
+}
 /// Somebody else answers in its chat from now on: what waits for the one before is taken back, and told anew.
 fn changed_hands(project: &str) {
     if let Some(chat) = change(project, |m| { m.left.clear(); settle(m, false); m.chat.clone() }) { bots::take_back(&chat); }
@@ -282,7 +310,7 @@ fn changed_hands(project: &str) {
 }
 /// What is known of a project's Bot.
 pub fn bot_is(project: &str, state: &str, error: &str) {
-    change(project, |m| if m.by_bot() { m.bot.state = state.into(); m.bot.error = clamp_chars(error.trim(), 300); });
+    change(project, |m| if m.there && m.by_bot() { m.bot.state = state.into(); m.bot.error = clamp_chars(error.trim(), 300); m.bot.made |= state == READY; });
 }
 /// Every project that has no manager gets a Bot. (One the user switched off stays off.)
 pub fn one_for_each() {
@@ -330,16 +358,17 @@ pub fn remove_one(seat: &str) -> bool {
     };
     let Some(m) = gone else { return false };
     tell(seat, &gone_json(seat));
+    delete_there(&m, &format!("The user deleted your Bot \"{}\" in Fridae.", m.bot.name));
     match agents::get(&m.chat) {
         Some(a) if !a.has_talk() => { agents::remove_agent(&m.chat); }
-        Some(_) if m.by_bot() => left_bot(m.chat, m.bot.name),
+        Some(_) if m.there => left_bot(m.chat, m.bot.name),
         _ => {}
     }
     true
 }
 /// Bots that nobody asked for and that were never written to go, as if they had not been there. Of one service, or "" for all.
 pub fn drop_unused(service: &str) {
-    let unused: Vec<Manager> = read(|all| all.iter().filter(|m| m.unasked && !m.off && m.by_bot() && (service.is_empty() || m.by == service) && m.bot.state.is_empty() && m.jobs.is_empty() && !agents::get(&m.chat).is_some_and(|a| a.has_talk())).cloned().collect());
+    let unused: Vec<Manager> = read(|all| all.iter().filter(|m| m.unasked && !m.off && m.by_bot() && (service.is_empty() || m.by == service) && !m.bot.made && m.bot.state.is_empty() && m.jobs.is_empty() && !agents::get(&m.chat).is_some_and(|a| a.has_talk())).cloned().collect());
     for m in unused {
         { let mut all = lock(&STORE); let list = all.get_or_insert_with(load); list.retain(|x| x.seat() != m.seat()); save(list); }
         tell(&m.seat(), &gone_json(&m.seat()));
@@ -412,36 +441,74 @@ pub fn for_bot(project: &str, service: &str) -> Result {
     }
     Ok(())
 }
-/// A service was disconnected: the user's own AIs run what it had. (Also what is switched off, for when it is on again.)
+/// A service was disconnected. Its Bots go on with another that is connected; without one they go, since there are no Bots
+/// then: a chat that somebody wrote in is closed and stays in the history. (What the user had switched off stays off.)
 pub fn service_left(service: &str) {
     drop_unused(service);
+    let next = bots::lead();
     let had = {
         let mut all = lock(&STORE);
         let list = all.get_or_insert_with(load);
-        let had: Vec<Manager> = list.iter_mut().filter(|m| m.by == service).map(|m| { m.by = "fridae".into(); m.clone() }).collect();
-        if !had.is_empty() { save(list); }
+        let had: Vec<Manager> = list.iter().filter(|m| m.by == service && !m.off).cloned().collect();
+        match &next {
+            Some(n) => list.iter_mut().filter(|m| m.by == service).for_each(|m| m.by.clone_from(n)),
+            None => { list.retain(|m| m.by != service || m.off); list.iter_mut().filter(|m| m.by == service).for_each(|m| (m.by, m.there) = ("fridae".into(), false)); }
+        }
+        save(list);
         had
     };
-    for m in had.into_iter().filter(|m| !m.off) {
-        tell(&m.seat(), &m.json());
-        changed_hands(&m.seat());
-        left_bot(m.chat, m.bot.name);
+    for m in had {
+        if next.is_some() { if let Some(m) = of_project(&m.seat()) { tell(&m.seat(), &m.json()); } changed_hands(&m.seat()); continue; }
+        tell(&m.seat(), &gone_json(&m.seat()));
+        // (its open turn sees that nobody answers there any more, and ends)
+        thread::spawn(move || {
+            let Some(a) = agents::get(&m.chat) else { return };
+            let end = Instant::now() + secs(10);
+            while a.is_working() && Instant::now() < end { sleep(millis(50)); }
+            if a.has_talk() { if a.is_working() { a.stop_with_helpers(); } let _ = agents::archive_chat(&m.chat); } else { agents::remove_agent(&m.chat); }
+        });
     }
 }
 /// The seats whose Bot lives on a service.
 pub fn seats_of(service: &str) -> Vec<String> { read(|all| all.iter().filter(|m| !m.off && m.by == service).map(Manager::seat).collect::<Vec<_>>()).into_iter().filter(|p| projects::known(folder(p))).collect() }
 /// The chats that a bot runs.
-pub fn bot_chats() -> Vec<String> { read(|all| all.iter().filter(|m| m.by_bot()).map(|m| m.chat.clone()).collect()) }
+pub fn bot_chats() -> Vec<String> { read(|all| all.iter().filter(|m| m.there && m.by_bot()).map(|m| m.chat.clone()).collect()) }
 
-/// The project left the app: nothing of its manager is kept.
-pub fn forget(project: &str) {
-    for seat in read(|all| all.iter().filter(|m| projects::same(&m.project, project)).map(Manager::seat).collect::<Vec<_>>()) { turn_off(&seat); }
-    let mut all = lock(&STORE);
-    let list = all.get_or_insert_with(load);
-    let n = list.len();
-    list.retain(|m| !projects::same(&m.project, project));
-    if list.len() != n { save(list); }
+/// A project is being deleted: from now on nothing is started or reported there, while its chats are stopped. (Unlike
+/// `turn_off` nobody takes the talk over: the chat goes too.)
+pub fn leaving(project: &str) {
+    let seats: Vec<String> = {
+        let mut all = lock(&STORE);
+        let list = all.get_or_insert_with(load);
+        let on: Vec<String> = list.iter_mut().filter(|m| !m.off && projects::same(&m.project, project)).map(|m| { m.off = true; m.seat() }).collect();
+        if !on.is_empty() { save(list); }
+        on
+    };
+    for seat in seats { tell(&seat, &gone_json(&seat)); }
 }
+/// The project left the app: nothing of its managers is kept, here or on the service their Bots live on.
+#[cfg(test)]
+pub fn forget(project: &str) { forget_as(project, &projects::name_of(project)); }
+/// `name`: what the project was called, since it is off the list by now.
+pub fn forget_as(project: &str, name: &str) {
+    leaving(project);
+    let gone: Vec<Manager> = {
+        let mut all = lock(&STORE);
+        let list = all.get_or_insert_with(load);
+        let (gone, kept): (Vec<_>, Vec<_>) = mem::take(list).into_iter().partition(|m| projects::same(&m.project, project));
+        *list = kept;
+        if !gone.is_empty() { save(list); }
+        gone
+    };
+    for m in gone { delete_there(&m, &format!("The user deleted the project \"{name}\" in Fridae.")); }
+}
+/// The user's service deletes a Bot that was made there. (Without one connected there is nobody to tell.)
+fn delete_there(m: &Manager, why: &str) {
+    if !m.bot.there() || m.bot.name.is_empty() { return; }
+    if let Some(service) = Some(m.by.clone()).filter(|b| bots::known(b)).or_else(bots::lead) { bots::delete_bot(&service, &m.bot.name, why); }
+}
+/// Whether a project still has a Bot of this name, also one that is switched off.
+pub fn named(name: &str) -> bool { read(|all| all.iter().any(|m| m.bot.name.eq_ignore_ascii_case(name))) }
 
 /// Jobs that are down as working while their chat is not: it was cut off, or ended while nobody listened.
 fn catch_up(m: &Manager) {
@@ -717,7 +784,7 @@ pub fn chat_deleted(chat: &str) {
 }
 
 /// What came of it, in the first words of its last message.
-fn result_of(reply: &str) -> String {
+pub(crate) fn result_of(reply: &str) -> String {
     let said: String = reply.lines().filter(|l| !l.trim_start().to_uppercase().starts_with("STATUS:")).joined("\n").replace("**", "").replace('`', "");
     board::gist(said.trim_start(), 200).trim_start_matches(['#', ' ']).trim_end_matches(':').to_string()
 }
@@ -809,6 +876,12 @@ pub(crate) fn report(m: &Manager, jobs: &[&Job]) -> String {
 /// When the app starts: chats that were cut off are no longer working, and their manager hears of it.
 pub fn start_up() {
     thread::spawn(|| {
+        // Bots of 3.0.37's first day: every turn of theirs went out. From now on one of the user's AIs answers at once,
+        // and is handed what was said.
+        for m in read(|all| all.iter().filter(|m| !m.off && !m.there && m.by_bot() && !m.bot.state.is_empty()).cloned().collect::<Vec<_>>()) {
+            change(&m.seat(), |m| m.bot.forget_state());
+            if agents::get(&m.chat).is_some_and(|a| a.has_talk()) { left_bot(m.chat, m.bot.name); }
+        }
         sleep(secs(20));
         for m in read(|all| all.iter().filter(|m| !m.off).cloned().collect::<Vec<_>>()) { catch_up(&m); }
     });
@@ -847,9 +920,11 @@ pub fn api_post(body: &Value) -> Value {
         "set" => {
             let by = body.str("by").filter(|b| !b.is_empty());
             if by.is_some_and(|b| b != "fridae" && !bots::ready(b)) { return err_json("That bot is not connected yet. Connect it in Settings, Computers & Tools."); }
+            if by.is_some_and(bots::elsewhere) { return err_json("That Grok Bot is connected on another computer, so it can do work for this project but not run it."); }
+            // (one of the user's AIs answers there: its Bot still does what needs a browser or an account)
             let was = of_project(project).filter(|m| m.bot_runs() && by.is_some_and(|b| b != m.by)).map(|m| m.bot.name);
             let ok = change(project, |m| {
-                if by == Some("fridae") { m.by = "fridae".into(); }
+                if let Some(b) = by { m.there = b != "fridae"; }
                 m.unasked = false;
                 if let Some(n) = body["at_once"].as_u64() { m.at_once = (n as u32).clamp(1, MOST_AT_ONCE); }
                 m.chat.clone()

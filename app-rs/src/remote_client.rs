@@ -91,7 +91,7 @@ pub struct Book {
 }
 
 impl Book {
-    fn lock(&self) -> MutexGuard<'_, Vec<Machine>> { lock(&self.list) }
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Vec<Machine>> { lock(&self.list) }
 
     pub fn open(path: &Path) -> Book {
         let saved: Value = store_util::read_json_or_default(path);
@@ -139,7 +139,9 @@ impl Book {
     pub(crate) fn token_of(&self, id: &str) -> Option<String> { self.lock().iter().find(|m| m.id == id).and_then(|m| m.token.clone()) }
     /// Where and how to reach a computer: (addr, port, fingerprint, token).
     fn route(&self, id: &str) -> Option<(String, u16, String, Option<String>)> { self.lock().iter().find(|m| m.id == id).map(|m| (m.addr.clone(), m.port, m.fp.clone(), m.token.clone())) }
-    fn name_of(&self, id: &str) -> String { self.lock().iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap_or_default() }
+    pub(crate) fn name_of(&self, id: &str) -> String { self.lock().iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap_or_default() }
+    /// Whether a saved computer is there and still paired; None when it is not saved here (any more).
+    pub(crate) fn there(&self, id: &str) -> Option<bool> { self.lock().iter().find(|m| m.id == id).map(|m| m.online && m.token.is_some()) }
     /// The computers that are there, paired with a code (`Machine::two_way`) and still paired.
     fn online_two_way(&self) -> Vec<String> { self.lock().iter().filter(|m| m.online && m.two_way && m.token.is_some()).map(|m| m.id.clone()).collect() }
     fn all(&self) -> Vec<Value> { self.lock().iter().map(Machine::public).collect() }
@@ -211,6 +213,7 @@ pub(crate) fn book() -> &'static Book {
                 if has_any {
                     check_all(b);
                     offer_all(b);
+                    crate::project_delete::catch_up(b);
                 }
                 sleep(CHECK_EVERY);
             }

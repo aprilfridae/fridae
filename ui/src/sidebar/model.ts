@@ -93,7 +93,7 @@ export type ThreadCardRow = {
   /** something typed there was not sent */ draft: boolean;
   /** when a snoozed chat comes back, as words; else "" */ wake: string;
   sec: SecId;
-  /** Settle is available for open chats on this computer */ act: boolean;
+  /** Settle is there for every open chat, whichever computer it is on */ act: boolean;
   /** the chat's own worktree branch, when it works in one; else "" */ branch: string;
   /** when the turn it works on began; 0 while it is free, or waits for the user */ since: number;
   /** what it is doing now, in plain words; "" while it is free, or waits for the user */ doing: string;
@@ -232,10 +232,10 @@ export function rowsOf(s: Slice): Row[] {
       projectPath: item.projPath, projectName: item.projName, badge: item.badge,
       hostName, age: shortAgo(item.ts), on, live, saved: item.saved,
       count: xs.length, open, active, tip, ai: item.ai, pinned: pins.has(item.id), asking, updated: item.ts,
-      unread, draft, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent && !runner && !s.homes?.has(item.id), branch: item.branch,
+      unread, draft, wake, sec, act: !!p && !p.persistent && !runner && !s.homes?.has(item.id), branch: item.branch,
       since: p?.busy && !p.asking ? p.since || 0 : 0, doing: p?.busy && !p.asking ? p.doing || "" : "",
-      ...(runner && byBot(runner) ? { bot: moodOf(runner, countJobs(runner, chats)), finished: countJobs(runner, chats).done } : !!s.homes?.has(item.id) ? { bot: p?.busy ? "busy" as const : "calm" as const } : null),
-      ...(runner ? { jobs: countShort(countJobs(runner, chats)) || (byBot(runner) ? runner.role || (runner.bot?.state === "making" ? "Being made" : "Nothing to do") : "") } : null),
+      ...(runner && byBot(runner) ? { bot: moodOf(runner, countJobs(runner, chats), !!p?.busy), finished: countJobs(runner, chats).done } : !!s.homes?.has(item.id) ? { bot: p?.busy ? "busy" as const : "calm" as const } : null),
+      ...(runner ? { jobs: countShort(countJobs(runner, chats)) || (byBot(runner) ? (p?.busy ? "Working" : "") || runner.role || (runner.bot?.state === "making" ? "Being made" : "Nothing to do") : "") } : null),
     });
 
     if (p && xs.length > 0 && (open || shrink.has("k:" + p.id))) {

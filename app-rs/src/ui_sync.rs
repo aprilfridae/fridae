@@ -237,6 +237,11 @@ fn resolve_file_in(live: &Path, bundled: &Path, is_enabled: bool, rel: &str) -> 
         if candidate.is_file() {
             return candidate;
         }
+        // a page that was open before the last sync, and has not loaded itself again yet, still asks for its own chunks
+        let before = live.with_file_name("ui-live.prev").join(rel);
+        if rel.starts_with("chunks/") && !bundled.join(rel).is_file() && before.is_file() {
+            return before;
+        }
     }
     bundled.join(rel)
 }
@@ -465,7 +470,7 @@ where
         return Err(e);
     }
 
-    // Atomic swap: live -> prev, staging -> live, delete prev.
+    // Atomic swap: live -> prev, staging -> live. The one before stays, for the pages still open on it (`resolve_file_in`).
     let _ = fs::remove_dir_all(&prev);
     let had_live = live.exists();
     if had_live && let Err(e) = fs::rename(live, &prev) {
@@ -479,7 +484,6 @@ where
         let _ = fs::remove_dir_all(&staging);
         bail!("Could not activate staged ui-live: {e}");
     }
-    let _ = fs::remove_dir_all(&prev);
     // Invalidate manifest cache so active_dir() reflects the new live bundle immediately.
     if let Ok(mut c) = MANIFEST_CACHE.lock() {
         *c = None;
@@ -622,17 +626,18 @@ pub fn watch() {
     }
     #[cfg(not(feature = "window"))]
     {
-        let dir = active_dir();
+        let mut dir = active_dir();
         let mut prev_sig = dir_quick_sig(&dir);
         let mut prev = stated_manifest(&dir);
-        let notify = crate::store_util::DirNotify::new().filter(|n| {
-            let ok = n.add_dir(&dir);
-            let _ = n.add_dir(&dir.join("chunks"));
-            let _ = n.add_dir(&dir.join("fonts"));
-            ok
-        });
+        let notify = crate::store_util::DirNotify::new().filter(|n| watch_folders(n, &dir));
+        let mut watched = folder_id(&dir);
+        let mut unsettled = 0;
         while !agents::shutting() {
             let changed = match &notify {
+                _ if unsettled > 0 => {
+                    sleep(secs(1));
+                    true
+                }
                 Some(n) => n.wait(secs(5)),
                 None => {
                     sleep(secs(5));
@@ -642,19 +647,35 @@ pub fn watch() {
             if agents::shutting() {
                 break;
             }
-            if !changed {
+            // an update puts another folder in this one's place: what watched the old one says nothing about the new
+            let id = folder_id(&dir);
+            if !changed && id == watched {
                 continue;
             }
-            let cur_dir = active_dir();
-            let sig = dir_quick_sig(&cur_dir);
+            watched = id;
+            dir = active_dir();
+            if let Some(n) = &notify {
+                watch_folders(n, &dir);
+            }
+            let sig = dir_quick_sig(&dir);
             if sig == prev_sig {
+                unsettled = 0;
+                continue;
+            }
+            // in the middle of being put there: no page may load itself again onto half of one. A folder changed by hand,
+            // whose manifest.json never says what is in it, is taken as it is after a few seconds.
+            let next = build_manifest(&dir);
+            if !whole(&dir, &next) && unsettled < 5 {
+                unsettled += 1;
+                continue;
+            }
+            unsettled = 0;
+            if !REQUIRED_FILES.iter().all(|f| dir.join(f).is_file()) {
                 continue;
             }
             prev_sig = sig;
-            let next = build_manifest(&cur_dir);
-            let prev_h = prev.text("hash");
             let next_h = next.text("hash");
-            if !next_h.is_empty() && next_h != prev_h {
+            if !next_h.is_empty() && next_h != prev.text("hash") {
                 let css_only = diff_is_css_only(&prev, &next);
                 if let Ok(mut c) = MANIFEST_CACHE.lock() {
                     *c = None;
@@ -664,6 +685,31 @@ pub fn watch() {
             }
         }
     }
+}
+
+#[cfg(not(feature = "window"))]
+fn watch_folders(n: &crate::store_util::DirNotify, dir: &Path) -> bool {
+    let ok = n.add_dir(dir);
+    for sub in ["chunks", "fonts"] {
+        let _ = n.add_dir(&dir.join(sub));
+    }
+    ok
+}
+
+/// Which folder is there now, whatever its name: another one has the place after an update. None when there is none.
+#[cfg(not(feature = "window"))]
+fn folder_id(dir: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    return fs::metadata(dir).ok().map(|m| std::os::unix::fs::MetadataExt::ino(&m));
+    #[cfg(not(unix))]
+    fs::metadata(dir).ok().map(|_| 0)
+}
+
+/// Whether `found` (what is in `dir`) is what its own manifest.json says a page has.
+#[cfg(not(feature = "window"))]
+fn whole(dir: &Path, found: &Value) -> bool {
+    let said: Value = crate::store_util::read_json_or_default(&dir.join("manifest.json"));
+    said.str("hash").is_some_and(|h| h == found.text("hash"))
 }
 
 #[cfg(test)]
@@ -693,6 +739,58 @@ mod tests {
         assert!(!safe_ui_rel("chunks/evil.html"));
         assert!(!safe_ui_rel("/etc/passwd"));
         assert!(!safe_ui_rel("config.json"));
+    }
+
+    #[test]
+    fn an_open_page_still_gets_its_own_chunks_after_a_sync() {
+        let root = paths::test_dir("ui-sync-open-page");
+        let _ = fs::remove_dir_all(&root);
+        let (bundled, remote_dir, live) = (root.join("kit-ui"), root.join("remote-ui"), root.join("priv").join("ui-live"));
+        make_ui(&bundled, b"0", b"0", 1000);
+        fs::rename(bundled.join("chunks/chunk-AAA.js"), bundled.join("chunks/chunk-KIT.js")).unwrap();
+        let mut kit = build_manifest(&bundled);
+        kit["built_at"] = json!(1000);
+        fs::write(bundled.join("manifest.json"), kit.to_string()).unwrap();
+        let sync = |app: &[u8], chunk: &str, built: u64| {
+            let _ = fs::remove_dir_all(remote_dir.join("chunks"));
+            make_ui(&remote_dir, app, chunk.as_bytes(), built);
+            fs::rename(remote_dir.join("chunks/chunk-AAA.js"), remote_dir.join("chunks").join(chunk)).unwrap();
+            let mut m = build_manifest(&remote_dir);
+            m["built_at"] = json!(built);
+            let out = apply_manifest(&live, &bundled, "server", &m, |rel| fs::read(remote_dir.join(rel)).map_err(|e| e.to_string())).unwrap();
+            assert!(matches!(out, SyncOutcome::Synced { .. }), "{out:?}");
+        };
+        sync(b"1", "chunk-ONE.js", 2000);
+        sync(b"2", "chunk-TWO.js", 3000);
+        let read = |rel: &str| fs::read_to_string(resolve_file_in(&live, &bundled, true, rel)).unwrap_or_default();
+        assert_eq!(read("chunks/chunk-TWO.js"), "chunk-TWO.js");
+        assert_eq!(read("chunks/chunk-ONE.js"), "chunk-ONE.js", "the page from before");
+        assert_eq!(read("chunks/chunk-KIT.js"), "0", "one opened on the app's own files");
+        assert_eq!(read("app.js"), "2", "never an old file under a name that stays");
+        sync(b"3", "chunk-THREE.js", 4000);
+        assert_eq!(read("chunks/chunk-ONE.js"), "", "two versions back is gone");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(not(feature = "window"))]
+    #[test]
+    fn a_page_put_there_by_halves_is_told_from_a_whole_one() {
+        let root = paths::test_dir("ui-sync-halves");
+        let _ = fs::remove_dir_all(&root);
+        let (ui, other) = (root.join("ui"), root.join("other"));
+        make_ui(&ui, b"1", b"1", 1);
+        assert!(whole(&ui, &build_manifest(&ui)));
+        fs::write(ui.join("app.js"), b"2").unwrap();
+        assert!(!whole(&ui, &build_manifest(&ui)));
+        assert!(!whole(&root.join("nothing"), &build_manifest(&root.join("nothing"))));
+        let was = folder_id(&ui);
+        make_ui(&other, b"2", b"2", 2);
+        assert!(was.is_some() && folder_id(&root.join("nothing")).is_none());
+        fs::rename(&ui, root.join("away")).unwrap();
+        fs::rename(&other, &ui).unwrap();
+        #[cfg(unix)]
+        assert_ne!(was, folder_id(&ui), "another folder in its place");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

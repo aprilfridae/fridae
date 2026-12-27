@@ -645,21 +645,6 @@
 .pd-danger-l { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 500; color: var(--text); }
 .pd-danger-l svg { color: var(--bad-ink); }
 
-.pd-danger-open {
-  flex: none;
-  border-radius: var(--r-m);
-  border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent);
-  background: var(--bad-bg);
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.pd-danger-title { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; color: var(--text); }
-.pd-danger-title svg { color: var(--bad-ink); }
-.pd-danger-copy { margin: 0; font-size: 12.5px; line-height: 18px; color: var(--dim); }
-.pd-danger-acts { display: flex; flex-wrap: wrap; gap: 8px; }
-
 @media (prefers-reduced-motion: reduce) {
   .pd-grow, .pd-ico-trigger, .pd-ico-edit, .pd-swatch, .pd-disclosure svg { transition: none; transform: none; }
 }

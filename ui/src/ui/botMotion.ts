@@ -15,7 +15,8 @@ class Spring {
   v = 0;
   constructor(public at: number, public to = at) {}
   step(dt: number, stiff: number, damp: number) { this.v += ((this.to - this.at) * stiff - this.v * damp) * dt; this.at += this.v * dt; }
-  get rests() { return Math.abs(this.to - this.at) < 0.003 && Math.abs(this.v) < 0.02; }
+  /** What is left to go is less than a tenth of a pixel. */
+  get rests() { return Math.abs(this.to - this.at) < 0.008 && Math.abs(this.v) < 0.08; }
 }
 
 const BALL = 9.2, APART = 0.4, TURN = 0.52, NOD = 0.42;
@@ -32,6 +33,8 @@ export class Life {
   private line = 0; private word = 0; private nextWord = 0; private pause = false;
   private gladTill = -1; private held = false; private started = false;
   t = 0;
+  /** Nobody has moved the pointer for a while: it looks around and blinks less, so a page left open rests. */
+  quiet = false;
   constructor(private rand: () => number = Math.random) { this.nextBlink = 0.8 + rand() * 3; }
 
   private between(a: number, b: number) { return a + (b - a) * this.rand(); }
@@ -68,7 +71,7 @@ export class Life {
     else if (this.mood === "calm") {
       if (t >= this.nextGlance) {
         this.glance = this.rand() < 0.42 ? { x: 0, y: 0 } : { x: this.between(-0.75, 0.75), y: this.between(-0.5, 0.45) };
-        this.nextGlance = t + this.between(1.3, 4.2);
+        this.nextGlance = t + this.between(1.3, 4.2) * (this.quiet ? 6 : 1);
         if (this.rand() < 0.3) this.doBlink();
       }
       to = this.glance;
@@ -89,7 +92,7 @@ export class Life {
     this.big.to = this.mood === "needs" ? 1.13 : this.mood === "busy" && !this.pause && !near ? 0.86 : 1; this.big.step(dt, 120, 16);
 
     // the lids. Open eyes shut first, and only then curve: glad upwards, asleep downwards
-    if (!asleep && !glad && t >= this.nextBlink) { this.doBlink(); this.nextBlink = t + this.between(2.2, 6.2); }
+    if (!asleep && !glad && t >= this.nextBlink) { this.doBlink(); this.nextBlink = t + this.between(2.2, 6.2) * (this.quiet ? 2 : 1); }
     let lid = 1;
     if (this.blink >= 0) {
       this.blink += dt;
@@ -120,6 +123,8 @@ export class Life {
     return this.mood !== "asleep" && this.mood !== "busy" && this.blink < 0 && !this.up && !this.crouch && this.t >= this.gladTill
       && (this.held ? this.arc : !this.arc && this.lid === 1) && [this.gx, this.gy, this.squash, this.lean, this.bend, this.big].every((s) => s.rests);
   }
+  /** It moves so much that thirty frames a second would show: a hop, or being glad. */
+  get lively() { return this.up > 0 || this.crouch > 0 || this.held || this.t < this.gladTill; }
   /** Seconds until it does something by itself. */
   get wakes() {
     if (this.held) return 60;
@@ -162,16 +167,20 @@ export function eyeOf(p: Pose, i: number): { d: string; width: number; at: strin
 
 // ------------------------------------------------------------------------------------------------------- all of them
 
-type Face = { life: Life; svg: SVGSVGElement; body: SVGElement; shape: SVGElement; eyes: SVGElement[]; seen: boolean; box: DOMRect | null; boxAt: number };
+type Face = { life: Life; svg: SVGSVGElement; body: SVGElement; shape: SVGElement; eyes: SVGElement[]; seen: boolean; box: DOMRect | null; boxAt: number; /** what each attribute was last given */ was: string[] };
 const faces = new Set<Face>(), byEl = new WeakMap<Element, Face>();
-const quick = new Pace(1), slow = new Pace(BUSY_MS);
+const quick = new Pace(16), slow = new Pace(BUSY_MS);   /* quick: only while it follows the pointer, hops or is glad */
 const pointer = { x: 0, y: 0, at: -1e9 };
 const IDLE = 5000;        /* a pointer that has not moved for so long is no longer looked at */
+const QUIET = 20000;      /* and after so long they calm down */
 let last = 0, nap: any = 0, sight: IntersectionObserver | null = null, listening = false;
 
+/* Only what changed is written: any attribute that is set has the browser style and paint again, the same value too. */
 function draw(f: Face, p: Pose) {
-  f.body.setAttribute("transform", bodyAt(p)); f.shape.setAttribute("transform", shapeAt(p));
-  f.eyes.forEach((e, i) => { const o = eyeOf(p, i); e.setAttribute("transform", o.at); e.setAttribute("d", o.d); e.setAttribute("stroke-width", String(o.width)); });
+  let i = 0;
+  const put = (el: SVGElement, name: string, v: string) => { if (f.was[i] !== v) { f.was[i] = v; el.setAttribute(name, v); } i++; };
+  put(f.body, "transform", bodyAt(p)); put(f.shape, "transform", shapeAt(p));
+  f.eyes.forEach((e, k) => { const o = eyeOf(p, k); put(e, "transform", o.at); put(e, "d", o.d); put(e, "stroke-width", String(o.width)); });
 }
 function lookOf(f: Face, now: number): Point | null {
   if (now - pointer.at > IDLE) return null;
@@ -181,21 +190,22 @@ function lookOf(f: Face, now: number): Point | null {
 }
 function frame(now: number) {
   const dt = Math.min(0.06, last ? (now - last) / 1000 : 0.016); last = now;
+  const quiet = now - pointer.at > QUIET, seen = [...faces].filter((f) => f.seen), looks = seen.map((f) => lookOf(f, now));   /* read them all, then write */
   let run = false, fast = now - pointer.at < 500, next = 60;
-  for (const f of faces) {
-    if (!f.seen) continue;
-    const look = lookOf(f, now), steps = Math.max(1, Math.ceil(dt / 0.009));
+  for (const [k, f] of seen.entries()) {
+    f.life.quiet = quiet;
+    const look = looks[k], steps = Math.max(1, Math.ceil(dt / 0.009));
     for (let i = 0; i < steps; i++) f.life.step(dt / steps, look);
     draw(f, f.life.pose());
-    if (!f.life.rests) { run = true; if (f.life.mood !== "asleep" && f.life.mood !== "busy") fast = true; }
+    if (!f.life.rests) { run = true; if (f.life.lively) fast = true; }
     else next = Math.min(next, f.life.wakes);
   }
   if (run) go(fast); else sleepFor(next);
 }
-function sleepFor(s: number) { last = 0; clearTimeout(nap); if ([...faces].some((f) => f.seen)) { const from = performance.now(); nap = setTimeout(() => { for (const f of faces) f.life.t += (performance.now() - from) / 1000; nap = 0; go(true); }, s * 1000 + 8); napFrom = from; } }
+function sleepFor(s: number) { last = 0; clearTimeout(nap); if ([...faces].some((f) => f.seen)) { const from = performance.now(); nap = setTimeout(() => { for (const f of faces) f.life.t += (performance.now() - from) / 1000; nap = 0; go(false); }, s * 1000 + 8); napFrom = from; } }
 let napFrom = 0;
 /** Wake up now: the time slept has passed for them too. */
-function wake() { if (still() || document.hidden) return; if (nap) { clearTimeout(nap); nap = 0; for (const f of faces) f.life.t += (performance.now() - napFrom) / 1000; } go(true); }
+function wake() { if (still() || document.hidden) return; if (nap) { clearTimeout(nap); nap = 0; for (const f of faces) f.life.t += (performance.now() - napFrom) / 1000; } go(performance.now() - pointer.at < 500); }
 function go(fast: boolean) { if (still() || document.hidden) return halt(); if (fast) { slow.stop(); quick.ask(frame); } else if (!quick.on) slow.ask(frame); }
 function halt() { quick.stop(); slow.stop(); clearTimeout(nap); nap = 0; last = 0; }
 
@@ -213,7 +223,7 @@ export function enliven(svg: SVGSVGElement, mood: Mood) {
   listenOnce();
   const one = (s: string) => svg.querySelector(s) as SVGElement, life = new Life();
   life.become(mood);
-  const f: Face = { life, svg, body: one(".bf-body"), shape: one(".bf-shape"), eyes: [...svg.querySelectorAll<SVGElement>(".bf-eye")], seen: !sight, box: null, boxAt: 0 };
+  const f: Face = { life, svg, body: one(".bf-body"), shape: one(".bf-shape"), eyes: [...svg.querySelectorAll<SVGElement>(".bf-eye")], seen: !sight, box: null, boxAt: 0, was: [] };
   faces.add(f); byEl.set(svg, f); sight?.observe(svg);
   draw(f, still() ? stillPose(mood) : life.pose());
   const on = svg.closest("button, a, .pmg-block") || svg;

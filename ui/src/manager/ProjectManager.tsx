@@ -5,7 +5,7 @@ import { machineOf } from "../remote/route";
 import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
 import { BotFaceOf, ProjectFace } from "./ProjectBotFace";
-import { bots } from "../settings/bots";
+import { anyBot, bots } from "../settings/bots";
 import { newBot } from "./NewBot";
 import { stroke } from "../ui/icons";
 import { AI_NAME } from "../ui/AiLogo";
@@ -31,7 +31,7 @@ export function ProjectManager({ project }: { project: string }) {
   const all = managers.use(), ready = managersReady.use()[machineOf(project)], m = all[project] || null, lists = bots.use();
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   useEffect(() => { void loadManagers(machineOf(project)); setError(""); }, [project]);
-  if (ready === false) return null;
+  if (ready === false || (!m && (machineOf(project) || !anyBot(lists)))) return null;
   const change = async (body: Record<string, unknown>) => {
     setBusy(true); setError("");
     const r = await askManager(project, body);
@@ -43,7 +43,7 @@ export function ProjectManager({ project }: { project: string }) {
   const lives = m && lists ? lists.services.find((s) => s.id === m.by)?.name || "" : "", more = managersOf(all, project).filter((x) => x.id);
   const about = making ? `It is being made${lives ? " on " + lives : ""}.`
     : m && m.bot?.state === "failed" ? m.bot.error || "It could not be made. Write to it to try again."
-    : bot ? `This project's Bot${lives ? ", on " + lives : ""}. It runs the chats here, and does what needs a browser, your mail or your accounts itself.`
+    : bot ? `This project's Bot. It runs the chats here${lives ? `, and ${lives} does what needs a browser, your mail or your accounts` : ""}.`
     : "One chat you tell what you need. It starts the other chats, follows them and reports back.";
   return (
     <div class="ps-settings"><div class="pmg-block" id="pd-manager-part">
@@ -73,25 +73,25 @@ function RunBy({ m, busy, change, small }: { m: Manager; busy: boolean; change(b
   const ai = useStore((s) => s.chats.find((c) => c.id === m.chat)?.ai || ""), all = status?.ai || {};
   const here = ["claude", "chatgpt", "gemini"].filter((id) => all.installed?.[id] && (!all.offered || all.offered.includes(id)));
   const [moving, setMoving] = useState(""), [error, setError] = useState("");
-  const lists = bots.use(), services = !machine && lists ? lists.services.filter((s) => s.ready || s.id === m.by) : [];
-  const now = byBot(m) ? m.by : here.includes(ai) ? ai : null, isAi = (id: string) => here.includes(id);
+  const lists = bots.use(), services = !machine && lists ? lists.services.filter((s) => (s.ready || s.id === m.by) && !s.via) : [];
+  const now = byBot(m) && m.there ? m.by : here.includes(ai) ? ai : null, isAi = (id: string) => here.includes(id);
   const pick = async (id: string) => {
     if (id === now) return;
     setError("");
     if (id === "+") { openSetup("bots"); return; }
     setMoving(id);
-    if (!isAi(id) || byBot(m)) await change({ action: "set", by: isAi(id) ? "fridae" : id });
+    if (!isAi(id) || (byBot(m) && m.there)) await change({ action: "set", by: isAi(id) ? "fridae" : id });
     if (isAi(id)) setError(await giveChat(m.chat, id, ""));
     setMoving("");
   };
-  const choices: [string, string, string][] = [...services.map((s): [string, string, string] => [s.id, s.name, "A Bot there, with a browser and your connected accounts."]), ...(!machine && lists && !services.length ? [["+", "A bot…", "Connect one first. This opens Settings."] as [string, string, string]] : []),
-    ...here.map((id): [string, string, string] => [id, AI_NAME[id], "One of your AIs runs the chats instead. It has no browser or accounts of its own."])];
-  const list = <select class="r-sel" id={small ? undefined : "pd-manager-by"} aria-label="Who runs it" value={moving || now || ""} disabled={busy || !!moving} onChange={(e) => void pick(e.currentTarget.value)}>{now ? null : <option value="">Choose…</option>}{choices.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>;
+  const choices: [string, string, string][] = [...services.map((s): [string, string, string] => [s.id, s.name, "Every message goes there and back, which takes from ten seconds to a minute."]), ...(!machine && lists && !services.length ? [["+", "A bot…", "Connect one first. This opens Settings."] as [string, string, string]] : []),
+    ...here.map((id): [string, string, string] => [id, AI_NAME[id], services.length ? `Answers at once. ${services[0].name} still does what needs a browser or your accounts.` : "Answers at once. It has no browser or accounts of its own."])];
+  const list = <select class="r-sel" id={small ? undefined : "pd-manager-by"} aria-label="Who answers" value={moving || now || ""} disabled={busy || !!moving} onChange={(e) => void pick(e.currentTarget.value)}>{now ? null : <option value="">Choose…</option>}{choices.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>;
   if (small) return <>{list}{error && <p class="pmg-said bad" role="alert">{error}</p>}</>;
   return <>
     <div class="ps-line">
-      <span class="ps-label">Run by</span><span class="grow" />
-      {choices.length < 5 ? <Segmented id="pd-manager-by" label="Who runs it" value={moving || now} disabled={busy || !!moving} onPick={(id) => void pick(id)} options={choices.map(([value, label, title]) => ({ value, label, title }))} /> : list}
+      <span class="ps-label">Answered by</span><span class="grow" />
+      {choices.length < 5 ? <Segmented id="pd-manager-by" label="Who answers" value={moving || now} disabled={busy || !!moving} onPick={(id) => void pick(id)} options={choices.map(([value, label, title]) => ({ value, label, title }))} /> : list}
     </div>
     {error && <p class="pmg-said bad" role="alert">{error}</p>}
   </>;

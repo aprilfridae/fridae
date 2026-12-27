@@ -173,7 +173,9 @@ pub fn load_models() {
             };
             let (auth, ok) = run(&["auth", "list"]);
             if ok {
-                *lock(&SIGNED_IN) = parse_auth_list(&auth);
+                let signed = parse_auth_list(&auth);
+                login_checked(&mut lock(&LOGIN), !signed.is_empty());
+                *lock(&SIGNED_IN) = signed;
                 AUTH_KNOWN.set(true);
             }
             AUTH_TRIED.set(true);
@@ -1035,6 +1037,7 @@ pub fn warm_on_select(ai: Option<&str>) {
 
 /// Drops any warm MCP servers kept for `agent_id` when the chat closes or is deleted.
 pub fn forget_chat(agent_id: &str) {
+    lock(&OPENED).remove(agent_id);
     let prefix = chat_prefix(agent_id);
     let mut removals = Vec::new();
     {
@@ -1612,6 +1615,41 @@ pub fn run_for(spec: &Spec, account_dir: Option<&Path>, mut put: impl FnMut(Out)
     Ended { killed: me.killed.get(), ..ended }
 }
 
+/// Each chat's conversation that was opened before its first message, with the server and folder it is in.
+static OPENED: LazyLock<Mutex<HashMap<String, (u16, PathBuf, String)>>> = LazyLock::new(Default::default);
+/// What is opened ahead for a chat is waited for by its turn, and not done twice.
+fn opening(agent_id: &str) -> Arc<Mutex<()>> {
+    static ALL: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new(Default::default);
+    lock(&ALL).entry(agent_id.to_string()).or_default().clone()
+}
+
+/// Starts OpenCode, connects a chat's tools and opens its conversation before its message is there.
+pub fn open(spec: &Spec, account_dir: Option<&Path>) -> Result {
+    let gate = opening(&spec.agent_id);
+    let _held = lock(&gate);
+    let conn = ensure_for(&account_dir.map(Path::to_path_buf).unwrap_or_else(store))?;
+    sync_mcp_servers(&conn, spec, &mut |_| {});
+    let known = lock(&OPENED).get(&spec.agent_id).is_some_and(|(port, at, _)| *port == conn.port && *at == spec.location);
+    if spec.session.as_deref().nonempty().is_none() && !known {
+        let id = new_session(&conn, spec, &chat_rules(spec))?;
+        lock(&OPENED).insert(spec.agent_id.clone(), (conn.port, spec.location.clone(), id));
+    }
+    Ok(())
+}
+
+fn chat_rules(spec: &Spec) -> Vec<Value> {
+    let mut rules = permissions(&spec.agent_id, &spec.location, &protected(&paths::home_dir()));
+    deny_secrets(&mut rules, &paths::app_secrets(), &spec.location);
+    rules
+}
+
+fn new_session(conn: &Conn, spec: &Spec, rules: &[Value]) -> Result<String> {
+    let mut body = json!({"title": clamp_chars(&spec.title, 80), "location": {"directory": spec.location}, "permissions": rules});
+    if let Some(m) = spec.model.as_deref().and_then(model_ref) { body["model"] = m; }
+    let v = call_ok(conn, "POST", "/api/session", Some(&body), |s| s == 200, "OpenCode could not start a chat")?;
+    v["data"].str("id").owned().ok_or_else(|| format!("OpenCode could not start a chat (200): {}", said(&v)))
+}
+
 fn fail(err: impl Into<String>) -> Ended { Ended { err: err.into(), ..Ended::default() } }
 fn run_with(spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) -> Ended {
     ensure_for(&me.dir).map_or_else(fail, |conn| turn_on(&conn, spec, me, put))
@@ -1700,13 +1738,15 @@ fn turn_steps(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) 
 
 fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) -> Result<Ended> {
     let conn = conn.clone();
-    let mut rules = permissions(&spec.agent_id, &spec.location, &protected(&paths::home_dir()));
-    deny_secrets(&mut rules, &paths::app_secrets(), &spec.location);
+    let gate = opening(&spec.agent_id);
+    let held = lock(&gate);
+    let rules = chat_rules(spec);
     let model = spec.model.as_deref().and_then(model_ref);
     let (mut session, mut created_session) = (None, false);
-    if let Some(id) = spec.session.as_deref().nonempty() {
-        match call(&conn, "PATCH", &session_url(id, ""), Some(&json!({"permissions": rules}))) {
-            Ok((s, _)) if s < 300 => session = Some(id.to_string()),
+    let opened = lock(&OPENED).remove(&spec.agent_id).filter(|(port, at, _)| *port == conn.port && *at == spec.location).map(|(_, _, id)| id);
+    if let Some(id) = spec.session.clone().nonempty().or(opened) {
+        match call(&conn, "PATCH", &session_url(&id, ""), Some(&json!({"permissions": rules}))) {
+            Ok((s, _)) if s < 300 => session = Some(id),
             Ok((404, _)) => {}
             Ok((s, v)) => bail!("OpenCode could not reopen this chat ({s}): {}", said(&v)),
             Err(e) => return Err(e),
@@ -1715,14 +1755,8 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
     let session = match session {
         Some(s) => s,
         None => {
-            let mut body = json!({"title": clamp_chars(&spec.title, 80), "location": {"directory": spec.location}, "permissions": rules});
-            if let Some(m) = &model {
-                body["model"] = m.clone();
-            }
-            let v = call_ok(&conn, "POST", "/api/session", Some(&body), |s| s == 200, "OpenCode could not start a chat")?;
-            let id = v["data"].str("id").ok_or_else(|| format!("OpenCode could not start a chat (200): {}", said(&v)))?;
             created_session = true;
-            id.to_string()
+            new_session(&conn, spec, &rules)?
         }
     };
     let cached_sess = lock(&SESSION_CONFIGURED).get(&(conn.port, session.clone())).cloned();
@@ -1748,6 +1782,7 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
         put_session_cfg(&conn, &session, &format!("/api/experimental/session/{}/instructions/entries/{INSTRUCTIONS_KEY}", quote(&session)), &json!({"value": spec.instructions}), "OpenCode did not take the app's instructions")?;
     }
     lock(&SESSION_CONFIGURED).insert((conn.port, session.clone()), (spec.model.clone(), env_hash, instr_hash));
+    drop(held);
     if me.cancelled.get() {
         return Ok(Ended::default());
     }
@@ -2441,6 +2476,9 @@ fn resets_in(err: &Value) -> String {
     if mins < 90 { format!(" It resets in about {mins} minutes.") } else { format!(" It resets in about {} hours.", (mins + 30) / 60) }
 }
 
+/// Message shown when Fridae's OpenCode is not signed in.
+pub const SIGNED_OUT: &str = "OpenCode is not signed in. Sign in, then send your message again.";
+
 /// Plain-language explanation for recognized OpenCode startup/transport errors.
 pub fn explain(err: &str, got_result: bool) -> Option<String> {
     if got_result || err.trim().is_empty() {
@@ -2451,7 +2489,7 @@ pub fn explain(err: &str, got_result: bool) -> Option<String> {
         return Some("Fridae's own OpenCode server refused its password. Quit and reopen Fridae, then send your message again.".into());
     }
     if ["unauthorized", "not authenticated", "no credentials"].iter().any(|k| low.contains(k)) {
-        return Some("Fridae's OpenCode is not signed in. Open Setup, Connections, press Sign in, then send your message again.".into());
+        return Some(SIGNED_OUT.into());
     }
     if low.contains("database") && (low.contains("locked") || low.contains("migration")) {
         let line = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
@@ -2473,13 +2511,19 @@ struct Login {
 
 static LOGIN: Mutex<Login> = Mutex::new(Login { pid: None, state: "", url: String::new(), code: String::new(), message: String::new() });
 
-/// Strips ANSI CSI escape sequences from CLI output.
+/// Strips ANSI colours, cursor moves and hyperlink wrappers from CLI output.
 pub(crate) fn strip_ansi(s: &str) -> String {
     let (mut out, mut chars) = (String::with_capacity(s.len()), s.chars().peekable());
     while let Some(c) = chars.next() {
         if c == '\u{1b}' {
             if chars.next_if_eq(&'[').is_some() {
                 while chars.next().is_some_and(|n| !n.is_ascii_alphabetic()) {}
+            } else if chars.next_if_eq(&']').is_some() {
+                // (a hyperlink's address, or a title: up to its bell, or to an escape and a backslash)
+                while let Some(n) = chars.next() {
+                    if n == '\u{7}' { break; }
+                    if n == '\u{1b}' { chars.next_if_eq(&'\\'); break; }
+                }
             }
         } else {
             out.push(c);
@@ -2503,6 +2547,12 @@ fn device_line(l: &mut Login, pid: u32, line: &str) {
     let (url, code) = login_line(line);
     if let Some(u) = url { l.url = u; }
     if let Some(c) = code { l.code = c; }
+}
+
+/// OpenCode was asked who is signed in after a sign-in that ended well: nobody means it did not work.
+fn login_checked(l: &mut Login, signed_in: bool) {
+    if l.state != "done" { return; }
+    *l = if signed_in { Login::default() } else { Login { state: "failed", message: "it ended, but nobody is signed in".into(), ..Default::default() } };
 }
 
 fn finish_device(l: &mut Login, pid: u32, ok: bool, message: String) -> bool {
@@ -2532,33 +2582,39 @@ pub fn login_start() -> Value {
         child
     };
     let pid = child.id();
+    let why = Arc::new(Mutex::new(String::new()));
     let pipes: [Option<Box<dyn Read + Send>>; 2] = [
         child.stdout.take().map(|p| Box::new(p) as _),
         child.stderr.take().map(|p| Box::new(p) as _),
     ];
     for pipe in pipes.into_iter().flatten() {
-        thread::spawn(move || {
-            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                let mut l = lock(&LOGIN);
-                if l.pid != Some(pid) { break; }
-                device_line(&mut l, pid, &line);
-            }
-        });
+        let why = why.clone();
+        thread::spawn(move || crate::signin::each_line(pipe, |line| {
+            device_line(&mut lock(&LOGIN), pid, line);
+            if let Some(r) = crate::signin::reason(line) { *lock(&why) = r; }
+        }));
     }
     thread::spawn(move || {
-        let until = Instant::now() + secs(600);
+        let began = Instant::now();
+        // A tool that has shown no page by now is not going to: said, in place of "Starting..." for ten minutes.
+        let no_page = || began.elapsed() >= secs(45) && { let l = lock(&LOGIN); l.pid == Some(pid) && l.url.is_empty() };
         // A standalone helper may inherit stdout. Wait for the actual login
         // process, not EOF from every descendant.
-        let (ok, message) = match paths::wait_by(&mut child, until, || false) {
-            Some(s) => (s.success(), "OpenCode did not confirm the sign-in."),
-            None => (false, "The device sign-in timed out."),
+        let (ok, message) = match paths::wait_by(&mut child, began + secs(600), no_page) {
+            Some(s) => {
+                sleep(millis(300)); // (its last words)
+                (s.success(), Some(lock(&why).clone()).nonempty().unwrap_or_else(|| "OpenCode did not confirm it".into()))
+            }
+            None if began.elapsed() < secs(600) => (false, "OpenCode did not give its sign-in page".into()),
+            None => (false, "nobody finished it within 10 minutes".into()),
         };
         procs::forget(pid);
-        if finish_device(&mut lock(&LOGIN), pid, ok, message.to_string()) { login_ended(ok); }
+        let ended = finish_device(&mut lock(&LOGIN), pid, ok, message);
+        if ended { login_ended(ok); }
     });
     for _ in 0..40 {
         sleep(millis(250));
-        let ready = { let l = lock(&LOGIN); !l.url.is_empty() || l.state != "waiting" };
+        let ready = { let l = lock(&LOGIN); (!l.url.is_empty() && !l.code.is_empty()) || l.state != "waiting" };
         if ready {
             break;
         }
@@ -2604,6 +2660,15 @@ mod tests {
         assert_eq!(l.pid, Some(42));
         assert!(finish_device(&mut l, 42, true, String::new()));
         assert!(l.code.is_empty() && l.url.is_empty());
+        // and what OpenCode then says of who is signed in settles it
+        login_checked(&mut l, false);
+        assert_eq!((l.state, l.message.as_str()), ("failed", "it ended, but nobody is signed in"));
+        let mut l = Login { state: "done", ..Default::default() };
+        login_checked(&mut l, true);
+        assert_eq!(l.state, "");
+        let mut l = Login { pid: Some(43), state: "waiting", ..Default::default() };
+        login_checked(&mut l, false);
+        assert_eq!(l.state, "waiting", "one that still waits is left alone");
     }
 
     /// A plain system command for the timed reads (never OpenCode or any AI's program).
@@ -4068,7 +4133,7 @@ mod tests {
 
     #[test]
     fn why_a_turn_could_not_run_is_said_plainly() {
-        assert!(explain("Error: Unauthorized", false).unwrap().starts_with("Fridae's OpenCode is not signed in. Open Setup, Connections, press Sign in"));
+        assert!(explain("Error: Unauthorized", false).as_deref() == Some(SIGNED_OUT));
         assert!(explain("Error: Unauthorized", true).is_none());
         assert_eq!(explain("OpenCode is not installed.", false).as_deref(), Some("OpenCode is not installed."));
         assert!(explain("", false).is_none());

@@ -58,7 +58,7 @@ fn the_door_speaks_mcp_for_the_projects_it_manages() {
     assert_eq!(door::answer_for_test(S, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).0, 202);
     let names = || ask("tools/list", json!({}))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     let all = names();
-    assert!(all.len() == 2 + 21 + 8 && all[0] == "fridae_inbox", "{all:?}");
+    assert!(all.len() == 2 + 22 + 8 && all[0] == "fridae_inbox", "{all:?}");
     r.by_bot();
     assert_eq!(names(), all, "always the same list: it may be kept by the other side");
     let mine = crate::app_mcp::project_id(&r.project);
@@ -401,7 +401,7 @@ fn it_runs_the_app_from_its_own_chat() {
     assert_eq!(at_door("manager_start", json!({"project": crate::app_mcp::project_id(&r.project), "title": "x", "message": "y"}))["result"]["isError"], true);
     post(json!({"manages": true}));
     let all = names();
-    for no in ["execute_code", "background_jobs", "worktree_swarm", "ask_user", "cronjob", "pull_request", "project_manager", "bots"] {
+    for no in ["execute_code", "background_jobs", "worktree_swarm", "ask_user", "project_scripts", "pull_request", "project_manager", "bots"] {
         assert!(!all.contains(&no.to_string()));
         assert_eq!(at_door(no, json!({}))["error"]["code"], -32602, "{no}");
     }
@@ -422,7 +422,7 @@ fn it_runs_the_app_from_its_own_chat() {
     let no = at_door("project_delete", json!({"projectId": id, "force": true}));
     assert!(no.to_string().contains("declined") && projects::known(&r.project), "{no}");
     let card = card.join().unwrap();
-    assert!(card["title"] == "Remove project" && card["outside"] == true, "{card}");
+    assert!(card["title"] == "Delete project" && card["outside"] == true, "{card}");
     // one that was open when the app closed is closed at the next start
     home.put("appcard", json!({"card": "left", "title": "Remove project", "outside": true}));
     close_old_cards();
@@ -444,7 +444,7 @@ fn a_first_job_makes_it_the_manager() {
     assert_eq!(at_door("manager_overview", json!({"project": mine}))["result"]["isError"], false);
     assert!(manager::of_project(&r.project).is_none(), "looking switches nothing on");
     assert_eq!(at_door("manager_start", json!({"project": mine, "title": "Footer", "message": "Fix it."}))["result"]["isError"], false);
-    assert!(r.m().bot_runs() && r.m().jobs.len() == 1);
+    assert!(r.m().helped() && !r.m().bot_runs() && r.m().jobs.len() == 1, "its jobs are reported to who answers there");
     let no = at_door("manager_start", json!({"project": other, "title": "x", "message": "y"}))["result"].to_string();
     assert!(no.contains(&theirs.chat) && theirs.m().by == "fridae", "one of the user's AIs keeps its project: {no}");
 }
@@ -470,7 +470,7 @@ fn the_user_writes_to_it_in_its_own_chat() {
 }
 
 #[test]
-fn disconnecting_gives_its_managers_back() {
+fn disconnecting_takes_its_bots_away() {
     let _s = serial();
     let r = Rig::new("forgetbot");
     let _bot = connected(200);
@@ -480,7 +480,8 @@ fn disconnecting_gives_its_managers_back() {
     off.by_bot();
     manager::turn_off(&off.project);
     post(json!({"forget": true}));
-    assert_eq!((r.m().by.as_str(), ready(S)), ("fridae", false));
+    assert!(!ready(S) && manager::of_project(&r.project).is_none(), "without a bot there are no Bots");
+    until("its chat to go", || agents::get(&r.chat).is_none());
     manager::turn_on(&off.project).unwrap();
     assert_eq!(off.m().by, "fridae", "also one that was switched off");
 }
@@ -492,6 +493,7 @@ fn a_message_says_which_bot_it_is_for() {
     let bot = connected(200);
     r.by_bot();
     let scout = manager::add_one(&r.project, "Scout", "Answers support mail", None).unwrap();
+    manager::api_post(&json!({"project": r.project, "bot": scout.id, "action": "set", "by": S}));
     let ask_it = |chat: &str| { let a = agents::get(chat).unwrap(); thread::spawn(move || a.ask("hello", &Ask { full: true, ..Default::default() })); bot.calls.recv_timeout(secs(10)).unwrap().1 };
     let first = ask_it(&r.chat);
     let name = r.m().bot.name;
@@ -681,6 +683,7 @@ fn services_do_not_share_their_request_ids_and_a_further_bot_has_its_own_place()
     let (b, _) = plain_service("Two");
     inbox(&a); inbox(&b);
     let two = manager::add_one(&r.project, "Helper", "", Some(&b)).unwrap();
+    manager::api_post(&json!({"project": r.project, "bot": two.id, "action": "set", "by": b}));
     let id = manager::seat_id(&two.seat());
     let run = |who: &str| door::answer_for_test(who, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "chat_launch", "arguments": {"title": "Same", "projectId": id, "clientRequestId": "1", "modelSelection": {"ai": "claude"}}}})).1;
     let run = |who: &str| { let v = run(who); v["result"]["structuredContent"]["chatId"].as_str().map(str::to_string).ok_or(v) };
@@ -701,4 +704,217 @@ fn a_webhook_can_be_taken_out_and_grok_needs_one() {
     assert!(svc().hook_key.is_empty() && !ready(S));
     inbox(S);
     assert!(!ready(S), "it never looks in by itself, so nothing would come of a message");
+}
+
+#[test]
+fn a_bot_answers_here_and_only_what_needs_a_browser_goes_out() {
+    let _s = serial();
+    let bot = connected(200);
+    let r = Rig::new("here");
+    r.helped();
+    let m = r.m();
+    assert!(m.helped() && !m.bot_runs() && runs_chat(&r.chat).is_none(), "one of the user's AIs takes its turns");
+    let shown = m.json();
+    assert_eq!((shown["ready"].as_bool(), shown["there"].as_bool(), shown["bot"]["state"].as_str()), (Some(true), Some(false), Some("ready")), "there is nothing to be made first");
+    assert!(manager::prompt(&r.chat).contains(&format!("The user calls you \"{}\"", m.bot.name)));
+    // straight to the main bot: a second one to pass it to costs the user half a minute
+    let (turn, _) = ask_for(&r.chat, "Look up hosting", "What does hosting cost?", "browser").unwrap();
+    let (_, sent) = bot.calls.recv_timeout(secs(5)).unwrap();
+    assert!(sent["to"].is_null() && sent["brief"].is_null() && sent["message"] == "What does hosting cost?", "{sent}");
+    let job = || r.m().jobs.into_iter().next().unwrap();
+    assert_eq!((job().title.as_str(), job().own.as_str(), job().state.as_str()), ("Look up hosting", "browser", manager::WORKING), "it stands among the jobs");
+    answered(S, &turn, "**9 euros** a month.", false, "").unwrap();
+    assert_eq!((job().state.as_str(), job().note.as_str()), (manager::DONE, "9 euros a month"));
+    until("the answer to come back", || r.said_to(&r.chat).iter().any(|t| t.starts_with("[Bot]") && t.contains("9 euros")));
+    // everything there, when the user wants that, and back
+    let set = |by: &str| manager::api_post(&json!({"project": r.project, "action": "set", "by": by}));
+    assert_eq!(set(S)["manager"]["there"], true);
+    assert!(r.m().bot_runs());
+    let back = set("fridae");
+    assert_eq!((back["manager"]["there"].as_bool(), back["manager"]["by"].as_str()), (Some(false), Some(S)), "it stays a Bot: {back}");
+}
+
+#[test]
+fn without_a_web_address_it_answers_to_one_made_for_the_message() {
+    let _s = serial();
+    let bot = connected(200);
+    let r = Rig::new("road");
+    r.helped();
+    let (turn, _) = ask(&r.chat, "Look up hosting", "What does it cost?").unwrap();
+    let (_, sent) = bot.calls.recv_timeout(secs(5)).unwrap();
+    let then = sent["then"].as_str().unwrap();
+    let to = then.split_whitespace().find(|w| w.starts_with("https://")).unwrap();
+    let path = to.strip_prefix("https://way-back.trycloudflare.com").unwrap().to_string();
+    assert!(!then.contains("fridae_reply") && path.len() > 50, "{then}");
+    assert!(!fs::read_to_string(file()).unwrap().contains(path.rsplit('/').next().unwrap()), "only its hash is kept");
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    thread::spawn(move || door::serve(&l));
+    let post = |path: &str, body: &str| knock(port, format!("POST {path} HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes());
+    assert!(post(&format!("/bot/reply/{}", "x".repeat(43)), "no").starts_with("HTTP/1.1 404"));
+    assert!(knock(port, format!("GET {path} HTTP/1.1\r\nhost: x\r\n\r\n").as_bytes()).starts_with("HTTP/1.1 404"));
+    assert!(is_open(&turn));
+    assert!(post(&path, "**9 euros** a month").starts_with("HTTP/1.1 200"));
+    assert!(!is_open(&turn));
+    until("the answer to come back", || r.said_to(&r.chat).iter().any(|t| t.contains("9 euros")));
+    assert!(post(&path, "something else").starts_with("HTTP/1.1 200"), "sent twice it counts once");
+    sleep(millis(100));
+    assert_eq!(r.said_to(&r.chat).iter().filter(|t| t.starts_with("[Bot]")).count(), 1);
+}
+
+#[test]
+fn it_works_for_a_paired_computer_too() {
+    let _s = serial();
+    let bot = connected(200);
+    let far = |b: Value| api_post(&b);
+    assert_eq!(far(json!({"relay": {"turn": "far-12345", "body": {"message": "Look it up."}}}))["ok"], true);
+    let (_, sent) = bot.calls.recv_timeout(secs(5)).unwrap();
+    assert_eq!((sent["message"].as_str(), sent["turn"].as_str()), (Some("Look it up."), Some("far-12345")));
+    assert_eq!(far(json!({"relay": {"turn": "far-12345", "body": {"message": "Look it up."}}}))["ok"], true, "asked twice, sent once");
+    assert!(bot.calls.recv_timeout(millis(300)).is_err());
+    assert!(far(json!({"answer_to": "far-12345"}))["answer"].is_null());
+    answered(S, "far-12345", "9 euros", false, "").unwrap();
+    assert_eq!(far(json!({"answer_to": "far-12345"}))["answer"], "9 euros");
+    assert_eq!(far(json!({"answer_to": "far-other"}))["gone"], true);
+    assert!(far(json!({"use": "nobody"}))["error"].as_str().unwrap().contains("no Grok Bot connected"));
+}
+
+#[test]
+fn it_schedules_for_the_projects_it_runs() {
+    let _s = serial();
+    let (r, other) = (Rig::new("doorcron"), Rig::new("doorcron-other"));
+    let _bot = connected(200);
+    r.helped();
+    let (mine, theirs) = (crate::app_mcp::project_id(&r.project), crate::app_mcp::project_id(&other.project));
+    let ask = |args: Value| at_door("cronjob", args)["result"].clone();
+    let no = ask(json!({"action": "list", "project": mine}));
+    assert!(no["isError"] == true && no.to_string().contains("has not let you run Fridae"), "{no}");
+    post(json!({"manages": true}));
+
+    // nothing it is shown runs a command by itself, and nothing it sends does
+    let listed = door::answer_for_test(S, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).1["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "cronjob").unwrap().clone();
+    for word in ["script", "no_agent", "pre_check", "verify_cmd"] { assert!(!listed.to_string().contains(&format!("\"{word}\"")), "{word}: {listed}"); }
+    let made = |more: Value| { let mut b = json!({"action": "create", "project": mine, "name": "Morning look", "schedule": "daily at 9am", "prompt": "Look at the open issues."}); for (k, v) in more.as_object().unwrap() { b[k] = v.clone(); } ask(b) };
+    for more in [json!({"script": "id"}), json!({"pre_check": "id"}), json!({"no_agent": true}), json!({"stages": [{"name": "a", "prompt": "b", "verify_cmd": "id"}]})] {
+        let out = made(more.clone());
+        assert!(out["isError"] == true && out.to_string().contains("runs a command by itself"), "{more}: {out}");
+    }
+
+    // it belongs to the project, and is told in the chat of the project's Bot
+    let job = made(json!({}))["structuredContent"]["job"].clone();
+    assert!(projects::same(job["project"].as_str().unwrap(), &r.project) && job["chat_id"] == r.chat.as_str() && job["ai"].is_null(), "{job}");
+    let all = ask(json!({"action": "list", "project": mine}))["structuredContent"]["jobs"].clone();
+    assert_eq!((all.as_array().unwrap().len(), &all[0]["id"]), (1, &job["id"]));
+    assert_eq!(ask(json!({"action": "pause", "project": mine, "id": "morning look"}))["structuredContent"]["job"]["enabled"], false);
+
+    // only the projects it runs, and it says which
+    for project in [json!(theirs), json!(other.project), Value::Null] { assert_eq!(ask(json!({"action": "list", "project": project}))["isError"], true, "{project}"); }
+    crate::routines::api_post(&json!({"action": "delete", "id": job["id"]}));
+    if let Ok(home) = home(S) { drop_chat(&home); }
+}
+
+#[test]
+fn what_a_scheduled_run_hands_it_is_answered_to_the_projects_bot() {
+    let _s = serial();
+    let r = Rig::new("runhands");
+    let _bot = connected(200);
+    r.helped();
+    let job = crate::routines::api_post(&json!({"action": "create", "name": "Prices", "prompt": "Hand it to the Bot.", "project": r.project, "chat_id": r.chat, "schedule": "daily at 9am"}))["routines"][0]["id"].as_str().unwrap().to_string();
+    let run = caller(true);
+    crate::routines::run_in_for_test(&job, Some(&run.id));
+    let sent = ok(&call(&run, "ask_bot", json!({"title": "Compare prices", "task": "Look at both shops."})));
+    assert!(sent["next"].as_str().unwrap().contains("End your turn"), "{sent}");
+    crate::routines::run_in_for_test(&job, None);
+    drop_chat(&run);
+    assert_eq!(r.m().jobs.iter().map(|j| j.title.as_str()).collect::<Vec<_>>(), ["Compare prices"], "it stands among the Bot's jobs");
+    answered(S, sent["turn"].as_str().unwrap(), "The second is cheaper.", false, "").unwrap();
+    assert!(r.said_to(&r.chat).iter().any(|t| t.contains("The second is cheaper.")), "and the answer outlives the run's own chat");
+    crate::routines::api_post(&json!({"action": "delete", "id": job}));
+}
+
+/// The bots that are to be deleted on the service, and whether the message has yet to go out.
+fn goodbyes() -> Vec<(String, bool)> { read(|all| all.tasks.iter().filter(|t| !t.delete.is_empty() && !t.answered).map(|t| (t.delete.clone(), t.next > 0.0)).collect()) }
+
+#[test]
+fn a_deleted_projects_bot_is_deleted_where_it_was_made() {
+    let _s = serial();
+    let bot = connected(200);
+    let (r, never) = (Rig::new("goodbye"), Rig::new("goodbye-never"));
+    r.by_bot();
+    never.helped();
+    manager::bot_is(&r.project, manager::READY, "");
+    let name = r.m().bot.name;
+    // one of the user's AIs answers there since: the Bot is still on the service
+    manager::api_post(&json!({"project": r.project, "action": "set", "by": "fridae"}));
+    agents::delete_project(&never.project);
+    assert!(goodbyes().is_empty(), "one that was never made there is nobody to delete");
+    agents::delete_project(&r.project);
+    assert!(manager::of_project(&r.project).is_none() && agents::get(&r.chat).is_none());
+    assert_eq!(goodbyes(), [(name.clone(), true)]);
+    say_goodbyes(paths::now_secs() + 1.0);
+    let (_, body) = bot.calls.recv_timeout(secs(10)).unwrap();
+    let project = paths::base_name(&r.project);
+    assert_eq!(body["message"], format!("The user deleted the project \"{project}\" in Fridae. Delete my Bot named \"{name}\" for good, if there is one. Delete no other Bot. Then answer with fridae_reply."));
+    assert!(body["to"].is_null(), "it is for the main bot");
+    // it goes out once, and its answer is of no chat
+    say_goodbyes(paths::now_secs() + 1e5);
+    assert!(bot.calls.try_recv().is_err());
+    answered(S, body["turn"].as_str().unwrap(), "Deleted.", false, "Jim").unwrap();
+    assert!(goodbyes().is_empty());
+}
+
+#[test]
+fn a_goodbye_that_does_not_get_through_is_kept_and_a_living_bot_is_spared() {
+    let _s = serial();
+    let _refuses = connected(500);
+    let r = Rig::new("goodbye-later");
+    let more = manager::add_one(&r.project, "Scout", "Answers mail", Some(S)).unwrap();
+    manager::api_post(&json!({"project": r.project, "bot": more.id, "action": "set", "by": S}));
+    manager::bot_is(&more.seat(), manager::READY, "");
+    assert!(manager::remove_one(&more.seat()));
+    let now = paths::now_secs() + 1.0;
+    say_goodbyes(now);
+    assert_eq!(goodbyes(), [("Scout".to_string(), true)]);
+    // as after a restart
+    let saved: All = from_json_lenient(&read_json(file()).unwrap()).unwrap();
+    let t = saved.tasks.iter().find(|t| t.delete == "Scout").unwrap();
+    assert!(t.tries == 1 && t.next == now + 60.0 && t.body["message"].as_str().unwrap().starts_with("The user deleted your Bot \"Scout\" in Fridae. Delete my Bot named \"Scout\""), "{t:?}");
+    say_goodbyes(now + 30.0);
+    assert_eq!(read(|all| all.tasks.iter().find(|t| t.delete == "Scout").unwrap().tries), 1, "not before its time");
+    let _takes = connected(200);
+    // a project has a Bot of that name again
+    let again = manager::add_one(&r.project, "scout", "", Some(S)).unwrap();
+    say_goodbyes(now + 120.0);
+    assert!(goodbyes().is_empty() && _takes.calls.try_recv().is_err());
+    manager::remove_one(&again.seat());
+    assert!(goodbyes().is_empty(), "and that one was not made there yet");
+    // given up on after two weeks
+    delete_bot(S, "Nobody", "x");
+    say_goodbyes(paths::now_secs() + GIVE_UP + 1.0);
+    assert!(goodbyes().is_empty());
+}
+
+#[test]
+fn it_answers_with_the_tools_only_once_it_was_at_the_door() {
+    let _s = serial();
+    let bot = connected(200);
+    let r = Rig::new("tools");
+    r.helped();
+    api_post(&json!({"address": "https://bots.example.com"}));
+    let then = |n: &str| { ask(&r.chat, n, "Look it up.").unwrap(); bot.calls.recv_timeout(secs(5)).unwrap().1["then"].as_str().unwrap().to_string() };
+    assert!(then("One").contains("/bot/reply/"), "an address alone does not mean that it can use the tools");
+    at_the_door(S);
+    assert!(then("Two").contains("fridae_reply"));
+    api_post(&json!({"address": ""}));
+    // written before this was noted
+    let old = All { address: "https://x.example".into(), services: vec![Service { heard: 5.0, ..Default::default() }, Service::default()], ..Default::default() }.brought_up();
+    assert_eq!((old.services[0].tools, old.services[1].tools, old.form), (true, false, 1));
+}
+
+#[test]
+fn one_that_is_connected_elsewhere_does_not_run_a_project_here() {
+    let _s = serial();
+    let _bot = connected(200);
+    change(|all| all.services.push(Service { id: "far".into(), kind: "grok".into(), name: "Far".into(), via: "m1".into(), ..Default::default() }));
+    assert!(elsewhere("far") && !elsewhere(S));
 }

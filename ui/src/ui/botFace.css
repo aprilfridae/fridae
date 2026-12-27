@@ -1,2 +1,3 @@
 /* The Bots' faces. How they move is in botMotion.ts. */
-.bot-face { flex: none; display: block; overflow: visible; }
+/* (`contain`: a moving face never has the page around it laid out again) */
+.bot-face { flex: none; display: block; overflow: visible; contain: size layout style; }
