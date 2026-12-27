@@ -13,9 +13,9 @@ if (API_TOKEN) API_HEADERS["X-Token"] = API_TOKEN;
 window.firstAnswers = Object.fromEntries(["/api/status", "/api/projects", "/api/reviews", "/api/events?after=0&wait=0&recent=1", "/api/history"]
   .map((url) => [url, fetch(url, { headers: API_HEADERS }).catch(() => null)]));
 </script>
-<link rel="modulepreload" href="app.js?v=01d950103719">
+<link rel="modulepreload" href="app.js?v=9344022d505b">
 <!-- PRELOAD_CHUNKS:START -->
-<link rel="modulepreload" href="chunks/chunk-G44DMYTD.js">
+<link rel="modulepreload" href="chunks/chunk-NGSY5S4Y.js">
 <!-- PRELOAD_CHUNKS:END -->
 <style>
 @font-face { font-family: "Geist"; src: url("/fonts/Geist-Variable.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
@@ -243,6 +243,6 @@ if (window.__fridaeFrame !== "mac" && /Chrome|Chromium|Edg\//.test(navigator.use
 <div id="light-host"></div>
 <div id="win-bar"></div>
 
-<script type="module" src="app.js?v=01d950103719"></script>
+<script type="module" src="app.js?v=9344022d505b"></script>
 </body>
 </html>
