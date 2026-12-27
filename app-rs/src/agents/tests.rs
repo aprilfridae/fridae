@@ -2991,8 +2991,43 @@ fn a_turn_that_failed_as_signed_out_carries_the_ai_for_its_sign_in_button() {
     a.put_failure("cursor", "Cursor could not run this message.");
     assert_eq!((last(&a)["text"].as_str(), last(&a).get("sign_in")), (Some("Cursor could not run this message."), None));
     // OpenCode's sign-in is Fridae's own, with its own lines and its own button
-    a.put_failure("opencode", "Fridae's OpenCode is not signed in. Open Setup, Connections, press Sign in, then send your message again.");
+    a.put_failure("opencode", &opencode::explain("Error: Unauthorized", false).unwrap());
+    assert_eq!(last(&a)["sign_in"].as_str(), Some("opencode"));
+    a.put_failure("opencode", "OpenCode stopped with an error.");
     assert_eq!(last(&a).get("sign_in"), None);
+    // ChatGPT's, whichever way Codex says it, never sends anyone to a terminal
+    for said in [codex::explain("Not logged in").unwrap(), "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header", "Your access token could not be refreshed. Please log out and sign in again."] {
+        a.put_failure("chatgpt", said);
+        assert_eq!((last(&a)["text"].as_str(), last(&a)["sign_in"].as_str()), (Some("ChatGPT is not signed in. Sign in, then send your message again."), Some("chatgpt")), "{said}");
+    }
+    remove_agent(&a.id);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sign_in_that_ran_out_starts_again_on_one_press() {
+    use crate::signin;
+    let _one = signin::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // the tool still has the old sign-in on its disk and calls that signed in; the service has just refused it
+    let here = signin::Answer { known: signin::Known::In(Some("me@example.com".into())), ..Default::default() };
+    *signin::STAND_IN.lock().unwrap() = Some(signin::StandIn { status: [("claude", here)].into(), login: Some("sleep 60".into()), ..Default::default() });
+    signin::forget("claude");
+    signin::check("claude", true);
+    let state = || signin::login_state("claude");
+    let until = Instant::now() + Duration::from_secs(10);
+    while state()["state"] != "in" && Instant::now() < until { sleep(millis(20)); }
+    assert_eq!(signin::login_start("claude", false, false)["confirm"], true, "a sign-in that works is asked about first");
+    let a = new_agent(Some("claude"));
+    a.put_failure("claude", "Not logged in \u{b7} Please run /login");
+    assert_eq!(state()["expired"], true, "the page can say so: {}", state());
+    let started = signin::login_start("claude", false, false);
+    assert_eq!((started["ok"].as_bool(), started["login"]["state"].as_str()), (Some(true), Some("waiting")), "{started}");
+    signin::shut_down();
+    // a turn that goes well again (signed in from a terminal, say) takes it back
+    signin::turn_went_well("claude");
+    assert_eq!(state().get("expired"), None);
+    signin::forget("claude");
+    *signin::STAND_IN.lock().unwrap() = None;
     remove_agent(&a.id);
 }
 
@@ -3974,6 +4009,28 @@ fn a_steer_claude_never_read_goes_first_when_its_turn_ends() {
     assert!(st.unread_steers.is_empty(), "given back once");
     drop(st);
     remove_agent(&a.id.clone());
+}
+
+#[test]
+fn a_chat_does_not_go_on_with_the_sign_in_from_before() {
+    // the account's name is this test's own, so no other test's chats are touched
+    let chat = |account: Option<&str>, phase: TurnPhase| {
+        let a = steerable_chat("Kept open");
+        let live = waiting_process();
+        let mut st = a.st.lock().unwrap();
+        (st.live, st.ai, st.account_name, st.phase) = (Some(live), Some("claude".into()), account.map(str::to_string), phase);
+        drop(st);
+        a
+    };
+    let (kept, runs, other) = (chat(Some("claude-2-anew"), TurnPhase::Idle), chat(Some("claude-2-anew"), TurnPhase::Running), chat(Some("claude-2-else"), TurnPhase::Idle));
+    signed_in_again("claude", Some("claude-2-anew"));
+    let has = |a: &Arc<Agent>| a.st.lock().unwrap().live.is_some();
+    assert!(!has(&kept), "its next message starts a process that reads the new sign-in");
+    assert!(has(&runs) && has(&other), "a running turn, and another account's chat, are left alone");
+    for a in [kept, runs, other] {
+        a.st.lock().unwrap().phase = TurnPhase::Idle;
+        remove_agent(&a.id.clone());
+    }
 }
 
 #[test]

@@ -764,7 +764,7 @@ export function event(p: any, e: any): string | void {
     case "blocked": case "refused": break;
     case "error":
       closeStreaming(p, "prose");
-      add(p, part("err", { text: e.text, ai: H.chatAi(p), signIn: e.sign_in && live ? e.sign_in : "", cut: !!e.cut }));
+      add(p, part("err", { text: e.text, ai: H.chatAi(p), signIn: e.sign_in || "", cut: !!e.cut }));
       p.last = e.text === "Stopped." || e.cut ? "Stopped" : "Needs attention"; break;
     case "handed_back": p.last = p.last === "Stopped" ? "Stopped" : "Done"; break;
     case "starting": {

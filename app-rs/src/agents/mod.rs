@@ -730,6 +730,19 @@ pub fn account_removed(ai: &str, name: &str) {
     }
 }
 
+/// Lets go of what chats kept open on an account that was signed in anew: a kept process holds the sign-in it began
+/// with, and would say "not signed in" to the next message. A turn that runs is left to end by itself.
+pub fn signed_in_again(ai: &str, account: Option<&str>) {
+    for a in agents() {
+        let live = {
+            let mut st = a.lock();
+            let on_it = st.account_name.as_deref() == account && st.ai.clone().unwrap_or_else(paths::default_ai) == ai;
+            if on_it && !not_free(&st) { take_live(&mut st) } else { None }
+        };
+        spawn_close(live);
+    }
+}
+
 const REMOVE_WAIT: Duration = if cfg!(test) { millis(300) } else { secs(8) };
 
 fn account_for_spent(was: u8, here: Option<u8>, signed_out: bool, cur_spent: bool, has_conversation: bool, slots: &[bool], reset_to: Option<u8>, pinned: bool, best: u8) -> u8 {
@@ -6003,7 +6016,7 @@ impl Agent {
                 "gemini" => "This chat is set to Gemini, but Google's Antigravity command-line tool (agy) was not found. Install it from https://antigravity.google, run `agy` once to sign in, then reopen Fridae.",
                 "cursor" => "This chat is set to Cursor, but the Cursor Agent command-line tool (cursor-agent) was not found. Install it from https://cursor.com/cli, run `cursor-agent login` once in a terminal, then reopen Fridae.",
                 "opencode" => "This chat is set to OpenCode, but OpenCode's command-line tool (opencode) was not found. Install it from https://opencode.ai, then reopen Fridae. Fridae signs in to it on its own (Setup, Connections).",
-                "chatgpt" => "This chat is set to ChatGPT, but OpenAI's command-line tool (codex) was not found. Install it (npm install -g @openai/codex), run `codex login` once, then reopen Fridae.",
+                "chatgpt" => "This chat is set to ChatGPT, but OpenAI's command-line tool (codex) was not found. Install it and sign in under Setup, Connections.",
                 _ => "This chat is set to Claude, but Claude Code is not installed. Install it from https://claude.com/claude-code, sign in once, then reopen Fridae. Or pick another AI in the message box.",
             };
             if compacting.is_none() {
@@ -7828,8 +7841,9 @@ impl Agent {
         let id = self.sign_in_id(kind);
         let f = crate::signin::failure(&id, text);
         if f.sign_in {
+            // (first, so the page that hears of it finds it in the status)
+            crate::signin::turn_refused(&id);
             self.put("error", json!({"text": f.text, "sign_in": id}));
-            crate::signin::check(&id, true);
         } else if self.lock().compact_turn.is_none() {
             self.put_error(f.text);
         }
@@ -7874,6 +7888,7 @@ impl Agent {
             return;
         }
         crate::limits::note_activity();
+        if got_result && !result_error && !stopped { crate::signin::turn_went_well(&self.sign_in_id(kind)); }
         if held {
             let mut st = self.lock();
             if st.phase == TurnPhase::Preparing {

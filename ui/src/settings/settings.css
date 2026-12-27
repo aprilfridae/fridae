@@ -248,6 +248,7 @@ html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 300ms cubic-bez
 .wg-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 16px 10px 58px; padding: 10px 12px; border-radius: var(--r-m); font-size: 12.5px; line-height: 1.45; color: var(--text); background: color-mix(in srgb, var(--warn) 7%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 22%, transparent); }
 .wg-steps + .wg-steps { margin-top: -4px; }
 .wg-steps > span:first-child { flex: 1 1 220px; min-width: 0; }
+.wg-steps:has(.wg-paste) > span:first-child { flex-basis: 100%; }
 .wg-unit.sub .wg-steps { margin-left: 92px; }
 .wg-code { font-family: var(--code-face); font-size: 15px; font-weight: 600; font-variant-numeric: slashed-zero; font-feature-settings: "zero" 1; letter-spacing: .1em; color: var(--text); user-select: all; -webkit-user-select: all; }
 .wg-paste { display: flex; flex: 1 1 240px; align-items: center; gap: 8px; min-width: 0; }
