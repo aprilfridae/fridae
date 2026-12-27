@@ -66,6 +66,10 @@ test("the manager's card is over the chats, and among none of them", () => {
   assert.deepEqual([first.t, first.id, first.jobs, first.act], ["card", "c-lead", "1 working", false]);
   const inBoxes = with_.slice(2).flatMap((r) => (r.t === "box" ? r.rows : [])).filter((r) => r.t === "card").map((r) => (r as ThreadCardRow).id);
   assert.ok(inBoxes.includes("c-j1") && inBoxes.includes("c-other") && !inBoxes.includes("c-lead"));
+  // a Bot at work on a message itself, with no job open, does not say it has nothing to do
+  const bot = manager([], { by: "grok", bot: { name: "A Bot", state: "ready" } } as Partial<Manager>);
+  const row = (busy: boolean) => { const r = (rowsOf({ ...s, projects: [{ path: "/p/a", name: "A" }], chats: [chat("c-lead", { busy })], defaultAi: "claude", scope: "a", managers: { "/p/a": bot } })[1] as any).rows[0]; return [r.jobs, r.bot]; };
+  assert.deepEqual([row(true), row(false)], [["Working", "busy"], ["Nothing to do", "calm"]]);
   assert.ok(!rows({}).some((r) => (r as any).id === "bots"), "without one nothing stands above the sections");
 });
 

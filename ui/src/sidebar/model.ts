@@ -234,8 +234,8 @@ export function rowsOf(s: Slice): Row[] {
       count: xs.length, open, active, tip, ai: item.ai, pinned: pins.has(item.id), asking, updated: item.ts,
       unread, draft, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent && !runner && !s.homes?.has(item.id), branch: item.branch,
       since: p?.busy && !p.asking ? p.since || 0 : 0, doing: p?.busy && !p.asking ? p.doing || "" : "",
-      ...(runner && byBot(runner) ? { bot: moodOf(runner, countJobs(runner, chats)), finished: countJobs(runner, chats).done } : !!s.homes?.has(item.id) ? { bot: p?.busy ? "busy" as const : "calm" as const } : null),
-      ...(runner ? { jobs: countShort(countJobs(runner, chats)) || (byBot(runner) ? runner.role || (runner.bot?.state === "making" ? "Being made" : "Nothing to do") : "") } : null),
+      ...(runner && byBot(runner) ? { bot: moodOf(runner, countJobs(runner, chats), !!p?.busy), finished: countJobs(runner, chats).done } : !!s.homes?.has(item.id) ? { bot: p?.busy ? "busy" as const : "calm" as const } : null),
+      ...(runner ? { jobs: countShort(countJobs(runner, chats)) || (byBot(runner) ? (p?.busy ? "Working" : "") || runner.role || (runner.bot?.state === "making" ? "Being made" : "Nothing to do") : "") } : null),
     });
 
     if (p && xs.length > 0 && (open || shrink.has("k:" + p.id))) {
