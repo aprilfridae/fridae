@@ -162,6 +162,8 @@ mod tests {
     }
     fn mine(name: &str) -> Vec<Entry> { load().into_iter().filter(|e| e.name.starts_with(name)).collect() }
 
+    // (Windows has a bin of its own, and other paths)
+    #[cfg(unix)]
     #[test]
     fn a_folder_goes_to_the_trash_and_after_a_week_for_good() {
         let (a, b) = (folder("Süß & co"), paths::now_secs());
