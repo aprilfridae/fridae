@@ -526,7 +526,7 @@ export function Dock() {
   const copying = !p && isDraftCopying();
   const uploading = C.pending.some(a => !a.name && !a.failed);
   let now = null;
-  if (busy) now = botRuns && p.now === p.startLabel ? <span class="now">Working</span> : p.now && p.now === p.startLabel ? <span class="now starting"><AiLogo ai={ai} size={14} /><span class="starting-label">{p.now}</span></span> : <span class="now">{doingOf(p).now}</span>;
+  if (busy) now = (botRuns || (runs && byBot(runs))) && p.now === p.startLabel ? <span class="now">{botRuns ? "Thinking" : p.now}</span> : p.now && p.now === p.startLabel ? <span class="now starting"><AiLogo ai={ai} size={14} /><span class="starting-label">{p.now}</span></span> : <span class="now">{doingOf(p).now}</span>;
   else if (copying) now = <span class="now">{draftCopyLine()}</span>;
   else if (st.plugin?.connected && st.plugin.selection?.count && H.isGameProj(p ? p.project : H.curProj)) {
     const it = st.plugin.selection.items || [], first = it[0] ? `${it[0].path.split(".").pop()} (${it[0].class})` : "";

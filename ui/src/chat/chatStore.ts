@@ -15,6 +15,7 @@ import { store } from "../store";
 import { forget, markReview, things } from "../review/model";
 import { learnedEvent, learnedItem } from "./Learned";
 import { cap, still } from "../util";
+import { byBot, managerByChat, managers } from "../manager/model";
 
 const START_LABELS: Record<string, (ai: string) => string> = {
   plugins: (ai) => `Loading ${ai} plugins`, mcp: (ai) => `Starting ${ai} MCP servers`,
@@ -24,6 +25,8 @@ const START_LABELS: Record<string, (ai: string) => string> = {
   thinking: () => "Thinking",
 };
 export const startLabel = (phase: string, ai: string) => (START_LABELS[phase] ? START_LABELS[phase](ai) : `Starting ${ai}`);
+/** What a chat says until its AI is up. A Bot is who the user talks to: which AI that starts is none of their concern. */
+export const startWords = (p: any, phase: string) => { const m = managerByChat(managers.get(), p.id); return m && byBot(m) ? (phase === "retrying" ? "Trying again" : "Thinking") : startLabel(phase, H.aiName(H.chatAi(p))); };
 
 export type Part = { id: number; k: string; v: number; born: number; [more: string]: any };
 export type Row = { id: number; key: string; k: string; v: number; born: number; on?: () => void; h?: number; [more: string]: any };
@@ -235,7 +238,7 @@ export function optimisticUser(id: string, text: string): boolean {
   const tl = tlOf(p);
   drop(tl, tl.rows.find((r) => r.k === "hello"));
   put(tl, mk("you", { p, n: p.userN || 0, typed: true, text, images: null, files: null, optimistic: true }));
-  Object.assign(p, { started: true, busy: true, last: "Done", since: Date.now(), startLabel: startLabel("start", H.aiName(H.chatAi(p))) });
+  Object.assign(p, { started: true, busy: true, last: "Done", since: Date.now(), startLabel: startWords(p, "start") });
   p.now = p.startLabel || "Starting";
   newTurn(p).optimistic = true;
   toLatest(tl); statusTick(p); poke();
@@ -770,12 +773,12 @@ export function event(p: any, e: any): string | void {
     case "handed_back": p.last = p.last === "Stopped" ? "Stopped" : "Done"; break;
     case "starting": {
       const was = p.now === p.startLabel, isApp = !!p.appNow && p.now === p.appNow;
-      if (e.phase) { p.startLabel = startLabel(e.phase, H.aiName(H.chatAi(p))); if (was || isApp || !p.now) { p.now = p.startLabel; p.appNow = ""; } }
+      if (e.phase) { p.startLabel = startWords(p, e.phase); if (was || isApp || !p.now) { p.now = p.startLabel; p.appNow = ""; } }
       else { if (was) p.now = "Working"; p.startLabel = ""; }
       break;
     }
     case "busy":
-      p.busy = !!e.value; p.startLabel = p.busy ? startLabel("start", H.aiName(H.chatAi(p))) : ""; p.now = p.startLabel || "Starting";
+      p.busy = !!e.value; p.startLabel = p.busy ? startWords(p, "start") : ""; p.now = p.startLabel || "Starting";
       if (p.busy) {
         // `elapsed`: this page came into a turn that was already running. A turn that says it is busy again goes on counting.
         Object.assign(p, { last: "Done", replay: false, since: typeof e.elapsed === "number" ? Date.now() - Math.max(0, e.elapsed) * 1000 : p.since || Date.now() });
