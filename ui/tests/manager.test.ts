@@ -3,7 +3,7 @@ import test from "node:test";
 import { store, type Chat } from "../src/store";
 import { countJobs, countShort, countWords, dueLine, dueOf, inOrder, jobNow, managerByChat, managers, moodOf, onManagerEvent, type Due, type Job, type Manager, until, wayTo } from "../src/manager/model";
 import { standsOut } from "../src/ui/mainColor";
-import { connectorMessage, homeOf, KINDS, kindOf, serviceSays, type Bots, type Service } from "../src/settings/bots";
+import { connectorMessage, homeOf, serviceSays, type Bots, type Service } from "../src/settings/bots";
 import { rowsOf, type ThreadCardRow } from "../src/sidebar/model";
 
 const chat = (id: string, more: Partial<Chat> = {}): Chat => ({
@@ -12,7 +12,7 @@ const chat = (id: string, more: Partial<Chat> = {}): Chat => ({
 });
 const job = (id: string, state: Job["state"], more: Partial<Job> = {}): Job => ({ id, title: "Job " + id, chat: "c-" + id, state, note: "", after: [], at: Number(id.slice(1)) || 0, ...more });
 const manager = (jobs: Job[], more: Partial<Manager> = {}): Manager => ({
-  key: "/p/a", id: "", role: "", name: "", project: "/p/a", on: true, chat: "c-lead", by: "fridae", at_once: 3, jobs, ready: false, there: false, ...more,
+  key: "/p/a", id: "", role: "", name: "", project: "/p/a", on: true, chat: "c-lead", by: "fridae", at_once: 3, jobs, ready: false, there: false, bot: { name: "A Bot", state: "ready" }, ...more,
 });
 
 test("a job says what its chat is doing now, in the chat's own plain words", () => {
@@ -46,11 +46,11 @@ test("rows go by what matters, and the newest finished one first", () => {
 test("an event replaces one project's manager, and one that is off is gone", () => {
   managers.set({});
   store.set({ machines: [{ id: "mac", name: "Mac", addr: "", port: 0, fp: "", online: true }] });
-  onManagerEvent({ project: "/p/a", manager: { on: true, by: "s1", ready: true, chat: "c1", jobs: [{ id: "j1", title: "x", state: "working" }] } });
+  onManagerEvent({ project: "/p/a", manager: { on: true, by: "fridae", ready: true, bot: { name: "A Bot", state: "ready" }, chat: "c1", jobs: [{ id: "j1", title: "x", state: "working" }] } });
   onManagerEvent({ project: "/p/none", manager: { on: true, chat: "c9", by: "fridae", jobs: [] } });
   onManagerEvent({ project: "/p/gone", manager: { on: true, chat: "c8", by: "s1", ready: false, jobs: [] } });
-  assert.deepEqual(Object.keys(managers.get()), ["/p/a"], "without a connected Grok Bot there is no Bot on the page");
-  onManagerEvent({ project: "mac~/p/b", manager: { on: true, by: "s1", ready: true, chat: "c2", jobs: [] } });
+  assert.deepEqual(Object.keys(managers.get()), ["/p/a"], "an older app's plain manager is no Bot, and one that nobody answers for does not show");
+  onManagerEvent({ project: "mac~/p/b", manager: { on: true, by: "s1", ready: true, bot: { name: "B Bot", state: "ready" }, chat: "c2", jobs: [] } });
   assert.equal(managers.get()["/p/a"].jobs[0].note, "");
   assert.equal(managers.get()["mac~/p/b"].chat, "mac~c2", "another computer's chat keeps its computer");
   assert.equal(managerByChat(managers.get(), "c1")?.project, "/p/a");
@@ -78,23 +78,13 @@ test("the manager's card is over the chats, and among none of them", () => {
 
 const service: Service = { id: "s1", kind: "grok", name: "Grok Bot", hook: "", hook_key: "", key: true, ready: false, wakes: "hook", sent: 0, heard: 0, looked: 0, error: "", chat: "c9", manages: true, main: "" };
 test("how a service stands is said in a line", () => {
-  const says = (more: Partial<Service>, now: number) => serviceSays({ ...service, ...more }, now);
-  assert.match(says({}, 100).text, /^Waiting to hear/);
-  assert.match(says({ ready: true }, 100).text, /not tried yet/);
-  assert.equal(says({ ready: true, sent: 90 }, 100).dot, "live");
-  assert.match(says({ ready: true, sent: 90 }, 1000).text, /never answered/);
-  assert.equal(says({ ready: true, sent: 90, heard: 95 }, 1000).text, "Connected.");
-  assert.match(says({ ready: true, wakes: "looks", sent: 90, heard: 5 }, 1000).text, /^Connected\. It looks in by itself/);
-  assert.equal(says({ ready: true, heard: 1, error: "No." }, 1).bad, true);
-  assert.equal(says({ ready: true, via: "m1", on: "dockert1" }, 1).text, "Connected on dockert1, and used from here.");
-});
-test("Grok Bot is told all it needs, in a message that fits its link and holds no key", () => {
-  const text = kindOf("grok").message(""), more = connectorMessage("https://a-rather-long-name-for-it.example-domain.com/");
-  assert.ok(text.length <= 1000 && more.length <= 1000, String(text.length));
-  assert.ok(text.includes("webhook") && !text.includes("http"), "it takes no address of the user's");
-  assert.ok(more.includes("https://a-rather-long-name-for-it.example-domain.com/bot/mcp ") && more.includes("bearer token"));
-  assert.ok(kindOf("grok").steps[0].open!("a b").startsWith("grokbot://app/v1/prompt?text=a%20b"));
-  assert.deepEqual(KINDS.map((k) => k.id), ["grok"]);
+  const says = (more: Partial<Service>) => serviceSays({ ...service, ...more }, 100);
+  assert.match(says({}).text, /Sign in/);
+  assert.equal(says({ ready: true, direct: true }).dot, "ok");
+  assert.match(says({ ready: true }).text, /old way/);
+  assert.equal(says({ ready: true, direct: true, error: "No." }).bad, true);
+  assert.equal(says({ ready: true, via: "m1", on: "dockert1" }).text, "Connected on dockert1, and used from here.");
+  assert.ok(connectorMessage("https://an.example-domain.com/").includes("https://an.example-domain.com/bot/mcp "));
 });
 test("a service answers in its own chat while it is connected", () => {
   const all = (more: Partial<Service>): Bots => ({ address: "", door: "", each: true, lead: "s1", services: [{ ...service, ...more }] });

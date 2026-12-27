@@ -256,6 +256,9 @@ fn place(who: &str, args: &Value) -> Result<Arc<agents::Agent>> {
 /// One of the app's own tools, for the Bot's chat: its row stands there, and so does a card when the user has to agree.
 fn app_tool(who: &str, name: &str, args: &Value) -> Result<Value, (i64, String)> {
     let home = place(who, args).map_err(|e| (-32603, e))?;
+    app_tool_in(who, &home, name, args)
+}
+fn app_tool_in(who: &str, home: &Arc<agents::Agent>, name: &str, args: &Value) -> Result<Value, (i64, String)> {
     let scope = crate::app_mcp::keys::Scope { chat: home.id.clone(), ai: super::AI.into(), subagent: false, namespace: format!("bot:{who}:{}", home.id) };
     // what it does there by itself, in no turn, stands under its own name and not the chat's AI's
     let looks = crate::app_mcp::registry().iter().any(|d| d.name == name && matches!((d.access)(&args.as_object().cloned().unwrap_or_default()), Access::Reads | Access::ReadsAsCaller));
@@ -317,6 +320,21 @@ fn call(who: &str, name: &str, args: &Value) -> Option<Result<Value>> {
         "manager_tell" => super::told(p, args.text("text")).map(|()| ok),
         _ => return None,
     })
+}
+/// What a Bot that is spoken to directly wants done for its project: one of the tools above, or (`app`) one of the app's own.
+pub(super) fn order(who: &str, seat: &str, name: &str, mut args: Value, app: bool) -> Result<Value> {
+    let id = manager::seat_id(seat);
+    let got = if app {
+        if !FRIDAE.contains(&name) { bail!("There is no tool {name} for you."); }
+        if name == cron::NAME { args["project"] = json!(id); }
+        let home = manager::of_project(seat).and_then(|m| agents::get(&m.chat).or_else(|| agents::open_chat(&m.chat))).ok_or("The project's chat is gone.")?;
+        app_tool_in(who, &home, name, &args).map_err(|(_, why)| why)?
+    } else {
+        args["project"] = json!(id);
+        return call(who, name, &args).unwrap_or_else(|| Err("Unknown order.".into()));
+    };
+    if got["isError"] == true { return Err(got["content"][0].str("text").unwrap_or("It did not work.").to_string()); }
+    Ok(got.get("structuredContent").cloned().unwrap_or(got))
 }
 #[cfg(test)]
 pub(super) fn answer_for_test(who: &str, msg: Value) -> (u16, Value) { answer(who, msg.to_string().as_bytes()) }

@@ -2692,12 +2692,10 @@ A project can have one chat that the user tells what they need, and that gets it
   - **A project without a Bot** keeps its schedules running: a job's own chat and the alert say what came of it, and any chat
     can still change it with `cronjob`. The same goes for jobs of no project.
 
-**Who answers** is picked in the project's panel: Claude, ChatGPT or Gemini here, or the user's Grok Bot itself (`Manager.there`).
-Here is the default, for speed: measured on 26 December 2026 with a real Grok Bot, a one-word answer took 46 s by way of the main
-Bot and the project's own one, 11 s from the main Bot, and 2 s from Claude here. Others measured the same for a bot that
-passes messages on (github.com/ramarivera/grok-bot-bridge: 44 and 47 s). It is a Bot either way (`Manager.by`): what needs a
-browser, mail or an account goes out with `ask_bot`, to the main Bot and with no other in between, and stands among the jobs
-by itself (`Task.job`).
+**Who answers** is picked in the project's panel: the user's Grok Bot itself (`Manager.there`), which is what it is once they
+signed in to it, or any of their own AIs. Without a Grok Bot one of those is the project's Bot (`who_answers`: their usual one
+when it is there, else the first that is). It has the same jobs and routines, and a routine may run on any AI and model. Never
+put another AI in Grok Bot's place for speed: the user asked for Grok Bot.
 
 **More than one.** A project has a first manager and may have more, each with a name, a part of the work, a chat, jobs and
 settings of its own (`add_one`, `ui/src/manager/NewBot.tsx`: the + over the chats). Everything in `manager/mod.rs` that takes
@@ -2734,17 +2732,32 @@ Agents that live with others and have a computer, a browser and the user's accou
 and picked in a chat. ChatGPT dots, Claude Duet, Muse and any other bot are built on the branch `fridae/more-bots` (MCP
 Events, a key in the address, plain HTTP) and wait there until they have been tried.
 
+- **Grok Bot is spoken to directly** (`bots/grok.rs`): the calls its own app makes, found by
+  github.com/ScriptedAlchemy/grok-bot-cli and the fork by wrangler1024. The user signs in once in their browser (`begin`: a
+  link, then `/auth/poll`; the key lasts 60 days, is renewed in its last week, and is kept in `private_dir()/grok.json`).
+  Each project's Bot is a Grok Bot of its own (`ensure`: made, told what it is again when that changes, deleted by id). One
+  connection brings what all of them say (`watch`; Connect's JSON frames), and what was missed is fetched after it opens
+  (`catch_up`, `All.seen`). **It is no public interface**: a change on their side can break it, and the error is then shown.
+  Measured on 27 December 2026: 3.5 to 5.7 s for an answer, about 8 s with jobs, against 46 s through the webhook.
+- **A Bot has no turns as our AIs have.** It says one thing at once, works on in the background and says more later, and a
+  second message takes over the first one's turn. So each message is shown when it comes, and a turn here ends with the
+  settlement of its message, or a moment after that of another one.
+- **What it wants done stands at the end of a message** (`orders`: a ```fridae block of JSON lines), so a job starts without
+  another round of thinking. `carry_out` does it with the door's tools (`door::order`), for its own project and with the same
+  limits, and tells it only what it asked to see or what failed. Every message to it ends with how its jobs and routines
+  stand, so it never has to ask.
+- **The webhook** (below) is the old way, still there for a service that was connected by it and for one on a paired computer.
 - **A service is connected once** (`Service`), in Settings, Computers & Tools, Bots, with a key of its own. What a kind of
   bot needs from the user is `KINDS` in `bots.ts`, and which can be connected `KINDS` in `bots/mod.rs`.
   Kept in `private_dir()/bots.json` (0600).
-- **Every project has a Bot** (`manager::one_for_each`) on the service the user prefers, unless they switched that off. It
-  costs nothing until it is first written to. One nobody asked for (`unasked`) and never wrote to goes when its service does.
+- **Every project has a Bot** (`manager::one_for_each`) on the service the user prefers, unless they switched that off, or on their own
+  AI when there is none. When a service is disconnected its Bots go on that way too, with what was said.
 - **A message says who it is for**, when a project's Bot answers there itself. `to` is the Bot's name and `brief` what it is there for. The user's main Bot
   there passes it on, and makes that Bot first when there is none. So nothing here has to know whether it still exists.
 - **A Bot goes with its project** (or alone, `remove_one`). Nothing can delete a Grok Bot from here, so the user's main Bot is
   told to, by its name (`delete_bot`): only for one that was made there (`Bot::made`, which outlives `state`), never while a
   project has a Bot of that name. It is a `Task` of no chat, tried again for two weeks until it went out.
-- **Nobody can call a bot and wait.** A Grok Bot has no API (xAI's docs, 26 December 2026). A message goes out to the webhook
+- **The webhook: nobody can call a bot and wait.** xAI documents no other way (26 December 2026). A message goes out to the webhook
   of one of the main Bot's routines, which answers 200 and nothing more, and the answer comes by `fridae_reply` with the
   message's turn: one without a known turn, or of another service, reaches nobody, and the same one twice counts once. One
   that was taken and never answered is in `fridae_inbox` again after half an hour.

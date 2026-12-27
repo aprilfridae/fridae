@@ -13,6 +13,7 @@
 
 pub mod door;
 pub mod far;
+pub mod grok;
 pub mod road;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -112,6 +113,10 @@ pub struct Service {
     pub tasks_only: bool,
     /// what its main bot is called, once it said so
     pub main: String,
+    /// the user signed in to it: it is spoken to directly (`grok`), and `hook`, `via` and the keys do not matter
+    pub direct: bool,
+    /// its main bot's id, for its own chat and for work of no project
+    pub main_id: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -127,6 +132,10 @@ pub struct All {
     pub lead: String,
     /// how it was written: 0 before a service noted that it has been at the door
     pub form: u32,
+    /// what tells the Bots made here from those that another computer made (`grok::mine`)
+    pub mark: String,
+    /// how far each Bot that is spoken to directly was heard (`grok::saw`)
+    pub seen: BTreeMap<String, u64>,
 }
 
 /// How a service hears that there is something in its inbox.
@@ -142,10 +151,11 @@ impl Task {
 
 impl Service {
     fn wakes(&self) -> Wakes {
-        if !self.via.is_empty() || (!self.hook.is_empty() && !self.hook_key.is_empty()) { Wakes::Hook } else { Wakes::Looks }
+        if self.direct || !self.via.is_empty() || (!self.hook.is_empty() && !self.hook_key.is_empty()) { Wakes::Hook } else { Wakes::Looks }
     }
     /// Whether work can be sent to it: it can be woken, or it has been here before.
     fn ready(&self) -> bool {
+        if self.direct { return grok::signed(); }
         if !self.via.is_empty() { return far::known(&self.via); }
         // (Grok Bot never looks in by itself: without its webhook nothing would come of a message)
         !self.key_hash.is_empty() && (self.wakes() != Wakes::Looks || (self.kind != "grok" && (self.looked > 0.0 || self.heard > 0.0)))
@@ -154,7 +164,7 @@ impl Service {
     pub fn json(&self) -> Value {
         json!({"id": self.id, "kind": self.kind, "name": self.name, "hook": self.hook, "hook_key": if self.hook_key.is_empty() { "" } else { "saved" }, "key": !self.key_hash.is_empty(),
                "ready": self.ready(), "via": self.via, "on": if self.via.is_empty() { String::new() } else { far::name_of(&self.via) }, "wakes": match self.wakes() { Wakes::Hook => "hook", Wakes::Looks => "looks" },
-               "sent": self.sent, "heard": self.heard, "looked": self.looked, "error": self.error, "chat": self.chat, "manages": !self.tasks_only, "main": self.main})
+               "sent": self.sent, "heard": self.heard, "looked": self.looked, "error": self.error, "chat": self.chat, "manages": !self.tasks_only, "main": self.main, "direct": self.direct})
     }
 }
 
@@ -167,7 +177,8 @@ impl All {
     fn get(&self, id: &str) -> Option<&Service> { self.services.iter().find(|s| s.id == id) }
     fn lead(&self) -> Option<&Service> { self.get(&self.lead).filter(|s| s.ready()).or_else(|| self.services.iter().find(|s| s.ready())) }
     fn json(&self) -> Value {
-        json!({"address": self.address, "relays": true, "door": format!("http://127.0.0.1:{}", door::PORT), "each": !self.not_each, "lead": self.lead().map(|s| s.id.clone()).unwrap_or_default(),
+        let (signing, sign_error) = grok::signing();
+        json!({"signing": signing, "sign_error": sign_error, "address": self.address, "relays": true, "door": format!("http://127.0.0.1:{}", door::PORT), "each": !self.not_each, "lead": self.lead().map(|s| s.id.clone()).unwrap_or_default(),
                "services": self.services.iter().map(Service::json).collect::<Vec<_>>()})
     }
 }
@@ -221,6 +232,12 @@ fn one<R>(id: &str, f: impl FnOnce(&Service) -> R) -> Option<R> { read(|all| all
 pub fn ready(id: &str) -> bool { one(id, Service::ready) == Some(true) }
 /// The service new Bots live on: the one the user picked, else the first that works.
 pub fn lead() -> Option<String> { read(|all| all.lead().map(|s| s.id.clone())) }
+/// Whether it is spoken to directly: then it answers in its projects' chats itself.
+pub fn direct(id: &str) -> bool { one(id, |s| s.direct) == Some(true) }
+/// The page asks again how things stand.
+fn tell_page() { BUS.put("bots", json!({"bots": read(All::json)})); }
+/// The chat of the service whose main bot this is.
+fn home_with(agent: &str) -> Option<String> { read(|all| all.services.iter().find(|s| s.direct && !agent.is_empty() && s.main_id == agent && !s.chat.is_empty()).map(|s| s.chat.clone())) }
 pub fn known(id: &str) -> bool { one(id, |_| ()).is_some() }
 /// Whether it is connected on another computer: its tools lead to the projects there.
 pub fn elsewhere(id: &str) -> bool { one(id, |s| !s.via.is_empty()) == Some(true) }
@@ -232,7 +249,7 @@ pub fn waits(chat: &str) -> bool { read(|all| all.tasks.iter().any(|t| t.chat ==
 /// What stands for its AI where a tool asks who is calling (`keys::Scope::ai`).
 pub const AI: &str = "bot";
 /// Whether a service's bots may run the app: chats, projects and settings.
-pub fn manages(id: &str) -> bool { one(id, |s| !s.tasks_only && !s.key_hash.is_empty()) == Some(true) }
+pub fn manages(id: &str) -> bool { one(id, |s| !s.tasks_only && (s.direct || !s.key_hash.is_empty())) == Some(true) }
 /// Whether each project gets a Bot.
 pub fn each() -> bool { read(|all| !all.not_each) }
 /// The service that acts in a chat: the one whose own chat it is, or the one its project's Bot lives on.
@@ -270,6 +287,8 @@ pub fn api_get() -> Value { json!({"ok": true, "bots": read(All::json)}) }
 pub fn api_post(body: &Value) -> Value {
     if body["relay"].is_object() { return match relay(&body["relay"]) { Ok(()) => json!({"ok": true}), Err(e) => err_json(e) }; }
     if let Some(turn) = body.str("answer_to") { return answer_to(turn); }
+    if body["signin"] == true { return match grok::begin(signed_in) { Ok(link) => json!({"ok": true, "link": link}), Err(e) => err_json(e) }; }
+    if body["signin"] == false { grok::cancel(); return api_get(); }
     if body["offers"] == true { return json!({"ok": true, "offers": far::offers()}); }
     match set(body) {
         Ok(more) => { let mut out = api_get(); if let Some(o) = out.as_object_mut() { o.extend(more); } out }
@@ -294,7 +313,7 @@ fn answer_to(turn: &str) -> Value {
 }
 fn is_open(turn: &str) -> bool { one_task(turn).is_some_and(|t| !t.answered) }
 /// Whether answers come back by a way that is opened for them.
-fn needs_road() -> bool { read(|all| all.lead().is_some_and(|s| s.via.is_empty() && s.wakes() == Wakes::Hook && !(s.tools && !all.address.is_empty()))) }
+fn needs_road() -> bool { read(|all| all.lead().is_some_and(|s| !s.direct && s.via.is_empty() && s.wakes() == Wakes::Hook && !(s.tools && !all.address.is_empty()))) }
 /// A service was at the door with its key.
 pub(super) fn at_the_door(id: &str) { if one(id, |s| s.tools) == Some(false) { edit(id, |s| s.tools = true); } }
 /// Whether an answer may come by this address.
@@ -363,12 +382,32 @@ fn set(body: &Value) -> Result<Object> {
     manager::one_for_each();
     Ok(out)
 }
+/// The user signed in to Grok Bot: it is spoken to directly from now on, and is every project's Bot.
+fn signed_in() {
+    let id = change(|all| {
+        let id = match all.services.iter_mut().find(|s| s.kind == "grok") {
+            Some(s) => { (s.direct, s.error, s.via) = (true, String::new(), String::new()); s.id.clone() }
+            None => {
+                let id = format!("s{}", &paths::random_hex(4)[..6]);
+                all.services.push(Service { id: id.clone(), kind: "grok".into(), name: "Grok Bot".into(), direct: true, ..Default::default() });
+                id
+            }
+        };
+        all.lead.clone_from(&id);
+        id
+    });
+    if let Ok(main) = grok::main_bot() { edit(&id, |s| s.main_id = main); }
+    manager::moves_in(&id);
+    manager::one_for_each();
+    grok::listen();
+}
 /// How a connection test's id begins.
 const TEST: &str = "test-";
 
 /// The user disconnected a service.
 fn forget(id: &str) {
     let Some(was) = one(id, Clone::clone) else { return };
+    if was.direct { grok::sign_out(); }
     let tasks: Vec<Task> = change(|all| {
         all.services.retain(|s| s.id != id);
         let (gone, kept) = mem::take(&mut all.tasks).into_iter().partition(|t| t.service == id);
@@ -389,7 +428,8 @@ pub fn hash(key: &str) -> String { paths::hex(&Sha256::digest(key.as_bytes())) }
 /// A message is put in a service's inbox, and the bot is woken for it. False when nothing can wake it: it finds the
 /// message when it next looks.
 fn deliver(id: &str, turn: &str, mut body: Value) -> Result<bool> {
-    let s = one(id, Clone::clone).filter(|s| !s.key_hash.is_empty() || !s.via.is_empty()).ok_or("That bot is not connected. Connect it in Settings, Computers & Tools.")?;
+    let s = one(id, Clone::clone).filter(|s| s.direct || !s.key_hash.is_empty() || !s.via.is_empty()).ok_or("That bot is not connected. Connect it in Settings, Computers & Tools.")?;
+    if s.direct { return straight(&s, turn, &body).map(|()| true); }
     body["turn"] = json!(turn);
     body["from"] = json!("Fridae");
     body["then"] = json!("When you are done, call the Fridae tool fridae_reply with this turn and what came of it.");
@@ -415,6 +455,20 @@ fn deliver(id: &str, turn: &str, mut body: Value) -> Result<bool> {
         if failed.is_none() { s.sent = paths::now_secs(); }
     });
     failed.map_or(Ok(true), Err)
+}
+
+/// A message to a Bot that is spoken to directly. (What the user says in a chat goes by `grok::turn`.)
+fn straight(s: &Service, turn: &str, body: &Value) -> Result {
+    let Some(t) = one_task(turn) else { return Ok(()) };
+    let went = (|| {
+        if !t.delete.is_empty() { return grok::delete(body.text("agent"), &t.delete); }
+        let send = |agent: &str| match grok::send(agent, &grok::work(turn, body.text("message")), &grok::uuid()?) { Err(e) if e == grok::SLOW => Ok(()), went => went };
+        if !t.project.is_empty() { return grok::with(&t.project, send); }
+        send(&if s.main_id.is_empty() { grok::main_bot()? } else { s.main_id.clone() })
+    })();
+    change(|all| if let Some(t) = all.tasks.iter_mut().find(|t| t.turn == turn) { t.taken = paths::now_secs(); if !t.delete.is_empty() && went.is_ok() { t.answered = true; } });
+    edit(&s.id, |s| { s.error = went.as_ref().err().cloned().unwrap_or_default(); if went.is_ok() { s.sent = paths::now_secs(); } });
+    went
 }
 
 /// Whether what went out surely arrived (Ok(true)), or may have (Ok(false)); an error when it did not. `{it}` stands for
@@ -470,18 +524,19 @@ const LATER: [f64; 4] = [60.0, 600.0, 3600.0, 6.0 * 3600.0];
 const GIVE_UP: f64 = 14.0 * 24.0 * 3600.0;
 /// A Bot made on a service is deleted there. No app can do that itself: the user's main bot is told to. Kept until it went
 /// out, so neither a restart nor a service that cannot be reached loses it. `why`: the sentence it begins with.
-pub fn delete_bot(service: &str, name: &str, why: &str) {
+/// `agent`: its id, where it is spoken to directly.
+pub fn delete_bot(service: &str, name: &str, agent: &str, why: &str) {
     let now = paths::now_secs();
     change(|all| {
         if all.tasks.iter().any(|t| t.delete == name && t.service == service && !t.answered) { return; }
         let turn = paths::random_hex(4);
-        all.tasks.push(Task { turn: turn.clone(), service: service.into(), own: true, delete: name.into(), at: now, next: now, body: goodbye(&turn, name, why), ..Default::default() });
+        all.tasks.push(Task { turn: turn.clone(), service: service.into(), own: true, delete: name.into(), at: now, next: now, body: goodbye(&turn, name, agent, why), ..Default::default() });
     });
     #[cfg(not(test))]
     thread::spawn(|| say_goodbyes(paths::now_secs()));
 }
-fn goodbye(turn: &str, name: &str, why: &str) -> Value {
-    json!({"message": format!("{why} Delete my Bot named \"{name}\" for good, if there is one. Delete no other Bot. Then answer with fridae_reply."), "turn": turn, "from": "Fridae"})
+fn goodbye(turn: &str, name: &str, agent: &str, why: &str) -> Value {
+    json!({"message": format!("{why} Delete my Bot named \"{name}\" for good, if there is one. Delete no other Bot. Then answer with fridae_reply."), "turn": turn, "from": "Fridae", "agent": agent})
 }
 /// A Bot whose name a project uses (again) is not to be deleted: what says so is taken back.
 fn spare_the_living() {
@@ -564,13 +619,21 @@ static TURNS: Mutex<Option<HashMap<String, Turn>>> = Mutex::new(None);
 static ANSWERED: Condvar = Condvar::new();
 
 /// How a turn of a bot's came out.
-pub enum Came { Said(String), /** it is in the inbox, and nothing waits for it */ Left(String), Stopped }
+pub enum Came { Said(String), /** all of it, which was shown as it came */ Told(String), /** it is in the inbox, and nothing waits for it */ Left(String), Stopped }
 
 /// One turn of a chat a bot runs, a project's or (without a `project`) the service's own: the message goes out, and this
 /// waits for the answer. `over`: the turn was stopped or the chat closed.
-pub fn turn(project: &str, chat: &str, text: &str, over: impl Fn() -> bool) -> Result<Came> {
+pub fn turn(project: &str, chat: &str, text: &str, over: impl Fn() -> bool, mut hear: impl FnMut(grok::Heard)) -> Result<Came> {
     let id = paths::random_hex(4);
     let service = if project.is_empty() { home_of(chat) } else { manager::of_project(project).map(|m| m.by) }.ok_or("No bot answers here any more.")?;
+    if direct(&service) {
+        let over = || over() || !runs(project, chat, &service);
+        let got = if project.is_empty() {
+            one(&service, |s| s.main_id.clone()).nonempty().map_or_else(grok::main_bot, Ok).and_then(|a| { edit(&service, |s| s.main_id.clone_from(&a)); grok::turn(&a, chat, text, &over, &mut hear) })
+        } else { grok::with(project, |a| grok::turn(a, chat, &grok::message(project, text), &over, &mut hear)) };
+        edit(&service, |s| match &got { Err(e) => s.error.clone_from(e), Ok(Came::Told(_)) => { s.error.clear(); s.heard = paths::now_secs(); } _ => {} });
+        return got;
+    }
     lock(&TURNS).get_or_insert_with(HashMap::new).insert(chat.to_string(), (id.clone(), None));
     change(|all| all.tasks.push(Task { turn: id.clone(), service: service.clone(), chat: chat.into(), own: true, project: project.into(), at: paths::now_secs(), ..Default::default() }));
     let body = if project.is_empty() {
@@ -766,5 +829,6 @@ pub fn start_up() {
     // (before the door opens, so none of them is a new one)
     close_old_cards();
     door::start();
-    thread::spawn(|| { sleep(secs(15)); deliver_kept(); take_up(); loop { sleep(secs(60)); if !agents::shutting() { let now = paths::now_secs(); look_for_late(now); look_for_silence(now); say_goodbyes(now); road::look(read(|all| all.tasks.iter().any(|t| !t.back.is_empty() && !t.answered && now - t.at < 6.0 * 3600.0))); manager::look_for_silent(now); } } });
+    grok::listen();
+    thread::spawn(|| { sleep(secs(15)); deliver_kept(); take_up(); loop { sleep(secs(60)); if !agents::shutting() { let now = paths::now_secs(); look_for_late(now); look_for_silence(now); say_goodbyes(now); grok::look(); road::look(read(|all| all.tasks.iter().any(|t| !t.back.is_empty() && !t.answered && now - t.at < 6.0 * 3600.0))); manager::look_for_silent(now); } } });
 }

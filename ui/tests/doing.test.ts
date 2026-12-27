@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { commandOf, doingOf, stepWords, sumOf } from "../src/chat/doing.ts";
+import { startLabel, startWords } from "../src/chat/chatStore.ts";
+import { managers } from "../src/manager/model.ts";
 
 const step = (t: string, d = "", more = {}) => ({ t, d, call: t + d, out: "", ...more });
 const chat = (list: any[], more = {}) => ({ busy: true, now: "x", turn: { k: "turn", parts: [{ k: "steps", live: true, list }] }, ...more });
@@ -45,4 +47,12 @@ test("the turn so far is a few words: each file once, and no edit that failed", 
   ] }] }];
   assert.equal(sumOf(rows), "changed 1 file · read 2 · ran 1 command · 1 search");
   assert.equal(sumOf([]), "");
+});
+
+test("a Bot never says which AI starts for it", () => {
+  const bot = { key: "/p/a", id: "", role: "", name: "", project: "/p/a", on: true, chat: "c-bot", by: "s1", at_once: 3, jobs: [], ready: true, there: false, bot: { name: "A Bot", state: "ready" as const } };
+  managers.set({ "/p/a": bot });
+  assert.deepEqual(["start", "mcp", "resume", "retrying"].map((x) => startWords({ id: "c-bot" }, x)), ["Thinking", "Thinking", "Thinking", "Trying again"]);
+  managers.set({});
+  assert.equal(startLabel("start", "Claude"), "Starting Claude", "any other chat says it as before");
 });

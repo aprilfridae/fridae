@@ -81,6 +81,9 @@ pub struct Bot {
     pub error: String,
     /// it was made on the user's service, whatever `state` says since: it is deleted there with its project
     pub made: bool,
+    /// its id there, where it is spoken to directly (`bots::grok`), and what of its instructions it was given (hashed)
+    pub agent: String,
+    pub told: String,
 }
 impl Bot {
     /// Whether the service may have it: it answered, or was sent something and has not said that it could not be made.
@@ -138,7 +141,7 @@ impl Manager {
     fn working(&self) -> usize { self.jobs.iter().filter(|j| j.state == WORKING && j.own.is_empty()).count() }
     /// Whether it is given to a bot, and not to one of the user's AIs.
     fn by_bot(&self) -> bool { !self.by.is_empty() && self.by != "fridae" }
-    /// Whether that bot is still connected, and so can be given work.
+    /// Whether somebody answers there: one of the user's AIs, or a bot that is still connected.
     pub fn helped(&self) -> bool { self.by_bot() && bots::ready(&self.by) }
     /// Whether it takes the chat's turns itself.
     pub fn bot_runs(&self) -> bool { self.there && self.helped() }
@@ -153,8 +156,8 @@ impl Manager {
         json!({
             "project": self.project, "id": self.id, "role": self.role, "name": self.bot.name, "on": true, "chat": self.chat, "by": if self.by_bot() { &self.by } else { "fridae" }, "at_once": self.at_once(),
             "jobs": self.jobs.iter().map(|j| json!({"id": j.id, "title": j.title, "chat": j.chat, "state": j.state, "note": j.note, "after": j.after, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own)})).collect::<Vec<_>>(),
-            "ready": self.helped(), "there": self.there,
-            "bot": self.by_bot().then(|| json!({"name": self.bot.name, "state": if !self.there { READY } else if self.bot.state.is_empty() { "new" } else { &self.bot.state }, "error": self.bot.error})),
+            "ready": true, "there": self.bot_runs(),
+            "bot": json!({"name": self.bot.name, "state": if !self.bot_runs() { READY } else if self.bot.state.is_empty() { "new" } else { &self.bot.state }, "error": self.bot.error}),
         })
     }
 
@@ -237,7 +240,7 @@ pub fn leader_of(chat: &str) -> Option<String> { job_of(chat).map(|(seat, _)| se
 /// What the manager's chat is told on top of every chat's instructions.
 pub fn prompt(chat: &str) -> String {
     let Some(m) = of_chat(chat) else { return String::new() };
-    let name = if m.by_bot() { format!("\n- The user calls you \"{}\", and this project's Bot.\n", m.bot.name) } else { String::new() };
+    let name = if !m.bot.name.is_empty() { format!("\n- The user calls you \"{}\", and this project's Bot.\n", m.bot.name) } else { String::new() };
     let role = if m.role.is_empty() { String::new() } else { format!("\n- The user made you, \"{}\", for this: {}. Another manager has the rest of the project, so keep to your part.\n", m.bot.name, m.role) };
     PROMPT.to_string() + &name + &role
 }
@@ -248,11 +251,19 @@ pub(crate) fn chat_there(id: &str) -> bool { !id.is_empty() && (agents::get(id).
 
 fn new_chat(project: &str) -> String {
     let name = read(|all| all.iter().find(|m| m.sits(project)).map(|m| m.bot.name.clone())).nonempty().unwrap_or_else(|| PLAIN.into());
-    let a = agents::new_agent(None);
+    let a = agents::new_agent(who_answers());
     a.set_project(folder(project));
     a.rename(&name);
     a.save();
     a.id.clone()
+}
+
+/// The AI that answers in a Bot's chat: nobody named (the user's usual one) when that is there, else the first that is.
+fn who_answers() -> Option<&'static str> {
+    if cfg!(test) { return None; }
+    let there = |ai: &str| paths::find_ai(ai).is_some() && !crate::signin::known_out(ai);
+    if there(&paths::default_ai()) { return None; }
+    paths::AIS.iter().copied().find(|ai| there(ai))
 }
 
 const PLAIN: &str = "Manager";
@@ -270,6 +281,8 @@ fn give_to_bot(project: &str, service: &str) {
         m.by = service.into();
         if m.bot.name.is_empty() { m.bot = Bot { name, ..Default::default() }; }
         if m.bot.state == FAILED { m.bot.forget_state(); }
+        // (one that is spoken to directly answers there itself)
+        m.there |= bots::direct(service);
         (m.chat.clone(), m.bot.name.clone())
     });
     if let Some((chat, name)) = chat && let Some(a) = agents::get(&chat) && a.name() == PLAIN { a.rename(&name); a.save(); }
@@ -308,19 +321,47 @@ fn changed_hands(project: &str) {
     if let Some(chat) = change(project, |m| { m.left.clear(); settle(m, false); m.chat.clone() }) { bots::take_back(&chat); }
     wake(project);
 }
+/// Where a project's Bot lives, and what it was told it is.
+pub fn bot_lives(project: &str, agent: &str, told: &str) {
+    change(project, |m| { (m.bot.agent, m.bot.told) = (agent.into(), told.into()); if !agent.is_empty() { (m.bot.state, m.bot.error, m.bot.made) = (READY.into(), String::new(), true); } });
+}
+/// The chat and the seat of the Bot with this id.
+pub fn who_lives(agent: &str) -> Option<(String, String)> { find(|m| !agent.is_empty() && m.bot.agent == agent && m.bot_runs()).map(|m| (m.chat.clone(), m.seat())) }
+/// Every seat whose Bot has an id, with that.
+pub fn living() -> Vec<(String, String)> { read(|all| all.iter().filter(|m| !m.off && m.there && !m.bot.agent.is_empty()).map(|m| (m.seat(), m.bot.agent.clone())).collect()) }
+/// A service is spoken to directly from now on: it answers itself in every project, and each gets its Bot there.
+pub fn moves_in(service: &str) {
+    let seats: Vec<String> = read(|all| all.iter().filter(|m| !m.off).map(Manager::seat).collect());
+    // (another account may be the one now: each Bot is looked for again)
+    for s in seats { change(&s, |m| { m.there = true; m.bot.agent.clear(); m.bot.told.clear(); }); give_to_bot(&s, service); }
+    make_there();
+}
+/// The Bots that are not made yet are made now, one after the other, so the first word to one does not wait for that.
+fn make_there() {
+    if cfg!(test) { return; }
+    thread::spawn(|| for m in read(|all| all.iter().filter(|m| !m.off && m.there && m.bot.agent.is_empty()).cloned().collect::<Vec<_>>()) {
+        if bots::direct(&m.by) && projects::known(folder(&m.project)) && let Err(e) = bots::grok::ensure(&m.seat()) { eprintln!("[bots] {}: {e}", m.bot.name); }
+    });
+}
 /// What is known of a project's Bot.
 pub fn bot_is(project: &str, state: &str, error: &str) {
     change(project, |m| if m.there && m.by_bot() { m.bot.state = state.into(); m.bot.error = clamp_chars(error.trim(), 300); m.bot.made |= state == READY; });
 }
 /// Every project that has no manager gets a Bot. (One the user switched off stays off.)
 pub fn one_for_each() {
-    let Some(service) = bots::lead().filter(|_| bots::each()) else { return };
+    if !bots::each() { return; }
+    // (without a bot of the user's, one of their AIs is it)
+    let service = bots::lead().unwrap_or_else(|| "fridae".into());
     static ONE: Mutex<()> = Mutex::new(());
     let _one = lock(&ONE);
+    let mut new = false;
     for p in projects::saved_paths() {
         if read(|all| all.iter().any(|m| projects::same(&m.project, &p))) || !Path::new(&p).is_dir() { continue; }
-        if turn_on(&p).is_ok() { give_to_bot(&p, &service); change(&p, |m| m.unasked = true); }
+        if turn_on(&p).is_ok() { give_to_bot(&p, &service); change(&p, |m| m.unasked = true); new = true; }
     }
+    if new && bots::direct(&service) { make_there(); }
+    // (one from before every manager was a Bot has no name yet)
+    for m in read(|all| all.iter().filter(|m| !m.off && m.id.is_empty() && m.bot.name.is_empty()).cloned().collect::<Vec<_>>()) { give_to_bot(&m.project, if m.by.is_empty() { "fridae" } else { &m.by }); }
 }
 /// How many Bots a project may have besides its first.
 const MOST_MORE: usize = 8;
@@ -345,7 +386,8 @@ pub fn add_one(project: &str, name: &str, role: &str, by: Option<&str>) -> Resul
             Ok(m)
         }
     };
-    match &made { Ok(m) => tell(&m.seat(), &m.json()), Err(_) => { agents::remove_agent(&chat); } }
+    if let Ok(m) = &made && bots::direct(&m.by) { change(&m.seat(), |m| m.there = true); make_there(); }
+    match &made { Ok(m) => tell(&m.seat(), &of_project(&m.seat()).unwrap_or_else(|| m.clone()).json()), Err(_) => { agents::remove_agent(&chat); } }
     made
 }
 /// One the user made goes again. Its chat stays, as an ordinary one, when there is something in it.
@@ -368,7 +410,7 @@ pub fn remove_one(seat: &str) -> bool {
 }
 /// Bots that nobody asked for and that were never written to go, as if they had not been there. Of one service, or "" for all.
 pub fn drop_unused(service: &str) {
-    let unused: Vec<Manager> = read(|all| all.iter().filter(|m| m.unasked && !m.off && m.by_bot() && (service.is_empty() || m.by == service) && !m.bot.made && m.bot.state.is_empty() && m.jobs.is_empty() && !agents::get(&m.chat).is_some_and(|a| a.has_talk())).cloned().collect());
+    let unused: Vec<Manager> = read(|all| all.iter().filter(|m| m.unasked && !m.off && (service.is_empty() || m.by == service) && !m.bot.made && m.bot.state.is_empty() && m.jobs.is_empty() && !agents::get(&m.chat).is_some_and(|a| a.has_talk())).cloned().collect());
     for m in unused {
         { let mut all = lock(&STORE); let list = all.get_or_insert_with(load); list.retain(|x| x.seat() != m.seat()); save(list); }
         tell(&m.seat(), &gone_json(&m.seat()));
@@ -397,6 +439,10 @@ pub fn turn_on(project: &str) -> Result<Manager> {
         }
         save(list);
     }
+    // (every one is called something: the user talks to it)
+    let name = bot_name(project);
+    let named = change(project, |m| m.bot.name.is_empty().then(|| { m.bot.name.clone_from(&name); m.chat.clone() })).flatten();
+    if let Some(a) = named.and_then(|c| agents::get(&c)) && a.name() == PLAIN { a.rename(&name); a.save(); }
     let m = of_project(project).ok_or("The manager could not be saved.")?;
     tell(&m.seat(), &m.json());
     // jobs whose chats ended while it was off
@@ -441,10 +487,9 @@ pub fn for_bot(project: &str, service: &str) -> Result {
     }
     Ok(())
 }
-/// A service was disconnected. Its Bots go on with another that is connected; without one they go, since there are no Bots
-/// then: a chat that somebody wrote in is closed and stays in the history. (What the user had switched off stays off.)
+/// A service was disconnected. Its Bots go on with another that is connected, and without one with the user's own AI, which
+/// is handed what was said. (What the user had switched off stays off.)
 pub fn service_left(service: &str) {
-    drop_unused(service);
     let next = bots::lead();
     let had = {
         let mut all = lock(&STORE);
@@ -452,21 +497,15 @@ pub fn service_left(service: &str) {
         let had: Vec<Manager> = list.iter().filter(|m| m.by == service && !m.off).cloned().collect();
         match &next {
             Some(n) => list.iter_mut().filter(|m| m.by == service).for_each(|m| m.by.clone_from(n)),
-            None => { list.retain(|m| m.by != service || m.off); list.iter_mut().filter(|m| m.by == service).for_each(|m| (m.by, m.there) = ("fridae".into(), false)); }
+            None => list.iter_mut().filter(|m| m.by == service).for_each(|m| { (m.by, m.there) = ("fridae".into(), false); m.bot.forget_state(); }),
         }
         save(list);
         had
     };
     for m in had {
-        if next.is_some() { if let Some(m) = of_project(&m.seat()) { tell(&m.seat(), &m.json()); } changed_hands(&m.seat()); continue; }
-        tell(&m.seat(), &gone_json(&m.seat()));
-        // (its open turn sees that nobody answers there any more, and ends)
-        thread::spawn(move || {
-            let Some(a) = agents::get(&m.chat) else { return };
-            let end = Instant::now() + secs(10);
-            while a.is_working() && Instant::now() < end { sleep(millis(50)); }
-            if a.has_talk() { if a.is_working() { a.stop_with_helpers(); } let _ = agents::archive_chat(&m.chat); } else { agents::remove_agent(&m.chat); }
-        });
+        if let Some(m) = of_project(&m.seat()) { tell(&m.seat(), &m.json()); }
+        changed_hands(&m.seat());
+        if next.is_none() && m.there { left_bot(m.chat, m.bot.name); }
     }
 }
 /// The seats whose Bot lives on a service.
@@ -505,7 +544,7 @@ pub fn forget_as(project: &str, name: &str) {
 /// The user's service deletes a Bot that was made there. (Without one connected there is nobody to tell.)
 fn delete_there(m: &Manager, why: &str) {
     if !m.bot.there() || m.bot.name.is_empty() { return; }
-    if let Some(service) = Some(m.by.clone()).filter(|b| bots::known(b)).or_else(bots::lead) { bots::delete_bot(&service, &m.bot.name, why); }
+    if let Some(service) = Some(m.by.clone()).filter(|b| bots::known(b)).or_else(bots::lead) { bots::delete_bot(&service, &m.bot.name, &m.bot.agent, why); }
 }
 /// Whether a project still has a Bot of this name, also one that is switched off.
 pub fn named(name: &str) -> bool { read(|all| all.iter().any(|m| m.bot.name.eq_ignore_ascii_case(name))) }
@@ -692,6 +731,7 @@ pub fn chat_started(chat: &str, you: bool) {
             if you { j.rounds = 0; }
         });
     } else if you && let Some(m) = of_chat(chat) {
+        bots::grok::user_spoke(chat);
         change(&m.seat(), |m| { m.wakes = 0; m.jobs.iter_mut().for_each(|j| j.rounds = 0); });
     }
 }
@@ -919,7 +959,7 @@ pub fn api_post(body: &Value) -> Value {
             // (one that was switched off goes on as it was)
             let fresh = !read(|all| all.iter().any(|m| m.sits(project)));
             match turn_on(project) {
-                Ok(_) => { change(project, |m| m.unasked = false); if fresh && let Some(s) = bots::lead() { give_to_bot(project, &s); } now() }
+                Ok(_) => { change(project, |m| m.unasked = false); if fresh { give_to_bot(project, &bots::lead().unwrap_or_else(|| "fridae".into())); } now() }
                 Err(e) => err_json(e),
             }
         }
@@ -932,7 +972,7 @@ pub fn api_post(body: &Value) -> Value {
             // (one of the user's AIs answers there: its Bot still does what needs a browser or an account)
             let was = of_project(project).filter(|m| m.bot_runs() && by.is_some_and(|b| b != m.by)).map(|m| m.bot.name);
             let ok = change(project, |m| {
-                if let Some(b) = by { m.there = b != "fridae"; }
+                if let Some(b) = by { m.there = b != "fridae"; if !m.there { m.bot.forget_state(); } }
                 m.unasked = false;
                 if let Some(n) = body["at_once"].as_u64() { m.at_once = (n as u32).clamp(1, MOST_AT_ONCE); }
                 m.chat.clone()

@@ -7659,10 +7659,16 @@ impl Agent {
         let (me, kind, name) = (self.clone(), self.ai(), crate::bots::name_in(&self.id));
         self.put("model", json!({"name": name, "reported": true}));
         thread::spawn(move || {
-            let got = crate::bots::turn(&seat, &me.id, &text, || { let st = me.lock(); st.stopped || st.closed || shutting() });
-            let mut t = TurnEnd { got_result: got.is_ok(), result_error: got.is_err(), result_said: true, ..Default::default() };
+            let mut t = TurnEnd { result_said: true, ..Default::default() };
+            // (a Bot that is spoken to directly says things one by one: each is shown when it comes)
+            let got = crate::bots::turn(&seat, &me.id, &text, || { let st = me.lock(); st.stopped || st.closed || shutting() }, |h| match h {
+                crate::bots::grok::Heard::Said(said) => { me.take(Out::Text(said), &mut t); }
+                crate::bots::grok::Heard::Doing(what) => me.put("starting", json!({"phase": "doing", "say": what})),
+            });
+            (t.got_result, t.result_error) = (got.is_ok(), got.is_err());
             match got {
                 Ok(Came::Stopped) => {}
+                Ok(Came::Told(said)) => t.result_text = said,
                 Ok(Came::Said(said) | Came::Left(said)) => {
                     me.take(Out::Text(said.clone()), &mut t);
                     t.result_text = said;

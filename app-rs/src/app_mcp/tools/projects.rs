@@ -267,10 +267,16 @@ mod tests {
         projects::describe(path)["name"].as_str().unwrap().to_string()
     }
 
+    /// Every project gets a Bot, whose chat these tests do not count.
+    fn without_its_bot(path: &str) {
+        if let Some(m) = crate::manager::of_project(path) { crate::manager::forget(path); crate::agents::remove_agent(&m.chat); }
+    }
+
     #[test]
     fn project_list_and_read() {
         let _serial = serial();
         let (id, path) = registered("list");
+        without_its_bot(&path);
         let a = caller(false);
         let mut all: Vec<Value> = Vec::new();
         let mut cursor = Value::Null;
@@ -298,6 +304,7 @@ mod tests {
     fn project_read_names_the_newest_chats_of_a_long_list() {
         let _serial = serial();
         let (id, path) = registered("many-chats");
+        without_its_bot(&path);
         let a = caller(false);
         let store = crate::chat_db::ChatDb::shared();
         let ids: Vec<String> = (0..205).map(|i| format!("c{i}-many")).collect();

@@ -1,14 +1,27 @@
-.sky-panel.issues { display:grid; gap:14px; padding:14px var(--inset) 24px; max-height:calc(100dvh - 80px); overflow:auto; grid-template-columns:minmax(0,1fr); font-size:14px; overflow-wrap:anywhere }
-.issues :is(h2,h3,p) { margin:0; letter-spacing:-.02em }
-.issues :is(small,label) { color:var(--dim); font-size:13px }
-.issues :is(.issues-body,form,label) { display:grid; gap:12px; grid-template-columns:minmax(0,1fr) }
-.issues label { gap:6px }
-.issues .pd-btn { justify-self:start }
-.issues .issues-row,.issues .issue-item { display:flex; gap:10px; align-items:center; justify-content:space-between; flex-wrap:wrap }
-.issues .field { width:100%; min-width:0; color:var(--text); font-size:14px }
-.issues textarea.field { resize:vertical; height:auto; line-height:1.45; padding:10px }
-.issues .issues-row .field,.issues .issue-item span { flex:1; min-width:100px }
-.issues .issue-item { width:100%; padding:13px 5px; text-align:left; border-top:1px solid var(--line); line-height:1.4 }
-.issues .issue-item:hover { background:var(--ctl-hover) }
-.issues [role=alert] { color:var(--bad-ink) }
-.issue-description { max-height:24vh; overflow:auto; white-space:pre-wrap; line-height:1.55 }
+/* A project's issues, in the project panel: its insets, lines and controls. */
+.sky-panel.issues { max-height: calc(100dvh - 80px); overflow: auto; font-size: 13px; overflow-wrap: anywhere; }
+.issues :is(h2, h3, p) { margin: 0; }
+.is-head { display: flex; align-items: center; gap: 6px; padding: 18px var(--inset) 14px calc(var(--inset) - 8px); }
+.is-head h2 { flex: 1; font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
+.is-back { width: 32px; padding: 0 !important; justify-content: center; }
+.issues-body { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); padding: 16px var(--inset) 22px; border-top: 1px solid var(--line); transition: opacity 140ms ease; }
+.issues-body.busy { opacity: .6; }
+.issues-body form:not(.issues-row) { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); max-width: 520px; }
+.issues :is(small, label) { color: var(--dim); font-size: 12.5px; }
+.issues label { display: grid; gap: 7px; }
+.issues .pd-btn { justify-self: start; }
+.issues-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.issues .field { width: 100%; min-width: 0; color: var(--text); font-size: 13px; }
+.issues textarea.field { resize: vertical; height: auto; line-height: 1.5; padding: 10px 12px; }
+.issues .issues-row .field { flex: 1; min-width: 160px; }
+.is-list { margin: 0 -10px; }
+.issue-item { display: grid; grid-template-columns: minmax(44px, auto) minmax(0, 1fr) auto; gap: 12px; align-items: baseline; width: 100%; padding: 11px 10px; border: 0; border-radius: var(--r-s); background: none; color: var(--text); text-align: left; line-height: 1.45; transition: background-color 140ms ease; }
+.issue-item:hover, .issue-item:focus-visible { background: var(--ctl-hover); }
+.issue-item small { font-variant-numeric: tabular-nums; }
+.is-state { text-transform: capitalize; }
+.is-none { padding: 14px 0 6px; color: var(--dim); }
+.issues h3 { font-size: 15px; font-weight: 600; line-height: 1.4; }
+.issues a { color: var(--text); text-underline-offset: 3px; }
+.issues [role=alert] { color: var(--bad-ink); }
+.issue-description { max-height: 30vh; overflow: auto; white-space: pre-wrap; line-height: 1.6; color: var(--text); }
+@media (max-width: 640px) { .is-head { flex-wrap: wrap; } .issue-item { grid-template-columns: minmax(0, 1fr) auto; } .issue-item > small:first-child { display: none; } }

@@ -14,7 +14,7 @@ import { DueRowView, ExpertRowView, FewRowView, MoreRowView, SecRowView, ThreadC
 import { markRead, settling } from "./org";
 import { draftMarks } from "../chat/draftMarks";
 import { due, managers } from "../manager/model";
-import { anyBot, bots } from "../settings/bots";
+import { canBots, bots } from "../settings/bots";
 import { halt, listen, noSlash } from "../util";
 
 const navNow = () => store.get().nav;
@@ -64,7 +64,7 @@ export function List() {
   if (grow.size && list.current) endEase();
   const at = document.activeElement as HTMLElement | null;
   const had = list.current && at && list.current.contains(at) ? at.dataset.k || "" : "";
-  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, here, defaultAi, scope, query, drafts, managers: runs, due: clock, homes, bots: anyBot(lists) });
+  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, here, defaultAi, scope, query, drafts, managers: runs, due: clock, homes, bots: canBots(lists) });
 
   useLayoutEffect(() => {
     const el = list.current;
