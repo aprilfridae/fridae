@@ -5,9 +5,10 @@ import { searchSettings } from "../src/settings/search";
 import { shine } from "../src/chat/Twinkle";
 
 /* a screen that refreshes `hz` times a second, on a clock the test moves */
+let clock = 1000;   /* it goes on from one test to the next: loops of one pace share when they last drew */
 function screenAt(hz: number) {
   const g = globalThis as any, was = [g.requestAnimationFrame, g.cancelAnimationFrame, g.setTimeout, g.clearTimeout, performance.now] as const;
-  let now = 1000, ids = 0, frames = 0;
+  let now = (clock += 10_000), ids = 0, frames = 0;
   const raf = new Map<number, (t: number) => void>(), timers = new Map<number, { at: number; fn: () => void }>();
   g.requestAnimationFrame = (fn: any) => { raf.set(++ids, fn); return ids; };
   g.cancelAnimationFrame = (id: number) => { raf.delete(id); };
@@ -27,7 +28,7 @@ function screenAt(hz: number) {
         due.forEach((fn) => fn(now));
       }
     },
-    off() { [g.requestAnimationFrame, g.cancelAnimationFrame, g.setTimeout, g.clearTimeout] = was; performance.now = was[4]; },
+    off() { [g.requestAnimationFrame, g.cancelAnimationFrame, g.setTimeout, g.clearTimeout] = was; performance.now = was[4]; clock = now; },
   };
 }
 
@@ -40,7 +41,21 @@ for (const hz of [60, 144, 240]) test(`a paced loop asks a ${hz} Hz screen for a
     s.run(1000);
     assert.ok(drawn >= 26 && drawn <= 36, `drew ${drawn} times`);
     assert.equal(s.asked(), drawn, "no frame is asked for only to be thrown away");
-  } finally { s.off(); }
+  } finally { pace.stop(); s.off(); }
+});
+
+test("loops of one pace are drawn in the same frames", () => {
+  const s = screenAt(144), one = new Pace(33), two = new Pace(33);
+  try {
+    let a = 0, b = 0;
+    const first = () => { a++; one.ask(first); }, second = () => { b++; two.ask(second); };
+    one.ask(first); s.run(12); two.ask(second);
+    s.run(1000);
+    assert.ok(a >= 26 && b >= 26, `${a} ${b}`);
+    assert.ok(s.asked() <= a + 1, `${s.asked()} frames for ${a}`);
+    one.stop(); const was = b; s.run(500);
+    assert.ok(b > was + 10, "one that stops leaves the other running");
+  } finally { one.stop(); two.stop(); s.off(); }
 });
 
 Object.assign(document, { styleSheets: [], visibilityState: "visible" });   /* the tests' page has neither */

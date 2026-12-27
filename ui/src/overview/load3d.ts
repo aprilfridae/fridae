@@ -5,12 +5,13 @@ import { cssZoom } from "../util";
 import { onStill, still } from "../motion";
 
 export type Mod = typeof G3;
+declare const __FRIDAE_3D__: string;   /* what graph3d.js is, by its content (ui/build.py) */
 let loading: Promise<Mod> | null = null;
 export let g3: Mod | null = null;
 
 export function load3d(): Promise<Mod> {
   if (!loading) {
-    const src = new URL(import.meta.url.includes("/chunks/") ? "../graph3d.js" : "graph3d.js", import.meta.url).href;
+    const src = new URL(import.meta.url.includes("/chunks/") ? "../graph3d.js" : "graph3d.js", import.meta.url).href + (__FRIDAE_3D__ && "?v=" + __FRIDAE_3D__);
     loading = (import(src) as Promise<Mod>).then((m) => (g3 = m), (e) => { loading = null; throw e; });
   }
   return loading;

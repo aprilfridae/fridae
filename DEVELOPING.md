@@ -222,6 +222,27 @@ CSS variables; no component library, no CSS framework. `app.css` is loaded after
 that moves now wins over a rule of the same weight left in `index.html`: move the rules that go together (a media
 query's part for that screen too), and leave what other screens share where it is.
 
+### A new page under an open one (LAN UI Sync)
+
+The files of an open page can be replaced at any time. A desktop copy takes the paired server's page every 5 seconds
+(`app-rs/src/ui_sync.rs`, into `private_dir()/ui-live`), and a server watches its own `ui` folder. Both then send
+`ui_updated`, and the page loads itself again. Fridae itself is not restarted.
+
+- **A file whose name stays is asked for by its content** (`app.js?v=<start of its SHA-256>`; `name_by_content` in
+  `ui/build.py`, also for `app.css`, `themes.js` and `graph3d.js`). WebKit, so the Mac app, takes a script it still has in memory
+  without asking the server, in a page that was just loaded again too, whatever `no-cache` says. It ran the old code beside the
+  new styles, the chunks that code asked for were gone, and presses did nothing until the app was restarted (seen in
+  Playwright's WebKit, 2026-12-26; Chromium asks). Never load such a file by its bare name.
+- **It goes at a quiet moment** (`ui/src/app/fresh.ts`, `inHand`): not under a press, within two seconds of a key, with a
+  recording or an unsent file in the message box, or with words in another field or a selection (those two for five minutes).
+- **It comes back to where the user was**: `keepPlace` on `pagehide`, `takePlace` in `bootView`: the chat, the place in it,
+  the view, open Settings or Stats. Drafts are kept by the message box.
+- **News can be missed**, while a page loads or in a lost stretch of events. `checkFresh` compares the page's own version with
+  `/api/ui-sync/manifest` after the start, after such a stretch and when the window is seen again. A version is tried once.
+- **The version before stays** in `ui-live.prev`, for its chunks alone, until the next one. A chunk that is gone all the same
+  loads the page again (`ui/later.tsx`), and says so if that did not help.
+- A server's `ui` folder may be replaced whole or written file by file: pages hear of it once it is what its `manifest.json` says.
+
 ### The chat (`ui/src/chat/`)
 
 The bar over the tabs, the bar above the conversation, the conversation and the message box. `index.html` keeps two
@@ -265,7 +286,8 @@ empty elements for it (`#top` and `#chat-main`), mounts `chat-top` and `chat` in
   a second): an endless CSS animation of anything but `opacity` or `transform` has the browser style and paint the page
   at every refresh of the screen, 144 times a second on a 144 Hz one. The light over the status words is therefore
   stepped by the stars' loop (`shine` in `Twinkle.tsx`). No rule may match on `[style]`: inside `:has()` it makes every
-  inline style that is written, anywhere, restyle all that is around it.
+  inline style that is written, anywhere, restyle all that is around it. Every `Pace` of the same length draws in the same
+  frame (`Beat`): two loops of thirty frames a second that each kept their own time cost sixty.
 - **What a working chat is doing** (`doing.ts`) is one line in plain words, never a list of steps: a list fills the page
   and says less. `doingOf` gives it to the line under the chat (`NowLine`), the message box and the sidebar's cards. A
   step is said in the AI's own words when it sent some (`say` on a `tool` event: Claude's `description`), else by its
@@ -2677,7 +2699,9 @@ Events, a key in the address, plain HTTP) and wait there until they have been tr
 
 **Their faces** (`ui/src/ui/BotFace.tsx`, `botMotion.ts`) are all the same circle in the project's main colour
 (`mainColor.ts`). `Life` is one face worked out from time alone, and tested so; one loop draws those in sight and sleeps
-until the next blink.
+until the next blink. They are on the page all day, so they must cost next to nothing: thirty frames a second (more only while
+they follow the pointer, hop or are glad), nothing written that did not change, and less looking round once the pointer has
+been still for twenty seconds (`quiet`). Six of them on a page where nothing happened took a quarter of a core before that.
 
 ## The learning loop
 

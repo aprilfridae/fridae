@@ -1,7 +1,7 @@
 /* The chat: the bar over the tabs, the bar above the conversation, the conversation itself and the message box.
    `chat` is what the old page (ui/index.html) reaches it through, as fridae.chat. */
 import { setChatHost, H } from "./host";
-import { calm, closed, draft, event, frontTl, goWaiting, leadLine, opened, placeWaiting, poke, showDraft, snapStreamingProse, toLatest, tlOf } from "./chatStore";
+import { calm, closed, draft, event, frontTl, goWaiting, leadLine, opened, placeWaiting, poke, showDraft, snapStreamingProse, changed, toLatest, tlOf } from "./chatStore";
 import { closeAllBtw } from "./Btw";
 import { C, addClips, addFile, attachedHere, closePops, draftKey, drafts, focusBox, keepDrafts, moveDraft, pressStop, moveOpenCodePick, setGeminiMode, setText } from "./compose";
 import { ChatHead, TopBar, closeTopNote, head, noteShown, showTopNote } from "./Head";
@@ -33,6 +33,11 @@ export const chat = {
   calm,
   toLatest() { const tl = frontTl(); if (tl) toLatest(tl); },
   refreshed() { moveOpenCodePick(); poke(); },   /* the app's status was asked for again */
+  /* where the reader is in the chat in front, counted from its end (a page that loads has only the latest turns); null at the end */
+  place() { const tl = frontTl(), at = tl && !tl.follow && tl.anchor ? tl.rows.indexOf(tl.anchor.row) : -1; return at < 0 ? null : { back: tl!.rows.length - 1 - at, dy: tl!.anchor!.dy }; },
+  goPlace(to: { back: number; dy: number }) { const tl = frontTl(), row = tl?.rows[tl.rows.length - 1 - to.back]; if (tl && row) { tl.follow = false; tl.anchor = { row, dy: to.dy }; changed(tl); } },
+  /* something in the message box that would be gone with the page: a recording, a file */
+  holds: () => voice.get().on || V.get().on || drafts.files(),
   line: leadLine,                         /* one line in a chat's turn that leads to Promos or to what waits */
   waiting: placeWaiting,                  /* what waits for the user was looked at again: each project's box to its chat */
   goWaiting,                              /* to what waits on a project (and one thing in it) */

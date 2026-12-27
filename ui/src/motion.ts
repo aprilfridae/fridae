@@ -56,19 +56,36 @@ window.addEventListener("usertheme", dressPage);
 
 /** How far apart the frames of a drawing that runs for as long as an AI works are: about 30 a second. */
 export const BUSY_MS = 33;
-/** A loop drawn at most every `ms`, whatever the screen's refresh rate. It waits on a timer: a frame that is asked for
-    makes the browser lay out and paint the page, also when nothing is drawn in it. */
-export class Pace {
-  private raf = 0; private timer: any = 0; private last = -Infinity;
+/* Everything that is drawn at one pace is drawn in the same frames: two loops of thirty frames a second that each keep
+   their own time have the browser style and paint the page sixty times. */
+class Beat {
+  private raf = 0; private timer: any = 0; private last = -Infinity; private due = new Map<Pace, (now: number) => void>();
   constructor(private ms: number) {}
-  get on() { return !!(this.raf || this.timer); }
-  ask(fn: (now: number) => void) {
-    if (this.on) return;
-    const frame = () => { this.timer = 0; this.raf = requestAnimationFrame((now) => { this.raf = 0; this.last = performance.now(); fn(now); }); };
+  has(p: Pace) { return this.due.has(p); }
+  join(p: Pace, fn: (now: number) => void) {
+    this.due.set(p, fn);
+    if (this.raf || this.timer) return;
+    const frame = () => {
+      this.timer = 0;
+      this.raf = requestAnimationFrame((now) => { this.raf = 0; this.last = performance.now(); const all = [...this.due.values()]; this.due.clear(); for (const f of all) try { f(now); } catch (e) { setTimeout(() => { throw e; }); } });   /* one that fails does not stop the others */
+    };
     /* a few ms early, so the frame it is meant for is not missed. (Counted from when the last one was really drawn: its own
        time can lie well before that.) */
     const left = this.ms - 4 - (performance.now() - this.last);
     if (left > 0) this.timer = setTimeout(frame, left); else frame();
   }
-  stop() { clearTimeout(this.timer); if (this.raf) cancelAnimationFrame(this.raf); this.timer = this.raf = 0; }
+  leave(p: Pace) {
+    if (!this.due.delete(p) || this.due.size) return;
+    clearTimeout(this.timer); if (this.raf) cancelAnimationFrame(this.raf); this.timer = this.raf = 0;
+  }
+}
+const beats = new Map<number, Beat>();
+/** A loop drawn at most every `ms`, whatever the screen's refresh rate. It waits on a timer: a frame that is asked for
+    makes the browser lay out and paint the page, also when nothing is drawn in it. */
+export class Pace {
+  private beat: Beat;
+  constructor(ms: number) { this.beat = beats.get(ms) || new Beat(ms); beats.set(ms, this.beat); }
+  get on() { return this.beat.has(this); }
+  ask(fn: (now: number) => void) { if (!this.on) this.beat.join(this, fn); }
+  stop() { this.beat.leave(this); }
 }
