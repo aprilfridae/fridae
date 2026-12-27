@@ -445,6 +445,7 @@ fn a_first_job_makes_it_the_manager() {
     assert!(manager::of_project(&r.project).is_none(), "looking switches nothing on");
     assert_eq!(at_door("manager_start", json!({"project": mine, "title": "Footer", "message": "Fix it."}))["result"]["isError"], false);
     assert!(r.m().helped() && !r.m().bot_runs() && r.m().jobs.len() == 1, "its jobs are reported to who answers there");
+    manager::api_post(&json!({"project": theirs.project, "action": "on"}));
     let no = at_door("manager_start", json!({"project": other, "title": "x", "message": "y"}))["result"].to_string();
     assert!(no.contains(&theirs.chat) && theirs.m().by == "fridae", "one of the user's AIs keeps its project: {no}");
 }
@@ -470,7 +471,7 @@ fn the_user_writes_to_it_in_its_own_chat() {
 }
 
 #[test]
-fn disconnecting_takes_its_bots_away() {
+fn without_it_the_users_own_ai_is_the_projects_bot() {
     let _s = serial();
     let r = Rig::new("forgetbot");
     let _bot = connected(200);
@@ -480,8 +481,12 @@ fn disconnecting_takes_its_bots_away() {
     off.by_bot();
     manager::turn_off(&off.project);
     post(json!({"forget": true}));
-    assert!(!ready(S) && manager::of_project(&r.project).is_none(), "without a bot there are no Bots");
-    until("its chat to go", || agents::get(&r.chat).is_none());
+    let m = r.m();
+    assert!(!ready(S) && m.by == "fridae" && !m.there && m.chat == r.chat && runs_chat(&r.chat).is_none(), "{m:?}");
+    // a project nobody asked anything for has one too, from the start
+    let fresh = Rig::new("fresh");
+    let shown = fresh.m().json();
+    assert!(shown["ready"] == true && shown["bot"]["name"].as_str().unwrap().ends_with(" Bot") && shown["by"] == "fridae", "{shown}");
     manager::turn_on(&off.project).unwrap();
     assert_eq!(off.m().by, "fridae", "also one that was switched off");
 }
@@ -889,7 +894,7 @@ fn a_goodbye_that_does_not_get_through_is_kept_and_a_living_bot_is_spared() {
     manager::remove_one(&again.seat());
     assert!(goodbyes().is_empty(), "and that one was not made there yet");
     // given up on after two weeks
-    delete_bot(S, "Nobody", "x");
+    delete_bot(S, "Nobody", "", "x");
     say_goodbyes(paths::now_secs() + GIVE_UP + 1.0);
     assert!(goodbyes().is_empty());
 }
@@ -917,4 +922,188 @@ fn one_that_is_connected_elsewhere_does_not_run_a_project_here() {
     let _bot = connected(200);
     change(|all| all.services.push(Service { id: "far".into(), kind: "grok".into(), name: "Far".into(), via: "m1".into(), ..Default::default() }));
     assert!(elsewhere("far") && !elsewhere(S));
+}
+
+// ------------------------------------------------------------------------------------------ spoken to directly (`grok`)
+
+/// A stand-in for Grok Bot's server: what it was asked, the Bots it has, and a line to say something on.
+struct Stand { asked: Arc<Mutex<Vec<(String, Value)>>>, bots: Arc<Mutex<Vec<(String, String)>>>, out: Arc<Mutex<Vec<std::net::TcpStream>>>, seq: AtomicU64 }
+impl Stand {
+    fn new() -> Stand {
+        use std::io::BufRead;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        *lock(&grok::STAND_IN) = format!("http://{}", l.local_addr().unwrap());
+        let s = Stand { asked: Default::default(), bots: Arc::new(Mutex::new(vec![("main-1".into(), "Jim".into())])), out: Default::default(), seq: AtomicU64::new(1) };
+        let (asked, bots, out) = (s.asked.clone(), s.bots.clone(), s.out.clone());
+        thread::spawn(move || for c in l.incoming().flatten() {
+            let (asked, bots, out) = (asked.clone(), bots.clone(), out.clone());
+            thread::spawn(move || {
+                let mut r = io::BufReader::new(c.try_clone().unwrap());
+                loop {
+                    let mut first = String::new();
+                    if r.read_line(&mut first).unwrap_or(0) == 0 { return; }
+                    let (mut size, mut key) = (0usize, String::new());
+                    loop {
+                        let mut h = String::new();
+                        r.read_line(&mut h).unwrap();
+                        let h = h.trim().to_string();
+                        if h.is_empty() { break; }
+                        let (k, v) = h.split_once(':').unwrap();
+                        if k.eq_ignore_ascii_case("content-length") { size = v.trim().parse().unwrap(); }
+                        if k.eq_ignore_ascii_case("authorization") { key = v.trim().into(); }
+                    }
+                    let mut body = vec![0u8; size];
+                    r.read_exact(&mut body).unwrap();
+                    let path = first.split(' ').nth(1).unwrap().to_string();
+                    let mut w = c.try_clone().unwrap();
+                    let mut say = |code: u16, v: Value| { let t = v.to_string(); let _ = w.write_all(format!("HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{t}", t.len()).as_bytes()); };
+                    if path.starts_with("/auth/poll") { say(200, json!({"accessToken": "k.e.y", "refreshToken": "k.e.y"})); continue; }
+                    let what = path.rsplit('/').next().unwrap().to_string();
+                    if key != "Bearer k.e.y" { say(401, json!({"code": "unauthenticated"})); continue; }
+                    if what == "WatchGrokBotTranscripts" {
+                        let _ = c.try_clone().unwrap().write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/connect+json\r\ntransfer-encoding: chunked\r\n\r\n");
+                        lock(&out).push(c.try_clone().unwrap());
+                        frame(&mut c.try_clone().unwrap(), &json!({"connected": {"streamId": "x"}}));
+                        continue;
+                    }
+                    let b: Value = serde_json::from_slice(&body).unwrap_or_default();
+                    lock(&asked).push((what.clone(), b.clone()));
+                    say(200, match what.as_str() {
+                        "ListGrokBotAgents" => json!({"agents": lock(&bots).iter().map(|(i, n)| json!({"agentId": i, "name": n, "viewerIsOwner": true})).collect::<Vec<_>>()}),
+                        "CreateGrokBotTemporalAgent" => { lock(&bots).push((b.text("agentId").into(), b.text("name").into())); json!({"agent": {"agentId": b["agentId"], "name": b["name"]}}) }
+                        "DeleteGrokBotAgent" => { lock(&bots).retain(|(i, _)| i != b.text("id")); json!({}) }
+                        "GetGrokBotUserRuntimeSettings" => json!({"settings": {"mainAgentId": "main-1"}}),
+                        "SendGrokBotUserMessage" => json!({"dispatched": true, "delivery": "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_TEMPORAL"}),
+                        _ => json!({}),
+                    });
+                }
+            });
+        });
+        s
+    }
+    fn asked(&self, what: &str) -> Vec<Value> { lock(&self.asked).iter().filter(|(w, _)| w == what).map(|(_, b)| b.clone()).collect() }
+    fn tell(&self, v: Value) { until("the connection", || !lock(&self.out).is_empty()); for s in lock(&self.out).iter_mut() { frame(s, &v); } }
+    /// A Bot says something.
+    fn says(&self, agent: &str, text: &str) {
+        let body = base64::engine::general_purpose::STANDARD.encode(json!({"kind": "send-message", "message": {"type": "text", "content": text}}).to_string());
+        let n = self.seq.fetch_add(1, Ordering::SeqCst);
+        self.tell(json!({"rows": {"agentId": agent, "entries": [{"seq": n.to_string(), "entryKind": "send-message", "body": body}]}}));
+    }
+    /// Its turn on a message is over.
+    fn settles(&self, agent: &str, nonce: &str) { self.tell(json!({"agentState": {"live": [{"agentId": agent, "lastTurnSettlement": {"turnId": "t", "outcome": "success", "clientNonce": nonce}}]}})); }
+}
+impl Drop for Stand {
+    fn drop(&mut self) {
+        grok::sign_out();
+        let chats: Vec<String> = change(|all| { all.not_each = false; all.seen.clear(); mem::take(&mut all.services) }).into_iter().map(|s| s.chat).collect();
+        for a in chats.iter().filter_map(|c| agents::get(c)) { drop_chat(&a); }
+        for s in lock(&self.out).iter() { let _ = s.shutdown(std::net::Shutdown::Both); }
+    }
+}
+/// One frame of their stream, in a chunk of its own.
+fn frame(s: &mut std::net::TcpStream, v: &Value) {
+    let t = v.to_string();
+    let mut b = vec![0u8];
+    b.extend_from_slice(&(t.len() as u32).to_be_bytes());
+    b.extend_from_slice(t.as_bytes());
+    let _ = s.write_all(format!("{:x}\r\n", b.len()).as_bytes()).and_then(|()| s.write_all(&b)).and_then(|()| s.write_all(b"\r\n"));
+}
+fn sign_in() {
+    change(|all| all.not_each = true);
+    let r = api_post(&json!({"signin": true}));
+    assert!(r.str("link").unwrap().starts_with("https://cursor.com/loginDeepControl?challenge="), "{r}");
+    until("the sign-in", || !grok::signing().0 && lead().is_some_and(|l| direct(&l) && !one(&l, |s| s.main_id.clone()).unwrap().is_empty()));
+}
+fn replies(chat: &str) -> Vec<String> { agents::get(chat).unwrap().log_snapshot().iter().filter(|e| e["kind"] == "text").map(|e| e.text("text").to_string()).collect() }
+
+#[test]
+fn grok_bot_itself_answers_in_a_project_once_the_user_signed_in() {
+    let _s = serial();
+    let r = Rig::new("direct");
+    let g = Stand::new();
+    sign_in();
+    let m = r.m();
+    assert!(m.there && m.bot_runs() && !paths::private_dir().join("bots.json").shown().is_empty());
+    assert!(!fs::read_to_string(file()).unwrap().contains("k.e.y") && !api_get().to_string().contains("k.e.y"), "the key is kept apart and not shown");
+    let chat = r.chat.clone();
+    let t = thread::spawn(move || write(&chat, "Hello?"));
+    until("the message to go out", || !g.asked("SendGrokBotUserMessage").is_empty());
+    let made = g.asked("CreateGrokBotTemporalAgent");
+    assert!(made.len() == 1 && made[0]["name"] == m.bot.name.as_str() && made[0].text("description").contains("```fridae"), "its own Bot, made there: {made:?}");
+    let id = r.m().bot.agent;
+    let sent = g.asked("SendGrokBotUserMessage").remove(0);
+    assert!(sent["agentId"] == id.as_str() && sent["text"] == "Hello?", "straight to it: {sent}");
+    // it says two things, each shown when it comes, and starts a job in the second
+    g.says(&id, "On it.");
+    until("the first word", || replies(&r.chat) == ["On it."]);
+    assert!(agents::get(&r.chat).unwrap().is_working());
+    g.says(&id, "Started.\n\n```fridae\n{\"do\":\"start\",\"as\":\"a\",\"title\":\"Footer\",\"message\":\"Fix the footer.\"}\n{\"do\":\"start\",\"title\":\"Help\",\"message\":\"Add help.\",\"after\":[\"a\"]}\nnonsense\n```");
+    g.settles(&id, sent.text("messageId"));
+    t.join().unwrap();
+    until("the turn to end", || !agents::get(&r.chat).unwrap().is_working());
+    assert_eq!(replies(&r.chat), ["On it.", "Started."], "the block is not shown");
+    until("the jobs", || r.m().jobs.len() == 2);
+    let jobs = r.m().jobs;
+    assert_eq!((jobs[0].title.as_str(), jobs[0].state.as_str(), jobs[1].after.clone()), ("Footer", manager::WORKING, vec![jobs[0].id.clone()]));
+    until("word of what did not work", || r.said_to(&r.chat).iter().any(|t| t.starts_with("[Fridae]") && t.contains("nonsense") && !t.contains("Footer")));
+    // what it says later, in no turn, is there too; what was heard before is not shown again
+    g.says(&id, "By the way: done.");
+    until("a word of its own", || replies(&r.chat).last().is_some_and(|t| t == "By the way: done."));
+    let n = replies(&r.chat).len();
+    g.seq.store(1, Ordering::SeqCst);
+    g.says(&id, "Old news.");
+    g.says("somebody-else", "Not for you.");
+    sleep(millis(150));
+    assert_eq!(replies(&r.chat).len(), n);
+    // the next message says how things stand
+    assert!(grok::message(&r.project, "And?").contains(&format!("{} \"Footer\" working", jobs[0].id)));
+}
+
+#[test]
+fn work_for_grok_bot_comes_back_to_the_chat_that_gave_it() {
+    let _s = serial();
+    let r = Rig::new("direct-work");
+    let g = Stand::new();
+    sign_in();
+    let (turn, _) = ask_for(&r.chat, "Look up hosting", "What does hosting cost?", "browser").unwrap();
+    let id = r.m().bot.agent;
+    let sent = g.asked("SendGrokBotUserMessage").remove(0);
+    assert!(sent["agentId"] == id.as_str() && sent.text("text").contains(&format!("[work {turn}]")) && sent.text("text").ends_with("What does hosting cost?"));
+    g.says(&id, &format!("[work {turn}] **9 euros** a month."));
+    until("the answer", || r.said_to(&r.chat).iter().any(|t| t.starts_with("[Bot]") && t.contains("9 euros")));
+    assert_eq!(r.m().jobs[0].state, manager::DONE);
+    // a schedule of the Bot's, on another AI
+    let made = door::order(&lead().unwrap(), &r.project, "cronjob", json!({"action": "create", "name": "Look", "schedule": "daily at 9am", "prompt": "Look.", "ai": "opencode", "model": "some/model"}), true).unwrap();
+    assert!(made["job"]["ai"] == "opencode" && made["job"]["model"] == "some/model", "{made}");
+    assert!(grok::message(&r.project, "x").contains("\"Look\""));
+    crate::routines::api_post(&json!({"action": "delete", "id": made["job"]["id"]}));
+    assert!(door::order(&lead().unwrap(), &r.project, "execute_code", json!({}), true).is_err() && door::order(&lead().unwrap(), &r.project, "project_scripts", json!({}), true).is_err(), "nothing that runs commands");
+}
+
+#[test]
+fn a_direct_bot_goes_with_its_project_and_with_the_sign_in() {
+    let _s = serial();
+    let (r, stays) = (Rig::new("direct-gone"), Rig::new("direct-stays"));
+    let g = Stand::new();
+    sign_in();
+    let id = grok::ensure(&r.project).unwrap();
+    assert_eq!(grok::ensure(&r.project).unwrap(), id);
+    assert_eq!(g.asked("CreateGrokBotTemporalAgent").len(), 1, "made once");
+    grok::ensure(&stays.project).unwrap();
+    manager::forget(&r.project);
+    say_goodbyes(paths::now_secs());
+    assert_eq!(g.asked("DeleteGrokBotAgent"), [json!({"id": id})], "that one, by its id");
+    // signed out: the user's own AI goes on in the same chat
+    let service = lead().unwrap();
+    api_post(&json!({"service": service, "forget": true}));
+    assert!(!grok::signed() && !paths::private_dir().join("grok.json").exists());
+    let m = stays.m();
+    assert!(!m.there && m.by == "fridae" && m.chat == stays.chat && m.json()["ready"] == true && !m.bot.name.is_empty(), "{m:?}");
+}
+
+#[test]
+fn what_a_bot_wants_is_read_apart_from_its_words() {
+    let (words, wants) = grok::orders("Done.\n```fridae\n{\"do\":\"done\",\"job\":\"j1\"},\n\n```\nMore.\n```js\nlet a;\n```");
+    assert_eq!((words.as_str(), wants), ("Done.\nMore.\n```js\nlet a;\n```", vec![json!({"do": "done", "job": "j1"})]));
+    assert_eq!(grok::orders("Only words.").1.len(), 0);
 }

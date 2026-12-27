@@ -239,7 +239,8 @@ export function ProjectStrip() {
     } catch {}
   };
 
-  if (showIssues) return <Issues key={p.path} project={p.path} back={() => setShowIssues(false)} />;
+  // (the same box as the settings': what measures the panel goes on watching it)
+  if (showIssues) return <div class="sky-panel project-strip issues" ref={bodyRef} role="region" aria-label="Project issues"><Issues key={p.path} project={p.path} back={() => setShowIssues(false)} /></div>;
   const toggleIconPicker = () => {
     const next = !p.iconOpen;
     set({ iconOpen: next, iconErr: "" });

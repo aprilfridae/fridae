@@ -773,7 +773,9 @@ export function event(p: any, e: any): string | void {
     case "handed_back": p.last = p.last === "Stopped" ? "Stopped" : "Done"; break;
     case "starting": {
       const was = p.now === p.startLabel, isApp = !!p.appNow && p.now === p.appNow;
-      if (e.phase) { p.startLabel = startWords(p, e.phase); if (was || isApp || !p.now) { p.now = p.startLabel; p.appNow = ""; } }
+      // (what a Bot that lives elsewhere is doing now, in its words)
+      if (e.say) { p.startLabel = p.now = e.say; p.appNow = ""; }
+      else if (e.phase) { p.startLabel = startWords(p, e.phase); if (was || isApp || !p.now) { p.now = p.startLabel; p.appNow = ""; } }
       else { if (was) p.now = "Working"; p.startLabel = ""; }
       break;
     }

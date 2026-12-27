@@ -16,7 +16,7 @@ import { moveChat, moveTargets } from "./moveChat";
 import { stroke } from "../ui/icons";
 import { moveProjectBox } from "./ProjectBar";
 import { managerOf } from "../manager/model";
-import { anyBot, bots } from "../settings/bots";
+import { canBots, bots } from "../settings/bots";
 import { openManager } from "../manager/ProjectManager";
 
 type At = Element | { x: number; y: number };
@@ -193,7 +193,7 @@ export function ProjectMenu() {
     body = path !== "" && (
       <>
         {item("New chat", () => { closeSidebarTray(); host.newChat(path); })}
-        {(managerOf(path) || (!machineOf(path) && anyBot(bots.get()))) && item(managerOf(path) ? "Open its Bot" : "Give it a Bot", () => { closeSidebarTray(); void openManager(path); })}
+        {(managerOf(path) || (!machineOf(path) && canBots(bots.get()))) && item(managerOf(path) ? "Open its Bot" : "Give it a Bot", () => { closeSidebarTray(); void openManager(path); })}
         <hr />
         {item("Rename", () => renameProject(path))}
         {item("Change icon…", () => openProject({ path, pickIcon: true }))}

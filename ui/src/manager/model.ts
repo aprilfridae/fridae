@@ -13,7 +13,7 @@ export type Manager = { /** what names it here: its project's path, and more for
 const SEP = "\x1f";
 export const keyOf = (project: string, id: string) => (id ? project + SEP + id : project);
 /** Whether it is a Bot: a service does what needs a browser or an account for it. */
-export const byBot = (m: Manager) => m.by !== "fridae";
+export const byBot = (m: Manager) => !!m.bot;
 
 /** By project path, only those that are on. */
 export const managers = cell<Record<string, Manager>>({});

@@ -38,7 +38,7 @@ fn on_and_off() {
     let r = Rig::new("onoff");
     assert_eq!(turn_on(&r.project).unwrap().chat, r.chat, "one manager for a project");
     let a = agents::get(&r.chat).unwrap();
-    assert!(a.is_ordinary() && a.name() == "Manager" && a.project().is_some_and(|p| projects::same(&p, &r.project)));
+    assert!(a.is_ordinary() && a.name() == r.m().bot.name && a.name().ends_with(" Bot") && a.project().is_some_and(|p| projects::same(&p, &r.project)));
     assert!(prompt(&r.chat).contains("YOU ARE THIS PROJECT'S MANAGER"));
     let n = bus_len();
     assert_eq!(api_post(&json!({"project": r.project, "action": "set", "at_once": 99}))["manager"]["at_once"], MOST_AT_ONCE);

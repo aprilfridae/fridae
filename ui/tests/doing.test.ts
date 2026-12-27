@@ -50,7 +50,7 @@ test("the turn so far is a few words: each file once, and no edit that failed", 
 });
 
 test("a Bot never says which AI starts for it", () => {
-  const bot = { key: "/p/a", id: "", role: "", name: "", project: "/p/a", on: true, chat: "c-bot", by: "s1", at_once: 3, jobs: [], ready: true, there: false };
+  const bot = { key: "/p/a", id: "", role: "", name: "", project: "/p/a", on: true, chat: "c-bot", by: "s1", at_once: 3, jobs: [], ready: true, there: false, bot: { name: "A Bot", state: "ready" as const } };
   managers.set({ "/p/a": bot });
   assert.deepEqual(["start", "mcp", "resume", "retrying"].map((x) => startWords({ id: "c-bot" }, x)), ["Thinking", "Thinking", "Thinking", "Trying again"]);
   managers.set({});
