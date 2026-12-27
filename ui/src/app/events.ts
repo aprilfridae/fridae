@@ -13,7 +13,6 @@ import { doingOf } from "../chat/doing";
 import { withOrgEvent } from "../sidebar/org";
 import { eventFrom } from "../remote/route";
 import { readStatus } from "../remote/remote";
-import { onProjectScriptsEvent } from "../project/scripts";
 import { pullsChanged } from "../chat/pull";
 import { loadManagers, onManagerEvent } from "../manager/model";
 import { bots } from "../settings/bots";
@@ -92,7 +91,6 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects
   clips: (e, live) => { if (live) addClips(e.paths || []); },
   attached: (e, live) => { if (live) attachedHere(e); },
   promo: onPromo, review: onReviewItem,
-  project_scripts: (e, live) => { if (live) onProjectScriptsEvent(e); },
   swarm: (e) => swarmSoon(e.lead),
   alert_open: (e, live) => { if (live && e.chat) { closeWindows(); openChatById(e.chat); } },
   /* (it carries the whole of it, so the newest one is right whenever it comes) */

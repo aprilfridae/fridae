@@ -71,11 +71,17 @@ pub(crate) fn listing(def: &ToolDef) -> Value {
     })
 }
 
-/// A manager's own two tools are there from the start: Claude Code otherwise looks a tool up first, which costs each new
+/// What a manager works with: its jobs, the Bot elsewhere, what runs at set times, and the project's scripts.
+const MANAGERS: [&str; 4] = [super::tools::manager::NAME, super::tools::ask_bot::NAME, super::tools::cron::NAME, super::tools::scripts::NAME];
+
+/// A manager's own tools are there from the start: Claude Code otherwise looks a tool up first, which costs each new
 /// talk some seconds before it hands anything out.
-fn listed_for(def: &ToolDef, manages: bool) -> Value {
+fn listed_for(def: &ToolDef, manages: bool, mode: exposure::Mode) -> Value {
     let mut tool = listing(def);
-    if manages && [super::tools::manager::NAME, super::tools::ask_bot::NAME].contains(&def.name) { tool["_meta"] = json!({"anthropic/alwaysLoad": true}); }
+    if !manages || !MANAGERS.contains(&def.name) { return tool; }
+    // (Gemini cuts a long list, and this one alone is long)
+    if mode == exposure::Mode::DeferredProxy && def.name == super::tools::cron::NAME { tool = super::tools::cron::short(tool); }
+    tool["_meta"] = json!({"anthropic/alwaysLoad": true});
     tool
 }
 
@@ -169,7 +175,7 @@ pub(crate) fn handle_parts(method: &str, headers: &[(String, String)], body: &[u
     let result = match rpc_method.unwrap_or("") {
         "ping" => json!({}),
         "tools/list" => {
-            json!({"tools": shown(&scope.chat, exposure).iter().map(|d| listed_for(d, crate::manager::is_manager(&scope.chat))).collect::<Vec<_>>()})
+            json!({"tools": shown(&scope.chat, exposure).iter().map(|d| listed_for(d, crate::manager::is_manager(&scope.chat), exposure)).collect::<Vec<_>>()})
         }
         "tools/call" => {
             let Some(name) = msg["params"].str("name") else { return session_err(-32602, "Tool name is required.".into()); };
@@ -210,6 +216,10 @@ fn end_session(sid: Option<&str>, key_hash: &str) -> Reply {
     }
 }
 
+/// How long a manager's list of tools is for Gemini.
+#[cfg(test)]
+pub(crate) fn list_size_for_test(chat: &str) -> usize { shown(chat, exposure::Mode::DeferredProxy).iter().map(|d| listed_for(d, true, exposure::Mode::DeferredProxy).to_string().len()).sum() }
+
 #[cfg(test)]
 pub(crate) fn in_flight_for_test(sid: &str, id_json: &str) -> bool {
     sessions(|all| all.get(sid).is_some_and(|s| s.in_flight.contains_key(id_json)))
@@ -218,10 +228,11 @@ pub(crate) fn in_flight_for_test(sid: &str, id_json: &str) -> bool {
 /// The tools a chat is shown: a manager's only to a manager, a bot's only once one is connected. (Both are shown even
 /// where the others wait to be searched for: they are the reason such a chat works as it does.)
 pub(crate) fn shown(chat: &str, mode: exposure::Mode) -> Vec<crate::app_mcp::ToolDef> {
-    use super::tools::{ask_bot, manager};
+    use super::tools::{ask_bot, cron, manager, scripts};
     let (standing, manages, bot) = (crate::server_agents::is_standing_chat(chat), crate::manager::is_manager(chat), crate::bots::lead().is_some());
     listable().into_iter().filter(|d| match d.name {
-        manager::NAME => manages,
+        manager::NAME | scripts::NAME => manages,
+        cron::NAME if manages => true,
         ask_bot::NAME => bot,
         n => exposure::listed(mode, n) && (standing || !n.starts_with("director_")),
     }).collect()

@@ -1,8 +1,8 @@
 //! A project's manager: one chat of the project that the user tells what they need. It starts the project's other chats
 //! as jobs, is woken when one of them stops, and reports back. Any AI can run it, or a bot that lives elsewhere (`crate::bots`).
 //!
-//! It is an ordinary chat with standing instructions (`text/manager.txt`) and one more tool (`project_manager`), not a
-//! kind of agent of its own. Kept in `private_dir()/managers.json` (0600).
+//! It is an ordinary chat with standing instructions (`text/manager.txt`) and two more tools (`project_manager`,
+//! `project_scripts`), not a kind of agent of its own. Kept in `private_dir()/managers.json` (0600).
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -236,7 +236,7 @@ pub fn prompt(chat: &str) -> String {
 
 // ------------------------------------------------------------------------------------------------------- on and off
 
-fn chat_there(id: &str) -> bool { !id.is_empty() && (agents::get(id).is_some() || crate::chat_db::ChatDb::shared().read_meta(id).is_some()) }
+pub(crate) fn chat_there(id: &str) -> bool { !id.is_empty() && (agents::get(id).is_some() || crate::chat_db::ChatDb::shared().read_meta(id).is_some()) }
 
 fn new_chat(project: &str) -> String {
     let name = read(|all| all.iter().find(|m| m.sits(project)).map(|m| m.bot.name.clone())).nonempty().unwrap_or_else(|| PLAIN.into());

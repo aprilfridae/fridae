@@ -47,7 +47,7 @@ import { shortAgo } from "../sidebar/badge";
 import { VoiceBar, VoiceDraft } from "./VoiceBar";
 import { ComposerActions, DraftMic } from "./ComposerActions";
 import { V, cancelVoice } from "./voiceNote";
-import { openRoutines, openSetup } from "../windows";
+import { openSetup } from "../windows";
 import { speakReplyIfWanted, stopVoice, toggleVoice, toggleVoiceMode, toggleVoiceSpeak, voice } from "./voice";
 import { ShortsChips, StyleMenu, VoiceMenu } from "./ShortsMenus";
 import { solid, stroke } from "../ui/icons";
@@ -74,7 +74,6 @@ const COMMANDS: [string, string, string?][] = [
   ["/recall", "Search permanent memory, notes, and past chats"],
   ["/plan", "Inspect the codebase and draft a step-by-step plan before editing"],
   ["/review", "Run an adversarial correctness & security critic review"],
-  ["/cron", "Schedule work and manage jobs in this chat"],
   ["/skills", "Browse & install Hermes-compatible SKILL.md skills"],
   ["/learn", "Save what this chat taught fridae"],
   ["/learn <folder or link>", "Turn docs or code into one skill", "/learn "],
@@ -87,7 +86,7 @@ const GAME_COMMANDS: [string, string, string?][] = [
   ["/particle", "A white shape on clear, for particle effects"],
   ["/decal", "A coloured picture on clear: a crack, a stain, a sign"],
 ];
-const WHOLE = new Set(["/compact", "/learn", "/cron", "/skills", "/voice"]);
+const WHOLE = new Set(["/compact", "/learn", "/skills", "/voice"]);
 const PICTURE = new Set(["/texture", "/particle", "/decal"]);
 const slash = { on: false, sel: 0, stash: false }, MOST = 40;
 type Hit = { key: string; code: string; what: string; group: string; tip?: string; note?: boolean; pick(): void };
@@ -96,15 +95,13 @@ function slashHits(p: any): Hit[] {
   const v = text(), project = projectOf(p);
   if (SLASH.test(v)) {
     const q = v.slice(1).toLowerCase(), ai = H.chatAi(p), game = !!project && H.isGameProj(project);
-    const baseCmds = COMMANDS.filter(([cmd]) => cmd !== "/cron" || p);
-    const allCmds = game ? baseCmds.concat(GAME_COMMANDS) : baseCmds;
+    const allCmds = game ? COMMANDS.concat(GAME_COMMANDS) : COMMANDS;
     const cmds: Hit[] = allCmds
       .filter((c) => c[0].startsWith(v.toLowerCase()) || (!!c[2] && v.length > 1 && c[2].startsWith(v.toLowerCase())))
       .map(([cmd, what, put]) => ({
         key: cmd, code: cmd, group: "Commands",
         what: cmd === "/skills" ? "Browse & manage your skills" : PICTURE.has(cmd) ? what + ". Then say what it shows." : what,
         pick: () => {
-          if (cmd === "/cron") { setText("", false); closePops(); openRoutines(); return; }
           if (cmd === "/skills") { setText("", false); openSetup("skills"); return; }
           if (cmd === "/btw") { setText("", false); closePops(); openBtw(p); return; }
           if (cmd === "/voice") { setText("", false); closePops(); toggleVoice(); return; }

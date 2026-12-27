@@ -4673,7 +4673,7 @@ impl Agent {
             Value::Object(m) => m,
             _ => Map::new(),
         };
-        let persist = !matches!(kind, "agent_new" | "agent_removed" | "busy" | "queued" | "starting" | "btw" | "suggest" | "tree" | "project_scripts");
+        let persist = !matches!(kind, "agent_new" | "agent_removed" | "busy" | "queued" | "starting" | "btw" | "suggest" | "tree");
         let bus_id = if persist {
             let mut shown = ev.clone();
             shown.set("agent", json!(self.id));

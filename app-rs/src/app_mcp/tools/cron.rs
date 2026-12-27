@@ -4,22 +4,27 @@
 //! "0 9 * * *", ISO-8601 timestamps, "manual"), `repeat` limits, `catch_up` tri-state, `no_agent` script-only
 //! jobs, `monitor_url` HTTP change-detection, `context_from` chaining, `deliver` routing, and ordered single-agent
 //! multi-stage `stages` pipelines (e.g., review -> fix -> second review -> optimize -> push -> audit/test -> release).
+//!
+//! The user has no page for these: they tell the project's Bot, which has every job of its project here, whoever made it
+//! (`Reach`). A bot at the door (`crate::bots::door`) has those of the projects it runs, without what runs a command itself.
 
 use crate::prelude::*;
+use crate::manager;
 use crate::app_mcp::card::CardSpec;
 use crate::app_mcp::{
-    Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, invalid, obj_schema, prop_bool, prop_enum,
+    Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, fail, invalid, obj_schema, prop_bool, prop_enum,
     prop_int, prop_str, prop_str_arr, prop_str_max, tool_def, trim_opt_str,
 };
 use super::{check_ok, need, opt_bool, opt_choice, opt_int, opt_text, put_opt, text, words};
 
+pub const NAME: &str = "cronjob";
 const ACTIONS: [&str; 9] = ["list", "get", "create", "update", "pause", "resume", "run", "cancel", "remove"];
 const PRE_CHECK_MODES: [&str; 2] = ["on_change", "on_nonzero"];
 const EFFORTS: [&str; 4] = ["low", "medium", "high", "max"];
 
 pub fn defs() -> Vec<ToolDef> {
     vec![tool_def(
-        "cronjob",
+        NAME,
         "Manage scheduled jobs and pipelines",
         "Universal Hermes-style scheduler and single-agent multi-stage pipeline runner (available on all platforms). Actions: list, get, create, update, pause, resume, run (with optional one-off `prompt`), cancel, remove. Schedules accept plain strings ('30m', 'every 2h', 'in 15m', 'weekdays at 9am', 'every monday 9am', '0 9 * * *', ISO timestamp, 'manual') or JSON objects. Pass `stages` to run a multi-step workflow (e.g. review -> fix -> review -> optimize -> release) sequentially under ONE single agent with optional per-stage `verify_cmd` and retries. Its result confirms it.",
         schema_cronjob,
@@ -40,15 +45,15 @@ fn cron_access(args: &Object) -> Access {
 
 fn labels_cronjob(args: &Object) -> (Labels, Summary) {
     match text(args, "action") {
-        Some("list" | "get") => words("List", "Listing", "Listed", "scheduled jobs", "Listed", "job query", "job queries"),
-        Some("create") => words("Schedule", "Scheduling", "Scheduled", "a cronjob", "Scheduled", "cronjob", "cronjobs"),
-        Some("update") => words("Update", "Updating", "Updated", "a cronjob", "Updated", "cronjob", "cronjobs"),
-        Some("pause") => words("Pause", "Pausing", "Paused", "a cronjob", "Paused", "cronjob", "cronjobs"),
-        Some("resume") => words("Resume", "Resuming", "Resumed", "a cronjob", "Resumed", "cronjob", "cronjobs"),
-        Some("run") => words("Run", "Running", "Started", "a cronjob", "Started", "cronjob", "cronjobs"),
-        Some("cancel") => words("Cancel", "Cancelling", "Cancelled", "a cronjob run", "Cancelled", "cronjob", "cronjobs"),
-        Some("remove") => words("Remove", "Removing", "Removed", "a cronjob", "Removed", "cronjob", "cronjobs"),
-        _ => words("Manage", "Managing", "Updated", "a cronjob", "Updated", "cronjob", "cronjobs"),
+        Some("list" | "get") => words("List", "Listing", "Listed", "the jobs", "Looked at the jobs", "time", "times"),
+        Some("create") => words("Set up", "Setting up", "Set up", "a job", "Set up", "job", "jobs"),
+        Some("update") => words("Update", "Updating", "Updated", "a job", "Updated", "job", "jobs"),
+        Some("pause") => words("Pause", "Pausing", "Paused", "a job", "Paused", "job", "jobs"),
+        Some("resume") => words("Resume", "Resuming", "Resumed", "a job", "Resumed", "job", "jobs"),
+        Some("run") => words("Run", "Running", "Started", "a job", "Started", "job", "jobs"),
+        Some("cancel") => words("Cancel", "Cancelling", "Cancelled", "a job", "Cancelled", "job", "jobs"),
+        Some("remove") => words("Remove", "Removing", "Removed", "a job", "Removed", "job", "jobs"),
+        _ => words("Manage", "Managing", "Updated", "a job", "Updated", "job", "jobs"),
     }
 }
 
@@ -83,7 +88,7 @@ fn schema_cronjob() -> Value {
             ("prompt", prop_str("Self-contained prompt for create/update (optional when `stages` or `no_agent: true` + `script` is given). For `run`: optional one-off extra context for this run only.")),
             ("stages", stages_schema()),
             ("chat_id", prop_str("Filter list by owning chat id. Regular chats own jobs they create and receive results by default.")),
-            ("project", prop_str("Optional project folder path (defaults to this chat's project on create).")),
+            ("project", prop_str("Optional project folder path or project id (defaults to this chat's project on create).")),
             ("skills", prop_str_arr("Optional ordered skill names loaded before the job runs.")),
             ("script", prop_str_max(512, "Optional shell script/command run before the agent (or as the entire job when `no_agent: true`).")),
             ("pre_check", prop_str_max(512, "Alias for `script`.")),
@@ -107,6 +112,70 @@ fn schema_cronjob() -> Value {
         &["action"],
     )
 }
+
+/// What runs a command by itself, with no AI in between.
+const COMMANDS: [&str; 4] = ["script", "pre_check", "pre_check_mode", "no_agent"];
+/// What a Bot seldom needs, for an AI whose list of tools has to stay short (`tool_search` still shows all of it).
+const SELDOM: [&str; 9] = ["pre_check", "pre_check_mode", "chat_id", "context_from", "grace_minutes", "catch_up", "monitor_url", "full_auto", "effort"];
+
+fn without(mut listing: Value, names: &[&str]) -> Value {
+    if let Some(props) = listing["inputSchema"]["properties"].as_object_mut() { props.retain(|name, _| !names.contains(&name.as_str())); }
+    listing
+}
+/// Its entry in the short list a manager on Gemini starts with.
+pub fn short(mut listing: Value) -> Value {
+    listing["inputSchema"]["properties"]["stages"] = json!({"type": "array", "items": {"type": "object"}, "description": "Steps for one agent, in order: {name, prompt, verify_cmd?, max_retries?}."});
+    without(listing, &SELDOM)
+}
+/// Its entry at the bots' door: nothing there runs a command by itself, and the project is named as in the door's other tools.
+pub fn at_the_door(mut listing: Value) -> Value {
+    if let Some(stage) = listing["inputSchema"]["properties"]["stages"]["items"]["properties"].as_object_mut() { stage.remove("verify_cmd"); }
+    listing["inputSchema"]["properties"]["stages"]["description"] = json!("Steps for one agent, in order, at most 16.");
+    listing["inputSchema"]["properties"]["project"] = prop_str("The project's id: the `project` of the message you were sent. Always needed: you have the jobs of the projects you run.");
+    listing["inputSchema"]["required"] = json!(["action", "project"]);
+    listing["description"] = json!("The scheduled jobs of a project you run: work a chat in that project does at set times. list, get, create (`name`, `schedule`, `prompt`), update, pause, resume, run, cancel, remove. schedule: 'weekdays at 9am', 'every 2h', 'in 15m', '0 9 * * *', an ISO time or 'manual'. The prompt must stand alone. What came of a run is told in the project's chat.");
+    without(listing, &[&COMMANDS[..], &["chat_id"]].concat())
+}
+
+/// Whose jobs a call has. A project's manager has all of its project's, and what it makes belongs there and is told in
+/// its chat; so has a bot at the door, for a project it runs. Any other chat has all there are, as it always had.
+struct Reach { project: Option<String>, chat: String, outside: bool }
+
+impl Reach {
+    fn of(call: &Call, args: &Object) -> Result<Reach, Failure> {
+        let named = trim_opt_str(args, "project")?;
+        if call.scope.ai == crate::bots::AI {
+            if let Some(no) = COMMANDS.iter().find(|k| args.contains_key(**k)) { return Err(invalid(format!("`{no}` runs a command by itself, which is not yours to do from there. Say in `prompt` what the chat should do."))); }
+            if args.get("stages").and_then(Value::as_array).is_some_and(|all| all.iter().any(|s| !s["verify_cmd"].is_null())) { return Err(invalid("`verify_cmd` runs a command by itself, which is not yours to do from there. Ask for the check in the stage's prompt.")); }
+            let seats = crate::bots::acts_in(&call.scope.chat).map(|who| manager::seats_of(&who)).unwrap_or_default();
+            let m = seats.iter().find(|s| Some(manager::seat_id(s)) == named).and_then(|s| manager::of_project(s))
+                .ok_or_else(|| invalid("Pass the `project` of the message you were sent: the id of a project you run."))?;
+            return Ok(Reach { project: Some(m.project), chat: m.chat, outside: true });
+        }
+        let chat = call.scope.chat.clone();
+        let Some(m) = manager::of_chat(&chat) else { return Ok(Reach { project: None, chat, outside: false }) };
+        if named.is_some_and(|p| !crate::projects::same(&folder_of(p), &m.project)) { return Err(fail("capability_denied", "You have the jobs of your own project. Another project's Bot has the others.")); }
+        Ok(Reach { project: Some(m.project), chat, outside: false })
+    }
+
+    fn job(&self, args: &Object, missing: &str) -> Result<crate::routines::Routine, Failure> { self.find(need(args, "id", missing)?) }
+
+    /// What a job is to read from others (`context_from`), as their ids: none from another project.
+    fn sources(&self, body: &mut Object) -> Result<(), Failure> {
+        let Some(named) = body.get("context_from").and_then(Value::as_array).filter(|_| self.project.is_some()) else { return Ok(()) };
+        let ids = named.iter().filter_map(Value::as_str).map(|n| self.find(n).map(|r| r.id)).collect::<Result<Vec<_>, _>>()?;
+        body.set("context_from", json!(ids));
+        Ok(())
+    }
+
+    fn find(&self, named: &str) -> Result<crate::routines::Routine, Failure> {
+        crate::routines::find_by_id_or_name(named, self.project.as_deref())
+            .ok_or_else(|| invalid(format!("No scheduled job matching `{named}`{}.", if self.project.is_some() { " in your project. See action list" } else { "" })))
+    }
+}
+
+/// A project as it was named: by its folder, or by its id.
+fn folder_of(named: String) -> String { super::projects::path_of(&named).unwrap_or(named) }
 
 /// The calling chat, for a change; a delete still asks the user with a card. Every chat runs Full auto
 /// (`agents::full_auto`), so no job is out of a caller's reach.
@@ -134,11 +203,6 @@ fn opt_str_list(args: &Object, key: &str) -> Result<Option<Vec<String>>, Failure
     }
 }
 
-fn resolve_job(id_or_name: &str) -> Result<crate::routines::Routine, Failure> {
-    crate::routines::find_by_id_or_name(id_or_name)
-        .ok_or_else(|| invalid(format!("No scheduled job matching `{id_or_name}`.")))
-}
-
 fn find_in_snapshot(snap: &Value, id: Option<&str>) -> Value {
     snap.items("routines").find(|r| id.is_none_or(|want| r.str("id") == Some(want))).cloned().unwrap_or(Value::Null)
 }
@@ -148,7 +212,8 @@ fn sent(args: &Object) -> Result<Object, Failure> {
     let mut body = Map::new();
     for key in ["schedule", "stages"] { put_opt(&mut body, key, args.get(key).filter(|v| !v.is_null())); }
     put_opt(&mut body, "prompt", opt_text(args, "prompt")?);
-    for key in ["name", "project", "monitor_url", "deliver", "ai", "model"] { put_opt(&mut body, key, trim_opt_str(args, key)?); }
+    for key in ["name", "monitor_url", "deliver", "ai", "model"] { put_opt(&mut body, key, trim_opt_str(args, key)?); }
+    put_opt(&mut body, "project", trim_opt_str(args, "project")?.map(folder_of));
     put_opt(&mut body, "pre_check", trim_opt_str(args, "script")?.or(trim_opt_str(args, "pre_check")?));
     for key in ["skills", "context_from"] { put_opt(&mut body, key, opt_str_list(args, key)?); }
     put_opt(&mut body, "pre_check_mode", opt_choice(args, "pre_check_mode", &PRE_CHECK_MODES)?);
@@ -162,7 +227,8 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
     let action = opt_choice(args, "action", &ACTIONS)?
         .ok_or_else(|| invalid("Pass `action` (list, get, create, update, pause, resume, run, cancel, or remove)."))?;
 
-    let job = |missing: &str| resolve_job(need(args, "id", missing)?);
+    let reach = Reach::of(call, args)?;
+    let job = |missing: &str| reach.job(args, missing);
     let change = |body: Value, failed: &str| {
         let res = check_ok(crate::routines::api_post(&body), failed)?;
         Ok(json!({"ok": true, "job": find_in_snapshot(&res, body.str("id"))}))
@@ -170,6 +236,11 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
     match action.as_str() {
         "list" => {
             access::read_caller(call.scope)?;
+            // (a Bot looks here often, so it gets each in a line; `get` has the whole of one)
+            if let Some(p) = &reach.project {
+                let jobs: Vec<Value> = crate::routines::all_of(Some(p)).iter().map(crate::routines::Routine::brief).collect();
+                return Ok(json!({"ok": true, "jobs": jobs, "total": jobs.len()}));
+            }
             let chat_id = trim_opt_str(args, "chat_id")?;
             let jobs = crate::routines::api_list(chat_id.as_deref())["routines"].as_array().cloned().unwrap_or_default();
             Ok(json!({"ok": true, "jobs": jobs, "total": jobs.len()}))
@@ -183,13 +254,16 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
             let caller = check_writer(call, None)?;
             need(args, "name", "Pass `name` to create a cronjob.")?;
             let mut body = sent(args)?;
+            reach.sources(&mut body)?;
             let mut unless_said = |key: &str, usual: Value| { body.entry(key).or_insert(usual); };
             unless_said("schedule", json!("manual"));
             for (key, usual) in [("full_auto", true), ("enabled", true), ("notify", true), ("no_agent", false)] { unless_said(key, json!(usual)); }
-            if let Some(project) = caller.agent.project() { unless_said("project", json!(project)); }
-            unless_said("ai", json!(caller.agent.ai()));
+            if let Some(project) = reach.project.clone().or_else(|| caller.agent.project()) { unless_said("project", json!(project)); }
+            // (a bot is no AI that could do the work here: the user's usual one does it)
+            if !reach.outside && paths::AIS.contains(&caller.agent.ai().as_str()) { unless_said("ai", json!(caller.agent.ai())); }
             if body.str("ai") == Some(&caller.agent.ai()) && let Some(model) = caller.agent.model() { body.entry("model").or_insert(json!(model)); }
-            body.set("chat_id", json!(caller.agent.id));
+            if let Some(project) = &reach.project { body.set("project", json!(project)); }
+            body.set("chat_id", json!(reach.chat));
             body.set("action", json!("create"));
             change(Value::Object(body), "Could not create cronjob.")
         }
@@ -197,6 +271,8 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
             let existing = job("Pass `id` (or exact name) to update.")?;
             check_writer(call, None)?;
             let mut body = sent(args)?;
+            reach.sources(&mut body)?;
+            if reach.project.is_some() { body.remove("project"); }
             body.set("action", json!("update"));
             body.set("id", json!(existing.id));
             change(Value::Object(body), "Could not update cronjob.")
@@ -223,9 +299,9 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
         "remove" => {
             let existing = job("Pass `id` (or exact name) to remove.")?;
             let card = CardSpec {
-                title: "Remove scheduled job".into(),
-                text: format!("Permanently remove scheduled job \"{}\" ({})?", existing.name, existing.id),
-                allow: "Remove job".into(),
+                title: "Delete job".into(),
+                text: format!("Delete \"{}\" for good?", existing.name),
+                allow: "Delete".into(),
             };
             check_writer(call, Some(card))?;
             check_ok(crate::routines::api_post(&json!({"action": "delete", "id": existing.id})), "Could not remove cronjob.")?;
@@ -285,7 +361,7 @@ mod tests {
 
         let card = answer_card(&a, true);
         let removed = ok(&call(&a, "cronjob", json!({"action": "remove", "id": id})));
-        assert_eq!(card.join().unwrap()["title"], "Remove scheduled job");
+        assert_eq!(card.join().unwrap()["title"], "Delete job");
         assert_eq!(removed["removed_id"], id);
         drop_chat(&a);
     }

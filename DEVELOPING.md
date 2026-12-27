@@ -2655,8 +2655,8 @@ order of its calls follow t3code's OpenCode 2.x provider (ideas, not code; see T
 A project can have one chat that the user tells what they need, and that gets it done through the project's other chats
 (`app-rs/src/manager/`, `ui/src/manager/`). It is off until it is switched on in the project's panel or menu.
 
-- **It is a chat, not a kind of agent.** An ordinary chat with standing instructions (`text/manager.txt`) and one more tool,
-  `project_manager`, which only a manager's chat is shown. It has no panel of its own: the separate always-on agents were
+- **It is a chat, not a kind of agent.** An ordinary chat with standing instructions (`text/manager.txt`) and two more tools,
+  `project_manager` and `project_scripts`, which only a manager's chat is shown. It has no panel of its own: the separate always-on agents were
   removed for being a second place for the same thing.
 - **Jobs** (`Job`) are kept in `private_dir()/managers.json` (0600), not in the chat. Past "Chats at once" they wait and start
   by themselves (`pump`). One that comes `after` others starts once those are done *and* the manager had a turn that went
@@ -2672,6 +2672,23 @@ A project can have one chat that the user tells what they need, and that gets it
   uncommitted is committed on its own branch.
 - **The page** shows the jobs over the message box, one row for a chat and never a chat's steps, and the manager's card above
   the sidebar's sections.
+- **Schedules and scripts are the Bot's.** The user has no page, command or shortcut for them: they say what should run and
+  when, and the Bot sees to it and says in words what there is. What runs them is as it was: `routines.rs` (`work/routines/routines.json`) and
+  `project_scripts.rs` (`fridae.json`, `t3.json` and `work/project-scripts.json`, with their set-up and clean-up of a chat's
+  worktree). Neither has an address of its own on the page's server any more.
+  - `cronjob` is every chat's. For a manager it has all the jobs of its project and no others (`cron::Reach`): those with
+    that `project`, and those told in one of its chats, whoever made them. What it makes belongs to the project and is told
+    in its chat; a job whose chat is gone is told in the first Bot's (`Routine::hears`).
+  - `project_scripts` starts a script in the project's folder, where it outlives every chat, or with `chatId` in a chat's own
+    copy, where it ends with the chat. Deleting a job or a script asks with a card, as every delete by an AI does.
+  - A manager has both from the start (`MANAGERS` in `app_mcp/http.rs`); Gemini gets a short form of `cronjob`, since it
+    cuts a long list.
+  - A run's own chat is gone when the run ends. So `ask_bot` in one is answered to the chat that hears of the job
+    (`routines::heard_by`): that is how work with a browser or an account runs on a schedule.
+  - **Nothing on the page names them**: no list, mark or notice. What came of a run is a plain line in its chat (`routines::said`),
+    and the tool's rows and cards there say "job" and "command".
+  - **A project without a Bot** keeps its schedules running: a job's own chat and the alert say what came of it, and any chat
+    can still change it with `cronjob`. The same goes for jobs of no project.
 
 **Who answers** is picked in the project's panel: Claude, ChatGPT or Gemini here, or the user's Grok Bot itself (`Manager.there`).
 Here is the default, for speed: measured on 26 December 2026 with a real Grok Bot, a one-word answer took 46 s by way of the main
@@ -2706,8 +2723,9 @@ Events, a key in the address, plain HTTP) and wait there until they have been tr
 - **The door** (`door.rs`, `127.0.0.1:47540`) is what the user's https address leads to: MCP at `/bot/mcp` with a bearer key,
   nothing else. Never point such an address at the app's own port. It reads its requests itself: tiny_http sets aside as much
   memory as a request says it will send, which let a stranger without a key end the whole app.
-- **What a bot may do**: Fridae's own tools (`FRIDAE`: chats, projects, settings, the theme) unless the user switched that
-  off for its service, and the jobs of the projects whose Bot lives there. Nothing that runs commands or code itself. What
+- **What a bot may do**: Fridae's own tools (`FRIDAE`: chats, projects, settings, the theme, and `cronjob` for the projects it
+  runs) unless the user switched that off for its service, and the jobs of the projects whose Bot lives there. Nothing that
+  runs commands or code itself: not `project_scripts`, and `cronjob` there refuses `script`, `no_agent` and `verify_cmd`. What
   always needs the user's yes asks in the chat it is about. A chat it starts runs Full auto, so a key is worth the computer:
   32 random bytes, shown once, kept as a hash.
 - **Any chat can hand its project's Bot work** with the tool `ask_bot`, shown only once one is connected. The answer is kept

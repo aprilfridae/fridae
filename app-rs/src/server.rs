@@ -583,7 +583,6 @@ fn view(path: &str, url: &str) -> Option<Value> {
             "since": number(url, "since").unwrap_or(0.0),
             "refresh": rc::query_param(url, "refresh").as_deref() == Some("1"),
         })),
-        "/api/routines" => crate::routines::api_get(),
         "/api/manager" => crate::manager::api_get(),
         "/api/bots" => crate::bots::api_get(),
         "/api/agy-fast" => crate::agy_fast::status(),
@@ -596,7 +595,6 @@ fn view(path: &str, url: &str) -> Option<Value> {
         "/api/chat-usage" => usage::chat_total(&qp(url, "chat")),
         "/api/knowledge-note" => crate::knowledge_graph::note(&qp(url, "path")),
         "/api/notes" => crate::notes::info(&qp(url, "path")),
-        "/api/project-scripts" => crate::project_scripts::api_get(&qp(url, "project")),
         "/api/chat-page" => {
             let offset = |key| q_opt(key).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
             agents::get(&qp(url, "chat"))
@@ -962,7 +960,6 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         },
         "/api/tts/elevenlabs" => crate::tts::elevenlabs_post(body),
         "/api/rag/test" => crate::rag::test_query(body),
-        "/api/routines" => crate::routines::api_post(body),
         "/api/marketplace" => crate::skill_marketplace::handle_post(body),
         "/api/learning/settings" => paths::set_learning_settings(body),
         "/api/chat/answer" => crate::app_mcp::tools::ask::answer(body),
@@ -1076,26 +1073,6 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
             let account_num = body.filled("account").and_then(|acct| a.pick_account(acct).ok());
             json!({"ok": true, "agent": a.id, "project": proj_json, "account": account_num, "tree": tree})
         }
-        "/api/project-scripts" => {
-            let mut b = body.clone();
-            if b.str("action") == Some("run")
-                && let Some(chat) = b.str("chat").nonempty()
-                && let Some(agent) = agents::get(chat)
-            {
-                if let Some(folder) = agent.work_folder() {
-                    b["cwd"] = json!(folder);
-                }
-                if let Some(tree) = agent.tree() {
-                    b["branch"] = json!(tree.branch);
-                }
-                if b.str("project").is_none_or(|p| p.trim().is_empty())
-                    && let Some(project) = agent.project()
-                {
-                    b["project"] = json!(project);
-                }
-            }
-            crate::project_scripts::api_post(&b)
-        },
         "/api/project" => {
             let path = text_of("path");
             let done = |r: Result<Value>| match r {

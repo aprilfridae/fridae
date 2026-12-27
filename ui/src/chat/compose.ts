@@ -14,7 +14,7 @@ import { boxMachine, boxStatus, draftTargetFor, isDraftCopying } from "../remote
 import { compactNow, idleDue } from "./compact";
 import { askBtw, submitBtwFromComposer } from "./Btw";
 import { clearQuotes, formatQuotesForMessage, quotesOf, restoreQuotes, setQuoteChatKey, type ReplyQuote } from "./quotes";
-import { openRoutines, openSetup } from "../windows";
+import { openSetup } from "../windows";
 import { onComposerSentOrCleared } from "./voice";
 import { canMultiModel, clearMultiTargets, multiTargets, setCompareMode } from "./multiModel";
 import { shortsSendOpts } from "./shortsPicks";
@@ -534,7 +534,6 @@ export function send(asked?: BusySend) {
     return;
   }
   const p = cur(), saidPre = text().trim();
-  if (p && saidPre.toLowerCase() === "/cron") { C.box!.value = ""; fit(); closePops(); openRoutines(); return; }
   if (/^\/skills$/i.test(saidPre)) { C.box!.value = ""; fit(); openSetup("skills"); return; }
   if (offline()) return;
   if (!p) { void sendFromDraft(); return; }

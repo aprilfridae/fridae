@@ -1,6 +1,6 @@
 import { useLayoutEffect, useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
-import { clockTime, cssZoom, halt, listen } from "../util";
+import { clockTime, cssZoom, halt } from "../util";
 import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { closePops, rowOf, modelOf } from "./compose";
@@ -29,15 +29,11 @@ import { pal } from "../palette/state";
 import { FeedbackText, feedbackClass, type Feedback } from "./Feedback";
 
 import { ProjectStrip, stripOpen, closeProject, openProject } from "../project/strip";
-import { RunningServersPill } from "../project/scripts";
-import { later } from "../ui/later";
 import { make } from "../ui/dom";
 
 // Keep the current drawer through pointerdown. The click swaps its body in place.
 const headerTriggers = "#b-proj, #b-chat-settings, #chat-changes";
 
-const ChatJobs = later(() => import("./ChatJobs").then((m) => m.ChatJobs));
-const showJobs = () => ChatJobs.first(() => stripOpen.set("jobs"));
 function toggleStrip(which: "chat" | "project" = "project") {
   if (stripOpen.get() === which) {
     closeProject();
@@ -132,7 +128,7 @@ export function TopBar() {
           </button>
           {view === "chat" && cur && <>
             {Chevron}
-            <button class="pname" id="b-chat-settings" title={cur.name || "Chat settings"} aria-expanded={actOpen === "chat" || actOpen === "jobs"} onClick={() => toggleStrip("chat")}>
+            <button class="pname" id="b-chat-settings" title={cur.name || "Chat settings"} aria-expanded={actOpen === "chat"} onClick={() => toggleStrip("chat")}>
               {cur.name || "New chat"}
             </button>
           </>}
@@ -148,7 +144,6 @@ export function TopBar() {
       {view === "chat" && (cur || (curProj && !isHome(curProj))) && (
         <div class="ps-tools">
           <RunState key={cur?.id || ""} p={cur} />
-          <RunningServersPill project={curProj && !isHome(curProj) ? curProj : ""} chatId={cur?.id} onOpen={() => toggleStrip()} />
           <ContextTop p={cur} />
           <button
             type="button"
@@ -279,9 +274,6 @@ function ChatActions({ p, label }: { p: any; label: string }) {
       </button>
   );
   const actions = <>
-      {regular && <button class="pd-btn quiet" id="chat-jobs-open" onClick={showJobs}>
-        <ActionIcon path="M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v5l3 2" />Scheduled jobs{Chevron}
-      </button>}
       {p.started && (
         <button
           class="pd-btn quiet"
@@ -360,14 +352,6 @@ export function ChatHead() {
     cs = changesShown(sheet.use()),
     pk = peekShown(peek.use()),
     latest = useLatest();
-  useEffect(() => {
-    const jobs = () => {
-      if (!p || H.view !== "chat") return H.sayTop("Open a chat to schedule jobs.");
-      changesClose();
-      showJobs();
-    };
-    return listen(window, "fridae-chat-jobs", jobs);
-  }, [p]);
   /* one of the bar's own drawers, or another view, sends the message back up for good */
   const taken = actOpen || cs || !!(fo && H.current) || palOpen || H.view !== "chat";
   useEffect(() => {
@@ -383,12 +367,7 @@ export function ChatHead() {
         noFoot: true,
         stay: headerTriggers,
         dismiss: close,
-        body: actOpen === "project" && hasProject ? <ProjectStrip /> : actOpen === "jobs" && p ? (
-          <ChatSettings>
-            <button class="pd-btn quiet" onClick={() => stripOpen.set("chat")}>‹ Chat settings</button>
-            <ChatJobs p={p} />
-          </ChatSettings>
-        ) : (
+        body: actOpen === "project" && hasProject ? <ProjectStrip /> : (
           <ChatSettings>
             {p ? (
                 <ChatActions key={p.id} p={p} label={label} />

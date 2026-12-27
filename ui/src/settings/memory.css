@@ -1,4 +1,4 @@
-/* Shared Routines/Memory bits (rt-*): dots, chips, banners and links used by Settings › Memory. */
+/* Settings › Memory: dots, chips, the error line and links (rt-*). */
 
 /* ---------- Status Dots, Badges & Shared Controls ---------- */
 .rt-dot {
@@ -9,11 +9,7 @@
   background: var(--faint);
 }
 .rt-dot.ok { background: var(--accent); }
-.rt-dot.running { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
-.rt-dot.skipped { background: color-mix(in srgb, var(--accent) 55%, var(--dim)); }
-.rt-dot.hold { background: var(--warn); }
-.rt-dot.is-err { background: var(--bad); }
-.rt-dot.paused, .rt-dot.idle { background: color-mix(in srgb, var(--dim) 50%, transparent); }
+.rt-dot.idle { background: color-mix(in srgb, var(--dim) 50%, transparent); }
 
 .rt-chip-meta {
   display: inline-flex;

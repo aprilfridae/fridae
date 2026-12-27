@@ -11,6 +11,7 @@ pub mod projects;
 pub mod settings;
 pub mod theme;
 pub mod manager;
+pub mod scripts;
 pub mod ask_bot;
 mod pulls;
 mod swarm;
@@ -27,6 +28,7 @@ pub fn defs() -> Vec<ToolDef> {
     all.push(swarm::definition());
     all.push(pulls::definition());
     all.push(manager::definition());
+    all.push(scripts::definition());
     all.push(ask_bot::definition());
     all.extend(ask::defs());
     all.extend(projects::defs());
@@ -368,7 +370,7 @@ mod tests {
     fn defs_are_in_order_with_pinned_descriptions() {
         let names: Vec<&str> = defs().iter().map(|d| d.name).collect();
         let expected = vec![
-            "fridae_capabilities", "chat_list", "chat_search", "chat_read", "chat_launch", "chat_send", "chat_wait", "chat_interrupt", "chat_update", "chat_organize", "chat_configure", "chat_queue", "worktree_swarm", "pull_request", "project_manager", "ask_bot", "ask_user", "project_list",
+            "fridae_capabilities", "chat_list", "chat_search", "chat_read", "chat_launch", "chat_send", "chat_wait", "chat_interrupt", "chat_update", "chat_organize", "chat_configure", "chat_queue", "worktree_swarm", "pull_request", "project_manager", "project_scripts", "ask_bot", "ask_user", "project_list",
             "project_read", "project_create", "project_update", "project_delete", "settings_read", "settings_update", "theme_read", "theme_set", "execute_code", "cronjob", "background_jobs",
         ];
         assert_eq!(names, expected);
