@@ -26,6 +26,6 @@ export function BotHello({ m, cls }: { m: Manager; cls: string }) {
   return <div class={cls + " bot-hello"}>
     <BotFaceOf m={m} size={72} />
     <h1>{m.bot?.name}</h1>
-    <p class="lede">{m.role ? m.role + "." : `Tell it what you need for ${projectName(m.project)}. It puts chats to work, does what needs a browser, your mail or your accounts itself, and reports back here.`}</p>
+    <p class="lede">{m.role ? m.role + "." : `Tell it what you need for ${projectName(m.project)}. It puts chats to work, gets what needs a browser, your mail or your accounts done, and reports back here.`}</p>
   </div>;
 }

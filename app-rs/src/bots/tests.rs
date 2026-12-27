@@ -444,7 +444,7 @@ fn a_first_job_makes_it_the_manager() {
     assert_eq!(at_door("manager_overview", json!({"project": mine}))["result"]["isError"], false);
     assert!(manager::of_project(&r.project).is_none(), "looking switches nothing on");
     assert_eq!(at_door("manager_start", json!({"project": mine, "title": "Footer", "message": "Fix it."}))["result"]["isError"], false);
-    assert!(r.m().bot_runs() && r.m().jobs.len() == 1);
+    assert!(r.m().helped() && !r.m().bot_runs() && r.m().jobs.len() == 1, "its jobs are reported to who answers there");
     let no = at_door("manager_start", json!({"project": other, "title": "x", "message": "y"}))["result"].to_string();
     assert!(no.contains(&theirs.chat) && theirs.m().by == "fridae", "one of the user's AIs keeps its project: {no}");
 }
@@ -492,6 +492,7 @@ fn a_message_says_which_bot_it_is_for() {
     let bot = connected(200);
     r.by_bot();
     let scout = manager::add_one(&r.project, "Scout", "Answers support mail", None).unwrap();
+    manager::api_post(&json!({"project": r.project, "bot": scout.id, "action": "set", "by": S}));
     let ask_it = |chat: &str| { let a = agents::get(chat).unwrap(); thread::spawn(move || a.ask("hello", &Ask { full: true, ..Default::default() })); bot.calls.recv_timeout(secs(10)).unwrap().1 };
     let first = ask_it(&r.chat);
     let name = r.m().bot.name;
@@ -681,6 +682,7 @@ fn services_do_not_share_their_request_ids_and_a_further_bot_has_its_own_place()
     let (b, _) = plain_service("Two");
     inbox(&a); inbox(&b);
     let two = manager::add_one(&r.project, "Helper", "", Some(&b)).unwrap();
+    manager::api_post(&json!({"project": r.project, "bot": two.id, "action": "set", "by": b}));
     let id = manager::seat_id(&two.seat());
     let run = |who: &str| door::answer_for_test(who, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "chat_launch", "arguments": {"title": "Same", "projectId": id, "clientRequestId": "1", "modelSelection": {"ai": "claude"}}}})).1;
     let run = |who: &str| { let v = run(who); v["result"]["structuredContent"]["chatId"].as_str().map(str::to_string).ok_or(v) };
@@ -701,4 +703,32 @@ fn a_webhook_can_be_taken_out_and_grok_needs_one() {
     assert!(svc().hook_key.is_empty() && !ready(S));
     inbox(S);
     assert!(!ready(S), "it never looks in by itself, so nothing would come of a message");
+}
+
+#[test]
+fn a_bot_answers_here_and_only_what_needs_a_browser_goes_out() {
+    let _s = serial();
+    let bot = connected(200);
+    let r = Rig::new("here");
+    r.helped();
+    let m = r.m();
+    assert!(m.helped() && !m.bot_runs() && runs_chat(&r.chat).is_none(), "one of the user's AIs takes its turns");
+    let shown = m.json();
+    assert_eq!((shown["ready"].as_bool(), shown["there"].as_bool(), shown["bot"]["state"].as_str()), (Some(true), Some(false), Some("ready")), "there is nothing to be made first");
+    assert!(manager::prompt(&r.chat).contains(&format!("The user calls you \"{}\"", m.bot.name)));
+    // straight to the main bot: a second one to pass it to costs the user half a minute
+    let (turn, _) = ask_for(&r.chat, "Look up hosting", "What does hosting cost?", "browser").unwrap();
+    let (_, sent) = bot.calls.recv_timeout(secs(5)).unwrap();
+    assert!(sent["to"].is_null() && sent["brief"].is_null() && sent["message"] == "What does hosting cost?", "{sent}");
+    let job = || r.m().jobs.into_iter().next().unwrap();
+    assert_eq!((job().title.as_str(), job().own.as_str(), job().state.as_str()), ("Look up hosting", "browser", manager::WORKING), "it stands among the jobs");
+    answered(S, &turn, "**9 euros** a month.", false, "").unwrap();
+    assert_eq!((job().state.as_str(), job().note.as_str()), (manager::DONE, "9 euros a month"));
+    until("the answer to come back", || r.said_to(&r.chat).iter().any(|t| t.starts_with("[Bot]") && t.contains("9 euros")));
+    // everything there, when the user wants that, and back
+    let set = |by: &str| manager::api_post(&json!({"project": r.project, "action": "set", "by": by}));
+    assert_eq!(set(S)["manager"]["there"], true);
+    assert!(r.m().bot_runs());
+    let back = set("fridae");
+    assert_eq!((back["manager"]["there"].as_bool(), back["manager"]["by"].as_str()), (Some(false), Some(S)), "it stays a Bot: {back}");
 }

@@ -2634,7 +2634,12 @@ A project can have one chat that the user tells what they need, and that gets it
 - **The page** shows the jobs over the message box, one row for a chat and never a chat's steps, and the manager's card above
   the sidebar's sections.
 
-**Who runs it** is picked in the project's panel: one of the user's bots, once connected, or Claude, ChatGPT or Gemini.
+**Who answers** is picked in the project's panel: Claude, ChatGPT or Gemini here, or the user's Grok Bot itself (`Manager.there`).
+Here is the default, for speed: measured on 26 December 2026 with a real Grok Bot, a one-word answer took 46 s by way of the main
+Bot and the project's own one, 11 s from the main Bot, and 2 s from Claude here. Others measured the same for a bot that
+passes messages on (github.com/ramarivera/grok-bot-bridge: 44 and 47 s). It is a Bot either way (`Manager.by`): what needs a
+browser, mail or an account goes out with `ask_bot`, to the main Bot and with no other in between, and stands among the jobs
+by itself (`Task.job`).
 
 **More than one.** A project has a first manager and may have more, each with a name, a part of the work, a chat, jobs and
 settings of its own (`add_one`, `ui/src/manager/NewBot.tsx`: the + over the chats). Everything in `manager/mod.rs` that takes
@@ -2653,7 +2658,7 @@ Events, a key in the address, plain HTTP) and wait there until they have been tr
   Kept in `private_dir()/bots.json` (0600).
 - **Every project has a Bot** (`manager::one_for_each`) on the service the user prefers, unless they switched that off. It
   costs nothing until it is first written to. One nobody asked for (`unasked`) and never wrote to goes when its service does.
-- **A message says who it is for.** `to` is the Bot's name and `brief` what it is there for. The user's main Bot
+- **A message says who it is for**, when a project's Bot answers there itself. `to` is the Bot's name and `brief` what it is there for. The user's main Bot
   there passes it on, and makes that Bot first when there is none. So nothing here has to know whether it still exists.
 - **Nobody can call a bot and wait.** A Grok Bot has no API (xAI's docs, 26 December 2026). A message goes out to the webhook
   of one of the main Bot's routines, which answers 200 and nothing more, and the answer comes by `fridae_reply` with the

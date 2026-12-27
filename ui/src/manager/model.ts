@@ -8,11 +8,11 @@ import { at, bare, machineOf, withM } from "../remote/route";
 export type JobState = "waiting" | "working" | "needs" | "done" | "stopped";
 export type Job = { id: string; title: string; chat: string; state: JobState; note: string; after: string[]; at: number;
   /** the Bot does it itself, and with what; else a chat does */ own?: "browser" | "mail" | "account" };
-export type Manager = { /** what names it here: its project's path, and more for one that is not the project's first */ key: string; project: string; id: string; /** what the user made it for */ role: string; name: string; on: boolean; chat: string; /** "fridae" for one of the user's AIs, else the service its Bot lives on */ by: string; at_once: number; jobs: Job[]; /** its service takes messages */ ready: boolean;
+export type Manager = { /** what names it here: its project's path, and more for one that is not the project's first */ key: string; project: string; id: string; /** what the user made it for */ role: string; name: string; on: boolean; chat: string; /** "fridae" for one of the user's AIs, else the service its Bot lives on */ by: string; at_once: number; jobs: Job[]; /** its service takes work */ ready: boolean; /** that service answers in its chat too, and not one of the user's AIs */ there: boolean;
   /** what it is there */ bot?: { name: string; state: "new" | "making" | "ready" | "failed"; error?: string } };
 const SEP = "\x1f";
 export const keyOf = (project: string, id: string) => (id ? project + SEP + id : project);
-/** Whether a bot has it, and not one of the user's AIs. */
+/** Whether it is a Bot: a service does what needs a browser or an account for it. */
 export const byBot = (m: Manager) => m.by !== "fridae";
 
 /** By project path, only those that are on. */
@@ -22,7 +22,7 @@ export const managersReady = cell<Record<string, boolean>>({});
 
 const read = (m: string, x: any): Manager => ({
   key: keyOf(withM(m, String(x.project || "")), String(x.id || "")), id: String(x.id || ""), role: String(x.role || ""), name: String(x.name || x.bot?.name || ""), project: withM(m, String(x.project || "")), on: x.on === true, chat: x.chat ? withM(m, x.chat) : "", by: String(x.by || "fridae"),
-  at_once: Number(x.at_once) || 3, ready: x.ready === true, ...(x.bot ? { bot: x.bot } : null),
+  at_once: Number(x.at_once) || 3, ready: x.ready === true, there: x.there ?? String(x.by || "fridae") !== "fridae", ...(x.bot ? { bot: x.bot } : null),
   jobs: (Array.isArray(x.jobs) ? x.jobs : []).map((j: any) => ({
     id: String(j.id), title: String(j.title || "Job"), chat: j.chat ? withM(m, j.chat) : "", state: j.state, note: String(j.note || ""),
     after: Array.isArray(j.after) ? j.after : [], at: Number(j.at) || 0, ...(j.own ? { own: j.own } : null),

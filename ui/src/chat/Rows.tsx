@@ -305,7 +305,12 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
   return null;
 }, (a, b) => a.pt === b.pt && a.v === b.v);
 
-const TurnLabel = ({ row }: { row: Row }) => <div class="label">{row.label && <ProjectBotFace bot={row.label} size={22} still />}{row.label}{row.acct && <span class="acct">{" · " + row.acct}</span>}</div>;
+/** A Bot answers under its own name, whichever AI it thinks with; that one stands beside it. */
+const TurnLabel = ({ row }: { row: Row }) => {
+  const m = managerByChat(managers.use(), H.current || ""), bot = m && byBot(m) && row.label ? m.bot?.name || "" : "";
+  if (bot && bot !== row.label) return <div class="label"><ProjectBotFace bot={bot} size={22} still />{bot}<span class="acct">{" · " + row.label}</span></div>;
+  return <div class="label">{row.label && <ProjectBotFace bot={row.label} size={22} still />}{row.label}{row.acct && <span class="acct">{" · " + row.acct}</span>}</div>;
+};
 
 function EmptyTurn({ row }: { row: Row }) {
   useChatStatusTick(row.p);

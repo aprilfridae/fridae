@@ -17,8 +17,10 @@ impl Rig {
         start(&self.project, Start { title: title.into(), message: format!("Do {title}."), after: after.iter().map(|s| s.to_string()).collect(), ai: Some("claude".into()), ..Default::default() }).unwrap()
     }
     pub(crate) fn said_to(&self, chat: &str) -> Vec<String> { lock(&SAID).iter().filter(|(c, _, _)| c == chat).map(|(_, t, _)| t.clone()).collect() }
-    /// A bot runs it, once that is connected.
-    pub(crate) fn by_bot(&self) { give_to_bot(&self.project, "grok"); }
+    /// A bot takes its turns, once that is connected.
+    pub(crate) fn by_bot(&self) { change(&self.project, |m| m.there = true); give_to_bot(&self.project, "grok"); }
+    /// One of the user's AIs answers there, and a bot does what needs a browser or an account.
+    pub(crate) fn helped(&self) { give_to_bot(&self.project, "grok"); }
 }
 impl Drop for Rig {
     fn drop(&mut self) {
@@ -429,7 +431,7 @@ fn every_project_has_a_bot_once_it_is_connected() {
     let m = of_project(&project).expect("it got one by being added");
     let name = format!("{} Bot", projects::name_of(&project));
     assert_eq!((m.by.as_str(), m.bot.name.as_str(), m.bot.state.as_str()), ("grok", name.as_str(), ""));
-    assert_eq!((agents::get(&m.chat).unwrap().name(), m.json()["bot"]["state"].clone()), (name, json!("new")));
+    assert_eq!((agents::get(&m.chat).unwrap().name(), m.json()["bot"]["state"].clone()), (name, json!("ready")), "one of the user's AIs answers there: nothing has to be made first");
     // switched off it stays off
     turn_off(&project);
     one_for_each();

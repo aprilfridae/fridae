@@ -59,6 +59,8 @@ pub struct Task {
     /// the seat (`manager::Manager::seat`) of the Bot it is for; empty for the service's own
     pub project: String,
     pub title: String,
+    /// the row it has among the jobs of the manager that handed it over
+    pub job: String,
     pub at: f64,
     pub answered: bool,
     /// the chat heard that it takes long
@@ -207,7 +209,7 @@ pub fn manages(id: &str) -> bool { one(id, |s| !s.tasks_only && !s.key_hash.is_e
 /// Whether each project gets a Bot.
 pub fn each() -> bool { read(|all| !all.not_each) }
 /// The service that acts in a chat: the one whose own chat it is, or the one its project's Bot lives on.
-pub fn acts_in(chat: &str) -> Option<String> { home_of(chat).or_else(|| manager::of_chat(chat).filter(|m| known(&m.by)).map(|m| m.by)) }
+pub fn acts_in(chat: &str) -> Option<String> { home_of(chat).or_else(|| manager::of_chat(chat).filter(|m| m.there && known(&m.by)).map(|m| m.by)) }
 /// The service whose own chat this is.
 pub fn home_of(chat: &str) -> Option<String> { read(|all| all.services.iter().find(|s| !chat.is_empty() && s.chat == chat).map(|s| s.id.clone())) }
 /// What the bot is called in a chat.
@@ -390,13 +392,15 @@ pub fn take_back(chat: &str) { change(|all| all.tasks.retain(|t| !(t.own && t.ch
 /// The Bot a chat's work goes to: the one that gave the chat its work, else the first one of its project. With the seat
 /// (empty without a project) comes the service.
 fn bot_for(chat: &str) -> Result<(String, String)> {
-    let m = manager::leader_of(chat).or_else(|| agents::get(chat).and_then(|a| a.project())).and_then(|p| manager::of_project(&p)).filter(|m| m.bot_runs());
+    let m = manager::of_chat(chat).or_else(|| manager::leader_of(chat).or_else(|| agents::get(chat).and_then(|a| a.project())).and_then(|p| manager::of_project(&p))).filter(|m| m.helped());
     match m { Some(m) => Ok((m.seat(), m.by)), None => Ok((String::new(), lead().ok_or("No bot is connected yet. Connect one in Settings, Computers & Tools.")?)) }
 }
 
 /// A chat hands its Bot a piece of work. The answer comes to that chat as a message, whenever it is there. With the turn
 /// comes whether the bot was woken for it.
-pub fn ask(chat: &str, title: &str, task: &str) -> Result<(String, bool)> {
+pub fn ask(chat: &str, title: &str, task: &str) -> Result<(String, bool)> { ask_for(chat, title, task, "browser") }
+/// `kind`: what it needs the Bot for, "browser", "mail" or "account".
+pub fn ask_for(chat: &str, title: &str, task: &str, kind: &str) -> Result<(String, bool)> {
     let task = task.trim();
     if task.is_empty() { bail!("Say what the Bot should do."); }
     let (turn, now) = (paths::random_hex(4), paths::now_secs());
@@ -409,10 +413,18 @@ pub fn ask(chat: &str, title: &str, task: &str) -> Result<(String, bool)> {
         all.tasks.push(Task { turn: turn.clone(), service: service.clone(), chat: chat.into(), project: project.clone(), title: clamp_chars(title.trim(), 80), at: now, ..Default::default() });
         Ok::<(), String>(())
     })?;
-    let body = addressed(&project, json!({"message": task, "role": "A chat hands you this piece of work. Do it yourself: it is not for another chat. What you pass to fridae_reply goes to that chat."}));
+    // what a project's manager hands over stands among its jobs, as what a chat does
+    if manager::is_manager(chat) && let Ok(j) = manager::own_job(&project, "", title, kind, manager::WORKING, "") {
+        change(|all| all.tasks.iter_mut().filter(|t| t.turn == turn).for_each(|t| t.job = j.id.clone()));
+    }
+    let body = addressed(&project, json!({"message": task, "role": "A chat hands you this piece of work. Do it yourself, now and in the quickest way: it is not for another chat or Bot. What you pass to fridae_reply goes to that chat."}));
     match deliver(&service, &turn, body) {
         Ok(woken) => Ok((turn, woken)),
-        Err(e) => { forget_task(&turn); Err(e) }
+        Err(e) => {
+            if let Some(t) = one_task(&turn).filter(|t| !t.job.is_empty()) { manager::drop_job(&project, &t.job); }
+            forget_task(&turn);
+            Err(e)
+        }
     }
 }
 
@@ -512,6 +524,7 @@ pub fn answered(service: &str, turn: &str, text: &str, undelivered: bool, who: &
     // (its client may send an answer again when it did not hear that it arrived)
     if task.answered { return Ok(()); }
     let name = if task.project.is_empty() { name_of(service) } else { manager::of_project(&task.project).map(|m| m.bot.name).nonempty().unwrap_or_else(|| name_of(service)) };
+    if !task.job.is_empty() { let _ = manager::own_job(&task.project, &task.job, "", "", if undelivered { manager::STOPPED } else { manager::DONE }, &manager::result_of(&text)); }
     if manager::of_project(&task.project).is_some_and(|m| m.by == service) {
         if undelivered { manager::bot_is(&task.project, manager::FAILED, &text); } else { manager::bot_is(&task.project, manager::READY, ""); }
     }

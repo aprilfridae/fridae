@@ -1,11 +1,12 @@
 //! `ask_bot`: a chat hands work to its project's Bot (`crate::bots`). Shown only once one is connected.
 
 use crate::prelude::*;
-use crate::app_mcp::{Access, Call, Hints, Labels, Outcome, Summary, ToolDef, access, invalid, obj_schema, prop_str_max, tool_def};
-use super::{max_len, need, text, words};
+use crate::app_mcp::{Access, Call, Hints, Labels, Outcome, Summary, ToolDef, access, invalid, obj_schema, prop_enum, prop_str_max, tool_def};
+use super::{max_len, need, opt_choice, text, words};
 
 pub const NAME: &str = "ask_bot";
 const MOST: usize = 20_000;
+const KINDS: [&str; 3] = ["browser", "mail", "account"];
 
 pub(super) fn definition() -> ToolDef {
     tool_def(NAME, "The project's Bot",
@@ -17,6 +18,7 @@ fn schema() -> Value {
     obj_schema(&[
         ("title", prop_str_max(80, "A few words for what it does.")),
         ("task", prop_str_max(MOST, "The whole task. It knows nothing else.")),
+        ("kind", prop_enum(&KINDS, "What it needs the Bot for. browser unless you say so.")),
     ], &["title", "task"])
 }
 
@@ -30,7 +32,8 @@ fn run(call: &Call, args: &Object) -> Outcome {
     let title = need(args, "title", "Pass `title`.")?;
     let task = need(args, "task", "Pass `task`.")?;
     max_len("task", task, MOST)?;
-    let (turn, woken) = crate::bots::ask(&caller.agent.id, title, task).map_err(invalid)?;
+    let kind = opt_choice(args, "kind", &KINDS)?.unwrap_or_else(|| KINDS[0].into());
+    let (turn, woken) = crate::bots::ask_for(&caller.agent.id, title, task, &kind).map_err(invalid)?;
     let when = if woken { "" } else { " This one cannot be woken: it finds the task when it next looks in, which can take hours. If it is urgent, tell the user to ask it to check Fridae." };
     Ok(json!({"turn": turn, "sent": true, "next": format!("Its answer comes to this chat as a message that starts with [Bot]. Go on with what does not need it, or end your turn.{when}")}))
 }

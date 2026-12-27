@@ -49,7 +49,7 @@ function All({ b }: { b: Bots }) {
       {error && <div class="notice coffee-inline" role="alert">{error}</div>}
       {b.services.some((s) => s.ready) && <>
         <div class="gb-may">
-          <label for="gb-each"><span>A Bot for every project</span><small>Also for new ones. It runs the chats of its project, and does what needs a browser, your mail or your accounts itself. You can make more for a project with the + over its chats.</small></label>
+          <label for="gb-each"><span>A Bot for every project</span><small>Also for new ones. It answers at once, runs the chats of its project, and has Grok Bot do what needs a browser, your mail or your accounts. You can make more for a project with the + over its chats.</small></label>
           <Switch id="gb-each" on={b.each} disabled={busy} onChange={(on) => void send({ each: on })} />
         </div>
         {b.services.filter((s) => s.ready).length > 1 && <div class="gb-may">
