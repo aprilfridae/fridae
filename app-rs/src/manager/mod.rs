@@ -4,6 +4,7 @@
 //! It is an ordinary chat with standing instructions (`text/manager.txt`) and two more tools (`project_manager`,
 //! `project_scripts`), not a kind of agent of its own. Kept in `private_dir()/managers.json` (0600).
 
+pub mod lock;
 #[cfg(test)]
 pub(crate) mod tests;
 

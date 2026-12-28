@@ -2658,6 +2658,30 @@ A project can have one chat that the user tells what they need, and that gets it
 - **It is a chat, not a kind of agent.** An ordinary chat with standing instructions (`text/manager.txt`) and two more tools,
   `project_manager` and `project_scripts`, which only a manager's chat is shown. It has no panel of its own: the separate always-on agents were
   removed for being a second place for the same thing.
+- **It has no hands** (`manager/lock.rs`), whatever its instructions say: `lock::locked(chat)` is true while one of the user's
+  AIs answers in a manager's chat, and false once it is switched off or a bot from elsewhere answers itself (`bot_runs`).
+  - Fridae's tools: only those in `lock::TOOLS`. A new tool is refused until it is put there, and a test asks. The check is in
+    `call_tool`, so `tool_call` is no way round; `tools/list` and `tool_search` leave the same ones out.
+  - Tool servers: `fridae` and `rbxkit` alone, and of rbxkit's tools `MANAGER_TOOLS` (`RBXKIT_AGENT_ROLE=manager`; every other
+    role means a helper, which may not save the user's notes or skills, and a manager may).
+  - Claude Code: `--tools Read,Glob,Grep,WebSearch,WebFetch`. `--allowedTools` alone takes nothing away.
+  - Codex: read-only sandbox, never asks, `agents.enabled=false`, and `codex::MANAGER_OFF`. It reads files through its shell,
+    so it loses reading and the web too. `code_mode_host` must stay on: every tool is called through it, ours as well. Codex
+    ends at once over a feature it does not know, so it is asked for its list first; the user's own tool servers are asked
+    for too (`codex mcp list --json`) and turned off.
+  - OpenCode: the last rules of the session deny `shell`, `edit` and `external_directory`.
+  - Gemini, measured with agy 1.6.4: in the mode "default" it **edits files in the workspace without asking**, so the gate
+    (`acp::decide`) is not enough. A manager runs as an agent of its own that has two tools (`antigravity::manager_files`,
+    `--agent fridae-manager`). When agy does not find that agent it goes on as its usual one and says nothing, so the
+    process also has settings of its own (`--cli_dir_name`) that deny writing and commands.
+  - Cursor: deny rules for `Shell`, `Write` and with that Delete. They are in a file that all chats of an account share, so
+    managers have a config folder of their own beside it (`cursor::manager_folders`), with their conversations.
+  - **A chat that becomes a manager, or is none any more**, starts a new conversation on Gemini and Cursor, handed what was
+    said: agy keeps a conversation with the agent it began with, and Cursor's is in the other folder (`Agent::keep_limits`,
+    `limited` in the saved chat). Codex goes on in the same one and hears its instructions again. A process that is kept is
+    never used for the other: the limits are part of its key.
+  - What it is told (`lock::instructions`) leaves out everything about doing work, and each message ends with one line that
+    says what it is: Gemini, Codex and Cursor hear their instructions once and can lose them in a compaction.
 - **Jobs** (`Job`) are kept in `private_dir()/managers.json` (0600), not in the chat. Past "Chats at once" they wait and start
   by themselves (`pump`). One that comes `after` others starts once those are done *and* the manager had a turn that went
   well since (`checked`), so it can send work back before anything is built on it.

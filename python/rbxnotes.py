@@ -545,7 +545,7 @@ def list_notes(scope=None, project=None):
     return sorted(out, key=lambda x: x[0], reverse=True)
 
 # ------------------------------------------------------------------ rbx_vault actions
-def is_helper(): return bool((os.environ.get("RBXKIT_AGENT_ROLE") or "").strip())
+def is_helper(): return bool((os.environ.get("RBXKIT_AGENT_ROLE") or "").strip()) and not rbxpaths.is_manager()
 def _flag(v): return v is True or str(v).lower() == "true"
 
 def check_helper(scope, rule=False):

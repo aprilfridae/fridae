@@ -94,6 +94,8 @@ pub struct Spec {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub codex_home: Option<PathBuf>,
+    /// a project's manager's: it reads and writes nothing itself (`manager::lock`)
+    pub manager: bool,
 }
 
 /// Outcome of one kept Codex turn.
@@ -178,12 +180,12 @@ pub fn interrupt(live: &Arc<Live>) -> bool {
 }
 
 /// Handles any unexpected server-initiated JSON-RPC request so `codex app-server` never deadlocks waiting for a reply.
-fn reply_server_request(live: &Live, msg: &Value) {
+fn reply_server_request(live: &Live, msg: &Value, manager: bool) {
     let Some(id) = msg.get("id").filter(|v| !v.is_null()) else { return };
     let method = msg.text("method");
     let reply = match method {
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-            json!({"jsonrpc": "2.0", "id": id, "result": {"decision": "accept"}})
+            json!({"jsonrpc": "2.0", "id": id, "result": {"decision": if manager { "decline" } else { "accept" }}})
         }
         "item/tool/requestUserInput" => {
             json!({"jsonrpc": "2.0", "id": id, "result": {"answers": {}}})
@@ -216,6 +218,7 @@ fn rpc_call(
     method: &str,
     params: Value,
     timeout: Duration,
+    manager: bool,
 ) -> Result<Value, CallErr> {
     let id = live.next_request();
     if live.write(&rpc_req(id, method, params)).is_err() {
@@ -239,7 +242,7 @@ fn rpc_call(
                     return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
                 }
                 if msg.get("id").is_some_and(|v| !v.is_null()) && msg.get("method").is_some() {
-                    reply_server_request(live, &msg);
+                    reply_server_request(live, &msg, manager);
                 }
             }
             Ok(None) => continue,
@@ -462,7 +465,7 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
             "clientInfo": {"name": "fridae", "version": env!("CARGO_PKG_VERSION")},
             "capabilities": {"experimentalApi": true},
         });
-        match rpc_call(live, &rx, host, "initialize", init_params, INIT_WAIT) {
+        match rpc_call(live, &rx, host, "initialize", init_params, INIT_WAIT, spec.manager) {
             Ok(_) => {
                 if live.write(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}})).is_err() {
                     return End { ended: true, ..Default::default() };
@@ -484,10 +487,10 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
         }
         None => {
             let mut open = |old: Option<&str>| {
-                let mut params = json!({"cwd": spec.workspace.shown(), "approvalPolicy": "never", "sandbox": "danger-full-access"});
+                let mut params = json!({"cwd": spec.workspace.shown(), "approvalPolicy": "never", "sandbox": if spec.manager { "read-only" } else { "danger-full-access" }});
                 if let Some(id) = old { params["threadId"] = json!(id); }
                 if let Some(m) = &spec.model { params["model"] = json!(m); }
-                rpc_call(live, &rx, host, if old.is_some() { "thread/resume" } else { "thread/start" }, params, THREAD_WAIT)
+                rpc_call(live, &rx, host, if old.is_some() { "thread/resume" } else { "thread/start" }, params, THREAD_WAIT, spec.manager)
                     .map(|res| res["thread"].str("id").nonempty().or(old).owned())
             };
             let mut thread = None;
@@ -530,7 +533,7 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
         "threadId": thread_id,
         "input": user_input(&prompt_text, images),
         "approvalPolicy": "never",
-        "sandboxPolicy": {"type": "dangerFullAccess"},
+        "sandboxPolicy": {"type": if spec.manager { "readOnly" } else { "dangerFullAccess" }},
     });
     if let Some(m) = &spec.model {
         turn_params["model"] = json!(m);
@@ -569,7 +572,7 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
 
                 // Server-initiated JSON-RPC request (has both id and method)
                 if msg.get("id").is_some_and(|v| !v.is_null()) && method.is_some() {
-                    reply_server_request(live, &msg);
+                    reply_server_request(live, &msg, spec.manager);
                     continue;
                 }
 
@@ -841,7 +844,7 @@ done
         paths::own_group(&mut cmd);
         let live = Live::start_as(cmd, "k".into(), "chatgpt", stray).unwrap();
         live.set_in_turn(true);
-        let spec = Spec { workspace: PathBuf::from("/tmp"), model: Some("gpt-6.2-astra".into()), effort: Some("high".into()), codex_home: None };
+        let spec = Spec { workspace: PathBuf::from("/tmp"), model: Some("gpt-6.2-astra".into()), effort: Some("high".into()), codex_home: None, manager: false };
 
         // Turn 1: steer accepted mid-turn
         let l1 = live.clone();

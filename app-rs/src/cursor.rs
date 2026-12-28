@@ -111,7 +111,8 @@ fn plain_session(session: &str) -> bool {
 
 /// True if Cursor has a saved chat (either per-message `chats/*/<id>` or ACP `acp-sessions/<id>/store.db`).
 pub fn chat_saved_for(session: &str, profile: Option<&Path>) -> bool {
-    chat_saved_in(&profile.map_or_else(config_dir, |dir| dir.join("config")), session)
+    let config = profile.map_or_else(config_dir, |dir| dir.join("config"));
+    chat_saved_in(&config, session) || chat_saved_in(&for_manager(&config), session)
 }
 
 fn chat_saved_in(config: &Path, session: &str) -> bool {
@@ -150,7 +151,7 @@ pub fn profile_env(cmd: &mut Command, dir: &Path) {
 
 fn set_folders(cmd: &mut Command, dirs: &Folders) {
     environment(cmd);
-    if dirs.0 != config_dir() {
+    if dirs.1 != data_dir() {
         cmd.env_remove("CURSOR_API_KEY");
     }
     cmd.env("CURSOR_CONFIG_DIR", &dirs.0).env("CURSOR_DATA_DIR", &dirs.1);
@@ -246,8 +247,16 @@ pub fn permissions(servers: &Value, allowed: &[String], theirs: &[String], prote
     json!({"allow": allow, "deny": deny})
 }
 
+/// The rules of a project's manager: it reads, looks things up and uses our tools. (Cursor's Delete goes by Write, and a
+/// helper it starts by the same rules.)
+fn manager_permissions(servers: &Value, theirs: &[String]) -> Value {
+    let mut rules = permissions(servers, &[], theirs, &[]);
+    if let Some(deny) = rules["deny"].as_array_mut() { deny.extend(["Shell(*)", "Write(**)", "Write(/**)"].map(|r| json!(r))); }
+    rules
+}
+
 fn protected(home: &Path) -> Vec<String> {
-    let mut list: Vec<String> = [config_dir(), data_dir()].iter().map(|p| as_pattern(p)).collect();
+    let mut list: Vec<String> = [config_dir(), for_manager(&config_dir()), data_dir()].iter().map(|p| as_pattern(p)).collect();
     list.extend(paths::app_protected().iter().map(|(p, _)| as_pattern(p)));
     if !home.as_os_str().is_empty() {
         let h = as_pattern(home);
@@ -271,10 +280,20 @@ fn build_config(old_path: &Path, permissions: &Value, auto_web: bool, sandbox_mo
     cfg
 }
 
-fn write_config(dir: &Path, permissions: &Value) {
-    let path = dir.join("cli-config.json");
-    let cfg = build_config(&path, permissions, true, "disabled");
-    let _ = atomic_write_json_pretty(&path, &cfg, false);
+/// `from`: the folder whose sign-in and models it takes over.
+fn write_config(dir: &Path, from: &Path, permissions: &Value) {
+    let cfg = build_config(&from.join("cli-config.json"), permissions, true, "disabled");
+    let _ = atomic_write_json_pretty(&dir.join("cli-config.json"), &cfg, false);
+    if dir != from { copy_sign_in(from, dir); }
+}
+
+/// The account's sign-in for a run with a config folder of its own, where it is kept in a file.
+fn copy_sign_in(from: &Path, to: &Path) {
+    let (src, dst) = (from.join("auth.json"), to.join("auth.json"));
+    if src.is_file() {
+        let _ = fs::copy(&src, &dst);
+        paths::set_mode(&dst, 0o600);
+    }
 }
 
 fn passed_env() -> Vec<(String, String)> {
@@ -340,9 +359,10 @@ pub fn args(workspace: &Path, kit: &Path, project: Option<&str>, session: Option
 }
 
 /// Current effective Cursor permission rules (including secret-read denies).
-pub fn rules_now(servers: &Value) -> Value {
+pub fn rules_now(servers: &Value, manager: bool) -> Value {
     let home = cursor_home();
-    let mut rules = permissions(servers, &paths::allowed_commands(), &user_servers(&home), &protected(&home));
+    let theirs = user_servers(&home);
+    let mut rules = if manager { manager_permissions(servers, &theirs) } else { permissions(servers, &paths::allowed_commands(), &theirs, &protected(&home)) };
     deny_reads(&mut rules, &paths::app_secrets());
     rules
 }
@@ -358,7 +378,8 @@ fn deny_reads(rules: &mut Value, secrets: &[PathBuf]) {
 /// Writes the chat's workspace `.cursor/mcp.json`, rebuilt `cli-config.json`, and `mcp-disabled.json`.
 pub fn prepare(workspace: &Path, servers: &Value, dirs: &Folders) {
     write_workspace(workspace, servers);
-    write_config(&dirs.0, &rules_now(servers));
+    let manager = dirs.0.file_name().is_some_and(|n| n == MANAGER_CONFIG);
+    write_config(&dirs.0, &if manager { dirs.0.with_file_name("config") } else { dirs.0.clone() }, &rules_now(servers, manager));
     write_disabled(&dirs.1, workspace, &user_servers(&dirs.2), servers);
 }
 
@@ -386,12 +407,7 @@ pub fn aside_command_for(exe: &Path, workspace: &Path, model: Option<&str>, prof
     write_disabled(&dirs.1, workspace, &user_servers(&dirs.2), &json!({}));
     let cfg = build_config(&dirs.0.join("cli-config.json"), &aside_permissions(), false, "enabled");
     let _ = atomic_write_json_pretty(&aside.0.join("cli-config.json"), &cfg, false);
-    let src_auth = dirs.0.join("auth.json");
-    if src_auth.is_file() {
-        let dst_auth = aside.0.join("auth.json");
-        let _ = fs::copy(&src_auth, &dst_auth);
-        paths::set_mode(&dst_auth, 0o600);
-    }
+    copy_sign_in(&dirs.0, &aside.0);
     let mut cmd = Command::new(exe);
     cmd.args(["-p", "--output-format", "stream-json", "--trust", "--workspace"]).arg(workspace);
     if let Some(m) = model.nonempty() {
@@ -409,6 +425,17 @@ fn aside_permissions() -> Value {
 
 /// Cursor's `(config_dir, data_dir, home)` folders for launch-key invalidation.
 pub type Folders = (PathBuf, PathBuf, PathBuf);
+
+/// The rules are in a file of the config folder, which every chat on an account shares. So a project's managers have one of
+/// their own beside it (`manager::lock`). Their conversations are kept in it too.
+const MANAGER_CONFIG: &str = "config-manager";
+fn for_manager(config: &Path) -> PathBuf { config.with_file_name(MANAGER_CONFIG) }
+pub fn manager_folders(dirs: Folders) -> Folders { (for_manager(&dirs.0), dirs.1, dirs.2) }
+/// The config folder that has a conversation, the usual one when none has.
+pub fn config_with(session: &str) -> PathBuf {
+    Some(for_manager(&config_dir())).filter(|d| chat_saved_in(d, session)).unwrap_or_else(config_dir)
+}
+
 pub fn folders_for(profile: Option<&Path>) -> Folders {
     match profile {
         Some(dir) => (dir.join("config"), dir.join("data"), cursor_home()),
@@ -839,7 +866,7 @@ mod tests {
             assert!(deny.contains(&r), "{r}: {deny:?}");
         }
         // the rules Cursor gets each turn carry every secret, the GitHub sign-in among them
-        let now = rules_now(&json!({}));
+        let now = rules_now(&json!({}), false);
         let deny: Vec<&str> = now["deny"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         let github = as_pattern(&crate::github::folder());
         let priv_dir = as_pattern(&paths::private_dir());
@@ -879,6 +906,39 @@ mod tests {
     }
 
     #[test]
+    fn a_managers_rules_are_in_a_folder_of_its_own() {
+        let root = paths::test_dir("cursor-manager");
+        let _ = fs::remove_dir_all(&root);
+        let dirs: Folders = (root.join("config"), root.join("data"), root.join("home"));
+        fs::create_dir_all(&dirs.0).unwrap();
+        fs::write(dirs.0.join("cli-config.json"), r#"{"version": 1, "authInfo": {"id": 7}}"#).unwrap();
+        fs::write(dirs.0.join("auth.json"), "key").unwrap();
+        let its = manager_folders(dirs.clone());
+        assert_eq!((&its.0, &its.1), (&root.join("config-manager"), &dirs.1));
+        let servers = json!({"rbxkit": {"command": "py"}, "fridae": {"command": "f"}});
+        prepare(&root.join("ws"), &servers, &its);
+        let cfg = read_json_obj(&its.0.join("cli-config.json"));
+        let texts = |k: &str| -> Vec<String> { cfg["permissions"][k].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect() };
+        assert_eq!(texts("allow"), ["Mcp(fridae:*)", "Mcp(rbxkit:*)", "WebFetch(*)"], "not the programs the user allowed");
+        for d in ["Shell(*)", "Write(**)", "Write(/**)"] { assert!(texts("deny").contains(&d.to_string()), "{d}"); }
+        assert!(texts("deny").iter().any(|d| d.starts_with("Read(")), "nor a sign-in");
+        assert_eq!((cfg["authInfo"]["id"].as_i64(), fs::read_to_string(its.0.join("auth.json")).unwrap().as_str()), (Some(7), "key"), "signed in as the account is");
+        // the other chats' rules are as they were, and its conversation is found where it is
+        assert!(read_json_obj(&dirs.0.join("cli-config.json")).get("permissions").is_none());
+        prepare(&root.join("ws"), &servers, &dirs);
+        assert!(!read_json_obj(&dirs.0.join("cli-config.json"))["permissions"]["deny"].as_array().unwrap().contains(&json!("Shell(*)")));
+        fs::create_dir_all(its.0.join("chats/w/s-m")).unwrap();
+        assert!(chat_saved_for("s-m", Some(&root)) && !chat_saved_for("s-x", Some(&root)));
+        // on the user's own account a key in the environment still counts, as it does for the other chats
+        let (mut own, mut added) = (Command::new("x"), Command::new("x"));
+        set_folders(&mut own, &manager_folders(folders_for(None)));
+        set_folders(&mut added, &its);
+        let dropped = |c: &Command| c.get_envs().any(|(k, v)| k == "CURSOR_API_KEY" && v.is_none());
+        assert!(dropped(&added));
+        assert_eq!(dropped(&own), { let mut c = Command::new("x"); environment(&mut c); dropped(&c) });
+    }
+
+    #[test]
     fn no_studio_keeps_every_studio_server_away() {
         // FRIDAE_NO_STUDIO: the agent's servers have no Studio, and Cursor must not reach one set up elsewhere
         let servers = crate::agents::test_servers(true);
@@ -904,7 +964,7 @@ mod tests {
         let cfg = dir.join("config");
         fs::create_dir_all(&cfg).unwrap();
         fs::write(cfg.join("cli-config.json"), r#"{"version": 1, "model": {"modelId": "default"}, "sandbox": {"networkAccess": "x"}, "permissions": {"allow": ["Shell(*)"]}, "maxMode": true, "attribution": {}}"#).unwrap();
-        write_config(&cfg, &json!({"allow": ["Mcp(rbxkit:*)"], "deny": []}));
+        write_config(&cfg, &cfg, &json!({"allow": ["Mcp(rbxkit:*)"], "deny": []}));
         let back: Value = serde_json::from_str(&fs::read_to_string(cfg.join("cli-config.json")).unwrap()).unwrap();
         assert_eq!(back["permissions"]["allow"], json!(["Mcp(rbxkit:*)"]), "the app's permissions replace any others");
         assert_eq!(back["model"]["modelId"], "default", "what Cursor keeps there stays");

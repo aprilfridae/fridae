@@ -851,6 +851,8 @@ struct State {
     closed: bool,
     log: log::Log,
     session: Option<String>,
+    /// `session` was made with a manager's limits (`Agent::keep_limits`)
+    limited: bool,
     last_turn_ai: Option<String>,
     last_session_seen: Option<String>,
     last_now_hash: Option<u64>,
@@ -2405,6 +2407,9 @@ fn saved_extra(st: &State) -> String {
     if not_free(st) {
         extra.insert("turn_open".into(), json!(true));
     }
+    if st.limited {
+        extra.insert("limited".into(), json!(true));
+    }
     Value::Object(extra).to_string()
 }
 
@@ -2522,6 +2527,7 @@ struct ClaudeLaunch {
     auto_compact: Option<u64>,
     model: Option<String>,
     effort: Option<String>,
+    manager: bool,
 }
 
 struct ClaudeLiveState {
@@ -2599,7 +2605,12 @@ struct ClaudeSettings<'a> {
     keys_on: bool,
     config_dir: Option<&'a Path>,
     settings: Option<&'a str>,
+    /// a project's manager's (`manager::lock`)
+    manager: bool,
 }
+
+/// All a manager has of Claude Code's own tools. (`--allowedTools` alone takes none away: nothing is asked for here.)
+const MANAGER_CLAUDE_TOOLS: [&str; 5] = ["Read", "Glob", "Grep", "WebSearch", "WebFetch"];
 
 impl ClaudeLaunch {
     fn new(s: &ClaudeSettings) -> ClaudeLaunch {
@@ -2608,13 +2619,18 @@ impl ClaudeLaunch {
             .map(OsString::from)
             .collect();
         args.push(s.mcp_config.into());
-        args.extend(["--allowedTools", "mcp__rbxkit", "mcp__Roblox_Studio", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch"].into_iter().map(OsString::from));
+        if s.manager {
+            args.extend(["--tools".into(), MANAGER_CLAUDE_TOOLS.join(",").into(), "--allowedTools".into(), "mcp__rbxkit".into()]);
+            args.extend(MANAGER_CLAUDE_TOOLS.map(OsString::from));
+        } else {
+            args.extend(["--allowedTools", "mcp__rbxkit", "mcp__Roblox_Studio", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch"].into_iter().map(OsString::from));
+        }
         if s.servers[crate::agy_fast::SERVER_NAME].is_object()
             && let Some(at) = args.iter().position(|a| a == "--allowedTools")
         {
             args.insert(at + 1, format!("mcp__{}", crate::agy_fast::SERVER_NAME).into());
         }
-        args.extend(s.allowed.iter().flat_map(|p| [format!("Bash({p}:*)"), format!("PowerShell({p}:*)")]).map(Into::into));
+        args.extend(s.allowed.iter().filter(|_| !s.manager).flat_map(|p| [format!("Bash({p}:*)"), format!("PowerShell({p}:*)")]).map(Into::into));
         args.push("--disallowedTools".into());
         args.extend(s.denied.iter().map(Into::into));
         args.extend(["--permission-mode", "bypassPermissions", "--append-system-prompt-file"].into_iter().map(OsString::from));
@@ -2642,6 +2658,7 @@ impl ClaudeLaunch {
             auto_compact: None,
             model: s.model.owned(),
             effort: s.effort.owned(),
+            manager: s.manager,
         }
     }
 
@@ -2684,6 +2701,10 @@ impl ClaudeLaunch {
         if let Some(k) = &self.mcp_key {
             cmd.env("FRIDAE_MCP_KEY", k);
         }
+        if self.manager {
+            // the connectors of the user's Claude account
+            cmd.env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+        }
         if let Some(n) = self.auto_compact {
             cmd.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", n.to_string());
         }
@@ -2715,14 +2736,16 @@ impl ClaudeLaunch {
 /// One turn of a kept AI: the chat, its process, that process' part in this turn, the message, what the watch of the
 /// turn goes by, and whether it is the process' first.
 #[allow(clippy::too_many_arguments)]
-fn codex_launch(exe: PathBuf, servers: Value, prompt: String, body: String, workspace: PathBuf, toolbox: Option<crate::app_mcp::Wire>, model: Option<&str>, effort: Option<&str>, codex_home: Option<PathBuf>, images: Vec<PathBuf>) -> CodexLaunch {
-    CodexLaunch { exe, workspace, servers, model: model.owned(), effort: effort.owned(), toolbox, images, keys_on: paths::env_keys_on(), allowed: paths::allowed_commands(), codex_home, prompt, body }
+fn codex_launch(exe: PathBuf, servers: Value, prompt: String, body: String, workspace: PathBuf, toolbox: Option<crate::app_mcp::Wire>, model: Option<&str>, effort: Option<&str>, codex_home: Option<PathBuf>, images: Vec<PathBuf>, manager: bool) -> CodexLaunch {
+    CodexLaunch { exe, workspace, servers, model: model.owned(), effort: effort.owned(), toolbox, images, keys_on: paths::env_keys_on(), allowed: paths::allowed_commands(), codex_home, prompt, body, manager }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn cursor_launch(chat: &str, exe: PathBuf, mut servers: Value, prompt: String, body: String, workspace: PathBuf, toolbox: Option<crate::app_mcp::Wire>, project: Option<&str>, model: Option<&str>, second_dir: Option<&Path>) -> CursorLaunch {
+fn cursor_launch(chat: &str, exe: PathBuf, mut servers: Value, prompt: String, body: String, workspace: PathBuf, toolbox: Option<crate::app_mcp::Wire>, project: Option<&str>, model: Option<&str>, second_dir: Option<&Path>, manager: bool) -> CursorLaunch {
     crate::jobs::set(&mut servers, crate::caps::call_budget("cursor", false), Some(&crate::jobs::file(chat)));
-    CursorLaunch { exe, workspace, servers, toolbox, prompt, body, project: project.nonempty().owned(), model: model.owned(), folders: cursor::folders_for(second_dir) }
+    let mut folders = cursor::folders_for(second_dir);
+    if manager { folders = cursor::manager_folders(folders); }
+    CursorLaunch { exe, workspace, servers, toolbox, prompt, body, project: project.nonempty().owned(), model: model.owned(), folders }
 }
 
 /// A process per message that was started before its message: it waits for it on its stdin.
@@ -2752,6 +2775,9 @@ fn switches_for(selftest: bool, gemini: bool, overnight: bool) -> String {
     [(selftest, SELF_TEST_PROMPT), (gemini, GEMINI_PROMPT), (true, AUTOPILOT_PROMPT), (overnight, OVERNIGHT_PROMPT), (true, FULL_PROMPT)]
         .iter().filter(|(on, _)| *on).map(|(_, t)| *t).collect::<String>().replace("{work}", &PATHS.work.shown())
 }
+
+/// A manager's: it hands work out, so nothing of how work is done.
+fn manager_switches(overnight: bool) -> String { if overnight { OVERNIGHT_PROMPT.to_string() } else { String::new() } }
 
 #[derive(Clone, Copy)]
 struct Run<'a> {
@@ -2871,6 +2897,8 @@ struct CodexLaunch {
     codex_home: Option<PathBuf>,
     prompt: String,
     body: String,
+    /// a project's manager's (`manager::lock`)
+    manager: bool,
 }
 
 impl CodexLaunch {
@@ -2878,7 +2906,7 @@ impl CodexLaunch {
         let tb = self.toolbox.as_ref().map(|w| (&w.url, w.deferred));
         json!([
             self.exe, self.workspace, normalize_servers_for_key(&self.servers),
-            tb, self.keys_on, self.allowed, self.codex_home
+            tb, self.keys_on, self.allowed, self.codex_home, self.manager
         ])
         .to_string()
     }
@@ -2886,8 +2914,9 @@ impl CodexLaunch {
 
 impl CodexLaunch {
     fn spec(&self) -> crate::codex_live::Spec {
-        crate::codex_live::Spec { workspace: self.workspace.clone(), model: self.model.clone(), effort: self.effort.clone(), codex_home: self.codex_home.clone() }
+        crate::codex_live::Spec { workspace: self.workspace.clone(), model: self.model.clone(), effort: self.effort.clone(), codex_home: self.codex_home.clone(), manager: self.manager }
     }
+    fn limits(&self) -> Option<codex::Limits<'_>> { self.manager.then(|| codex::Limits { home: self.codex_home.as_deref() }) }
     fn homes(&self, cmd: &mut Command) {
         configure_child_cmd(cmd, "chatgpt");
         if let Some(dir) = &self.codex_home { accounts::codex_home(cmd, dir); }
@@ -2899,7 +2928,7 @@ impl Kept for CodexLaunch {
     fn key(&self) -> String { CodexLaunch::key(self) }
 
     fn start(&self, _session: Option<&str>, key: String) -> io::Result<Arc<Live>> {
-        let mut cmd = codex::app_server_command(&self.exe, &self.workspace, &self.servers, self.toolbox.as_ref());
+        let mut cmd = codex::app_server_command(&self.exe, &self.workspace, &self.servers, self.toolbox.as_ref(), self.limits().as_ref());
         self.homes(&mut cmd);
         let live = Live::start_as(cmd, key, "chatgpt", crate::codex_live::stray)?;
         live.set_state(Arc::new(crate::codex_live::CodexState::default()));
@@ -2916,6 +2945,7 @@ impl Kept for CodexLaunch {
             self.effort.as_deref(),
             self.toolbox.as_ref(),
             &self.images,
+            self.limits().as_ref(),
         );
         self.homes(&mut cmd);
         (cmd, text.to_string())
@@ -2977,6 +3007,8 @@ struct GeminiSettings<'a> {
     home: &'a Path,
     data_dir: Option<&'a Path>,
     home_env: Option<&'a Path>,
+    /// a project's manager's (`manager::lock`)
+    manager: bool,
 }
 
 impl GeminiLaunch {
@@ -2990,6 +3022,7 @@ impl GeminiLaunch {
             secrets: paths::app_secrets(),
             agent_dir: s.data_dir.map(Path::to_path_buf).unwrap_or_else(|| s.home.join(".gemini")).join("antigravity-cli"),
             images: s.guarded.get("gemini_images").and_then(Value::as_bool).unwrap_or(true),
+            manager: s.manager,
         };
         let mut servers = s.servers.clone();
         if let (Some(file), true) = (s.pictures, servers["rbxkit"].is_object()) {
@@ -3026,6 +3059,9 @@ impl GeminiLaunch {
         if let Some(d) = &self.data_dir {
             cmd.arg("--gemini-dir").arg(d);
         }
+        if self.spec.rules.manager {
+            cmd.args(["--agent", antigravity::MANAGER, "--cli_dir_name", antigravity::MANAGER]);
+        }
         cmd.current_dir(&self.spec.cwd);
         configure_child_cmd(&mut cmd, "gemini");
         sanitize_gemini_shell(&mut cmd);
@@ -3049,7 +3085,7 @@ impl GeminiLaunch {
         json!([
             self.exe, os_args_lossy(&self.first), self.data_dir, self.home, self.own_home, self.spec.cwd,
             normalize_servers_for_key(&self.spec.servers), r.agent_id, r.servers, r.agent_dir,
-            self.spec.pictures, self.keys_on, self.guarded, toolbox_print(&self.spec)
+            self.spec.pictures, self.keys_on, self.guarded, toolbox_print(&self.spec), r.manager
         ])
         .to_string()
     }
@@ -3200,6 +3236,8 @@ impl Kept for GeminiLaunch {
                 spawn_close(Some(live));
             }
         }
+        // (a manager's agy without these would have every tool: then it is not started at all)
+        if self.spec.rules.manager { antigravity::manager_files(&self.spec.rules.agent_dir)?; }
         Live::start_as(self.command(), key, "gemini", crate::acp::stray)
     }
 
@@ -3216,8 +3254,10 @@ impl Kept for GeminiLaunch {
         if s.toolbox.is_some() {
             servers[crate::app_mcp::SERVER_NAME] = crate::app_mcp::bridge_entry();
         }
+        // (its limits are in the arguments as well)
+        if s.rules.manager && cfg!(not(test)) && let Err(e) = antigravity::manager_files(&s.rules.agent_dir) { eprintln!("[manager] Gemini's agent file: {e}"); }
         let mut cmd = Command::new(&self.exe);
-        cmd.args(&self.first).args(antigravity::turn_args(&s.cwd, &servers, session, s.model.as_deref(), s.effort.as_deref()));
+        cmd.args(&self.first).args(antigravity::turn_args(&s.cwd, &servers, session, s.model.as_deref(), s.effort.as_deref(), s.rules.manager));
         cmd.current_dir(&s.cwd);
         configure_child_cmd(&mut cmd, "gemini");
         sanitize_gemini_shell(&mut cmd);
@@ -3334,7 +3374,7 @@ fn toolbox_on_process(cmd: &mut Command, wire: Option<&crate::app_mcp::Wire>, se
     for (k, v) in w.bridge_env() {
         cmd.env(k, v);
     }
-    if session.is_some() { text.to_string() } else { crate::app_mcp::instructions::prompt_prefix_for(text, w.deferred) }
+    if session.is_some() { text.to_string() } else { crate::app_mcp::instructions::prompt_prefix_for(text, w.deferred, w.manager) }
 }
 
 fn toolbox_print(spec: &crate::acp::Spec) -> Value {
@@ -5745,6 +5785,12 @@ impl Agent {
         workspace: &Path,
         has_session: bool,
     ) -> String {
+        if crate::manager::lock::locked(&self.id) {
+            // what else a chat is told is of doing the work: it would contradict what a manager is told
+            if kind != "claude" { let _ = fs::create_dir_all(workspace); }
+            let here = project.and(self.work_folder()).filter(|h| Path::new(h).is_dir());
+            return crate::manager::lock::instructions(&self.id, kind, here.as_deref().or(project)) + switches + &about_you_part(&PATHS.home) + &house_rules(&PATHS.home, project);
+        }
         let mut prompt = SYSTEM_PROMPT.to_string() + switches;
         let roblox = roblox_for(&self.id, project);
         // the folder the AI works in: the project's folder in the chat's worktree when it has one
@@ -6108,13 +6154,17 @@ impl Agent {
             }
             self.put("account", json!({"account": 1}));
         }
+        let manager = crate::manager::lock::locked(&self.id);
+        // (a compaction is no message to it: what it is to hear goes with the next one)
+        let tell_again = !(compacting.is_some() && kind == "chatgpt") && self.keep_limits(&kind, manager);
         if compacting.is_some() && { let st = self.lock(); st.session.is_none() || st.handover.is_some() } {
             return self.end_compact_turn(false, Some(COMPACT_EMPTY.to_string()));
         }
         text = expand_feature_command(&text);
+        if manager && compacting.is_none() && !text.trim_start().starts_with('/') { text += crate::manager::lock::REMINDER; }
         let body = text.clone();
         text = with_handover(&self.lock(), &text);
-        let switches = switches_for(selftest, gemini, ask.overnight);
+        let switches = if manager { manager_switches(ask.overnight) } else { switches_for(selftest, gemini, ask.overnight) };
         // `project` is the project the chat is in (its board, notes and rules); `here` is the folder its AI works in,
         // the project's folder in the chat's worktree when it has one
         let (project, here, role, expert_text, session, last_turn_ai, last_session_seen, last_now_hash, last_switches_hash) = {
@@ -6157,6 +6207,7 @@ impl Agent {
             text = match &session {
                 _ if kind == "opencode" || compacting.is_some() => text,
                 None => antigravity::with_instructions(&prompt, &text),
+                Some(_) if tell_again => antigravity::with_instructions(&prompt, &text),
                 Some(_) if send_switches => antigravity::with_instructions(&switches, &text),
                 Some(_) => text,
             };
@@ -6195,7 +6246,7 @@ impl Agent {
                 }
                 start_running(&mut st, None, None);
             }
-            let spec = self.opencode_spec(servers, prompt, workspace, toolbox, model, session, text);
+            let spec = self.opencode_spec(servers, prompt, workspace, toolbox, model, session, text, manager);
             let me = self.clone();
             thread::spawn(move || me.read_opencode(spec, second_dir));
             return;
@@ -6203,16 +6254,16 @@ impl Agent {
         self.lock().hook_workspace = (kind == "gemini").then(|| workspace.clone());
         match kind.as_str() {
             "gemini" => {
-                let launch = self.gemini_launch(&exe, servers, prompt, body, &workspace, toolbox.as_ref(), model, effort, second_dir.as_deref());
+                let launch = self.gemini_launch(&exe, servers, prompt, body, &workspace, toolbox.as_ref(), model, effort, second_dir.as_deref(), manager);
                 self.kept_turn(&launch, &text);
             }
             "chatgpt" => {
                 let images: Vec<PathBuf> = infos.iter().filter(|i| i.kind == "image").map(|i| PathBuf::from(&i.read)).collect();
-                let launch = codex_launch(exe, servers, prompt, body, workspace, toolbox, model, effort, second_dir, images);
+                let launch = codex_launch(exe, servers, prompt, body, workspace, toolbox, model, effort, second_dir, images, manager);
                 self.kept_turn(&launch, &text);
             }
             "cursor" => {
-                let launch = cursor_launch(&self.id, exe, servers, prompt, body, workspace, toolbox, project.as_deref(), model, second_dir.as_deref());
+                let launch = cursor_launch(&self.id, exe, servers, prompt, body, workspace, toolbox, project.as_deref(), model, second_dir.as_deref(), manager);
                 #[cfg(test)]
                 if LAUNCHES_FOR_TEST.with(|l| l.borrow().is_some()) {
                     return self.noted_for_test(String::new(), None, launch.per_turn(None, &text));
@@ -6236,7 +6287,7 @@ impl Agent {
                         text = format!("{}\n\n{text}", same_ai_handover(&history));
                     }
                 }
-                let launch = self.claude_launch(&exe, servers, prompt, toolbox.as_ref(), project.as_deref(), model, effort, second_dir.as_deref());
+                let launch = self.claude_launch(&exe, servers, prompt, toolbox.as_ref(), project.as_deref(), model, effort, second_dir.as_deref(), manager);
                 self.kept_turn(&launch, &text);
             }
         }
@@ -6408,6 +6459,24 @@ impl Agent {
         crate::caps::of(&ai).live && wanted && !per_turn_forced(&ai) && self.lock().live_fails < LIVE_FAILS
     }
 
+    /// The chat became a project's manager, or is none any more, and its conversation was made as the other. Gemini keeps a
+    /// conversation with the tools it began with, and Cursor keeps a manager's in another folder: there the chat goes on in
+    /// a new one, handed what was said. Codex takes its limits from the process and hears its instructions once: true when
+    /// it is to hear them again. (Claude and OpenCode are given both each time.)
+    fn keep_limits(&self, kind: &str, manager: bool) -> bool {
+        let left = {
+            let mut st = self.lock();
+            if mem::replace(&mut st.limited, manager) == manager || st.session.is_none() { return false; }
+            if !matches!(kind, "gemini" | "cursor") { return kind == "chatgpt"; }
+            handover_before_last_user(&mut st, ai_label(kind), true);
+            st.session = None;
+            take_live(&mut st)
+        };
+        spawn_close(left);
+        self.save();
+        false
+    }
+
     /// The tools a turn's AI has, and `switches` with what belongs to them.
     fn servers_for(&self, tool_folder: Option<&str>, project: Option<&str>, role: Option<&str>, switches: String) -> (Value, String) {
         let mut servers = mcp_servers(&self.id, &self.name(), tool_folder, role);
@@ -6422,13 +6491,13 @@ impl Agent {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn claude_launch(&self, exe: &Path, mut servers: Value, mut prompt: String, toolbox: Option<&crate::app_mcp::Wire>, folder: Option<&str>, model: Option<&str>, effort: Option<&str>, config_dir: Option<&Path>) -> ClaudeLaunch {
+    fn claude_launch(&self, exe: &Path, mut servers: Value, mut prompt: String, toolbox: Option<&crate::app_mcp::Wire>, folder: Option<&str>, model: Option<&str>, effort: Option<&str>, config_dir: Option<&Path>, manager: bool) -> ClaudeLaunch {
         if claude_home().is_some() {
             servers["rbxkit"]["env"]["HOME"] = json!(paths::home_dir().shown());
         }
         if let Some(w) = toolbox {
             servers[crate::app_mcp::SERVER_NAME] = claude_toolbox_entry(w);
-            prompt += &crate::app_mcp::instructions::system_text();
+            prompt += &crate::app_mcp::instructions::system_text(w.manager);
         }
         let mut launch = ClaudeLaunch::new(&ClaudeSettings {
             exe, mcp_config: &write_mcp_config(&self.id, &servers), servers: &servers,
@@ -6436,7 +6505,7 @@ impl Agent {
             prompt: &prompt, prompt_file: &write_prompt_file(&self.id, &prompt),
             kit: &PATHS.kit, project: folder, model, effort, work: &PATHS.work,
             keys_on: paths::env_keys_on(), config_dir,
-            settings: crate::steer::claude_settings(&self.id).as_deref(),
+            settings: crate::steer::claude_settings(&self.id).as_deref(), manager,
         });
         launch.toolbox(toolbox);
         launch.auto_compact = paths::compact_after();
@@ -6444,7 +6513,7 @@ impl Agent {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn gemini_launch(&self, exe: &Path, mut servers: Value, prompt: String, body: String, workspace: &Path, toolbox: Option<&crate::app_mcp::Wire>, model: Option<&str>, effort: Option<&str>, second_dir: Option<&Path>) -> GeminiLaunch {
+    fn gemini_launch(&self, exe: &Path, mut servers: Value, prompt: String, body: String, workspace: &Path, toolbox: Option<&crate::app_mcp::Wire>, model: Option<&str>, effort: Option<&str>, second_dir: Option<&Path>, manager: bool) -> GeminiLaunch {
         let pictures = PATHS.work.join("tool-pictures").join(format!("{}.jsonl", paths::base_name(&self.id)));
         let jobs = crate::jobs::file(&self.id);
         let agy_home = second_dir.map(Path::to_path_buf).or_else(agy_home);
@@ -6478,7 +6547,7 @@ impl Agent {
             pictures: Some(&pictures), jobs: Some(&jobs),
             guarded: &paths::guarded_settings(), keys_on: paths::env_keys_on(),
             home: &agy_home.clone().unwrap_or_else(paths::home_dir),
-            data_dir: agy_dir().filter(|_| second_dir.is_none()).as_deref(), home_env: second_dir,
+            data_dir: agy_dir().filter(|_| second_dir.is_none()).as_deref(), home_env: second_dir, manager,
         });
         launch.own_home = agy_home.filter(|_| second_dir.is_none());
         (launch.prompt, launch.body) = (prompt, body);
@@ -6487,11 +6556,11 @@ impl Agent {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn opencode_spec(&self, servers: Value, prompt: String, location: PathBuf, toolbox: Option<crate::app_mcp::Wire>, model: Option<&str>, session: Option<String>, text: String) -> opencode::Spec {
+    fn opencode_spec(&self, servers: Value, prompt: String, location: PathBuf, toolbox: Option<crate::app_mcp::Wire>, model: Option<&str>, session: Option<String>, text: String, manager: bool) -> opencode::Spec {
         opencode::Spec {
             agent_id: self.id.clone(), title: format!("Fridae · {}", self.name()), location, servers, session, model: model.owned(),
-            instructions: if toolbox.is_some() { format!("{prompt}{}", crate::app_mcp::instructions::system_text()) } else { prompt },
-            text, toolbox,
+            instructions: if let Some(w) = &toolbox { format!("{prompt}{}", crate::app_mcp::instructions::system_text(w.manager)) } else { prompt },
+            text, toolbox, manager,
         }
     }
 
@@ -6547,9 +6616,18 @@ impl Agent {
             let st = self.lock();
             (st.project.clone().filter(|p| Path::new(p).is_dir()), work_of(&st).filter(|p| Path::new(p).is_dir()), st.role.clone(), st.expert_text.clone(), st.session.clone())
         };
+        let manager = crate::manager::lock::locked(&self.id);
+        // (Codex goes on in the same conversation, and is told with its next message)
+        let session = if kind != "chatgpt" && session.is_some() {
+            self.lock().no_message_yet = true;
+            self.keep_limits(&kind, manager);
+            let mut st = self.lock();
+            st.no_message_yet = false;
+            st.session.clone()
+        } else { session };
         if kind == "claude" && session.as_deref().is_some_and(|s| !claude_transcript_valid(second.as_deref(), s)) { return None; }
         let tool_folder = if self.tree().is_some_and(|t| t.is_jj()) { here.as_deref() } else { project.as_deref() };
-        let (mut servers, switches) = self.servers_for(tool_folder, project.as_deref(), role.as_deref(), switches_for(false, false, false));
+        let (mut servers, switches) = self.servers_for(tool_folder, project.as_deref(), role.as_deref(), if manager { manager_switches(false) } else { switches_for(false, false, false) });
         let toolbox = self.toolbox_wire(&kind);
         let workspace = match (kind.as_str(), &here) {
             ("cursor", _) => cursor::workspace(&self.id),
@@ -6559,15 +6637,15 @@ impl Agent {
         let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert.as_deref(), second.as_deref(), &mut servers, &workspace, session.is_some());
         let (model, effort, folder) = (model.as_deref(), effort.as_deref(), here.as_deref());
         match kind.as_str() {
-            "claude" => self.open_ahead(&self.claude_launch(&exe, servers, prompt, toolbox.as_ref(), folder, model, effort, second.as_deref()), session.as_deref()),
-            "chatgpt" => self.open_ahead(&codex_launch(exe, servers, prompt, String::new(), workspace, toolbox, model, effort, second, Vec::new()), session.as_deref()),
+            "claude" => self.open_ahead(&self.claude_launch(&exe, servers, prompt, toolbox.as_ref(), folder, model, effort, second.as_deref(), manager), session.as_deref()),
+            "chatgpt" => self.open_ahead(&codex_launch(exe, servers, prompt, String::new(), workspace, toolbox, model, effort, second, Vec::new(), manager), session.as_deref()),
             "gemini" => {
                 self.lock().hook_workspace = Some(workspace.clone());
-                self.open_ahead(&self.gemini_launch(&exe, servers, prompt, String::new(), &workspace, toolbox.as_ref(), model, effort, second.as_deref()), session.as_deref());
+                self.open_ahead(&self.gemini_launch(&exe, servers, prompt, String::new(), &workspace, toolbox.as_ref(), model, effort, second.as_deref(), manager), session.as_deref());
             }
-            "opencode" => { let _ = opencode::open(&self.opencode_spec(servers, prompt, workspace, toolbox, model, session, String::new()), second.as_deref()); }
+            "opencode" => { let _ = opencode::open(&self.opencode_spec(servers, prompt, workspace, toolbox, model, session, String::new(), manager), second.as_deref()); }
             "cursor" => {
-                let launch = cursor_launch(&self.id, exe, servers, prompt, String::new(), workspace, toolbox, folder, model, second.as_deref());
+                let launch = cursor_launch(&self.id, exe, servers, prompt, String::new(), workspace, toolbox, folder, model, second.as_deref(), manager);
                 if session.as_deref().is_some_and(|s| cursor::kept_chat_in(&launch.folders.0, s)) { return None; }
                 let ahead = Ahead::start(launch.per_turn(session.as_deref(), "").0, "cursor")?;
                 let late = { let mut st = self.lock(); if not_free(&st) || st.closed || shutting() { Some(ahead) } else { st.ahead.replace(ahead) } };
@@ -6852,7 +6930,7 @@ impl Agent {
         #[cfg(test)]
         if let Some(url) = TOOLBOX_FOR_TEST.with(|t| t.borrow().clone()) {
             let raw = crate::app_mcp::keys::global().prepare(&self.id, kind, self.is_subagent()).raw;
-            return Some(crate::app_mcp::Wire { url, raw, deferred: kind == "gemini" });
+            return Some(crate::app_mcp::Wire { url, raw, deferred: kind == "gemini", manager: crate::manager::lock::locked(&self.id) });
         }
         crate::app_mcp::wire_for(&self.id, kind, self.is_subagent())
     }
@@ -8989,6 +9067,7 @@ pub fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<A
         st.turned = true;
         st.named = true;
         st.session = s_opt(&d, "session");
+        st.limited = b_or(&d, "limited");
         st.project = s_opt(&d, "project");
         st.role = s_opt(&d, "role");
         st.expert = s_opt(&d, "expert");
@@ -10013,6 +10092,8 @@ fn sort_for(agent_id: &str, project: Option<&str>) -> &'static str {
 
 fn mcp_servers(agent_id: &str, agent_name: &str, project: Option<&str>, role: Option<&str>) -> Value {
     #[allow(unused_mut)]
+    let manager = crate::manager::lock::locked(agent_id);
+    let role = if manager { Some(crate::manager::lock::ROLE) } else { role };
     let mut servers = mcp_servers_with(agent_id, agent_name, project, role, no_studio(), roblox_for(agent_id, project));
     #[cfg(debug_assertions)]
     if let Some(script) = env::var_os("FRIDAE_STUDIO_STANDIN").nonempty() {
@@ -10027,6 +10108,7 @@ fn mcp_servers(agent_id: &str, agent_name: &str, project: Option<&str>, role: Op
             obj.entry(k).or_insert(v);
         }
     }
+    if manager { crate::manager::lock::keep_servers(&mut servers); }
     servers
 }
 

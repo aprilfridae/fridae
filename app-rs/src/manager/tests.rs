@@ -1,5 +1,5 @@
 use super::*;
-use crate::app_mcp::{drop_chat, tools::testing::*};
+use crate::app_mcp::{drop_chat, exposure::Mode, http::shown, tools::testing::*};
 
 /// A project with a manager, its chat, and what is needed to take both away again.
 pub(crate) struct Rig { pub(crate) project: String, pub(crate) chat: String }
@@ -790,6 +790,73 @@ fn a_deleted_project_starts_nothing_while_its_chats_are_stopped() {
     assert!(!fs::read_to_string(file()).unwrap().contains("manager-deleted"));
     assert!(bus_since(n).iter().any(|e| e["kind"] == "manager" && e["manager"]["on"] == false) && bus_since(n).iter().any(|e| e["kind"] == "projects_changed"));
 }
+
+// ------------------------------------------------------------------------------------------------- what it may not do
+
+/// The tools of Fridae's own that a manager has not got. One that is new belongs here or in `lock::TOOLS`.
+const NOT_ITS: [&str; 5] = ["chat_wait", "worktree_swarm", "execute_code", "background_jobs", "request_secret"];
+
+#[test]
+fn a_manager_has_fridaes_tools_for_handing_out_and_none_for_doing() {
+    let _s = serial();
+    let r = Rig::new("lock");
+    let a = agents::get(&r.chat).unwrap();
+    a.set_running_for_test(true);
+    // each tool is one or the other, so a new one is a decision
+    for d in crate::app_mcp::listable() {
+        if d.name.starts_with("director_") { assert!(lock::refuses(&r.chat, d.name), "{}", d.name); continue; }
+        assert_eq!(lock::refuses(&r.chat, d.name), NOT_ITS.contains(&d.name), "{}: may a manager have it?", d.name);
+    }
+    for (name, args) in [("execute_code", json!({"code": "print(1)"})), ("worktree_swarm", json!({"action": "start", "tasks": [{"title": "a", "message": "b"}]})), ("background_jobs", json!({"action": "list"})), ("chat_wait", json!({"chatId": r.chat}))] {
+        // by its name, and by way of the tool that calls others
+        for got in [call(&a, name, args.clone()), call(&a, "tool_call", json!({"name": name, "arguments": args}))] {
+            let (code, why) = err(&got);
+            assert!(code == "capability_denied" && why.contains("project_manager"), "{name}: {code} {why}");
+        }
+        for mode in [Mode::Full, Mode::DeferredProxy] { assert!(!shown(&r.chat, mode).iter().any(|d| d.name == name), "{name} is listed"); }
+        let found = ok(&call(&a, "tool_search", json!({"query": name})));
+        assert!(!found["tools"].as_array().unwrap().iter().any(|t| t["name"] == name), "{name} is found: {found}");
+    }
+    for name in ["project_manager", "project_scripts", "cronjob", "chat_launch", "chat_send", "pull_request", "project_list"] { assert!(shown(&r.chat, Mode::Full).iter().any(|d| d.name == name), "{name}"); }
+    assert!(ok(&call(&a, "project_manager", json!({"action": "overview"})))["jobs"].is_array());
+    ok(&call(&a, "cronjob", json!({"action": "list"})));
+    ok(&call(&a, "tool_call", json!({"name": "project_list", "arguments": {}})));
+    // another chat has them all, and so has this one when it is no manager any more
+    let other = caller(true);
+    assert!(!lock::locked(&other.id) && shown(&other.id, Mode::Full).iter().any(|d| d.name == "execute_code"));
+    turn_off(&r.project);
+    assert!(!lock::locked(&r.chat) && NOT_ITS.iter().all(|n| shown(&r.chat, Mode::Full).iter().any(|d| d.name == *n)));
+    assert!(err(&call(&a, "background_jobs", json!({"action": "nonsense"}))).0 != "capability_denied");
+    drop_chat(&other);
+}
+
+#[test]
+fn a_bot_from_elsewhere_has_its_own_limits_and_not_these() {
+    let _s = serial();
+    let r = Rig::new("lock-bot");
+    let _b = crate::bots::tests::connected(200);
+    r.helped();
+    assert!(lock::locked(&r.chat), "one of the user's AIs answers, and the bot only helps");
+    r.by_bot();
+    assert!(!lock::locked(&r.chat), "the bot answers itself");
+}
+
+#[test]
+fn a_manager_is_told_how_to_hand_out_and_nothing_of_doing() {
+    let _s = serial();
+    let r = Rig::new("lock-words");
+    for ai in ["claude", "chatgpt", "gemini", "cursor", "opencode"] {
+        let said = lock::instructions(&r.chat, ai, Some("/work/lava"));
+        assert!(said.contains("YOU ARE THIS PROJECT'S MANAGER") && said.contains("The project's folder is /work/lava.") && said.contains("rbx_vault") && !said.contains('{'), "{said}");
+        for not in ["worktree_swarm", "execute_code", "rbx_image", "every shell command", "STATUS: CONTINUE          "] { assert!(!said.contains(not), "{ai}: {not}"); }
+        assert_eq!(said.contains("You have no shell, and with it neither files nor the web"), ai == "chatgpt");
+    }
+    let mut servers = json!({"rbxkit": {}, "fridae": {}, "github": {}, "Roblox_Studio": {}, "agy_fast": {}});
+    lock::keep_servers(&mut servers);
+    assert_eq!(servers, json!({"rbxkit": {}, "fridae": {}}));
+}
+
+// ------------------------------------------------------------------------------------------------- what its jobs ask
 
 /// A job whose chat asks the user something, by its own tool.
 fn asking_job(r: &Rig, title: &str) -> (Job, Arc<Agent>, String) {

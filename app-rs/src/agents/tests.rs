@@ -510,7 +510,7 @@ fn claudes_and_opencodes_tool_server_gets_no_budget() {
     }
     // Claude's launch hands the entry on as it is, and OpenCode's server is given `send`'s own
     let servers = test_servers(true);
-    let launch = ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None });
+    let launch = ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None, manager: false });
     assert!(!launch.key().contains("RBXKIT_CALL_BUDGET") && !launch.key().contains("FRIDAE_TOOL_JOBS"));
     assert_eq!((crate::caps::call_budget("claude", true), crate::caps::call_budget("opencode", false)), (None, None));
     // and only agents on an AI that cuts calls off are told what "not finished yet" means
@@ -965,7 +965,7 @@ fn claude_may_not_read_where_a_sign_in_or_a_key_is_kept() {
     assert_eq!(claude_rule("Read", r"C:\Users\a\AppData\Fridae Studios\github", true, true), "Read(//c/Users/a/AppData/Fridae Studios/github/**)");
     // and they reach Claude Code as deny rules (held in bypass mode too)
     let servers = json!({});
-    let s = ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &denied, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None };
+    let s = ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &denied, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None, manager: false };
     let args: Vec<String> = ClaudeLaunch::new(&s).args.iter().map(|a| a.to_string_lossy().to_string()).collect();
     let at = args.iter().position(|a| a == "--disallowedTools").unwrap();
     assert!(args[at..].contains(&claude_rule("Read", &crate::github::folder().display().to_string(), true, cfg!(windows))));
@@ -3147,7 +3147,7 @@ fn with_toolbox<T>(url: &str, f: impl FnOnce() -> T) -> T {
 
 fn toolbox_claude_launch() -> ClaudeLaunch {
     let servers = json!({"rbxkit": {"command": "python", "args": ["mcp.py"]}});
-    ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None })
+    ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None, manager: false })
 }
 
 /// Windows takes at most 32,767 characters on a command line, and a Studio turn's instructions with the overnight
@@ -3170,7 +3170,7 @@ fn claudes_instructions_go_in_a_file_never_on_the_command_line() {
 }
 
 fn wire(raw: &str, deferred: bool) -> crate::app_mcp::Wire {
-    crate::app_mcp::Wire { url: "http://127.0.0.1:4567/mcp".into(), raw: raw.into(), deferred }
+    crate::app_mcp::Wire { url: "http://127.0.0.1:4567/mcp".into(), raw: raw.into(), deferred, manager: false }
 }
 
 #[test]
@@ -4864,6 +4864,7 @@ fn spent_current_account_switches_proactively_and_chat_rename_keeps_gemini_key()
         home: &dir,
         data_dir: None,
         home_env: None,
+        manager: false,
     });
     assert_eq!(make(&s1).key(), make(&s2).key(), "renaming a chat must keep its kept Gemini ACP process alive");
 }
@@ -5142,4 +5143,90 @@ fn settled_chats_go_for_good_after_their_time_and_no_others() {
     assert!(get(&open.id).is_some() && chat_exists(&pinned.id) && chat_exists(&kept.id));
     for id in [&open.id, &pinned.id, &kept.id] { delete_chat(id); store.purge_chat(id); }
     let _ = fs::remove_dir_all(&config);
+}
+
+// ------------------------------------------------------------------------------------------ a project's manager
+
+/// One launch of a manager's chat on `ai`, and then one of the same chat once it is an ordinary one again.
+fn as_manager_and_after(ai: &str) -> (Arc<Agent>, LaunchForTest, LaunchForTest) {
+    let r = crate::manager::tests::Rig::new(&format!("launch-{ai}"));
+    let a = get(&r.chat).unwrap();
+    a.st.lock().unwrap().ai = Some(ai.into());
+    let its = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Edit the README yourself")).remove(0);
+    // (as its AI would have said: this is the conversation from now on)
+    { let mut st = a.st.lock().unwrap(); st.phase = TurnPhase::Idle; st.session = Some("s-its".into()); }
+    a.put("text", json!({"text": "Handed out."}));
+    a.put("done", json!({}));
+    crate::manager::turn_off(&r.project);
+    let after = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Now you do it")).remove(0);
+    (a, its, after)
+}
+
+#[test]
+fn a_manager_has_no_hands_on_any_ai_and_gets_them_back_when_it_is_none() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let pair = |args: &[String], a: &str, b: &str| args.windows(2).any(|w| w[0] == a && w[1] == b);
+    for ai in ["claude", "chatgpt", "gemini", "cursor"] {
+        let (a, its, after) = as_manager_and_after(ai);
+        let (on, off) = (&its.3, &after.3);
+        match ai {
+            "claude" => {
+                assert!(pair(on, "--tools", "Read,Glob,Grep,WebSearch,WebFetch"), "{on:?}");
+                let allowed = |args: &[String]| -> Vec<String> { args.iter().skip_while(|x| *x != "--allowedTools").skip(1).take_while(|x| !x.starts_with("--")).cloned().collect() };
+                assert_eq!(allowed(on), ["mcp__fridae", "mcp__rbxkit", "Read", "Glob", "Grep", "WebSearch", "WebFetch"]);
+                assert_eq!(env_of(&its, "ENABLE_CLAUDEAI_MCP_SERVERS"), Some(Some("false".into())));
+                assert!(!off.contains(&"--tools".to_string()) && allowed(off).contains(&"Write".to_string()) && env_of(&after, "ENABLE_CLAUDEAI_MCP_SERVERS").is_none());
+            }
+            "chatgpt" => {
+                assert!(pair(on, "--disable", "shell_tool") && pair(on, "-c", "sandbox_mode=\"read-only\"") && !on.iter().any(|x| x.contains("bypass")), "{on:?}");
+                assert!(!off.contains(&"--disable".to_string()) && off.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
+                let told = |l: &LaunchForTest| l.3.iter().any(|x| x.starts_with("developer_instructions=") && x.contains("worktree_swarm"));
+                assert!(!told(&its) && told(&after));
+            }
+            "gemini" => {
+                assert!(pair(on, "--agent", "fridae-manager") && !on.contains(&"--dangerously-skip-permissions".to_string()), "{on:?}");
+                assert!(!off.contains(&"--agent".to_string()) && off.contains(&"--dangerously-skip-permissions".to_string()));
+            }
+            _ => {
+                let folder = |l: &LaunchForTest| env_of(l, "CURSOR_CONFIG_DIR").flatten().unwrap();
+                assert!(folder(&its).ends_with("config-manager") && folder(&after).ends_with("config"));
+            }
+        }
+        if ai != "cursor" { assert_ne!(its.0, after.0, "{ai}: a process that is kept is not used for the other"); }
+        // what it is told, with every message once more
+        if ai != "claude" { assert!(its.4.contains("YOU ARE THIS PROJECT'S MANAGER") && !its.4.contains("FULL AUTO IS ON"), "{ai}"); }
+        assert!(its.4.contains("Edit the README yourself") && its.4.contains("[You are this project's manager:"), "{ai}: {}", its.4);
+        assert!(!after.4.contains("[You are this project's manager:"), "{ai}: {}", after.4);
+        // it goes on where a conversation can change, and else in a new one that is handed the talk
+        let st = a.st.lock().unwrap();
+        assert!(!st.limited);
+        if matches!(ai, "gemini" | "cursor") {
+            assert!(st.session.is_none() && after.4.contains("Handed out.") && after.4.contains("FULL AUTO IS ON"), "{ai}: {}", after.4);
+        } else { assert_eq!(st.session.as_deref(), Some("s-its"), "{ai}"); }
+        if ai == "chatgpt" { assert!(after.4.contains("FULL AUTO IS ON"), "told again: {}", after.4); }
+    }
+}
+
+#[test]
+fn a_managers_conversation_is_known_as_one_after_a_restart() {
+    let mut st = State { limited: true, ..State::default() };
+    assert_eq!(parse_json(&saved_extra(&st)).unwrap()["limited"], true);
+    st.limited = false;
+    assert!(parse_json(&saved_extra(&st)).unwrap().get("limited").is_none());
+}
+
+#[test]
+fn a_managers_command_goes_as_it_is_and_its_servers_are_ours_alone() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = crate::manager::tests::Rig::new("launch-words");
+    let a = get(&r.chat).unwrap();
+    a.st.lock().unwrap().ai = Some("claude".into());
+    let l = launches(&a, "/context");
+    assert_eq!(l[0].4, "/context");
+    let servers = mcp_servers(&a.id, "x", Some(&r.project), None);
+    let names: Vec<&String> = servers.as_object().unwrap().keys().collect();
+    assert_eq!(names, ["rbxkit"], "Fridae's own comes with the launch");
+    assert_eq!(servers["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"], "manager");
+    crate::manager::turn_off(&r.project);
+    assert_eq!(mcp_servers(&a.id, "x", Some(&r.project), None)["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"], "");
 }

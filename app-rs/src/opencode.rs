@@ -1458,6 +1458,8 @@ pub struct Spec {
     pub instructions: String,
     pub text: String,
     pub toolbox: Option<crate::app_mcp::Wire>,
+    /// for a project's manager: no shell and no writing (`manager::lock`)
+    pub manager: bool,
 }
 
 /// Terminal outcome of an OpenCode turn beyond streamed `Out` events.
@@ -1640,6 +1642,8 @@ pub fn open(spec: &Spec, account_dir: Option<&Path>) -> Result {
 fn chat_rules(spec: &Spec) -> Vec<Value> {
     let mut rules = permissions(&spec.agent_id, &spec.location, &protected(&paths::home_dir()));
     deny_secrets(&mut rules, &paths::app_secrets(), &spec.location);
+    // (the last rule that matches wins)
+    if spec.manager { push_actions(&mut rules, &["shell", "edit", "external_directory"], "*", "deny"); }
     rules
 }
 
@@ -3960,6 +3964,21 @@ mod tests {
     }
 
     #[test]
+    fn a_managers_opencode_reads_and_looks_up_and_changes_nothing() {
+        let location = Path::new("/kit/work");
+        let spec = |manager| Spec { agent_id: "c1".into(), title: "t".into(), location: location.into(), servers: json!({}), session: None, model: None, instructions: String::new(), text: String::new(), toolbox: None, manager };
+        let (its, any) = (chat_rules(&spec(true)), chat_rules(&spec(false)));
+        for (action, on) in [("shell", "git push"), ("shell", "ls"), ("edit", "README.md"), ("edit", "/kit/work/src/a.rs"), ("external_directory", "/tmp/x")] {
+            assert_eq!(decides(&its, action, on), "deny", "{action} {on}");
+            assert_eq!(decides(&any, action, on), "allow", "{action} {on}: another chat's");
+        }
+        assert_eq!(decides(&its, "read", "/kit/work/README.md"), "allow");
+        assert_eq!([decides(&its, "webfetch", "https://a.example"), decides(&its, "websearch", "x")], ["allow", "allow"]);
+        assert_eq!(decides(&its, &format!("{}fridae_project_manager", chat_prefix("c1")), "*"), "allow", "its own tool servers");
+        assert_eq!([decides(&its, "subagent", "*"), decides(&its, "execute", "*")], ["deny", "deny"]);
+    }
+
+    #[test]
     fn no_opencode_tool_reads_where_a_sign_in_or_a_key_is_kept() {
         let secrets = [PathBuf::from("/s/Fridae Studios/github"), PathBuf::from("/kit/config.json")];
         let location = Path::new("/kit/work");
@@ -4144,7 +4163,7 @@ mod tests {
 
     #[test]
     fn opencode_remote_server_named_per_chat() {
-        let w = crate::app_mcp::Wire { url: "http://127.0.0.1:5/mcp".into(), raw: "k-oc".into(), deferred: false };
+        let w = crate::app_mcp::Wire { url: "http://127.0.0.1:5/mcp".into(), raw: "k-oc".into(), deferred: false, manager: false };
         let cfg = servers_config("c1", &json!({}), &[], Some(&w));
         assert_eq!(cfg.len(), 1);
         assert_eq!(cfg[0].0, chat_prefix("c1") + "fridae");

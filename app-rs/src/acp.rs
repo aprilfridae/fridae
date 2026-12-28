@@ -38,6 +38,8 @@ pub struct Rules {
     pub secrets: Vec<PathBuf>,
     pub agent_dir: PathBuf,
     pub images: bool,
+    /// a project's manager's: it reads and uses our tools, and nothing else (`manager::lock`)
+    pub manager: bool,
 }
 
 /// Gate verdict for one permission request: decision, chat outputs, and optional next-turn note.
@@ -199,6 +201,9 @@ fn server_tool<'a>(name: &'a str, servers: &'a [String]) -> Option<(&'a str, &'a
         .filter(|(server, tool)| *server != "rbxkit" || tool.starts_with("rbx_"))
 }
 
+/// The tool server that `call_mcp_tool` goes to: how agy calls the tools it looks up first.
+fn called_server<'a>(name: &str, raw: &'a Value) -> Option<&'a str> { raw.str("ServerName").filter(|_| name == "call_mcp_tool") }
+
 /// Evaluates an ACP `session/request_permission` `toolCall` against `rules`.
 pub fn decide(tool: &Value, rules: &Rules, session: &str) -> Verdict {
     let nope = |m: String| Verdict::refuse(format!("{m} {STOPPED_THERE}"));
@@ -228,6 +233,14 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str) -> Verdict {
     };
     if let Ok(found) = &named && let Some(p) = found.iter().find(|p| secret(p)) {
         return nope(format!("Gemini tried to use {}, where Fridae keeps a sign-in or a key, which no AI may read or change, so it was refused.", p.display()));
+    }
+    if rules.manager {
+        let looks = reads || (!writes && kind == "fetch");
+        return if (looks && named.is_ok()) || called_server(name, raw).is_some_and(|s| rules.servers.iter().any(|o| o == s)) {
+            Verdict::allow()
+        } else {
+            nope(format!("This chat is the project's manager, which hands work out and does none itself, so \"{what}\" was refused."))
+        };
     }
     if raw["CommandLine"].is_string() || kind == "execute" || name == "run_command" { return Verdict::allow(); }
     let Ok(paths) = named else {
@@ -534,7 +547,7 @@ fn toolbox_server(w: &crate::app_mcp::Wire, http_ok: bool) -> Value {
 
 fn first_prompt(text: &str, toolbox: Option<&crate::app_mcp::Wire>, fresh: bool) -> String {
     match toolbox {
-        Some(w) if fresh => crate::app_mcp::instructions::prompt_prefix_for(text, w.deferred),
+        Some(w) if fresh => crate::app_mcp::instructions::prompt_prefix_for(text, w.deferred, w.manager),
         _ => text.to_string(),
     }
 }
@@ -973,6 +986,7 @@ mod tests {
             secrets: vec![root.join("support/github"), root.join("support/settings.json")],
             agent_dir: root.join("gemini/antigravity-cli"),
             images: true,
+            manager: false,
         };
         (r, root)
     }
@@ -990,6 +1004,28 @@ mod tests {
     /// agy's command, as recorded.
     fn command(line: &str) -> Value {
         call("run_command", "execute", json!({"CommandLine": line, "WaitMsBeforeAsync": 500}), &[])
+    }
+
+    #[test]
+    fn a_manager_reads_and_uses_its_own_tools_and_nothing_else() {
+        let (mut r, root) = rules();
+        r.manager = true;
+        r.servers = vec!["rbxkit".into(), "fridae".into()];
+        let may = |t: &Value| decide(t, &r, "s-1").allow;
+        let mcp = |server: &str, tool: &str| call("call_mcp_tool", "execute", json!({"ServerName": server, "ToolName": tool, "Arguments": {}}), &[]);
+        assert!(may(&read(&root.join("ws/README.md"))) && may(&call("search_web", "search", json!({"query": "a"}), &[])));
+        assert!(may(&call("read_url", "fetch", json!({"Url": "https://a.example/b"}), &[])));
+        assert!(may(&mcp("fridae", "project_manager")) && may(&mcp("rbxkit", "rbx_vault")) && may(&call("mcp_fridae_chat_send", "other", json!({}), &[])));
+        // another server's tool, also under one of our names, and one that only says it is
+        assert!(!may(&mcp("github", "push_files")) && !may(&call("run_command", "execute", json!({"ServerName": "fridae"}), &[])));
+        for t in [command("ls"), write(&root.join("ws/README.md")), write(&root.join("gemini/antigravity-cli/brain/s-1/task.md")), call("invoke_subagent", "other", json!({"TypeName": "self"}), &[]), call("run_workflow", "other", json!({}), &[]), call("generate_image", "other", json!({"Prompt": "x"}), &[])] {
+            let v = decide(&t, &r, "s-1");
+            assert!(!v.allow, "{t}");
+            assert!(v.note.unwrap().contains("project's manager"), "{t}");
+        }
+        assert!(!may(&read(&root.join("support/settings.json"))), "a sign-in stays unread");
+        r.manager = false;
+        assert!(decide(&command("ls"), &r, "s-1").allow);
     }
 
     /// agy's file read, as recorded.
@@ -1399,7 +1435,7 @@ mod tests {
 
     #[test]
     fn acp_http_when_advertised_else_bridge() {
-        let gemini = crate::app_mcp::Wire { url: "http://127.0.0.1:5/mcp".into(), raw: "k-acp".into(), deferred: true };
+        let gemini = crate::app_mcp::Wire { url: "http://127.0.0.1:5/mcp".into(), raw: "k-acp".into(), deferred: true, manager: false };
         assert_eq!(
             servers_param(&json!({}), Some(&gemini), true),
             json!([{"type": "http", "name": "fridae", "url": "http://127.0.0.1:5/mcp", "headers": [{"name": "Authorization", "value": "Bearer k-acp"}, {"name": "fridae-tool-exposure", "value": "deferred-proxy"}]}])
@@ -1425,7 +1461,7 @@ mod tests {
 
     #[test]
     fn the_first_prompt_of_a_session_carries_the_toolbox_instructions() {
-        let w = crate::app_mcp::Wire { url: "u".into(), raw: "k".into(), deferred: true };
+        let w = crate::app_mcp::Wire { url: "u".into(), raw: "k".into(), deferred: true, manager: false };
         let first = first_prompt("Rename it", Some(&w), true);
         assert!(first.starts_with("<fridae_toolbox_instructions>") && first.contains("Deferred Fridae tools") && first.ends_with("<user_request>\nRename it\n</user_request>"), "{first}");
         assert_eq!(first_prompt("Rename it", Some(&w), false), "Rename it", "a session that has them is not told again");
