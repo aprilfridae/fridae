@@ -19,7 +19,7 @@ import { shortsAccount } from "../promos/library";
 import { shortsCrumb, ShortsTools } from "../promos/ShortsTools";
 import { Skyline } from "../project/Skyline";
 import { ChangesIcon, Chevron, stroke } from "../ui/icons";
-import { askDeleteChat } from "../sidebar/DeleteChat";
+import { askDeleteChat, isBotChat } from "../sidebar/DeleteChat";
 import { exportChat } from "./convo";
 import { Stars } from "./Twinkle";
 import { RunState } from "./RunState";
@@ -303,7 +303,7 @@ function ChatActions({ p, label }: { p: any; label: string }) {
             askDeleteChat(p.id);
           }}
         >
-          <ActionIcon path="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" />{H.isHelper(p) ? "Delete expert" : "Delete chat"}{Chevron}
+          <ActionIcon path="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" />{H.isHelper(p) ? "Delete expert" : isBotChat(p.id) ? "Delete Bot" : "Delete chat"}{Chevron}
         </button>
   </>;
   const ai = H.chatAi(p);

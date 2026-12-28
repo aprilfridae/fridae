@@ -221,6 +221,8 @@ fn tools() -> Vec<Value> {
         tool("manager_start", "Start a job", "Give a piece of work to a new chat in the project. It starts at once, or by itself when a chat is free and the jobs it comes after are done.", false, json!({
             "project": of(), "title": s("A few words, as on a sticky note"), "message": s("The whole task. The chat knows nothing else: what to achieve and why, what was decided, how to check it"),
             "after": {"type": "array", "items": {"type": "string"}, "description": "Ids of jobs to be finished first"},
+            "chat": s("The id of an open chat of the project that knows the subject already: the work goes on there instead of in a new chat"),
+            "ai": {"type": "string", "enum": paths::AIS, "description": "Who does it. Leave it out for the user's best"}, "model": s("One of that AI's models, from fridae_capabilities"),
         }), &["project", "title", "message"]),
         tool("manager_send", "Message a job's chat", "Send a job's chat back to work, or answer its question.", false, json!({"project": of(), "job": job(), "message": s("")}), &["project", "job", "message"]),
         tool("manager_update", "Mark a job", "Say what a job is at: done, needs (the user has to answer) or stopped (also stops its chat).", false, json!({
@@ -302,7 +304,7 @@ fn call(who: &str, name: &str, args: &Value) -> Option<Result<Value>> {
         "manager_read" => job().map(|j| json!({"job": j.id, "title": j.title, "state": j.state, "reply": agents::get(&j.chat).map(|a| clamp_chars(a.last_reply().trim(), 30_000)).unwrap_or_else(|| format!("(Its chat is closed. What came of it: {})", j.note))})),
         "manager_start" => {
             let after = args["after"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
-            manager::start(p, Start { title: args.text("title").into(), message: clamp_chars(args.text("message"), 60_000), after, ..Default::default() }).map(|j| json!({"job": j.id, "state": j.state}))
+            manager::start(p, Start { title: args.text("title").into(), message: clamp_chars(args.text("message"), 60_000), after, chat: args.text("chat").into(), ai: match args.str("ai").nonempty() { Some(a) if paths::AIS.contains(&a) => Some(a.into()), Some(a) => return Some(Err(format!("There is no AI called {a}. It is one of {}.", paths::AIS.join(", ")))), None => None }, model: args.str("model").nonempty().owned(), effort: args.str("effort").filter(|e| agents::ALL_EFFORTS.contains(e)).owned(), ..Default::default() }).map(|j| json!({"job": j.id, "state": j.state}))
         }
         "manager_send" => manager::message_job(p, id, args.text("message")).map(|()| ok),
         "manager_update" => {

@@ -22,6 +22,7 @@ fn schema() -> Value {
         ("title", prop_str_max(60, "start: a few words, as on a sticky note.")),
         ("message", prop_str_max(MOST, "start: the whole task. The chat knows nothing else. update: the new one, for a job that still waits.")),
         ("after", prop_str_arr("start: ids of jobs to be finished first.")),
+        ("chatId", prop_str("start: an open chat of the project that knows the subject already. The work goes on there, not in a new chat.")),
         ("modelSelection", model_selection_prop()),
         ("state", prop_enum(&[DONE, NEEDS, STOPPED], "update.")),
         ("note", prop_str_max(300, "update: what came of it, or the question for the user, in a few words.")),
@@ -54,7 +55,7 @@ fn run(call: &Call, args: &Object) -> Outcome {
                 Some(_) => return Err(invalid("`after` takes job ids.")),
             };
             let (ai, model, effort, account) = selection_arg(args)?;
-            let j = manager::start(&m.seat(), manager::Start { title, message, after, ai, model, effort, account }).map_err(invalid)?;
+            let j = manager::start(&m.seat(), manager::Start { title, message, after, chat: opt_text(args, "chatId")?.unwrap_or_default(), ai, model, effort, account }).map_err(invalid)?;
             if !j.chat.is_empty() { call.links(vec![chat_chip(&j.chat, &j.title)]); }
             Ok(json!({"job": j.id, "title": j.title, "state": j.state, "chatId": j.chat, "link": (!j.chat.is_empty()).then(|| crate::app_mcp::chat_link(&j.chat, &j.title))}))
         }

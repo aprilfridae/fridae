@@ -137,6 +137,8 @@ pub(super) fn uuid() -> Result<String> {
 
 pub(super) const SLOW: &str = "Grok Bot did not answer in time.";
 const OUT: &str = "Grok Bot no longer knows this sign-in. Sign in again in Settings, Computers & Tools.";
+/// The account's dashboard service (plan and weekly pool), on the same server and sign-in as the Bots.
+const DASH: &str = "/aiserver.v1.DashboardService/";
 
 fn ask(method: &str, body: &Value) -> Result<Value> {
     let k = keys();
@@ -157,6 +159,32 @@ fn ask(method: &str, body: &Value) -> Result<Value> {
     }
 }
 
+/// A call to the account's dashboard service, with the sign-in the Bots use. These routes are not a public
+/// interface: a change on their side is reported plainly, never guessed at.
+fn dashboard(method: &str, body: &Value) -> Result<Value> {
+    let k = keys();
+    if k.access.is_empty() { bail!("Grok Bot is not connected. Sign in to it in Settings, Computers & Tools."); }
+    let r = CALLS.post(format!("{}{DASH}{method}", home())).header("Authorization", &format!("Bearer {}", k.access)).header("connect-protocol-version", "1")
+        .header("x-cursor-client-type", "sand").header("x-cursor-client-version", AS_APP).header("x-sand-box-namespace", "prod").send_json(body)
+        .map_err(|e| match e { ureq::Error::Timeout(_) => SLOW.to_string(), _ => "Grok Bot could not be reached.".to_string() })?;
+    let code = r.status().as_u16();
+    let v: Value = serde_json::from_reader(r.into_body().into_reader().take(16 << 20)).unwrap_or_default();
+    match code {
+        200 => Ok(v),
+        401 => bail!("{OUT}"),
+        _ => bail!("Grok Bot did not report its usage (error {code})."),
+    }
+}
+
+/// Grok Bot's weekly pool: `GetCurrentPeriodUsage` (the pool's percentage) and `GetPlanInfo` (the plan and its
+/// reset time). The pool is shared with Grok Build and the Grok apps; a missing plan still gives the pool.
+pub fn usage() -> Result<(Value, Value)> {
+    renew();
+    let period = dashboard("GetCurrentPeriodUsage", &json!({}))?;
+    let plan = dashboard("GetPlanInfo", &json!({})).unwrap_or(Value::Null);
+    Ok((period, plan))
+}
+
 /// The user's Bots there: (id, name, what they were told they are).
 fn all() -> Result<Vec<(String, String, String)>> { Ok(ask("ListGrokBotAgents", &json!({}))?.items("agents").filter(|a| a["viewerIsOwner"] != false).map(|a| (a.text("agentId").to_string(), a.text("name").to_string(), a.text("description").to_string())).filter(|a| !a.0.is_empty()).collect()) }
 /// How a Bot that this app made for a project is known again. (Two computers may each have a project of the same name: a
@@ -164,6 +192,13 @@ fn all() -> Result<Vec<(String, String, String)>> { Ok(ask("ListGrokBotAgents", 
 fn mine(seat: &str) -> String {
     let app = change(|all| { if all.mark.is_empty() { all.mark = paths::random_hex(4); } all.mark.clone() });
     format!("[fridae {app} {}]", manager::seat_id(seat))
+}
+/// Another computer of the user's has made this project's Bot already. A project has one, whatever number of computers it is
+/// on, so none is made here ahead of time. (Written to here all the same, it is: that computer may be off.)
+pub fn made_elsewhere(seat: &str) -> bool {
+    let Some(m) = manager::of_project(seat).filter(|m| m.id.is_empty()) else { return false };
+    let tag = mine(seat);
+    all().is_ok_and(|there| there.iter().any(|(_, n, d)| n.eq_ignore_ascii_case(&m.bot.name) && d.contains("[fridae ") && !d.contains(&tag)) && !there.iter().any(|(_, _, d)| d.contains(&tag)))
 }
 /// The user's own first Bot.
 pub(super) fn main_bot() -> Result<String> { ask("GetGrokBotUserRuntimeSettings", &json!({}))?["settings"].str("mainAgentId").nonempty().owned().ok_or_else(|| "Your account has no Grok Bot yet. Open Grok Bot once, then try again.".into()) }
@@ -199,9 +234,14 @@ pub fn ensure(seat: &str) -> Result<String> {
         Some(id) => ask("UpdateGrokBotAgent", &json!({"id": id, "description": what, "partialUpdate": true})).map(|_| id),
         None => {
             manager::bot_is(seat, manager::MAKING, "");
-            let id = uuid()?;
-            ask("CreateGrokBotTemporalAgent", &json!({"agentId": id, "name": name, "title": "", "description": what, "harness": "GROK_BOT_AGENT_HARNESS_TEMPORAL", "introductionSuppressed": true, "avatarShape": "blob"}))
-                .map(|v| v["agent"].str("agentId").unwrap_or(&id).to_string())
+            // (a retry after a lost answer sends the id of the first try: the service then finds the Bot, not a second one)
+            let id = match m.bot.pending.as_str() { "" => uuid()?, p => p.to_string() };
+            manager::bot_pending(seat, &id);
+            match ask("CreateGrokBotTemporalAgent", &json!({"agentId": id, "name": name, "title": "", "description": what, "harness": "GROK_BOT_AGENT_HARNESS_TEMPORAL", "introductionSuppressed": true, "avatarShape": "blob"})) {
+                Ok(v) => Ok(v["agent"].str("agentId").unwrap_or(&id).to_string()),
+                Err(e) if e.contains("(error 409)") && all()?.iter().any(|a| a.0 == id) => Ok(id),
+                Err(e) => Err(e),
+            }
         }
     };
     match made {
@@ -530,11 +570,14 @@ fn carry_out(seat: &str, chat: &str, wants: &[Value]) {
 /// What goes to a project's Bot: the words, and how its work stands, so it never has to ask first.
 pub(super) fn message(seat: &str, text: &str) -> String {
     let Some(m) = manager::of_project(seat) else { return text.into() };
-    let open = m.jobs.iter().filter(|j| j.state != manager::DONE).chain(m.jobs.iter().rev().filter(|j| j.state == manager::DONE).take(5));
+    let open = m.jobs.iter().filter(|j| j.state != manager::DONE).chain(m.jobs.iter().rev().filter(|j| j.state == manager::DONE).take(12));
+    // (chats of the project that no job of the Bot's is about: it can give them work too, `start` with "chat")
+    let others: Vec<String> = manager::other_chats(seat).into_iter().take(12).map(|(id, name)| format!("{id} \"{}\"", clamp_chars(&name, 60))).collect();
     let jobs: Vec<String> = open.take(25).map(|j| format!("{} \"{}\" {}{}", j.id, j.title, j.state, if j.note.is_empty() { String::new() } else { format!(" ({})", clamp_chars(&j.note, 120)) })).collect();
     let runs: Vec<String> = crate::routines::due().iter().filter(|d| projects::same(d.text("project"), manager::folder(seat))).take(15).map(|d| format!("{} \"{}\" {}{}", d.text("id"), d.text("name"), d.text("when"), if d["next"].is_null() { " (paused)" } else { "" })).collect();
     let mut now = String::new();
     if !jobs.is_empty() { now += &format!("\nJobs: {}", jobs.join("; ")); }
+    if !others.is_empty() { now += &format!("\nOther open chats: {}", others.join("; ")); }
     if !runs.is_empty() { now += &format!("\nRoutines: {}", runs.join("; ")); }
     if now.is_empty() { text.into() } else { format!("{text}\n\n[From Fridae, not the user. How things stand:{now}]") }
 }

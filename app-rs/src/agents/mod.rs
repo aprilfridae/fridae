@@ -4922,10 +4922,12 @@ impl Agent {
     }
 
     pub fn save(&self) {
+        // (asked before this chat is held: the managers are held while they look at chats)
+        let of_a_bot = crate::manager::is_manager(&self.id);
         let (rec, closed) = {
             let st = self.lock();
             let user_count = st.log.user_count();
-            if st.purged || st.role.as_deref() == Some(GEMINI_HELPER) || (!st.persistent && user_count == 0) {
+            if st.purged || st.role.as_deref() == Some(GEMINI_HELPER) || (!st.persistent && !of_a_bot && user_count == 0) {
                 return;
             }
             let queued = saved_queue(&st.queue);
@@ -5724,6 +5726,7 @@ impl Agent {
         }
         prompt += &team_prompt(self, roblox);
         prompt += &crate::manager::prompt(&self.id);
+        if project.is_some() && !self.is_subagent() { prompt += crate::bots::for_chats(&self.id); }
         if role.is_none() {
             prompt += FEATURES_PROMPT;
         }
@@ -8414,8 +8417,9 @@ pub fn remember_open() {
     let ids: Vec<String> = agents()
         .iter()
         .filter(|a| {
+            let of_a_bot = crate::manager::is_manager(&a.id);
             let st = a.lock();
-            (st.log.user_count() > 0 || st.persistent) && !is_helper(&st)
+            (st.log.user_count() > 0 || st.persistent || of_a_bot) && !is_helper(&st)
         })
         .map(|a| a.id.clone())
         .collect();
@@ -8427,7 +8431,17 @@ fn saved_helper(d: &Value) -> bool {
     d["parent"].is_string() || d["team"].is_string()
 }
 
-fn chat_exists(chat_id: &str) -> bool {
+/// The model an AI is offered with first: its best one for ordinary work, as the model menu has it.
+pub(crate) fn best_model(ai: &str) -> Option<String> {
+    match ai {
+        "claude" => Some("opus".into()),
+        "chatgpt" => codex::default_model(),
+        "gemini" => antigravity::default_model_in(&antigravity::models_and_places().0),
+        _ => None,
+    }
+}
+
+pub(crate) fn chat_exists(chat_id: &str) -> bool {
     crate::chat_db::ChatDb::shared().exists_active(chat_id)
 }
 
@@ -9676,6 +9690,16 @@ pub fn remove_agent(agent_id: &str) {
         });
     }
     remove_agent_opts(agent_id, true, true);
+}
+
+/// A chat without a word in it goes for good: nothing of it is among the saved or the deleted ones. One with words stays.
+pub(crate) fn drop_empty(chat_id: &str) {
+    let chat_id = paths::base_name(chat_id);
+    if let Some(a) = get(&chat_id) {
+        if a.has_talk() || a.shown(false).iter().any(|e| ["text", "job_result"].contains(&e.text("kind"))) { return; }
+        remove_agent(&chat_id);
+    }
+    crate::chat_db::ChatDb::shared().purge_empty(&chat_id);
 }
 
 fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<String> {

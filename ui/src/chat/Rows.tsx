@@ -320,7 +320,7 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
 const TurnLabel = ({ row }: { row: Row }) => {
   const m = managerByChat(managers.use(), H.current || ""), bot = m && byBot(m) && row.label ? m.bot?.name || "" : "";
   if (bot && bot !== row.label) return <div class="label"><ProjectBotFace bot={bot} size={22} still />{bot}<span class="acct">{" · " + row.label}</span></div>;
-  return <div class="label">{row.label && <ProjectBotFace bot={row.label} size={22} still />}{row.label}{row.acct && <span class="acct">{" · " + row.acct}</span>}</div>;
+  return <div class="label">{row.label && <ProjectBotFace bot={row.label} size={22} still />}{row.label}{row.acct && bot !== row.label && <span class="acct">{" · " + row.acct}</span>}</div>;
 };
 
 function EmptyTurn({ row }: { row: Row }) {

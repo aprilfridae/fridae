@@ -232,10 +232,6 @@ html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 300ms cubic-bez
 .wg-avs .wg-av + .wg-av { margin-left: -7px; }
 .wg-avs .wg-av:has(+ .wg-av) { -webkit-mask-image: radial-gradient(circle at 29px 12px, transparent 13.5px, #000 14.25px); mask-image: radial-gradient(circle at 29px 12px, transparent 13.5px, #000 14.25px); }
 .wg-av { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; font-size: 11px; font-weight: 600; color: #0b0b0c; }
-.wg-av.a1 { background: linear-gradient(135deg, #f6c177, #eb8f6a); }
-.wg-av.a2 { background: linear-gradient(135deg, #9ccfd8, #6fa8dc); }
-.wg-av.a3 { background: linear-gradient(135deg, #c4a7e7, #9a7bd6); }
-.wg-av.a4 { background: linear-gradient(135deg, #a6d189, #6fbf8e); }
 .wg-av.none { color: var(--dim); background: transparent; border: 1px dashed color-mix(in srgb, var(--line-strong, var(--line)) 90%, transparent); }
 .wg-subs { margin: -6px 0 6px; }
 .wg-unit.sub .wg-row { min-height: 44px; padding: 6px 16px 6px 58px; gap: 10px; }

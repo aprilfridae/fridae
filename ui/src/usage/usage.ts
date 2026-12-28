@@ -22,7 +22,7 @@ export const usageMetric = cell<UsageMetric>(readPref("usage_metric", ["new", "t
 export const setUsageWindow = (d: WindowDays) => { usageWindow.set(d); remember("usage_days", d); };
 export const setUsageMetric = (m: UsageMetric) => { const n: UsageMetric = m === "turns" ? "turns" : "new"; usageMetric.set(n); remember("usage_metric", n); };
 
-const AI_ORDER = ["claude", "gemini", "chatgpt", "cursor", "opencode"];
+const AI_ORDER = ["claude", "gemini", "chatgpt", "cursor", "opencode", "grokbot"];
 export const aiRank = (id: string) => { const i = AI_ORDER.indexOf(id); return i < 0 ? 99 : i; };
 const MAX_DAYS = 30;
 export const usageId = (ai: string) => (ai === "codex" ? "chatgpt" : ai);

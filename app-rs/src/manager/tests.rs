@@ -69,15 +69,110 @@ fn off_and_on_again_keeps_the_jobs() {
 }
 
 #[test]
-fn a_deleted_chat_is_made_again() {
+fn a_deleted_bot_is_gone_until_it_is_asked_for() {
     let _s = serial();
-    let mut r = Rig::new("again");
+    let r = Rig::new("again");
+    let job = r.start("One", &[]);
+    let due = crate::routines::api_post(&json!({"action": "create", "name": "Mine", "prompt": "x", "schedule": "daily at 9am", "project": r.project}));
+    assert_eq!(due["ok"], true, "{due}");
     let n = bus_len();
-    agents::delete_chat(&r.chat);
-    let now = r.m().chat;
-    assert!(now != r.chat && agents::get(&now).is_some());
-    assert!(bus_since(n).iter().any(|e| e["kind"] == "manager" && e["manager"]["chat"] == now.as_str()), "the page hears of it");
-    r.chat = now;
+    assert!(agents::delete_chat(&r.chat));
+    assert!(of_project(&r.project).is_none(), "it can be got rid of");
+    assert!(bus_since(n).iter().any(|e| e["kind"] == "manager" && e["manager"]["on"] == false), "the page hears of it");
+    // neither the page that loads nor the next start of the app makes it again
+    api_get();
+    one_for_each();
+    assert!(of_project(&r.project).is_none());
+    assert!(agents::get(&job.chat).is_some(), "the chats of its jobs stay");
+    let runs = crate::routines::all_of(Some(&r.project));
+    assert!(runs.len() == 1 && !runs[0].enabled, "what it had running is paused, not lost");
+    crate::routines::api_post(&json!({"action": "delete", "id": runs[0].id}));
+    // asked for, it is a new one of the same name, with nothing of the old
+    let name = bot_name(&r.project);
+    api_post(&json!({"project": r.project, "action": "on"}));
+    let m = r.m();
+    assert!(m.chat != r.chat && agents::get(&m.chat).is_some() && m.jobs.is_empty() && !m.used && m.bot.name == name);
+    for c in [&m.chat, &job.chat] { if let Some(a) = agents::get(c) { drop_chat(&a); } }
+}
+
+#[test]
+fn a_bot_nobody_wrote_to_is_the_same_one_after_a_restart() {
+    let _s = serial();
+    let r = Rig::new("restart");
+    assert!(crate::chat_db::ChatDb::shared().read_meta(&r.chat).is_some(), "kept before a word is in it");
+    assert!(crate::chat_db::ChatDb::shared().load_open_ids().contains(&r.chat), "and opened again with the others");
+    agents::unregister_open_for_test(&r.chat);
+    assert!(agents::get(&r.chat).is_none() && r.m().json()["used"] == false);
+    assert!(api_get()["managers"].as_array().unwrap().iter().any(|m| m["chat"] == r.chat.as_str()), "no second one in its place");
+    assert!(agents::open_chat(&r.chat).is_some());
+    chat_started(&r.chat, true);
+    assert!(r.m().used);
+}
+
+#[test]
+fn a_bots_chat_with_anything_to_read_is_never_purged() {
+    let _s = serial();
+    let there = |c: &str| crate::chat_db::ChatDb::shared().read_meta(c).is_some();
+    // switched off it is an ordinary chat, and written in as one
+    let r = Rig::new("words-off");
+    turn_off(&r.project);
+    let a = agents::get(&r.chat).unwrap();
+    a.add_user_event_for_test("my own words");
+    a.save();
+    projects::forget(&r.project);
+    assert!(there(&r.chat), "the project left the app, the words did not");
+    // switched on again it counts as used
+    let r = Rig::new("words-on");
+    turn_off(&r.project);
+    agents::get(&r.chat).unwrap().add_user_event_for_test("my own words");
+    assert!(turn_on(&r.project).unwrap().used && !unused(&r.chat));
+    // and so does one that a routine reported to
+    let r = Rig::new("words-routine");
+    reported_to(&r.chat);
+    assert!(r.m().used && !unused(&r.chat));
+    // an empty one leaves nothing behind
+    let r = Rig::new("words-none");
+    assert!(there(&r.chat));
+    assert!(agents::delete_chat(&r.chat));
+    assert!(!there(&r.chat) && !agents::restore_chat(&r.chat), "not among the deleted ones either");
+}
+
+#[test]
+fn work_goes_on_in_the_chat_that_knows_it() {
+    let _s = serial();
+    let _bot = crate::bots::tests::connected(200);
+    let r = Rig::new("reuse");
+    r.by_bot();
+    let give = |chat: &str, title: &str| start(&r.project, Start { title: title.into(), message: format!("Do {title}."), chat: chat.into(), ..Default::default() });
+    // a chat the user had: it becomes the job's, on what it runs on
+    let own = agents::new_agent(Some("chatgpt"));
+    own.set_project(&r.project);
+    let j = give(&own.id, "Footer").unwrap();
+    assert_eq!((j.chat.as_str(), j.state.as_str(), own.ai().as_str()), (own.id.as_str(), WORKING, "chatgpt"));
+    assert_eq!(r.said_to(&own.id), ["Do Footer."]);
+    // the chat of a job that is over: that job goes on, and there is no second one
+    chat_ended(&own.id, &Outcome::Done, "The footer is in.");
+    assert_eq!(give(&own.id, "Footer again").unwrap().id, j.id);
+    assert_eq!((r.m().jobs.len(), r.said_to(&own.id).len()), (1, 2));
+    // not another project's, not the Bot's own, not one that is not there
+    let other = agents::new_agent(None);
+    for no in [other.id.as_str(), r.chat.as_str(), "c1-nowhere"] { assert!(give(no, "x").is_err(), "{no}"); }
+    assert_eq!(r.m().jobs.len(), 1);
+    // two that wait for the same chat are one job: only one of them could ever hear of its end
+    let free = agents::new_agent(None);
+    free.set_project(&r.project);
+    let later = |t: &str| start(&r.project, Start { title: t.into(), message: format!("Do {t}."), chat: free.id.clone(), after: vec![j.id.clone()], ..Default::default() }).unwrap();
+    change(&r.project, |m| m.jobs[0].state = WORKING.into());
+    let (one, two) = (later("Colours"), later("Fonts"));
+    assert!(one.id == two.id && two.state == WAITING && two.message == "Do Colours.\n\nAnd after that: Do Fonts.", "{two:?}");
+    drop_job(&r.project, &one.id);
+    drop_chat(&free);
+    // without one it gets a new chat, on one of the three that have a strong model, whatever the Bot's chat was made with
+    let new = give("", "Header").unwrap();
+    let a = agents::get(&new.chat).unwrap();
+    assert!(new.chat != own.id && ["claude", "chatgpt", "gemini"].contains(&a.ai().as_str()));
+    assert!(a.ai() != "claude" || a.model().as_deref() == Some("opus"), "{:?}", a.model());
+    for c in [&own, &other, &a] { drop_chat(c); }
 }
 
 #[test]
@@ -543,7 +638,7 @@ fn a_chat_that_is_made_again_keeps_its_bots_name() {
     let _bot = crate::bots::tests::connected(200);
     let r = Rig::new("rename");
     let two = add_one(&r.project, "Scout", "", None).unwrap();
-    agents::delete_chat(&r.chat);
+    change(&two.seat(), |m| m.chat = "c1-lost".into());
     agents::remove_agent(&two.chat);
     let made: Vec<_> = (0..4).map(|_| { let s = two.seat(); thread::spawn(move || turn_on(&s).unwrap().chat) }).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).collect();
     assert!(made.iter().all(|c| *c == made[0]), "asked for more than once at a time it is made once: {made:?}");

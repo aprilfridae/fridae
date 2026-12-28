@@ -154,16 +154,17 @@ export function DayChart({ ats, series, k, label, note, format, noun, floor = 1,
           <div class="uc-plot" ref={plot} tabindex={0} role="group" aria-label={label + ". Left and Right arrows read each day."}
             onPointerMove={near} onPointerDown={near} onPointerLeave={(ev) => { if (ev.pointerType === "mouse") setHov(null); }}
             onKeyDown={onKey} onBlur={() => setHov(null)}>
-            <svg class="uc-svg" key={k + n} viewBox={`0 0 ${VW} ${VH}`} preserveAspectRatio="none" aria-hidden="true">
-              {order.map(({ id, color, v }) => {
-                /* a stretch with nothing used is left to the baseline, so idle series do not pile their colours on it */
-                const ys = v.map((y) => yOf(y) * VH), fill = curve(xs, ys), line = curve(xs, ys, (i) => !v[i] && !v[i + 1]);
-                return fill && <g key={id} style={{ "--c": color }}>
-                  <path class="uc-area" d={`${fill}L${VW},${VH}L0,${VH}Z`} />
-                  {line && <path class="uc-line" d={line} vector-effect="non-scaling-stroke" />}
-                </g>;
-              })}
-            </svg>
+            {/* the areas on their own: they are seen through dots (dither.css), and the lines are not */}
+            {["areas", "lines"].map((part) => (
+              <svg class={"uc-svg " + part} key={k + n + part} viewBox={`0 0 ${VW} ${VH}`} preserveAspectRatio="none" aria-hidden="true">
+                {order.map(({ id, color, v }) => {
+                  const ys = v.map((y) => yOf(y) * VH), fill = part === "areas" && curve(xs, ys);
+                  /* a stretch with nothing used is left to the baseline, so idle series do not pile their colours on it */
+                  const d = part === "areas" ? fill && `${fill}L${VW},${VH}L0,${VH}Z` : curve(xs, ys, (i) => !v[i] && !v[i + 1]);
+                  return d && <path key={id} class={part === "areas" ? "uc-area" : "uc-line"} style={{ "--c": color }} d={d} vector-effect={part === "lines" ? "non-scaling-stroke" : undefined} />;
+                })}
+              </svg>
+            ))}
             {n === 1 && order.map(({ id, color, v }) => <i key={id} class="uc-dot" style={{ left: "50%", top: yOf(v[0]) * 100 + "%", background: color }} />)}
             {at >= 0 && <>
               <span class="uc-cross" style={{ left: xOf(at) * 100 + "%" }} />

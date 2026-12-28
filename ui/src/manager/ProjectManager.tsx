@@ -1,7 +1,7 @@
 /* The manager's part of a project's panel: on or off, who runs it, and how many chats it may keep going. */
 import { useEffect, useState } from "preact/hooks";
 import { host } from "../host";
-import { machineOf } from "../remote/route";
+import { machineOf, nameOf } from "../remote/route";
 import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
 import { BotFaceOf, ProjectFace } from "./ProjectBotFace";
@@ -14,27 +14,28 @@ import { boxStatus } from "../remote/remote";
 import { giveChat } from "../chat/compose";
 import { closeProject } from "../project/strip";
 import { openSetup } from "../windows";
-import { askManager, byBot, loadManagers, managers, managersOf, managersReady, projectName, type Manager } from "./model";
+import { askManager, botOf, byBot, loadManagers, managers, managersOf, managersReady, projectName, twinsOf, type Manager } from "./model";
 import "./manager.css";
 
 const Minus = stroke(12, 12, 1.5, "M2.5 6h7"), Plus = stroke(12, 12, 1.5, "M6 2.5v7M2.5 6h7");
 
 /** `key`: of a project's Bot; the project's path for its first one, which is made when there is none. */
 export async function openManager(key: string) {
-  const r = managers.get()[key] || (await askManager(key, { action: "on" }));
-  const chat = managers.get()[key]?.chat;
+  const r = botOf(managers.get(), key) || (await askManager(key, { action: "on" }));
+  const chat = botOf(managers.get(), key)?.chat;
   if (!chat) { host.sayTop(r?.error || "Could not start the manager."); return; }
   host.openChatById(chat);
 }
 
 export function ProjectManager({ project }: { project: string }) {
-  const all = managers.use(), ready = managersReady.use()[machineOf(project)], m = all[project] || null, lists = bots.use();
+  const all = managers.use(), ready = managersReady.use()[machineOf(project)], m = botOf(all, project), far = m?.project !== project && !!m, lists = bots.use();
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   useEffect(() => { void loadManagers(machineOf(project)); setError(""); }, [project]);
   if (ready === false || (!m && (machineOf(project) || !canBots(lists)))) return null;
   const change = async (body: Record<string, unknown>) => {
     setBusy(true); setError("");
-    const r = await askManager(project, body);
+    const r = await askManager(m?.key || project, body);
+    if (r.ok && m && body.action === "off") for (const x of twinsOf(all, m.key)) await askManager(x.key, body);
     setBusy(false);
     if (!r.ok) setError(r.error || "That did not work.");
     return r;
@@ -43,6 +44,7 @@ export function ProjectManager({ project }: { project: string }) {
   const lives = m && lists ? lists.services.find((s) => s.id === m.by)?.name || "" : "", more = managersOf(all, project).filter((x) => x.id);
   const about = making ? `It is being made${lives ? " on " + lives : ""}.`
     : m && m.bot?.state === "failed" ? m.bot.error || "It could not be made. Write to it to try again."
+    : far ? `This project's Bot, for all your computers. It lives on ${nameOf(machineOf(m!.project))}.`
     : `This project's Bot. You tell it what you need; it runs the chats and routines here${lives && !m?.there ? `, and ${lives} does what needs a browser or your accounts` : ""}.`;
   return (
     <div class="ps-settings"><div class="pmg-block" id="pd-manager-part">

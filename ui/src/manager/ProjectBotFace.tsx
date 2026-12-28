@@ -18,7 +18,7 @@ export function BotFaceOf({ m, size }: { m: Manager; size: number }) {
 }
 /** By the Bot's name, for where only that is known: over its replies (`still`: as it was said, not how it is now). */
 export function ProjectBotFace({ bot, size, still }: { bot: string; size: number; still?: boolean }) {
-  const m = Object.values(managers.use()).find((x) => byBot(x) && x.bot?.name === bot);
+  const m = Object.values(managers.use()).find((x) => byBot(x) && !x.twin && x.bot?.name === bot);
   return !m ? null : still ? <ProjectFace project={m.project} size={size} /> : <BotFaceOf m={m} size={size} />;
 }
 /** A Bot's chat before the first word in it. */
