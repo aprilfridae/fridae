@@ -36,10 +36,12 @@ const CAME: Record<string, string> = {
   filtered: "Left out", paused: "Refused, the routine is paused", full: "Refused, too many wait", expired: "Dropped, it waited too long",
   failed: "Could not start",
 };
+const DOT: Record<string, string> = { started: "ok", queued: "working", merged: "working", failed: "is-err", paused: "warn", full: "warn", expired: "warn" };
 /** What came of a delivery, and its dot. */
 export function came(d: WebhookDelivery): [string, string] {
   const words = CAME[d.status] || d.status;
-  return [d.note && (d.status === "filtered" || d.status === "failed") ? `${words}: ${d.note}` : words, d.status === "started" ? "ok" : d.status === "queued" || d.status === "merged" ? "working" : d.status === "failed" ? "is-err" : ["paused", "full", "expired"].includes(d.status) ? "warn" : ""];
+  if (d.status === "filtered" && d.note) return d.event === "ping" ? [d.note, "ok"] : [`${words}, it needs ${d.note}`, ""];
+  return [d.status === "failed" && d.note ? `${words}: ${d.note}` : words, DOT[d.status] || ""];
 }
 
 /** What people start routines with from GitHub: the filters, and what to tick there. (Each is tried against GitHub's own

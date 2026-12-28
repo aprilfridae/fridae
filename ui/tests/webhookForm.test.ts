@@ -23,7 +23,8 @@ test("a delivery says in words what came of it", () => {
   const d = (status: string, note: string | null = null) => came({ at: 1, event: "push", id: "g", status, note });
   assert.deepEqual(d("started"), ["Started the routine", "ok"]);
   assert.deepEqual(d("duplicate"), ["Came before, not run again", ""]);
-  assert.deepEqual(d("filtered", "action = opened"), ["Left out: action = opened", ""]);
+  assert.deepEqual(d("filtered", "action = opened"), ["Left out, it needs action = opened", ""]);
+  assert.deepEqual(came({ at: 1, event: "ping", id: "g", status: "filtered", note: "GitHub's hello: the webhook works." }), ["GitHub's hello: the webhook works.", "ok"]);
   assert.deepEqual(d("failed", "No such folder."), ["Could not start: No such folder.", "is-err"]);
   assert.deepEqual(d("something new"), ["something new", ""], "a newer server's word is shown as it is");
 });
