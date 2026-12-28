@@ -129,6 +129,8 @@ pub struct Manager {
 const SEP: char = '\u{1f}';
 /// The project's folder in a seat.
 pub fn folder(seat: &str) -> &str { seat.split_once(SEP).map_or(seat, |(p, _)| p) }
+/// What makes a project the same one on every computer it is on: its name. One Bot serves each such project.
+pub fn share_of(folder: &str) -> String { projects::name_of(folder).trim().to_lowercase() }
 /// A seat as others name it: the project's id, and which one after a colon.
 pub fn seat_id(seat: &str) -> String {
     let id = crate::app_mcp::project_id(folder(seat));
@@ -157,7 +159,7 @@ impl Manager {
     /// As the page has it.
     pub fn json(&self) -> Value {
         json!({
-            "project": self.project, "id": self.id, "role": self.role, "name": self.bot.name, "on": true, "chat": self.chat, "by": if self.by_bot() { &self.by } else { "fridae" }, "at_once": self.at_once(),
+            "project": self.project, "id": self.id, "role": self.role, "name": self.bot.name, "on": true, "chat": self.chat, "by": if self.by_bot() { &self.by } else { "fridae" }, "at_once": self.at_once(), "share": share_of(folder(&self.project)),
             "jobs": self.jobs.iter().map(|j| json!({"id": j.id, "title": j.title, "chat": j.chat, "state": j.state, "note": j.note, "after": j.after, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own)})).collect::<Vec<_>>(),
             "ready": true, "there": self.bot_runs(),
             "bot": json!({"name": self.bot.name, "state": if !self.bot_runs() { READY } else if self.bot.state.is_empty() { "new" } else { &self.bot.state }, "error": self.bot.error}),

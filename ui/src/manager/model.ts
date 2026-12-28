@@ -9,7 +9,9 @@ export type JobState = "waiting" | "working" | "needs" | "done" | "stopped";
 export type Job = { id: string; title: string; chat: string; state: JobState; note: string; after: string[]; at: number;
   /** the Bot does it itself, and with what; else a chat does */ own?: "browser" | "mail" | "account" };
 export type Manager = { /** what names it here: its project's path, and more for one that is not the project's first */ key: string; project: string; id: string; /** what the user made it for */ role: string; name: string; on: boolean; chat: string; /** "fridae" for one of the user's AIs, else the service its Bot lives on */ by: string; at_once: number; jobs: Job[]; /** its service takes work */ ready: boolean; /** that service answers in its chat too, and not one of the user's AIs */ there: boolean;
-  /** what it is there */ bot?: { name: string; state: "new" | "making" | "ready" | "failed"; error?: string } };
+  /** what it is there */ bot?: { name: string; state: "new" | "making" | "ready" | "failed"; error?: string };
+  /** what makes the project the same on every computer it is on (its name) */ share?: string;
+  /** the same project's Bot is shown from another computer, so this one is not shown */ twin?: boolean };
 const SEP = "\x1f";
 export const keyOf = (project: string, id: string) => (id ? project + SEP + id : project);
 /** Whether it is a Bot: a service does what needs a browser or an account for it. */
@@ -50,7 +52,7 @@ export const wayTo = (from: number, at: number, now: number) => at > from ? Math
 
 const read = (m: string, x: any): Manager => ({
   key: keyOf(withM(m, String(x.project || "")), String(x.id || "")), id: String(x.id || ""), role: String(x.role || ""), name: String(x.name || x.bot?.name || ""), project: withM(m, String(x.project || "")), on: x.on === true, chat: x.chat ? withM(m, x.chat) : "", by: String(x.by || "fridae"),
-  at_once: Number(x.at_once) || 3, ready: x.ready === true, there: x.there ?? String(x.by || "fridae") !== "fridae", ...(x.bot ? { bot: x.bot } : null),
+  at_once: Number(x.at_once) || 3, ready: x.ready === true, there: x.there ?? String(x.by || "fridae") !== "fridae", ...(x.bot ? { bot: x.bot } : null), ...(x.share ? { share: String(x.share) } : null),
   jobs: (Array.isArray(x.jobs) ? x.jobs : []).map((j: any) => ({
     id: String(j.id), title: String(j.title || "Job"), chat: j.chat ? withM(m, j.chat) : "", state: j.state, note: String(j.note || ""),
     after: Array.isArray(j.after) ? j.after : [], at: Number(j.at) || 0, ...(j.own ? { own: j.own } : null),
@@ -60,11 +62,27 @@ const read = (m: string, x: any): Manager => ({
 /** Without a connected Grok Bot there are no Bots on the page at all: what a project had is then an ordinary chat. */
 const shows = (v: Manager) => v.on && byBot(v) && v.ready;
 
+/** A project on several computers has one Bot: the one here is shown, and another computer's for the same project is a
+ *  twin that is not (its chat is not listed either). Only across computers: two projects here that share a name are both shown. */
+export function unique(all: Record<string, Manager>): Record<string, Manager> {
+  const kept = new Map<string, string[]>(), out: Record<string, Manager> = {};
+  const order = Object.keys(all).sort((a, b) => +(machineOf(a) !== "") - +(machineOf(b) !== ""));
+  for (const k of order) {
+    const v = all[k], s = v.share || "", on = machineOf(k);
+    if (!s) { out[k] = { ...v, twin: false }; continue; }
+    const ms = kept.get(s) || [];
+    const twin = ms.some((x) => x !== on);
+    out[k] = { ...v, twin };
+    if (!twin) kept.set(s, [...ms, on]);
+  }
+  return out;
+}
+
 function put(m: string, list: any[]) {
   const next: Record<string, Manager> = {};
   for (const [k, v] of Object.entries(managers.get())) if (machineOf(k) !== m) next[k] = v;
   for (const x of list) { const v = read(m, x); if (shows(v)) next[v.key] = v; }
-  managers.set(next);
+  managers.set(unique(next));
 }
 
 export async function loadManagers(m = "") {
@@ -86,7 +104,7 @@ export function onManagerEvent(e: any) {
   const m = machineOf(e.project);
   const next = { ...managers.get() }, v = read(m, { ...e.manager, project: bare(e.project) });
   if (shows(v)) next[v.key] = v; else delete next[v.key];
-  managers.set(next);
+  managers.set(unique(next));
 }
 
 /** `key`: a project's path means its first one. */

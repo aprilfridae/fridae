@@ -165,6 +165,10 @@ fn mine(seat: &str) -> String {
     let app = change(|all| { if all.mark.is_empty() { all.mark = paths::random_hex(4); } all.mark.clone() });
     format!("[fridae {app} {}]", manager::seat_id(seat))
 }
+/// How a project's Bot is known on every computer the project is on: the same name is the same project, so they share one.
+pub(super) fn shared_tag(seat: &str) -> String { format!("[fridae share {}]", &super::hash(&manager::share_of(manager::folder(seat)))[..16]) }
+/// Whether a Bot there was made for this project: by any computer, or (before projects were shared) by this one.
+fn tagged(desc: &str, seat: &str) -> bool { desc.contains(&shared_tag(seat)) || desc.contains(&mine(seat)) }
 /// The user's own first Bot.
 pub(super) fn main_bot() -> Result<String> { ask("GetGrokBotUserRuntimeSettings", &json!({}))?["settings"].str("mainAgentId").nonempty().owned().ok_or_else(|| "Your account has no Grok Bot yet. Open Grok Bot once, then try again.".into()) }
 
@@ -174,7 +178,7 @@ const FOR_A_PROJECT: &str = include_str!("../text/grokbot.txt");
 fn part(m: &manager::Manager) -> String {
     let name = projects::name_of(manager::folder(&m.project));
     let role = if m.role.is_empty() { String::new() } else { format!("\nYou are not its only Bot. Your part, in the user's words: {}. Keep to it.", m.role) };
-    FOR_A_PROJECT.replace("{name}", &m.bot.name).replace("{project}", &name).trim().to_string() + &role + "\n\n" + &mine(&m.seat())
+    FOR_A_PROJECT.replace("{name}", &m.bot.name).replace("{project}", &name).trim().to_string() + &role + "\n\n" + &shared_tag(&m.seat())
 }
 
 /// A project's Bot there, made when there is none.
@@ -189,11 +193,11 @@ pub fn ensure(seat: &str) -> Result<String> {
     let _one = lock(&ONE);
     let m = look()?;
     if let Some(id) = ready(&m, &told) { return Ok(id); }
-    let (tag, mut name) = (mine(seat), m.bot.name.clone());
+    let mut name = m.bot.name.clone();
     let had = if m.bot.agent.is_empty() {
         let there = all()?;
-        if there.iter().any(|(_, n, d)| n.eq_ignore_ascii_case(&name) && !d.contains(&tag)) { name = format!("{name} ({})", rc::computer_name()); }
-        there.into_iter().find(|(_, _, d)| d.contains(&tag)).map(|(id, ..)| id)
+        if there.iter().any(|(_, n, d)| n.eq_ignore_ascii_case(&name) && !tagged(d, seat)) { name = format!("{name} ({})", rc::computer_name()); }
+        there.into_iter().find(|(_, _, d)| tagged(d, seat)).map(|(id, ..)| id)
     } else { Some(m.bot.agent.clone()) };
     let made = match had {
         Some(id) => ask("UpdateGrokBotAgent", &json!({"id": id, "description": what, "partialUpdate": true})).map(|_| id),

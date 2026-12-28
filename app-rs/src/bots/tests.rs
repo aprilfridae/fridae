@@ -1123,12 +1123,27 @@ fn what_a_bot_wants_is_read_apart_from_its_words() {
 }
 
 #[test]
-fn two_computers_never_share_a_bot_and_a_deleted_one_is_made_again() {
+fn a_project_on_two_computers_shares_one_bot() {
+    let _s = serial();
+    let r = Rig::new("shared-one");
+    let g = Stand::new();
+    let name = r.m().bot.name;
+    // the same project's Bot, made by another computer, is adopted rather than made again
+    lock(&g.bots).push(("theirs".into(), name.clone(), format!("You are ... {}", grok::shared_tag(&r.project))));
+    sign_in();
+    assert_eq!(grok::ensure(&r.project).unwrap(), "theirs");
+    assert!(g.asked("CreateGrokBotTemporalAgent").is_empty(), "adopted, not made");
+    assert_eq!(r.m().bot.agent, "theirs");
+    assert_eq!(lock(&g.bots).len(), 2, "one Bot for it, and Jim");
+}
+
+#[test]
+fn a_different_project_of_the_same_name_gets_its_own_bot_and_a_deleted_one_is_made_again() {
     let _s = serial();
     let r = Rig::new("direct-twice");
     let g = Stand::new();
     let name = r.m().bot.name;
-    // another computer's project of the same name has its Bot already
+    // another project with the same name has its Bot already
     lock(&g.bots).push(("theirs".into(), name.clone(), "You are ... [fridae 0a0b0c0d p123]".into()));
     sign_in();
     let id = grok::ensure(&r.project).unwrap();
