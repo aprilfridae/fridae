@@ -193,6 +193,13 @@ fn mine(seat: &str) -> String {
     let app = change(|all| { if all.mark.is_empty() { all.mark = paths::random_hex(4); } all.mark.clone() });
     format!("[fridae {app} {}]", manager::seat_id(seat))
 }
+/// Another computer of the user's has made this project's Bot already. A project has one, whatever number of computers it is
+/// on, so none is made here ahead of time. (Written to here all the same, it is: that computer may be off.)
+pub fn made_elsewhere(seat: &str) -> bool {
+    let Some(m) = manager::of_project(seat).filter(|m| m.id.is_empty()) else { return false };
+    let tag = mine(seat);
+    all().is_ok_and(|there| there.iter().any(|(_, n, d)| n.eq_ignore_ascii_case(&m.bot.name) && d.contains("[fridae ") && !d.contains(&tag)) && !there.iter().any(|(_, _, d)| d.contains(&tag)))
+}
 /// The user's own first Bot.
 pub(super) fn main_bot() -> Result<String> { ask("GetGrokBotUserRuntimeSettings", &json!({}))?["settings"].str("mainAgentId").nonempty().owned().ok_or_else(|| "Your account has no Grok Bot yet. Open Grok Bot once, then try again.".into()) }
 
@@ -227,9 +234,14 @@ pub fn ensure(seat: &str) -> Result<String> {
         Some(id) => ask("UpdateGrokBotAgent", &json!({"id": id, "description": what, "partialUpdate": true})).map(|_| id),
         None => {
             manager::bot_is(seat, manager::MAKING, "");
-            let id = uuid()?;
-            ask("CreateGrokBotTemporalAgent", &json!({"agentId": id, "name": name, "title": "", "description": what, "harness": "GROK_BOT_AGENT_HARNESS_TEMPORAL", "introductionSuppressed": true, "avatarShape": "blob"}))
-                .map(|v| v["agent"].str("agentId").unwrap_or(&id).to_string())
+            // (a retry after a lost answer sends the id of the first try: the service then finds the Bot, not a second one)
+            let id = match m.bot.pending.as_str() { "" => uuid()?, p => p.to_string() };
+            manager::bot_pending(seat, &id);
+            match ask("CreateGrokBotTemporalAgent", &json!({"agentId": id, "name": name, "title": "", "description": what, "harness": "GROK_BOT_AGENT_HARNESS_TEMPORAL", "introductionSuppressed": true, "avatarShape": "blob"})) {
+                Ok(v) => Ok(v["agent"].str("agentId").unwrap_or(&id).to_string()),
+                Err(e) if e.contains("(error 409)") && all()?.iter().any(|a| a.0 == id) => Ok(id),
+                Err(e) => Err(e),
+            }
         }
     };
     match made {
@@ -558,11 +570,14 @@ fn carry_out(seat: &str, chat: &str, wants: &[Value]) {
 /// What goes to a project's Bot: the words, and how its work stands, so it never has to ask first.
 pub(super) fn message(seat: &str, text: &str) -> String {
     let Some(m) = manager::of_project(seat) else { return text.into() };
-    let open = m.jobs.iter().filter(|j| j.state != manager::DONE).chain(m.jobs.iter().rev().filter(|j| j.state == manager::DONE).take(5));
+    let open = m.jobs.iter().filter(|j| j.state != manager::DONE).chain(m.jobs.iter().rev().filter(|j| j.state == manager::DONE).take(12));
+    // (chats of the project that no job of the Bot's is about: it can give them work too, `start` with "chat")
+    let others: Vec<String> = manager::other_chats(seat).into_iter().take(12).map(|(id, name)| format!("{id} \"{}\"", clamp_chars(&name, 60))).collect();
     let jobs: Vec<String> = open.take(25).map(|j| format!("{} \"{}\" {}{}", j.id, j.title, j.state, if j.note.is_empty() { String::new() } else { format!(" ({})", clamp_chars(&j.note, 120)) })).collect();
     let runs: Vec<String> = crate::routines::due().iter().filter(|d| projects::same(d.text("project"), manager::folder(seat))).take(15).map(|d| format!("{} \"{}\" {}{}", d.text("id"), d.text("name"), d.text("when"), if d["next"].is_null() { " (paused)" } else { "" })).collect();
     let mut now = String::new();
     if !jobs.is_empty() { now += &format!("\nJobs: {}", jobs.join("; ")); }
+    if !others.is_empty() { now += &format!("\nOther open chats: {}", others.join("; ")); }
     if !runs.is_empty() { now += &format!("\nRoutines: {}", runs.join("; ")); }
     if now.is_empty() { text.into() } else { format!("{text}\n\n[From Fridae, not the user. How things stand:{now}]") }
 }

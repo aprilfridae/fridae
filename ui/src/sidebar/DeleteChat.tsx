@@ -4,6 +4,7 @@ import { api } from "../api";
 import { cell, store } from "../store";
 import { host } from "../host";
 import { chatOf, rowOf } from "./ProjectMenu";
+import { byBot, managerByChat, managers, twinsOf } from "../manager/model";
 
 export function ModalShell({
   id, on, busy, title, err, descId, okLabel, onClose, onConfirm, wrapRef, getStops, children,
@@ -37,13 +38,14 @@ export function ModalShell({
   );
 }
 
-const asking = cell({ id: "", name: "", busy: false, expert: false, on: false, n: 0 });
+const asking = cell({ id: "", name: "", busy: false, expert: false, bot: false, on: false, n: 0 });
+export const isBotChat = (id: string) => { const m = managerByChat(managers.get(), id); return !!m && byBot(m); };
 export function askDeleteChat(id: string) {
   const c = chatOf(id);
   if (!c) return;
   const open = store.get().chats.find((x) => x.id === id);
   const expert = !!(open ? open.helper : (store.get().saved.chats || []).find((x: any) => x.id === id && x.parent));
-  asking.set({ id, name: c.name, busy: c.busy, expert, on: true, n: asking.get().n + 1 });
+  asking.set({ id, name: c.name, busy: c.busy, expert, bot: isBotChat(id), on: true, n: asking.get().n + 1 });
 }
 
 export function DeleteChat() {
@@ -62,6 +64,7 @@ export function DeleteChat() {
   };
   const go = async () => {
     setBusy(true); setErr("");
+    const m = a.bot ? managerByChat(managers.get(), a.id) : null, twins = m ? twinsOf(managers.get(), m.key) : [];
     let r: any;
     try { r = await api("/api/delete-chat", { id: a.id, confirm: "delete" }); } catch { r = { ok: false }; }
     setBusy(false);
@@ -69,12 +72,13 @@ export function DeleteChat() {
       setErr("It could not be deleted. " + (store.get().chats.some((x) => x.id === a.id) ? "Try again in a moment." : "It may already be gone."));
       return;
     }
+    for (const t of twins) await api("/api/delete-chat", { id: t.chat, confirm: "delete" }).catch(() => null);
     asking.set({ ...a, on: false });
     await host.reloadSaved();
-    host.sayTop(`“${a.name}” is deleted. To put it back, open the chat list over a conversation and look under Deleted.`);
+    host.sayTop(a.bot ? `“${a.name}” is deleted. To give the project a Bot again, open the project's menu.` : `“${a.name}” is deleted. To put it back, open the chat list over a conversation and look under Deleted.`);
   };
   const kids = a.on ? store.get().chats.filter((x) => x.parent === a.id).length : 0;
-  const what = a.expert ? "expert" : "chat";
+  const what = a.expert ? "expert" : a.bot ? "Bot" : "chat";
 
   return (
     <ModalShell
@@ -84,7 +88,7 @@ export function DeleteChat() {
       getStops={() => [document.getElementById("ch-del-no"), document.getElementById("ch-del-go")]}
     >
       <p class="sub" id="ch-del-say">
-        {(a.busy ? "It is working: it stops first. " : "") + `The ${what} closes and moves to Deleted, at the bottom of the chat list over a conversation. You can put it back from there.`}
+        {(a.busy ? "It is working: it stops first. " : "") + (a.bot ? "It leaves the project, on every computer, and its routines are paused. The chats it started stay. Its own chat moves to Deleted." : `The ${what} closes and moves to Deleted, at the bottom of the chat list over a conversation. You can put it back from there.`)}
         {kids > 0 ? ` ${kids === 1 ? "The expert it started closes too." : `The ${kids} experts it started close too.`}` : ""}
       </p>
     </ModalShell>

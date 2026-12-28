@@ -5,7 +5,7 @@ import { cell, store } from "../store";
 import { host } from "../host";
 import { clamp, cssZoom, listen } from "../util";
 import { askDelete } from "./DeleteProject";
-import { askDeleteChat } from "./DeleteChat";
+import { askDeleteChat, isBotChat } from "./DeleteChat";
 import { renameChat, renameProject } from "./Rename";
 import { machineOf } from "../remote/route";
 import { closeSidebarTray } from "./scope";
@@ -184,7 +184,7 @@ export function ProjectMenu() {
         {org && go("Add to group…", "g")}
         {moves.length > 0 && go("Move to", "mv")}
         {m.kind === "x" && c?.open && item(c.busy ? "Stop and close" : "Close", () => { void api("/api/remove", { agent: path }); back(); })}
-        {!isDir && c && <><hr />{item(m.kind === "x" ? "Delete expert…" : "Delete chat…", () => askDeleteChat(path), "danger")}</>}
+        {!isDir && c && <><hr />{item(m.kind === "x" ? "Delete expert…" : isBotChat(path) ? "Delete Bot…" : "Delete chat…", () => askDeleteChat(path), "danger")}</>}
       </>
     );
   } else {

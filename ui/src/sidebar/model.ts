@@ -180,7 +180,8 @@ export function rowsOf(s: Slice): Row[] {
     return false;
   };
 
-  const runs = new Map(Object.values(s.managers || {}).filter((m) => m.chat).map((m) => [m.chat, m]));
+  const runs = new Map(Object.values(s.managers || {}).filter((m) => m.chat && !m.twin).map((m) => [m.chat, m]));
+  const twinChats = new Set(Object.values(s.managers || {}).filter((m) => m.twin && !m.used && m.chat).map((m) => m.chat));
   for (const p of chats) {
     if (!isChat(p)) continue;
     if (!(p.started || p.busy || p.id === front || (!p.own && p.want) || runs.has(p.id) || !!s.homes?.has(p.id))) continue;
@@ -210,11 +211,12 @@ export function rowsOf(s: Slice): Row[] {
 
   const q = (s.query || "").trim().toLowerCase();
   const visible = [...byBare.values()].filter((item) => {
+    if (twinChats.has(item.id)) return false;
     if (activeScope !== ALL_PROJECTS && item.groupKey !== activeScope) return false;
     return !q || `${item.name}\0${item.projName}\0${hostFor(item.id)}`.toLowerCase().includes(q);
   });
   const hidden = new Set(settling.get().ids), now = Date.now() / 1000;
-  const botChats = Object.values(s.managers || {}).filter((m) => m.id).map((m) => m.chat);
+  const botChats = Object.values(s.managers || {}).filter((m) => m.id && !m.twin).map((m) => m.chat);
   const cardRows = (item: CardItem, sec: SecId): Row[] => {
     const out: Row[] = [], runner = runs.get(item.id);
     const p = item.pane, xs = p ? expertsOf(s, p) : [], o = orgOf(s.saved, item.id), hostName = hostFor(item.id);

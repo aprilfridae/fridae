@@ -74,11 +74,11 @@ const SAVED_MOST: usize = 200;
 fn chats_in(path: &str) -> Vec<Value> {
     let mut out: Vec<Value> = agents::agents()
         .iter()
-        .filter(|a| a.project().is_some_and(|p| projects::same(&p, path)))
+        .filter(|a| a.project().is_some_and(|p| projects::same(&p, path)) && !crate::manager::unused(&a.id))
         .map(|a| json!({"chatId": a.id, "title": a.name(), "link": chat_link(&a.id, &a.name()), "open": true}))
         .collect();
     let saved = agents::history();
-    for c in saved.iter().filter(|c| c.str("project").is_some_and(|p| projects::same(p, path))).take(SAVED_MOST) {
+    for c in saved.iter().filter(|c| c.str("project").is_some_and(|p| projects::same(p, path)) && !crate::manager::unused(c.text("id"))).take(SAVED_MOST) {
         let (id, title) = (c.text("id"), c.str("name").unwrap_or("Chat"));
         out.push(json!({"chatId": id, "title": title, "link": chat_link(id, title), "open": false}));
     }

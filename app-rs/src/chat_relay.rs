@@ -267,6 +267,12 @@ impl RelayHub {
         if let Some(projs) = body["projects"].as_array() { entry.projects = projs.iter().take(200).cloned().collect(); }
 
         let (mut seen_open, mut updated) = (Vec::new(), 0usize);
+        // a computer that sent fewer closed chats than it may sent all it has: what is not among them was deleted there
+        let whole = full_sync && body.items("chats").filter(|c| c.flag("closed")).count() < MAX_SAVED_STREAMED;
+        if whole {
+            let sent: HashSet<String> = body.items("chats").filter_map(|c| c.str("chat_id").map(paths::base_name)).collect();
+            entry.chats.retain(|id, _| sent.contains(id));
+        }
         for item in body.items("chats") {
             let Some(cid) = item.str("chat_id").map(paths::base_name).nonempty() else { continue };
             if !item.flag("closed") { seen_open.push(cid.clone()); }
@@ -596,7 +602,24 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
             notify();
             Ok(json!({"chatId": target.id, "title": target.name(), "runId": current, "status": "interrupt_requested"}))
         }
-        _ => Err(("invalid_request".into(), "Unknown chat relay command.".into())),
+        "organize" => {
+            let id = payload.str("chat_id").map(paths::base_name).nonempty().ok_or_else(|| ("invalid_request".to_string(), "Missing chat_id.".to_string()))?;
+            let how = payload.text("how");
+            let open = agents::get(&id);
+            if open.is_none() && !agents::chat_exists(&id) { return Err(("chat_not_found".into(), format!("No chat \"{id}\" on this computer."))); }
+            if agents::is_protected_standing_chat(&id) { return Err(("capability_denied".into(), "That chat is permanent.".into())); }
+            let title = open.as_ref().map(|a| a.name());
+            let went = match how {
+                "archive" => { agents::remove_agent(&id); true }
+                "unarchive" => open.is_some() || agents::open_chat(&id).is_some(),
+                "delete" => agents::delete_chat(&id),
+                _ => return Err(("invalid_request".into(), "Unknown chat relay command.".into())),
+            };
+            if !went { return Err(("capability_denied".into(), "That did not work on that computer.".into())); }
+            notify();
+            Ok(json!({"chatId": id, "title": title, "closed": how != "unarchive", "deleted": how == "delete"}))
+        }
+        _ => Err(("invalid_request".into(), "Unknown chat relay command. The app on that computer may need an update.".into())),
     }
 }
 
@@ -675,12 +698,12 @@ fn collect_local_chat_by_id(raw_chat_id: &str) -> Option<StreamedChat> {
 }
 
 fn collect_local_chats(max_saved: usize, include_events: bool) -> Vec<StreamedChat> {
-    let mut out: Vec<StreamedChat> = agents::agents().iter().map(|a| open_agent_to_streamed(a, include_events)).collect();
+    let mut out: Vec<StreamedChat> = agents::agents().iter().filter(|a| !crate::manager::unused(&a.id)).map(|a| open_agent_to_streamed(a, include_events)).collect();
     let open_ids: HashSet<String> = out.iter().map(|c| c.chat_id.clone()).collect();
     let mut saved = agents::history();
     saved.sort_by(|a, b| b.float("updated").total_cmp(&a.float("updated")));
     for c in saved.into_iter().take(max_saved) {
-        let Some(id) = c.str("id").map(paths::base_name).filter(|s| !s.is_empty() && !open_ids.contains(s)) else { continue };
+        let Some(id) = c.str("id").map(paths::base_name).filter(|s| !s.is_empty() && !open_ids.contains(s) && !crate::manager::unused(s)) else { continue };
         if include_events {
             if let Some(sc) = collect_local_chat_by_id(&id) {
                 out.push(sc);
@@ -836,6 +859,11 @@ fn no_project_there(name: &str) -> String {
 /// Interrupts a running turn on a remote `<machine_id>~<chat_id>` chat through the server relay.
 pub fn interrupt_remote_chat(machine_id: &str, raw_chat_id: &str, from_chat: &str) -> Result<Value, (String, String)> {
     relay_command_from(machine_id, json!({"action": "interrupt", "chat_id": raw_chat_id}), from_chat)
+}
+
+/// Closes, reopens or deletes a chat on another computer.
+pub fn organize_remote_chat(machine_id: &str, raw_chat_id: &str, how: &str, from_chat: &str) -> Result<Value, (String, String)> {
+    relay_command_from(machine_id, json!({"action": "organize", "how": how, "chat_id": raw_chat_id}), from_chat)
 }
 
 /// Waits for a remote `<machine_id>~<chat_id>` chat's streamed run to finish.
@@ -1155,6 +1183,35 @@ mod tests {
         assert_eq!(res["delivery"], "started");
         assert_eq!(res["link"], "[Remote chat](fridae://chat/peer-pc~c9)");
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_chat_on_another_computer_is_closed_opened_and_deleted() {
+        let a = agents::new_agent(None);
+        a.add_user_event_for_test("hello");
+        a.save();
+        let how = |id: &str, how: &str| execute_local_command(&json!({"action": "organize", "how": how, "chat_id": id}));
+        assert_eq!(how(&a.id, "archive").unwrap()["closed"], true);
+        assert!(agents::get(&a.id).is_none() && agents::chat_exists(&a.id));
+        assert_eq!(how(&a.id, "unarchive").unwrap()["closed"], false);
+        assert!(agents::get(&a.id).is_some());
+        assert_eq!(how(&a.id, "delete").unwrap()["deleted"], true);
+        assert!(agents::get(&a.id).is_none() && !agents::chat_exists(&a.id));
+        assert_eq!(how(&a.id, "delete").unwrap_err().0, "chat_not_found");
+        assert_eq!(how("", "delete").unwrap_err().0, "invalid_request");
+    }
+
+    #[test]
+    fn a_chat_deleted_on_another_computer_leaves_the_list_when_that_connects_again() {
+        let tmp = crate::paths::test_dir("relay-ghosts");
+        let hub = RelayHub::open(&tmp);
+        let chat = |id: &str| json!({"chat_id": id, "title": id, "status": "idle", "closed": false, "updated_at": 1.0, "events": []});
+        hub.handle_push(&json!({"machine_name": "Mac", "full_sync": true, "chats": [chat("c_bot_old"), chat("c_kept")]}), Some("mac-2"));
+        hub.handle_push(&json!({"machine_name": "Mac", "full_sync": true, "chats": [chat("c_bot_new"), chat("c_kept")]}), Some("mac-2"));
+        let v = hub.list_chats(None, None, false);
+        let ids: Vec<&str> = v["chats"].as_array().unwrap().iter().filter_map(|c| c["chatId"].as_str()).collect();
+        assert!(ids.contains(&"mac-2~c_bot_new") && ids.contains(&"mac-2~c_kept") && !ids.contains(&"mac-2~c_bot_old"), "{ids:?}");
         let _ = fs::remove_dir_all(&tmp);
     }
 

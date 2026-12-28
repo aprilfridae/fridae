@@ -1140,6 +1140,19 @@ fn grok_bot_usage_is_probed_from_the_same_sign_in() {
 }
 
 #[test]
+fn a_retried_creation_is_sent_under_the_id_of_the_first_try() {
+    let _s = serial();
+    let r = Rig::new("direct-retry");
+    let g = Stand::new();
+    sign_in();
+    manager::bot_pending(&r.project, "sent-before");
+    assert_eq!(grok::ensure(&r.project).unwrap(), "sent-before");
+    assert_eq!(g.asked("CreateGrokBotTemporalAgent").len(), 1);
+    assert_eq!(g.asked("CreateGrokBotTemporalAgent")[0].text("agentId"), "sent-before");
+    assert!(r.m().bot.pending.is_empty() && r.m().bot.agent == "sent-before");
+}
+
+#[test]
 fn what_a_bot_wants_is_read_apart_from_its_words() {
     let (words, wants) = grok::orders("Done.\n```fridae\n{\"do\":\"done\",\"job\":\"j1\"},\n\n```\nMore.\n```js\nlet a;\n```");
     assert_eq!((words.as_str(), wants), ("Done.\nMore.\n```js\nlet a;\n```", vec![json!({"do": "done", "job": "j1"})]));
@@ -1165,6 +1178,32 @@ fn two_computers_never_share_a_bot_and_a_deleted_one_is_made_again() {
     ask_for(&r.chat, "Look", "What is it?", "browser").unwrap();
     let new = r.m().bot.agent;
     assert!(new != id && g.asked("SendGrokBotUserMessage").last().unwrap()["agentId"] == new.as_str());
+}
+
+#[test]
+fn a_project_whose_bot_another_computer_has_gets_none_ahead_of_time() {
+    let _s = serial();
+    let r = Rig::new("direct-elsewhere");
+    let g = Stand::new();
+    sign_in();
+    assert!(!grok::made_elsewhere(&r.project));
+    lock(&g.bots).push(("theirs".into(), r.m().bot.name, "You are ... [fridae 0a0b0c0d p123]".into()));
+    assert!(grok::made_elsewhere(&r.project));
+    // written to here all the same, it is made here: two computers never carry out one Bot's orders
+    let id = grok::ensure(&r.project).unwrap();
+    assert!(id != "theirs" && !grok::made_elsewhere(&r.project));
+}
+
+#[test]
+fn ordinary_chats_are_told_what_the_bot_is_for() {
+    let _s = serial();
+    let r = Rig::new("told-of-bot");
+    let a = agents::new_agent(None);
+    assert_eq!(for_chats(&a.id), "", "without a Bot that has a browser there is nobody to send");
+    let _bot = connected(200);
+    assert!(for_chats(&a.id).contains("signing up") && for_chats(&a.id).contains("ask_bot"));
+    assert_eq!(for_chats(&r.chat), "", "the Bot itself is told otherwise");
+    crate::app_mcp::drop_chat(&a);
 }
 
 #[test]

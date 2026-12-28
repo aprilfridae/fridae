@@ -115,7 +115,7 @@ function Remote({ s, b, busy, secret, to, send }: { s: Service; b: Bots; busy: b
 /** The projects' Bots, and how each stands. */
 function List() {
   const all = managers.use(), projects = useStore("projects"), chats = useStore("chats"), b = bots.use();
-  const mine = projects.flatMap((p) => Object.values(all).filter((m) => m.project === p.path && byBot(m)));
+  const mine = projects.flatMap((p) => Object.values(all).filter((m) => m.project === p.path && byBot(m) && !m.twin));
   if (!mine.length) return null;
   const many = !!b && b.services.length > 1;
   return <ul class="gb-list">{mine.map((m) => {
