@@ -462,7 +462,7 @@ pub(crate) fn status() -> Value {
         },
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
         "busy": any_busy, "max_agents": Value::Null, "slots_used": slots_used, "models": MODELS,
-        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": guarded.gemini, "gemini_api": guarded.gemini_api, "gemini_images": guarded.gemini_images, "compact_idle": paths::compact_idle_in(&cfg), "compact_after": paths::compact_after_in(&cfg), "finished_work": paths::finished_work(), "env_keys": guarded.env_keys, "settings_put_back": guarded.put_back, "alerts": paths::cfg_bool_in(&cfg, crate::alerts::KEY, true), "background_mode": paths::background_mode_on_in(&cfg), "version": VERSION, "update": update::state(), "ui_sync": crate::ui_sync::state(), "commands": guarded.commands, "remote_asks": crate::remote_host::asks_waiting(),
+        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": guarded.gemini, "gemini_api": guarded.gemini_api, "gemini_images": guarded.gemini_images, "compact_idle": paths::compact_idle_in(&cfg), "compact_after": paths::compact_after_in(&cfg), "delete_settled_days": paths::settled_days_in(&cfg), "finished_work": paths::finished_work(), "env_keys": guarded.env_keys, "settings_put_back": guarded.put_back, "alerts": paths::cfg_bool_in(&cfg, crate::alerts::KEY, true), "background_mode": paths::background_mode_on_in(&cfg), "version": VERSION, "update": update::state(), "ui_sync": crate::ui_sync::state(), "commands": guarded.commands, "remote_asks": crate::remote_host::asks_waiting(),
         // a brand-new install: the empty start shows the welcome card (server/first_run.rs)
         "first_run": first_run_open,
         "prompt_suggestions": paths::prompt_suggestions_on_in(&cfg),
@@ -921,6 +921,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/issues" => crate::issues::handle(body),
         "/api/vault-sync" => crate::vault_sync::handle(body),
         "/api/compact-settings" => paths::set_compact_settings(body),
+        "/api/settled-settings" => { let r = paths::set_settled_days(body); if r["ok"] == true { agents::sweep_settled_soon(); } r }
         "/api/finished-work" => paths::set_finished_work(body),
         "/api/theme-now" => crate::app_mcp::events::report_theme(body),
         "/api/user-theme" => crate::user_theme::handle_post(body),

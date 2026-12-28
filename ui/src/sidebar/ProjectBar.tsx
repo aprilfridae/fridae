@@ -66,10 +66,13 @@ export function groupProjects(projects: any[], machines: any[]): ProjectGroup[] 
   return out;
 }
 
-/** The project a new Bot is for: the one the sidebar shows, when that is on this computer; "" with all of them shown. */
+/** The project a new Bot is for: the one the sidebar shows, or with all of them shown the one of the open chat. Of its copies
+ *  it is where the project's Bot is, else the one here, else one that can be reached. "" when there is none. */
 export function botProject(): string {
   const st = store.get(), groups = groupProjects(st.projects, st.machines), key = resolveActiveScope(projectScope.get(), groups, st.nav.proj);
-  return groups.find((g) => g.key === key)?.paths.find((p) => !machineOf(p)) || "";
+  const g = key === ALL_PROJECTS ? groups.find((x) => !!st.nav.proj && x.paths.includes(st.nav.proj)) : groups.find((x) => x.key === key);
+  const paths = g?.paths || [], up = (p: string) => !machineOf(p) || !!st.machines.find((m) => m.id === machineOf(p))?.online;
+  return paths.map((p) => managerOf(p)?.project).find((p) => p && up(p)) || paths.find((p) => !machineOf(p)) || paths.find(up) || "";
 }
 
 export function resolveActiveScope(scope: string, groups: ProjectGroup[], navProj: string | null): string {

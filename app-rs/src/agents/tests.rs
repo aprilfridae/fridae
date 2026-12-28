@@ -5060,3 +5060,37 @@ fn jj_fork_requires_a_separate_workspace_and_hands_over_the_snapshot() {
     assert_eq!(fs::read_to_string(dir.join("file")).unwrap(), "original");
     remove_agent(&a.id);
 }
+
+#[test]
+fn settled_chats_go_for_good_after_their_time_and_no_others() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let store = crate::chat_db::ChatDb::shared();
+    let config = crate::carry::claude_config(None, false).unwrap().join("projects").join("-sweep");
+    fs::create_dir_all(&config).unwrap();
+    let make = |name: &str| {
+        let a = new_agent(Some("claude"));
+        a.rename(name);
+        a.add_user_event_for_test("hello");
+        let s = format!("5e771ed0-0000-4000-8000-{}", paths::random_hex(6));
+        a.lock().session = Some(s.clone());
+        a.save();
+        fs::write(config.join(format!("{s}.jsonl")), "{}").unwrap();
+        (a, s)
+    };
+    let log = |s: &str| config.join(format!("{s}.jsonl")).is_file();
+    let ((old, os), (open, ps), (pinned, ns), (kept, ks), (twin, _)) = (make("old"), make("open"), make("pinned"), make("archived"), make("twin"));
+    // two chats that go on in one conversation: the one that stays needs it
+    twin.lock().session = Some(ps.clone());
+    twin.save();
+    for a in [&old, &pinned, &kept, &twin] { remove_agent(&a.id); }
+    assert!(set_pinned(&pinned.id, true) && store.update_field(&kept.id, "archived", &json!(true)));
+    let day = 86_400.0;
+    assert_eq!(sweep_settled(paths::now_secs() + 400.0 * day, 0), 0, "kept for ever until the user says otherwise");
+    assert!(sweep_settled(paths::now_secs() + 0.9 * day, 1) == 0 && chat_exists(&old.id), "not before its day is over");
+    assert!(sweep_settled(paths::now_secs() + 1.1 * day, 1) >= 2);
+    for a in [&old, &twin] { assert!(!chat_exists(&a.id) && !restore_chat(&a.id), "gone, not among the deleted ones"); }
+    assert!(!log(&os) && log(&ps) && log(&ns) && log(&ks), "its AI's copy goes with it, and nobody else's");
+    assert!(get(&open.id).is_some() && chat_exists(&pinned.id) && chat_exists(&kept.id));
+    for id in [&open.id, &pinned.id, &kept.id] { delete_chat(id); store.purge_chat(id); }
+    let _ = fs::remove_dir_all(&config);
+}

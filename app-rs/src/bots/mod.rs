@@ -128,6 +128,8 @@ pub struct All {
     pub tasks: Vec<Task>,
     /// the user does not want a Bot for every project
     pub not_each: bool,
+    /// who runs a Bot that is made: one of the user's AIs. Else the service they live on, and without one the AI new chats start on
+    pub start_ai: String,
     /// the service new Bots live on, when the user said which
     pub lead: String,
     /// how it was written: 0 before a service noted that it has been at the door
@@ -178,7 +180,7 @@ impl All {
     fn lead(&self) -> Option<&Service> { self.get(&self.lead).filter(|s| s.ready()).or_else(|| self.services.iter().find(|s| s.ready())) }
     fn json(&self) -> Value {
         let (signing, sign_error) = grok::signing();
-        json!({"signing": signing, "sign_error": sign_error, "address": self.address, "relays": true, "door": format!("http://127.0.0.1:{}", door::PORT), "each": !self.not_each, "lead": self.lead().map(|s| s.id.clone()).unwrap_or_default(),
+        json!({"signing": signing, "sign_error": sign_error, "address": self.address, "relays": true, "door": format!("http://127.0.0.1:{}", door::PORT), "each": !self.not_each, "start": self.start_ai, "lead": self.lead().map(|s| s.id.clone()).unwrap_or_default(),
                "services": self.services.iter().map(Service::json).collect::<Vec<_>>()})
     }
 }
@@ -252,6 +254,8 @@ pub const AI: &str = "bot";
 pub fn manages(id: &str) -> bool { one(id, |s| !s.tasks_only && (s.direct || !s.key_hash.is_empty())) == Some(true) }
 /// Whether each project gets a Bot.
 pub fn each() -> bool { read(|all| !all.not_each) }
+/// The AI the user wants new Bots to run on, when they named one.
+pub fn start_ai() -> Option<&'static str> { let ai = read(|all| all.start_ai.clone()); paths::AIS.iter().copied().find(|a| *a == ai) }
 /// The service that acts in a chat: the one whose own chat it is, or the one its project's Bot lives on.
 pub fn acts_in(chat: &str) -> Option<String> { home_of(chat).or_else(|| manager::of_chat(chat).filter(|m| m.there && known(&m.by)).map(|m| m.by)) }
 /// The service whose own chat this is.
@@ -340,6 +344,12 @@ fn set(body: &Value) -> Result<Object> {
     if let Some(a) = body.str("address") { let a = https(a, "The address")?; change(|all| all.address = a.trim_end_matches('/').to_string()); }
     if let Some(on) = body["each"].as_bool() { change(|all| all.not_each = !on); if !on { manager::drop_unused(""); } }
     if let Some(l) = body.str("lead") { change(|all| all.lead = l.to_string()); }
+    // who new Bots run on: an AI, or a service ("" for whichever is there)
+    if let Some(s) = body.str("start") {
+        if paths::AIS.contains(&s) { change(|all| all.start_ai = s.into()); }
+        else if s.is_empty() || known(s) { change(|all| { all.start_ai.clear(); if !s.is_empty() { all.lead = s.into(); } }); }
+        else { bail!("That one is not connected."); }
+    }
     if body["add"].is_object() {
         let (kind, name) = (body["add"].text("kind"), clamp_chars(body["add"].text("name").split_whitespace().joined(" ").as_str(), 40));
         if !KINDS.contains(&kind) { bail!("That kind of bot cannot be connected yet."); }

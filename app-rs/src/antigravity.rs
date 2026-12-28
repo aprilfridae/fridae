@@ -619,6 +619,10 @@ pub fn pictures_in(output: &str) -> Vec<String> {
     found
 }
 
+/// Where agy keeps the conversations of an account: an added one's folder, or the user's own.
+pub(crate) fn conversations_of(account: Option<&str>) -> Option<PathBuf> {
+    match account { Some(name) => crate::accounts::folder_of("gemini", name).map(|h| h.join(".gemini").join("antigravity-cli")), None => Some(data_dir()) }
+}
 /// Antigravity's data directory (`<home>/.gemini/antigravity-cli`, isolated in tests).
 pub fn data_dir() -> PathBuf {
     #[cfg(test)]

@@ -12,7 +12,7 @@ import { Segmented } from "../ui/Segmented";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Field, ListRow, Press } from "../ui/controls";
 import { closeSetup } from "../windows";
-import { compactionOf, elsewhere, saveCompaction, saveOn, type Compaction } from "./compaction";
+import { compactionOf, elsewhere, saveCompaction, saveOn, tell, type Compaction } from "./compaction";
 
 const IDLE: [string, string][] = [["on_return", "When you return"], ["before_cache_expires", "Before the cache expires (beta)"], ["off", "Never"]];
 const commas = (n: number) => n.toLocaleString("en-US");
@@ -96,6 +96,24 @@ function LongChats() {
   );
 }
 
+const KEEP: [string, string][] = [["0", "Never"], ["1", "After a day"], ["7", "After a week"], ["30", "After a month"]];
+/* One setting for all your computers, as compaction is: each cleans up its own chats. */
+function KeepSettled() {
+  const status: any = useStore("status"), machines = useStore("machines"), [now, setNow] = useState<string | null>(null), [note, setNote] = useState("");
+  if (status && !("delete_settled_days" in status)) return null;
+  const days = now ?? String(status?.delete_settled_days ?? 0);
+  const pick = async (v: string) => {
+    setNow(v); setNote("");
+    const r = await quiet("/api/settled-settings", { days: Number(v) });
+    if (!r?.ok) { setNow(null); setNote("Could not save this setting."); return; }
+    const missed = (await Promise.all(machines.map(async (m) => (m.online && (await tell(m.id, "/api/settled-settings", { days: Number(v) })) ? "" : m.name)))).filter(Boolean);
+    setNote(missed.length ? `Saved here. Not on ${missed.join(" and ")}: set it there once it is online and up to date.` : "");
+  };
+  return <SettingsRow id="set-settled-keep" title="Delete settled chats" descId="settled-keep-state"
+    desc={(days === "0" ? "Settled chats stay until you delete them." : "They go for good, with what their AI kept of them. Pinned and archived chats and the Bots' stay, and so does the work on their branches.") + (note ? " " + note : "")}
+    ctl={<Segmented id="settled-keep" label="Delete settled chats" value={days} onPick={(v) => void pick(v)} options={KEEP.map(([value, label]) => ({ value, label }))} />} />;
+}
+
 let unarchiving = false, deleting = false;
 export async function unarchive(id: string, open: boolean) {
   if (unarchiving) return; unarchiving = true;
@@ -122,6 +140,7 @@ export function Chats() {
     <>
       <LongChats />
       <Group id="set-saved" find="delete history restore" title="Chat storage">
+        <KeepSettled />
         <SettingsRow id="set-saved-manage" title="Saved chats" descId="saved-state"
           desc={`${all.length} ${all.length === 1 ? "saved chat" : "saved chats"}${gone.length ? ` · ${gone.length} deleted` : ""}. Open chats are not counted.`}
           ctl={<button class="pill" id="saved-manage" aria-expanded={open} aria-controls="saved-panel" onClick={() => { setWord(""); if (!open) host.reloadSaved(); setOpen(!open); }}>{open ? "Close" : "Manage"}</button>}

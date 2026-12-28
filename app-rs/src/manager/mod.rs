@@ -283,8 +283,9 @@ fn keep_chat(chat: &str) { if let Some(a) = agents::get(chat) { a.save(); agents
 
 /// The AI that answers in a Bot's chat: nobody named (the user's usual one) when that is there, else the first that is.
 fn who_answers() -> Option<&'static str> {
-    if cfg!(test) { return None; }
+    if cfg!(test) { return bots::start_ai(); }
     let there = |ai: &str| paths::find_ai(ai).is_some() && !crate::signin::known_out(ai);
+    if let Some(ai) = bots::start_ai().filter(|ai| there(ai)) { return Some(ai); }
     if there(&paths::default_ai()) { return None; }
     paths::AIS.iter().copied().find(|ai| there(ai))
 }
@@ -297,6 +298,13 @@ fn bot_name(project: &str) -> String {
     if taken { format!("{own} {}", &crate::app_mcp::project_id(folder(project))[1..4]) } else { own }
 }
 /// A service has a project from now on, by a Bot of its own.
+/// A project's new Bot goes to whoever the user wants new ones to run on. With an AI of theirs that answers in its chat, and a
+/// service that is connected still does what needs a browser or an account.
+fn start_out(project: &str) {
+    let service = bots::lead().unwrap_or_else(|| "fridae".into());
+    give_to_bot(project, &service);
+    if bots::start_ai().is_some() { change(project, |m| m.there = false); }
+}
 fn give_to_bot(project: &str, service: &str) {
     let name = bot_name(project);
     let chat = change(project, |m| {
@@ -382,7 +390,7 @@ pub fn one_for_each() {
     let mut new = false;
     for p in projects::saved_paths() {
         if read(|all| all.iter().any(|m| projects::same(&m.project, &p))) || !Path::new(&p).is_dir() { continue; }
-        if turn_on(&p).is_ok() { give_to_bot(&p, &service); change(&p, |m| m.unasked = true); new = true; }
+        if turn_on(&p).is_ok() { start_out(&p); change(&p, |m| m.unasked = true); new = true; }
     }
     if new && bots::direct(&service) { make_there(); }
     // (one from before every manager was a Bot has no name yet)
@@ -411,7 +419,7 @@ pub fn add_one(project: &str, name: &str, role: &str, by: Option<&str>) -> Resul
             Ok(m)
         }
     };
-    if let Ok(m) = &made && bots::direct(&m.by) { change(&m.seat(), |m| m.there = true); make_there(); }
+    if let Ok(m) = &made && bots::direct(&m.by) && (by.is_some() || bots::start_ai().is_none()) { change(&m.seat(), |m| m.there = true); make_there(); }
     if let Ok(m) = &made { keep_chat(&m.chat); }
     match &made { Ok(m) => tell(&m.seat(), &of_project(&m.seat()).unwrap_or_else(|| m.clone()).json()), Err(_) => agents::drop_empty(&chat) }
     made
@@ -1055,7 +1063,7 @@ pub fn api_post(body: &Value) -> Value {
             // (one that was switched off goes on as it was)
             let fresh = !read(|all| all.iter().any(|m| m.sits(project)));
             match turn_on(project) {
-                Ok(_) => { change(project, |m| m.unasked = false); make_there(); if fresh { give_to_bot(project, &bots::lead().unwrap_or_else(|| "fridae".into())); } now() }
+                Ok(_) => { change(project, |m| m.unasked = false); if fresh { start_out(project); } make_there(); now() }
                 Err(e) => err_json(e),
             }
         }

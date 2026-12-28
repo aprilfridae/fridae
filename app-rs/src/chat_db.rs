@@ -1258,6 +1258,15 @@ impl ChatDb {
 
     /// Permanently deletes a chat (and cascades its `chat_events` and `chat_fts` rows).
     pub fn purge_chat(&self, chat_id: &str) -> bool { self.change(chat_id, drop_chat_tx) }
+    /// The settled chats nothing has happened in since `before`: saved, not open, not pinned, not put in the archive by hand,
+    /// and no agent's or helper's.
+    pub fn settled_before(&self, before: f64) -> Vec<String> {
+        self.look(|conn| rows(conn, "SELECT id FROM chats WHERE state = 'active' AND updated < ?1 AND pinned = 0 AND archived = 0 AND persistent = 0 AND parent IS NULL AND team IS NULL AND COALESCE(agent_owner, '') = '' AND id NOT IN (SELECT chat_id FROM open_chats) ORDER BY updated", [before], |r| r.get(0)))
+    }
+    /// Whether another chat goes on in the same conversation of an AI.
+    pub fn session_shared(&self, chat_id: &str, session: &str) -> bool {
+        self.look(|conn| conn.query_row("SELECT EXISTS(SELECT 1 FROM chats WHERE session = ?1 AND id <> ?2)", params![session, chat_id], |r| r.get(0)).str_err())
+    }
     /// Purges a chat, saved or deleted, that nobody wrote in and nothing was said in. One with anything to read stays.
     pub fn purge_empty(&self, chat_id: &str) -> bool {
         self.change(chat_id, |tx, id| {

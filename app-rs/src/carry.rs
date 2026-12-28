@@ -395,6 +395,25 @@ fn claude_install(config: &Path, n: &Native, folder: &Path) -> Result<String> {
     Ok(n.session.clone())
 }
 
+/// Deletes what an AI kept of a conversation on this computer. The caller has made sure that no chat goes on in it.
+pub fn erase(ai: &str, session: &str, account: Option<&str>) {
+    // (it becomes part of file names)
+    if session.len() < 8 || !session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { return; }
+    let gone = |p: PathBuf| { let _ = if p.is_dir() { fs::remove_dir_all(&p) } else { fs::remove_file(&p) }; };
+    match ai {
+        "claude" => for d in claude_config(account, false).and_then(|c| fs::read_dir(c.join("projects")).ok()).into_iter().flatten().flatten() {
+            for name in [format!("{session}.jsonl"), session.to_string()] { let p = d.path().join(name); if fs::symlink_metadata(&p).is_ok() { gone(p); } }
+        },
+        "chatgpt" => if let Some(home) = codex_config(account, false) { rollouts(&home, session).into_iter().for_each(gone); },
+        "gemini" => if let Some(home) = crate::antigravity::conversations_of(account) {
+            for kind in ["brain", "conversations", "implicit"] {
+                for e in fs::read_dir(home.join(kind)).into_iter().flatten().flatten() { if e.file_name().shown().split('.').next() == Some(session) { gone(e.path()); } }
+            }
+        },
+        _ => {}
+    }
+}
+
 // ------------------------------------------------------------------ Codex
 
 /// Codex's folder (`CODEX_HOME`, else `~/.codex`): the app runs Codex with the user's own. (Tests: one of their own.)

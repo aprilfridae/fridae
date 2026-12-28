@@ -28,3 +28,5 @@
 .gb-act { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 8px; }
 .gb-wait { align-items: center; font-size: 13px; }
 .gb-wait > span { flex: 1; min-width: 200px; color: var(--dim); }
+.gb-start { padding-bottom: 10px; }
+.gb-start > .gb-may:first-child { margin-top: 0; padding-top: 4px; border-top: 0; }
