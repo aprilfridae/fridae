@@ -28,6 +28,18 @@
 .mg-more { display: block; margin: -2px 6px 6px; padding: 5px 10px 6px 37px; width: calc(100% - 12px); text-align: left; font-size: 12px; color: var(--dim); background: none; border: 0; border-radius: calc(var(--r-l) - 6px); font-variant-numeric: tabular-nums; }
 .mg-more:hover { color: var(--text); background: var(--ctl-hover); }
 
+/* What the jobs ask, over them: the frame is the panel's, so the card in it has none of its own. */
+.mg-asks { position: relative; max-width: min(800px, var(--measure, 800px)); pointer-events: auto; margin: 0 auto 8px; border: 1px solid var(--outline); border-radius: var(--r-l); background: var(--panel); overflow: hidden; }
+.mg-ask-head { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 8px 0 6px; font-size: 13px; }
+.mg-ask-job { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 0; border-radius: calc(var(--r-l) - 6px); background: none; text-align: left; color: var(--dim); white-space: nowrap; }
+.mg-ask-job b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--text); }
+.mg-ask-next { display: flex; align-items: center; gap: 6px; flex: none; height: 32px; padding: 0 10px; border: 0; border-radius: calc(var(--r-l) - 6px); background: none; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+:is(.mg-ask-job, .mg-ask-next):is(:hover, :focus-visible) { background: var(--ctl-hover); color: var(--text); }
+.mg-asks .card-fold .ask:is(.q-card, .appcard) { width: 100%; max-width: none; margin: 0; padding: 4px 16px 14px; border: 0; border-radius: 0; background: none; }
+.mg-asks .q-body { max-height: min(15rem, 32vh); }
+.mg-asks + .mg-jobs .mg-fold > div { max-height: min(180px, 20vh); }
+@media (max-width: 640px), (max-height: 720px) { .mg-asks + .mg-jobs .mg-fold > div { max-height: 92px; } }
+
 /* The project's panel. */
 .pmg-block { border-top: 1px solid var(--line); }
 .pmg-block .ps-line { border-top: 0; }

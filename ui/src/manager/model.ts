@@ -8,7 +8,11 @@ import { at, bare, machineOf, withM } from "../remote/route";
 export type JobState = "waiting" | "working" | "needs" | "done" | "stopped";
 export type Job = { id: string; title: string; chat: string; state: JobState; note: string; after: string[]; at: number;
   /** the Bot does it itself, and with what; else a chat does */ own?: "browser" | "mail" | "account" };
-export type Manager = { /** what names it here: its project's path, and more for one that is not the project's first */ key: string; project: string; id: string; /** what the user made it for */ role: string; name: string; on: boolean; chat: string; /** "fridae" for one of the user's AIs, else the service its Bot lives on */ by: string; at_once: number; jobs: Job[]; /** its service takes work */ ready: boolean; /** that service answers in its chat too, and not one of the user's AIs */ there: boolean;
+/** What a job's chat asks the user, for the Bot's chat to show: an AI's question, or a change it may only make with a yes. */
+export type Ask = { job: string; chat: string; kind: "question" | "allow"; card: string; /** the job's */ title: string;
+  /** when it is the user's (ms, by this computer's clock): the Bot may answer a question first */ due: number;
+  question: string; why: string; options: { label: string; description?: string }[]; other: boolean; name: string; text: string; allow: string };
+export type Manager = { /** what names it here: its project's path, and more for one that is not the project's first */ key: string; project: string; id: string; /** what the user made it for */ role: string; name: string; on: boolean; chat: string; /** "fridae" for one of the user's AIs, else the service its Bot lives on */ by: string; at_once: number; jobs: Job[]; asks: Ask[]; /** its service takes work */ ready: boolean; /** that service answers in its chat too, and not one of the user's AIs */ there: boolean;
   /** what it is there */ bot?: { name: string; state: "new" | "making" | "ready" | "failed"; error?: string };
   /** what makes the project the same on every computer it is on (its name) */ share: string;
   /** the user wrote to it, or it has jobs */ used: boolean; /** it is one of the user's Grok Bots, not only to become one */ made: boolean;
@@ -61,6 +65,10 @@ const read = (m: string, x: any): Manager => ({
     id: String(j.id), title: String(j.title || "Job"), chat: j.chat ? withM(m, j.chat) : "", state: j.state, note: String(j.note || ""),
     after: Array.isArray(j.after) ? j.after : [], at: Number(j.at) || 0, ...(j.own ? { own: j.own } : null),
   })),
+  asks: (Array.isArray(x.asks) ? x.asks : []).map((a: any) => ({
+    job: String(a.job), chat: withM(m, String(a.chat)), kind: a.kind === "allow" ? "allow" as const : "question" as const, card: String(a.card), title: String(a.title || "Job"), due: Date.now() + (Number(a.in) || 0) * 1000,
+    question: String(a.question || ""), why: String(a.why || ""), options: Array.isArray(a.options) ? a.options : [], other: a.other !== false, name: String(a.name || ""), text: String(a.text || ""), allow: String(a.allow || "Allow"),
+  })),
 });
 
 /** Without a connected Grok Bot there are no Bots on the page at all: what a project had is then an ordinary chat. */
@@ -95,18 +103,27 @@ export const heirOf = (all: Record<string, Manager>, key: string): Manager | nul
  *  of them would take its place on the page at once. */
 export const twinsOf = (all: Record<string, Manager>, key: string): Manager[] => Object.values(all).filter((m) => m.twin === key && !m.used);
 
+/** The page's copy changes here. What the Bot has its moment for is looked at again once that is over. */
+let nextLook: ReturnType<typeof setTimeout> | undefined;
+function show(all: Record<string, Manager>) {
+  managers.set(unique(all));
+  clearTimeout(nextLook);
+  const now = Date.now(), later = Object.values(all).flatMap((m) => m.asks).map((a) => a.due).filter((t) => t > now);
+  if (later.length) nextLook = setTimeout(() => show({ ...managers.get() }), Math.min(...later) - now + 5);
+}
+
 function put(m: string, list: any[]) {
   const next: Record<string, Manager> = {};
   for (const [k, v] of Object.entries(managers.get())) if (machineOf(k) !== m) next[k] = v;
   for (const x of list) { const v = read(m, x); if (shows(v)) next[v.key] = v; }
-  managers.set(unique(next));
+  show(next);
 }
 
 /* a computer that went to sleep, or came back: another one's Bot may be the project's now */
 let online = "";
 store.subscribe(() => {
   const now = store.get().machines.map((m) => m.id + +!!m.online).join();
-  if (now !== online) { online = now; managers.set(unique(managers.get())); }
+  if (now !== online) { online = now; show(managers.get()); }
 });
 
 export async function loadManagers(m = "") {
@@ -128,7 +145,7 @@ export function onManagerEvent(e: any) {
   const m = machineOf(e.project);
   const next = { ...managers.get() }, v = read(m, { ...e.manager, project: bare(e.project) });
   if (shows(v)) next[v.key] = v; else delete next[v.key];
-  managers.set(unique(next));
+  show(next);
 }
 
 /** `key`: a project's path means its first one. */
@@ -147,8 +164,15 @@ export const managersOf = (all: Record<string, Manager>, project: string): Manag
 export const managerByChat = (all: Record<string, Manager>, chat: string): Manager | null =>
   (chat && Object.values(all).find((m) => m.chat === chat)) || null;
 
-/** What a job is at, from its own state and what its chat is doing now. */
-export function jobNow(j: Job, jobs: readonly Job[], chat?: Chat): { state: JobState; words: string; since: number } {
+/** What a Bot's jobs ask of the user now. What holds a job up (an Allow card closes by itself in minutes) comes first. */
+export const asksDue = (m: Manager): Ask[] => m.asks.filter((a) => a.due <= Date.now() && m.jobs.some((j) => j.id === a.job)).sort((a, b) => +(b.kind === "allow") - +(a.kind === "allow"));
+/** The card in front: the one that was there, as long as it is open (the user may be typing in it), else the first. */
+export const frontAsk = (due: readonly Ask[], was: string): Ask | null => due.find((a) => a.card === was) || due[0] || null;
+
+/** What a job is at, from its own state, what it asks and what its chat is doing now. */
+export function jobNow(j: Job, jobs: readonly Job[], chat?: Chat, ask?: Ask): { state: JobState; words: string; since: number } {
+  if (ask && ask.due > Date.now()) return { state: "working", words: "Asking the Bot first", since: 0 };
+  if (ask) return { state: "needs", words: ask.kind === "allow" ? "Waits for your yes: " + ask.name : ask.question, since: 0 };
   if (chat?.asking) return { state: "needs", words: j.note && j.state === "needs" ? j.note : "Has a question for you", since: 0 };
   if (j.state === "working" && j.own) return { state: "working", words: j.note || "Working", since: j.at * 1000 };
   if (j.state === "working") return { state: "working", words: (chat?.busy && chat.doing) || (chat?.busy ? "Working" : j.note || "Handing over its work"), since: chat?.busy ? chat.since || 0 : 0 };
@@ -164,7 +188,7 @@ export function jobNow(j: Job, jobs: readonly Job[], chat?: Chat): { state: JobS
 export type Counts = Record<JobState, number>;
 export function countJobs(m: Manager, chats: readonly Chat[]): Counts {
   const n: Counts = { waiting: 0, working: 0, needs: 0, done: 0, stopped: 0 };
-  for (const j of m.jobs) n[jobNow(j, m.jobs, chats.find((c) => c.id === j.chat)).state]++;
+  for (const j of m.jobs) n[jobNow(j, m.jobs, chats.find((c) => c.id === j.chat), m.asks.find((a) => a.job === j.id)).state]++;
   return n;
 }
 /** What a project's Bot shows on its face. `busy`: it is at work on a message itself. */
@@ -179,8 +203,8 @@ export function countWords(n: Counts): string {
 /** The same for a narrow row: only what matters most, "1 needs you · 2 working". */
 export const countShort = (n: Counts) => countWords(n.needs || n.working ? { ...n, waiting: 0, stopped: 0 } : n);
 const ORDER: Record<JobState, number> = { needs: 0, working: 1, waiting: 2, stopped: 3, done: 4 };
-export const inOrder = (jobs: readonly Job[], chats: readonly Chat[]) =>
-  jobs.map((j) => { const chat = chats.find((c) => c.id === j.chat); return { job: j, chat, now: jobNow(j, jobs, chat) }; })
+export const inOrder = (jobs: readonly Job[], chats: readonly Chat[], asks: readonly Ask[] = []) =>
+  jobs.map((j) => { const chat = chats.find((c) => c.id === j.chat); return { job: j, chat, now: jobNow(j, jobs, chat, asks.find((a) => a.job === j.id)) }; })
     .sort((a, b) => ORDER[a.now.state] - ORDER[b.now.state] || (a.now.state === "done" ? b.job.at - a.job.at : a.job.at - b.job.at));
 
 export const projectName = (path: string) => store.get().projects.find((p) => p.path === path)?.name || bare(path).split(/[\\/]/).filter(Boolean).pop() || "this project";

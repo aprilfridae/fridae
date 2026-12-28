@@ -296,8 +296,8 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
     case "thinking": return <ThinkingBlock pt={pt} />;
     case "steps": return null;
     case "prose": return String(pt.text || "").trim() ? <Prose pt={pt} from={p.id || ""} v={pt.v} streaming={!!pt.streaming} /> : null;
-    case "appcard": return <AppCard pt={pt} row={row} p={p} waiting={!pt.said && !pt.shut && frontCard(p) !== pt} />;
-    case "question": return <Question pt={pt} row={row} p={p} waiting={pt.state === "open" && frontCard(p) !== pt} />;
+    case "appcard": return <AppCard pt={pt} chat={p.id} waiting={!pt.said && !pt.shut && frontCard(p) !== pt} />;
+    case "question": return <Question pt={pt} p={p} waiting={pt.state === "open" && frontCard(p) !== pt} />;
     case "apptool": return <AppTool pt={pt} from={p.id || ""} />;
     case "appgroup": return <AppGroup pt={pt} row={row} from={p.id || ""} />;
     case "tag": return <span class={"tag" + en(pt)}>{pt.text}</span>;

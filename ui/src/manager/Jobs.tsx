@@ -42,7 +42,7 @@ export function Jobs({ chat }: { chat: string }) {
   const m = managerByChat(managers.use(), chat), chats = useStore("chats");
   const [open, setOpen] = useState(remembered("manager-jobs") !== "shut"), [all, setAll] = useState(false);
   if (!m || !m.jobs.length) return null;
-  const rows = inOrder(m.jobs, chats), going = rows.filter((r) => r.now.state !== "done"), done = rows.filter((r) => r.now.state === "done");
+  const rows = inOrder(m.jobs, chats, m.asks), going = rows.filter((r) => r.now.state !== "done"), done = rows.filter((r) => r.now.state === "done");
   const n = countJobs(m, chats), words = countWords(n) || "All done";
   const shownDone = all || !going.length ? (all ? done : done.slice(0, FEW_DONE)) : [];
   const flip = () => { setOpen(!open); remember("manager-jobs", open ? "shut" : "open"); };
