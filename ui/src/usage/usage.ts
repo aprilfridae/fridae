@@ -26,8 +26,10 @@ const AI_ORDER = ["claude", "gemini", "chatgpt", "cursor", "opencode", "grokbot"
 export const aiRank = (id: string) => { const i = AI_ORDER.indexOf(id); return i < 0 ? 99 : i; };
 const MAX_DAYS = 30;
 export const usageId = (ai: string) => (ai === "codex" ? "chatgpt" : ai);
+/* OpenCode reports no plan limits, so Stats leaves it out everywhere: the list, the accounts, the chart and the totals. */
+export const inStats = (ai: string) => usageId(ai) !== "opencode";
 export function usageAis(ais: string[], limited: string[], ran: string[]) {
-  return [...new Set([...ais, ...limited, ...ran].map(usageId))].sort((a, b) => aiRank(a) - aiRank(b) || a.localeCompare(b));
+  return [...new Set([...ais, ...limited, ...ran].filter(inStats).map(usageId))].sort((a, b) => aiRank(a) - aiRank(b) || a.localeCompare(b));
 }
 
 export const emptySum = (): Sum => ({ total: 0, input: 0, output: 0, cached: 0, cacheWrite: 0, cost: 0, turns: 0, quiet: 0 });
@@ -131,7 +133,7 @@ export function mergeUsageRecords(sources: { machineId: string; usage: any }[]) 
     if (s.usage.first) first = true;
     for (const x of Array.isArray(s.usage.records) ? s.usage.records : []) {
       if (!x || Number(x.t) < since) continue;
-      const ai = usageId(String(x.ai || "")); if (!ai) continue;
+      const ai = usageId(String(x.ai || "")); if (!ai || !inStats(ai)) continue;
       const chatKey = x.chat ? bareChat(x.chat) : "";
       const sig = chatKey ? `${ai}|${chatKey}|${Math.round(Number(x.t) * 10)}|${x.input || 0}|${x.output || 0}|${x.total || 0}` : `${s.machineId}|${ai}|${x.t}|${x.input || 0}|${x.output || 0}|${x.total || 0}|${records.length}`;
       if (seen.has(sig)) continue;
