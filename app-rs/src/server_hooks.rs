@@ -6,7 +6,8 @@
 //!    - Outbound notification channels (`OutboundChannel`, max 64)
 //!    - Per-agent MCP server integrations (`McpIntegration`, max 64)
 //! 2. Constant-time inbound webhook authentication (Bearer token, `X-Hook-Secret`, or
-//!    `X-Hub-Signature-256` HMAC-SHA256) with untrusted-payload framing and task enqueueing.
+//!    `X-Hub-Signature-256` HMAC-SHA256) with untrusted-payload framing. A webhook enqueues a task, or starts the
+//!    routine it names (`webhook_routines`).
 //! 3. Non-blocking outbound notifications to Discord, Slack, Telegram, ntfy, and generic webhooks,
 //!    plus synchronous test pings.
 //! 4. Headless-only Telegram inbound bot poller (direct 2-way Director chat, `/status`, `/task <prompt>`, `@<agent> <prompt>`).
@@ -36,6 +37,7 @@ use crate::{
         set_bool,
     },
     task_queue::{self, write_private_json_700},
+    webhook_routines,
 };
 
 const FILE_NAME: &str = "server-hooks.json";
@@ -540,6 +542,17 @@ pub struct InboundWebhook {
     #[serde(default = "default_verify_mode")]
     pub verify_mode: String,
     pub worktree: bool,
+    /// The routine it starts, instead of a task of its own. The rest below is for that (`webhook_routines`).
+    pub routine_id: Option<String>,
+    /// All of them have to fit: `field = value`, `field != value` or `field ~ part`; `a | b` is either.
+    pub filters: Vec<String>,
+    /// The field of the payload that names a delivery, when the sender's header is not to be relied on.
+    pub replay_key: Option<String>,
+    /// Deliveries that come within so many seconds become one run (0: each its own), for each value of `coalesce_key`.
+    pub coalesce_seconds: u32,
+    pub coalesce_key: Option<String>,
+    /// One that waited longer than this for its run is dropped (0: never).
+    pub max_age_minutes: u32,
     pub hits: u64,
     pub last_hit_at: Option<i64>,
     pub created_at: i64,
@@ -583,6 +596,8 @@ impl InboundWebhook {
             .nonempty();
         h.verify_mode = parse_verify_mode(&json!(h.verify_mode), "none").unwrap_or_else(|_| default_verify_mode());
         h.worktree &= h.project.is_some();
+        h.routine_id = h.routine_id.as_deref().map(|s| sanitize_single_line(s, 80)).nonempty();
+        webhook_routines::tidy(&mut h);
         Some(h)
     }
 }
@@ -1089,6 +1104,15 @@ impl HookStore {
         if hook.worktree && hook.project.is_none() {
             bail!("Set a project folder to enable isolated worktrees.");
         }
+        if let Some(v) = body.get("routine_id") {
+            let had = hook.routine_id.is_some();
+            hook.routine_id = clean_opt_line(v, 80);
+            if hook.routine_id.is_some() != had { webhook_routines::usual_rules(&mut hook); }
+        }
+        if let Some(rules) = body.as_object() { webhook_routines::set_rules(rules, &mut hook)?; }
+        if hook.routine_id.is_none() && webhook_routines::has_rules(&hook) {
+            bail!("Filters, merging, a delivery's field and an age limit are for a webhook that starts a routine. Pass its `routine_id`.");
+        }
         let api_val = hook.to_api_json(is_create);
         let secret_plain = hook.secret.clone();
         self.upsert_save(idx, hook, false, |s| &mut s.inbound)?;
@@ -1296,7 +1320,7 @@ pub fn with_store<R>(f: impl FnOnce(&mut HookStore) -> R) -> R {
     f(&mut guard)
 }
 
-fn notify_changed() {
+pub(crate) fn notify_changed() {
     agents::BUS.put("server_hooks_changed", json!({}));
 }
 
@@ -1307,7 +1331,7 @@ fn neutralize_untrusted_text(raw: &str) -> String {
     UNTRUSTED_CLOSE_RE.replace_all(&no_nul, "&lt;/untrusted_data").into_owned()
 }
 
-fn sanitize_event_name(event_header: &str) -> String {
+pub(crate) fn sanitize_event_name(event_header: &str) -> String {
     let safe: String = event_header
         .trim()
         .chars()
@@ -1492,15 +1516,15 @@ struct PreparedInbound {
     enqueue_req: Value,
 }
 
-fn prepare_inbound(
-    store: &HookStore,
+/// The webhook a delivery is for, once its size, its sender and the webhook's switch are in order.
+fn authenticate<'a>(
+    store: &'a HookStore,
     hook_id: &str,
     auth_header: &str,
     hook_secret_header: &str,
     hub_sig_header: &str,
-    event_header: &str,
     raw_body: &[u8],
-) -> Result<PreparedInbound, (u16, Value)> {
+) -> Result<&'a InboundWebhook, (u16, Value)> {
     if raw_body.len() > MAX_RAW_WEBHOOK_BYTES {
         return Err((
             413,
@@ -1520,7 +1544,10 @@ fn prepare_inbound(
     if !hook.enabled {
         return Err((403, err_json("Inbound webhook is disabled.")));
     }
+    Ok(hook)
+}
 
+fn prepare_inbound(hook: &InboundWebhook, event_header: &str, raw_body: &[u8]) -> PreparedInbound {
     let safe_event = sanitize_event_name(event_header);
     let title = sanitize_single_line(&format!("[Hook: {}] {safe_event}", hook.name), task_queue::MAX_TITLE_CHARS);
     let prompt = render_webhook_prompt(&hook.prompt_template, event_header, raw_body);
@@ -1544,7 +1571,7 @@ fn prepare_inbound(
     if let Some(ref proj) = hook.project { req["project"] = json!(proj); }
     if let Some(ref vcmd) = hook.verify_cmd { req["verify_cmd"] = json!(vcmd); }
 
-    Ok(PreparedInbound { hook_id: hook.id.clone(), enqueue_req: req })
+    PreparedInbound { hook_id: hook.id.clone(), enqueue_req: req }
 }
 
 fn record_inbound_hit(store: &mut HookStore, hook_id: &str, now: i64) -> u64 {
@@ -1584,33 +1611,35 @@ pub fn handle_inbound_in<F>(
 where
     F: FnOnce(Value) -> Value,
 {
-    let prepared = match prepare_inbound(store, hook_id, auth_header, hook_secret_header, hub_sig_header, event_header, raw_body) {
-        Ok(p) => p,
+    let prepared = match authenticate(store, hook_id, auth_header, hook_secret_header, hub_sig_header, raw_body) {
+        Ok(hook) => prepare_inbound(hook, event_header, raw_body),
         Err(resp) => return resp,
     };
     let resp = enqueue_fn(prepared.enqueue_req);
     finish_inbound_enqueue(&resp, prepared.hook_id, |id| record_inbound_hit(store, id, now))
 }
 
-/// HTTP `POST /api/hook/<hook_id>` handler.
+/// HTTP `POST /api/hooks/in/<hook_id>` handler.
 ///
-/// Authenticates via Bearer token, `X-Hook-Secret`, or `X-Hub-Signature-256` HMAC-SHA256,
-/// renders the framed prompt, enqueues the task, wakes the dispatcher, and increments hit counters.
+/// Authenticates via Bearer token, `X-Hook-Secret`, or `X-Hub-Signature-256` HMAC-SHA256. A webhook that names a routine
+/// hands the delivery to it (`webhook_routines::receive`) and never to a task; any other renders the framed prompt,
+/// enqueues the task, wakes the dispatcher, and increments hit counters.
+/// `delivery_header` is what the sender calls this delivery, the same when it sends it again.
 pub fn handle_inbound_webhook(
     hook_id: &str,
     auth_header: &str,
     hook_secret_header: &str,
     hub_sig_header: &str,
     event_header: &str,
+    delivery_header: &str,
     raw_body: &[u8],
 ) -> (u16, Value) {
-    let prepared = {
-        let guard = lock(&GLOBAL_STORE);
-        match prepare_inbound(&guard, hook_id, auth_header, hook_secret_header, hub_sig_header, event_header, raw_body) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        }
+    let hook = match authenticate(&lock(&GLOBAL_STORE), hook_id, auth_header, hook_secret_header, hub_sig_header, raw_body) {
+        Ok(hook) => hook.clone(),
+        Err(resp) => return resp,
     };
+    if hook.routine_id.is_some() { return webhook_routines::receive(&hook, event_header, delivery_header, raw_body); }
+    let prepared = prepare_inbound(&hook, event_header, raw_body);
     let resp = task_queue::handle_post(&prepared.enqueue_req);
     let out = finish_inbound_enqueue(&resp, prepared.hook_id, |id| {
         task_queue::wake_dispatcher();
@@ -1620,6 +1649,25 @@ pub fn handle_inbound_webhook(
         hits
     });
     out
+}
+
+/// One more delivery that will run: how many there were.
+pub(crate) fn count_hit(hook_id: &str, now: i64) -> u64 { with_store(|s| record_inbound_hit(s, hook_id, now)) }
+
+/// The webhooks that start a routine, without their keys.
+pub(crate) fn of_routine(routine: &str) -> Vec<Value> {
+    with_store(|s| s.inbound.iter().filter(|h| h.routine_id.as_deref() == Some(routine)).map(|h| h.to_api_json(false)).collect())
+}
+
+/// A routine is gone, or no longer started from outside: so are its webhooks, or their addresses would answer for nothing.
+pub(crate) fn delete_of_routine(routine: &str) {
+    let gone: Vec<String> = of_routine(routine).iter().map(|h| h.text("id").to_string()).collect();
+    if !gone.is_empty() {
+        let _ = with_store(|s| s.keep(false, |s| { s.inbound.retain(|h| !gone.contains(&h.id)); Ok(()) }));
+        gone.iter().for_each(|id| webhook_routines::forget_hook(id));
+        notify_changed();
+    }
+    webhook_routines::forget_routine(routine);
 }
 
 // ------------------------------------------------------------------ Dedicated Webhook Rate Limiter
@@ -2502,7 +2550,14 @@ pub fn test_mcp_integration(id: &str) -> Value {
 
 /// HTTP `GET /api/server-hooks` handler.
 pub fn list_json() -> Value {
-    with_store(|s| s.list_json())
+    let mut all = with_store(|s| s.list_json());
+    for hook in all["inbound"].as_array_mut().into_iter().flatten().filter(|h| h["routine_id"].is_string()) {
+        let (deliveries, waiting) = webhook_routines::told(hook.text("id"), usize::MAX);
+        (hook["deliveries"], hook["waiting"]) = (json!(deliveries), json!(waiting));
+    }
+    // what a new webhook can start
+    all["routines"] = crate::routines::names();
+    all
 }
 
 /// HTTP `POST /api/server-hooks` handler.
@@ -2520,10 +2575,14 @@ pub fn handle_post(body: &Value) -> Value {
             Some(id) => test_mcp_integration(&id),
             None => err_json("Missing MCP server id."),
         },
-        _ => {
+        action => {
+            if let Some(routine) = opt_str(&body["routine_id"]) && crate::routines::takes_webhooks(&routine).is_none() { return err_json("Routine not found."); }
             let now = now_unix();
             let resp = with_store(|s| s.handle_post(body, now));
-            if resp["ok"].as_bool() == Some(true) { notify_changed(); }
+            if resp["ok"].as_bool() == Some(true) {
+                if action == "delete_inbound" { webhook_routines::forget_hook(resp.text("deleted")); }
+                notify_changed();
+            }
             resp
         }
     }
@@ -3577,6 +3636,45 @@ mod tests {
 
         let _ = store.handle_post(&json!({"action": "delete_cred", "id": cid}), 1_700_000_020);
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_webhook_for_a_routine_keeps_its_rules_and_one_for_a_task_has_none() {
+        let path = temp_store_path("routine-rules");
+        let mut store = HookStore::open(path.clone());
+        let made = store.handle_post(&json!({"action": "create_inbound", "name": "PRs", "routine_id": "rt-1", "filters": ["action == opened"], "coalesce_seconds": 30, "replay_key": "id"}), 1_000);
+        assert_eq!((made["ok"].clone(), made["hook"]["max_age_minutes"].clone()), (json!(true), json!(1440)), "{made}");
+        let id = made["hook"]["id"].clone();
+        let bad = store.handle_post(&json!({"action": "update_inbound", "id": id, "filters": ["nonsense"]}), 1_001);
+        assert!(bad.text("error").contains("Cannot read the filter"), "{bad}");
+
+        let kept = HookStore::open(path.clone()).inbound.remove(0);
+        assert_eq!((kept.routine_id.as_deref(), kept.filters, kept.coalesce_seconds, kept.replay_key.as_deref()), (Some("rt-1"), vec!["action = opened".to_string()], 30, Some("id")));
+
+        // given back to tasks, it keeps none that would then do nothing
+        let back = store.handle_post(&json!({"action": "update_inbound", "id": id, "routine_id": null}), 1_002);
+        assert!(back["hook"]["filters"] == json!([]) && back["hook"]["max_age_minutes"] == 0, "{back}");
+        let no = store.handle_post(&json!({"action": "create_inbound", "name": "Task", "filters": ["a = b"]}), 1_003);
+        assert!(no.text("error").contains("routine_id"), "{no}");
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_webhook_whose_routine_is_gone_never_starts_a_task_instead() {
+        assert_eq!(handle_post(&json!({"action": "create_inbound", "name": "x", "routine_id": "rt-none"}))["error"], "Routine not found.");
+        // (as an older version, or a hand in the file, could leave it)
+        with_store(|s| s.inbound.push(InboundWebhook { id: "hk_orphan".into(), name: "Orphan".into(), enabled: true, secret: "k".repeat(20), routine_id: Some("rt-none".into()), ..Default::default() }));
+        let (code, said) = handle_inbound_webhook("hk_orphan", &format!("Bearer {}", "k".repeat(20)), "", "", "push", "", b"{}");
+        assert_eq!((code, said["task_id"].clone()), (410, Value::Null), "{said}");
+        handle_post(&json!({"action": "delete_inbound", "id": "hk_orphan"}));
+    }
+
+    /// The example GitHub gives for checking one's own code (docs: Validating webhook deliveries).
+    #[test]
+    fn githubs_own_example_signature_holds() {
+        let (secret, sig) = ("It's a Secret to Everybody", "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17");
+        assert!(verify_inbound_auth(secret, "", "", sig, b"Hello, World!"));
+        assert!(!verify_inbound_auth(secret, "", "", sig, b"Hello, World?") && !verify_inbound_auth("another", "", "", sig, b"Hello, World!") && !verify_inbound_auth(secret, "", "", "", b"Hello, World!"));
     }
 
     #[test]

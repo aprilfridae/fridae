@@ -2748,6 +2748,32 @@ A project can have one chat that the user tells what they need, and that gets it
     cuts a long list.
   - A run's own chat is gone when the run ends. So `ask_bot` in one is answered to the chat that hears of the job
     (`routines::heard_by`): that is how work with a browser or an account runs on a schedule.
+  - **A webhook can start one** (`webhook_routines.rs`): schedule `webhook`, or `webhook` beside a schedule by the clock. It is an
+    inbound webhook of `server_hooks.rs` with a `routine_id`, so the address (`POST /api/hooks/in/<id>`) and the check of the
+    sender (HMAC-SHA256 of the body, or the key itself) are those of all webhooks. `cronjob` create answers with the address and
+    the key, once; `update` with `webhook: {"new_key": true}` makes a new one, and `get` lists the last deliveries. The form in
+    Settings › Connections › Advanced can do the same for a routine that is there.
+    - In this order: sender, webhook switched on, filters (all have to fit), seen before (7 days, by the sender's delivery header
+      or the field `replay_key`), routine paused (409, not kept), too many waiting (503). Only what was accepted counts as seen,
+      so a delivery that was refused, left out, dropped or could not start may be sent again. The header is not part of what is
+      signed: where somebody could replay a signed request under another ID, set `replay_key` to a field of the body.
+    - What was accepted waits in `private_dir()/webhook-deliveries.json` (0600), written before the sender hears "ok", and the
+      watcher starts one run at a time for a routine. It leaves the file when its run has begun: closed before that, it runs
+      after the next start. A used-up AI holds it back; `max_age_minutes` (a day at first) drops it.
+    - A webhook never gets a paused routine or one that gave up going again; only the user's own "run now" and resume do.
+    - **GitHub is what it is made for.** `X-Hub-Signature-256` over the body as it came (JSON, or the form GitHub sends unless
+      told otherwise), `X-GitHub-Delivery` to know a delivery again, `X-GitHub-Event` as the filters' `event`. Its hello (`ping`)
+      is answered and starts nothing. A run gets the payload `without_ballast`: a pull request's 24 KB are 1.5 KB of facts, and
+      whole it would be cut off before a push's commits. Filters see all of it. The form's choices (`GITHUB` in `webhookForm.ts`:
+      pull requests, issues, comments, failed checks, pushes to main) are tried in `webhook_routines.rs` against GitHub's own examples
+      (`app-rs/tests/github`). "Redeliver" in GitHub sends the same ID: one that ran does not run again.
+    - What a run does in GitHub under the user's name (a comment, a push) is an event too. A routine that comments and starts on
+      comments needs a filter against its own, or it goes round.
+    - Behind a public name, the server's web page has to know that name (`FRIDAE_WEB_ALLOWED_HOSTS`), or it answers 403.
+    - What came in is framed as `<untrusted_data>` and told apart from instructions (`routines::extra_section`). A script
+      (`no_agent`) is started and given nothing of it.
+    - A webhook goes with its routine, and one whose routine is gone answers 410: it never falls back to starting a task.
+    - A service on the internet needs a public https address, and only `/api/hooks/in/` of the app may be behind it.
   - **The page shows them only on a Bot, and only to read**: a ring around its face that fills up until the next one, "Price check
     in 2 h 40 min" on its card, and a line for each under the Bot that is open (`routines::due`, event `due`, `dueLine` and `DueRow`
     on the page). No page, form or button. What came of a run is a plain line in its chat (`routines::said`), and the tool's rows and

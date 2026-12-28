@@ -1542,12 +1542,16 @@ fn handle_webhook(req: &mut Request, hook_id: &str, web: Option<&crate::web_ui::
         return wrap(refuse(413, "Webhook payload exceeds 256 KB limit."));
     }
     let event_hdr = ["X-GitHub-Event", "X-Hook-Event", "X-Event"].into_iter().map(|h| head_str(req, h)).find(|v| !v.is_empty()).unwrap_or("");
+    // (what each calls the delivery, the same when it is sent again; GitHub, Gitea, GitLab, Standard Webhooks, Svix, Shopify)
+    let delivery_hdr = ["X-GitHub-Delivery", "X-Gitea-Delivery", "Idempotency-Key", "X-Gitlab-Event-UUID", "Webhook-Id", "Svix-Id", "X-Shopify-Webhook-Id", "X-Hook-Delivery"]
+        .into_iter().map(|h| head_str(req, h)).find(|v| !v.trim().is_empty()).unwrap_or("");
     let (status, val) = crate::server_hooks::handle_inbound_webhook(
         hook_id,
         head_str(req, "Authorization"),
         head_str(req, "X-Hook-Secret"),
         head_str(req, "X-Hub-Signature-256"),
         event_hdr,
+        delivery_hdr,
         &raw,
     );
     if matches!(status, 401 | 403 | 404) {
@@ -1881,6 +1885,12 @@ pub fn begin_shutdown() {
 }
 
 pub fn local() -> Option<(u16, String)> { LOCAL.get().cloned() }
+
+/// Where a path of this server is reached from another computer, else on this one.
+pub fn address_of(path: &str) -> Option<String> {
+    if let Some(ws) = WEB.get() { return Some(format!("{}{path}", ws.reached_at().trim_end_matches('/'))); }
+    local().map(|(port, _)| format!("http://127.0.0.1:{port}{path}"))
+}
 
 /// Fixed-size worker pool for fast HTTP requests, avoiding per-request OS thread creation & glibc arena churn.
 struct HttpPool {
@@ -2302,6 +2312,36 @@ mod tests {
         let v: Value = serde_json::from_slice(&buf).unwrap();
         assert_eq!(v["cap"], crate::agents::ABOUT_YOU_CAP);
         assert!(v["text"].is_string() && v["used"].is_u64());
+    }
+
+    #[test]
+    fn github_starts_a_routine_over_http_and_its_second_try_does_not() {
+        let server = Arc::new(Server::http("127.0.0.1:0").unwrap());
+        let port = server.server_addr().to_ip().unwrap().port();
+        let s = server.clone();
+        thread::spawn(move || while let Ok(req) = s.recv() { handle_with_web(req, "page-token", None, false); });
+
+        let job = crate::routines::api_post(&json!({"action": "create", "name": "Over HTTP", "schedule": "webhook", "no_agent": true, "script": "echo ran", "notify": false, "deliver": "local"}))["routines"][0].text("id").to_string();
+        let hook = crate::server_hooks::handle_post(&json!({"action": "create_inbound", "name": "GitHub", "routine_id": job, "filters": ["event = pull_request", "action = opened"]}));
+        let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).proxy(None).build().into();
+        let send = |key: &str, delivery: &str, body: &str| {
+            let sig = format!("sha256={}", rc::hex(&crate::server_hooks::hmac_sha256(key.as_bytes(), body.as_bytes())));
+            let r = agent.post(&format!("http://127.0.0.1:{port}{}", hook["hook"].text("endpoint"))).header("X-GitHub-Event", "pull_request").header("X-GitHub-Delivery", delivery).header("X-Hub-Signature-256", &sig).header("Content-Type", "application/json").send(body).unwrap();
+            let code = r.status().as_u16();
+            (code, serde_json::from_str::<Value>(&r.into_body().read_to_string().unwrap()).unwrap()["status"].clone())
+        };
+        let key = hook.text("secret");
+        assert_eq!(send("wrong", "g-1", r#"{"action":"opened"}"#), (401, Value::Null));
+        assert_eq!(send(key, "g-1", r#"{"action":"opened"}"#), (200, json!("queued")));
+        assert_eq!(send(key, "g-1", r#"{"action":"opened"}"#), (200, json!("duplicate")));
+        assert_eq!(send(key, "g-2", r#"{"action":"closed"}"#), (200, json!("filtered")));
+
+        let all = crate::server_hooks::list_json();
+        let shown = all.items("inbound").find(|h| h["id"] == hook["hook"]["id"]).unwrap();
+        assert_eq!((shown["waiting"].clone(), shown.items("deliveries").map(|d| d.text("status")).collect::<Vec<_>>()), (json!(1), vec!["filtered", "duplicate", "queued"]));
+        assert!(!all.to_string().contains(key) && all.items("routines").any(|r| r["id"] == job.as_str() && r["name"] == "Over HTTP"));
+        crate::routines::api_post(&json!({"action": "delete", "id": job}));
+        server.unblock();
     }
 
     #[test]
