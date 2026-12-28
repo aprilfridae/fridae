@@ -34,7 +34,7 @@ function Start({ b }: { b: Bots }) {
       <Switch id="gb-each" on={b.each} disabled={busy} onChange={(on) => void set({ each: on })} />
     </div>
     {b.start !== undefined && <div class="gb-may">
-      <label for="gb-start"><span>New Bots run on</span><small>{b.start && live.length ? `${live[0].name} still does what needs a browser or your accounts.` : "The Bots you have stay as they are. You can change each in its project's details."}</small></label>
+      <label for="gb-start"><span>New Bots run on</span><small>{b.start && live.length ? `${live[0].name} still does what needs a browser or your accounts.` : "The Bots you have stay as they are. You can pick another one each time you make a Bot."}</small></label>
       <select class="r-sel" id="gb-start" value={now} disabled={busy} onChange={(e) => void set({ start: e.currentTarget.value })}>
         {live.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
         {!live.length && <option value="" disabled>Grok Bot (sign in below)</option>}

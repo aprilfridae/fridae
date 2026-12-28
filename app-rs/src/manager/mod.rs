@@ -17,8 +17,11 @@ use crate::store_util::from_json_lenient;
 
 const FILE: &str = "managers.json";
 const PROMPT: &str = include_str!("../text/manager.txt");
-pub const MOST_AT_ONCE: u32 = 8;
-const AT_ONCE: u32 = 3;
+#[cfg(test)]
+const MOST_AT_ONCE: u32 = 8;
+/// So many of a Bot's chats work at the same time; the others wait. Enough that the user never meets it, and few enough that
+/// their computer goes on working.
+const AT_ONCE: u32 = 5;
 /// Jobs kept for one project: past it the oldest finished ones go.
 const MOST_JOBS: usize = 60;
 /// How often a job's chat may stop without the user having said anything before the manager is no longer woken for it:
@@ -114,6 +117,8 @@ pub struct Manager {
     /// every turn of its chat is that service's too. Else one of the user's AIs answers in it, picked as in any chat: at
     /// once, where a message that goes out and comes back takes a Grok Bot from ten seconds to a minute
     pub there: bool,
+    /// (a test lets fewer chats work at once)
+    #[cfg(test)]
     pub at_once: u32,
     pub jobs: Vec<Job>,
     pub bot: Bot,
@@ -147,6 +152,9 @@ impl Manager {
     /// `project` below takes a seat.)
     pub fn seat(&self) -> String { if self.id.is_empty() { self.project.clone() } else { format!("{}{SEP}{}", self.project, self.id) } }
     fn sits(&self, seat: &str) -> bool { seat.split_once(SEP).map_or("", |(_, i)| i) == self.id && projects::same(&self.project, folder(seat)) }
+    #[cfg(not(test))]
+    fn at_once(&self) -> usize { AT_ONCE as usize }
+    #[cfg(test)]
     fn at_once(&self) -> usize { (if self.at_once == 0 { AT_ONCE } else { self.at_once.min(MOST_AT_ONCE) }) as usize }
     fn working(&self) -> usize { self.jobs.iter().filter(|j| j.state == WORKING && j.own.is_empty()).count() }
     /// Whether it is given to a bot, and not to one of the user's AIs.
@@ -268,9 +276,10 @@ pub fn prompt(chat: &str) -> String {
 
 pub(crate) fn chat_there(id: &str) -> bool { !id.is_empty() && (agents::get(id).is_some() || crate::chat_db::ChatDb::shared().read_meta(id).is_some()) }
 
-fn new_chat(project: &str) -> String {
+fn new_chat(project: &str) -> String { new_chat_on(project, who_answers()) }
+fn new_chat_on(project: &str, ai: Option<&str>) -> String {
     let name = read(|all| all.iter().find(|m| m.sits(project)).map(|m| m.bot.name.clone())).nonempty().unwrap_or_else(|| PLAIN.into());
-    let a = agents::new_agent(who_answers());
+    let a = agents::new_agent(ai);
     a.set_project(folder(project));
     a.rename(&name);
     a.save();
@@ -398,13 +407,17 @@ pub fn one_for_each() {
 }
 /// How many Bots a project may have besides its first.
 const MOST_MORE: usize = 8;
-/// Another one for a project, by a name and for a part of the work that the user gives.
+/// Another one for a project, by a name and for a part of the work that the user gives. `by`: who it is, a service or one of
+/// the user's AIs; without it whom the settings say.
 pub fn add_one(project: &str, name: &str, role: &str, by: Option<&str>) -> Result<Manager> {
     let (name, role) = (clamp_chars(name.split_whitespace().joined(" ").as_str(), 40), clamp_chars(role.split_whitespace().joined(" ").trim_end_matches('.'), 300));
     if name.is_empty() { bail!("Give it a name."); }
     if !projects::known(project) || !Path::new(project).is_dir() { bail!("That project is not on this computer."); }
     let id = format!("b{}", &paths::random_hex(4)[..6]);
-    let chat = new_chat(project);
+    // (an AI answers itself, and a service that is connected helps it with what needs a browser or an account)
+    let ai = by.and_then(|b| paths::AIS.iter().copied().find(|a| *a == b));
+    let by = by.filter(|_| ai.is_none());
+    let chat = if ai.is_some() { new_chat_on(project, ai) } else { new_chat(project) };
     if let Some(a) = agents::get(&chat) { a.rename(&name); a.save(); }
     let made = {
         let mut all = lock(&STORE);
@@ -413,13 +426,13 @@ pub fn add_one(project: &str, name: &str, role: &str, by: Option<&str>) -> Resul
         if list.iter().any(|m| m.bot.name.eq_ignore_ascii_case(&name)) { Err(format!("There is already one called {name}.")) }
         else if list.iter().filter(|m| !m.id.is_empty() && projects::same(&m.project, project)).count() >= MOST_MORE { Err(format!("A project can have {MOST_MORE} more besides its first.")) }
         else {
-            let m = Manager { project: project.to_string(), id, role, chat: chat.clone(), by: by.filter(|b| *b == "fridae" || bots::known(b)).owned().or_else(bots::lead).unwrap_or_else(|| "fridae".into()), at_once: AT_ONCE, bot: Bot { name, ..Default::default() }, ..Default::default() };
+            let m = Manager { project: project.to_string(), id, role, chat: chat.clone(), by: by.filter(|b| *b == "fridae" || bots::known(b)).owned().or_else(bots::lead).unwrap_or_else(|| "fridae".into()), bot: Bot { name, ..Default::default() }, ..Default::default() };
             list.push(m.clone());
             save(list);
             Ok(m)
         }
     };
-    if let Ok(m) = &made && bots::direct(&m.by) && (by.is_some() || bots::start_ai().is_none()) { change(&m.seat(), |m| m.there = true); make_there(); }
+    if let Ok(m) = &made && bots::direct(&m.by) && ai.is_none() && (by.is_some() || bots::start_ai().is_none()) { change(&m.seat(), |m| m.there = true); make_there(); }
     if let Ok(m) = &made { keep_chat(&m.chat); }
     match &made { Ok(m) => tell(&m.seat(), &of_project(&m.seat()).unwrap_or_else(|| m.clone()).json()), Err(_) => agents::drop_empty(&chat) }
     made
@@ -449,7 +462,7 @@ fn let_go(m: &Manager) {
         let mut all = lock(&STORE);
         let list = all.get_or_insert_with(load);
         let Some(x) = list.iter_mut().find(|x| x.sits(&m.seat())) else { return };
-        *x = Manager { project: x.project.clone(), by: x.by.clone(), there: x.there, at_once: x.at_once, bot: Bot { name: x.bot.name.clone(), ..Default::default() }, off: true, ..Default::default() };
+        *x = Manager { project: x.project.clone(), by: x.by.clone(), there: x.there, bot: Bot { name: x.bot.name.clone(), ..Default::default() }, off: true, ..Default::default() };
         save(list);
     }
     tell(&m.seat(), &gone_json(&m.seat()));
@@ -492,7 +505,7 @@ pub fn turn_on(project: &str) -> Result<Manager> {
         match list.iter_mut().find(|m| m.sits(project)) {
             Some(m) => (m.chat, m.off, m.used) = (chat, false, m.used || talk),
             None if project.contains(SEP) => bail!("That Bot is gone."),
-            None => list.push(Manager { project: project.to_string(), chat, by: "fridae".into(), at_once: AT_ONCE, ..Default::default() }),
+            None => list.push(Manager { project: project.to_string(), chat, by: "fridae".into(), ..Default::default() }),
         }
         save(list);
     }
@@ -1060,33 +1073,15 @@ pub fn api_post(body: &Value) -> Value {
     let now = || json!({"ok": true, "manager": of_project(project).map(|m| m.json()).unwrap_or_else(|| gone_json(project))});
     match body.text("action") {
         "on" => {
-            // (one that was switched off goes on as it was)
-            let fresh = !read(|all| all.iter().any(|m| m.sits(project)));
+            // (one that was switched off goes on as it was; one that was deleted is a new one, as the settings say)
+            let fresh = !read(|all| all.iter().any(|m| m.sits(project) && !m.chat.is_empty()));
             match turn_on(project) {
                 Ok(_) => { change(project, |m| m.unasked = false); if fresh { start_out(project); } make_there(); now() }
                 Err(e) => err_json(e),
             }
         }
-        "remove" => if remove_one(project) { now() } else { err_json("A project keeps its first one. Switch it off instead.") },
+        "remove" => if remove_one(project) { now() } else { err_json("Delete its chat instead: that takes the Bot along.") },
         "off" => { turn_off(project); now() }
-        "set" => {
-            let by = body.str("by").filter(|b| !b.is_empty());
-            if by.is_some_and(|b| b != "fridae" && !bots::ready(b)) { return err_json("That bot is not connected yet. Connect it in Settings, Computers & Tools."); }
-            if by.is_some_and(bots::elsewhere) { return err_json("That Grok Bot is connected on another computer, so it can do work for this project but not run it."); }
-            // (one of the user's AIs answers there: its Bot still does what needs a browser or an account)
-            let was = of_project(project).filter(|m| m.bot_runs() && by.is_some_and(|b| b != m.by)).map(|m| m.bot.name);
-            let ok = change(project, |m| {
-                if let Some(b) = by { m.there = b != "fridae"; if !m.there { m.bot.forget_state(); } }
-                m.unasked = false;
-                if let Some(n) = body["at_once"].as_u64() { m.at_once = (n as u32).clamp(1, MOST_AT_ONCE); }
-                m.chat.clone()
-            });
-            let Some(chat) = ok else { return err_json("This project has no manager.") };
-            if let Some(name) = was && by == Some("fridae") { changed_hands(project); left_bot(chat, name); }
-            if let Some(b) = by.filter(|b| *b != "fridae") { give_to_bot(project, b); }
-            pump(project);
-            now()
-        }
         "job" => {
             let id = body.text("id");
             let ok = match body.text("state") { "drop" => drop_job(project, id), s @ (DONE | STOPPED) => set_job(project, id, s, None), _ => false };
@@ -1104,6 +1099,32 @@ pub fn other_chats(project: &str) -> Vec<(String, String)> {
         .map(|a: &Arc<Agent>| (a.turn_started(), a.id.clone(), a.name())).collect();
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
     found.into_iter().map(|(_, id, name)| (id, name)).collect()
+}
+
+/// Hands a Bot to somebody else, or lets fewer chats work at once: what happens by itself when a service comes or goes, for
+/// tests to bring about.
+#[cfg(test)]
+pub(crate) fn set_for_test(body: &Value) -> Value {
+    let seat = match body.str("bot").nonempty() { Some(b) => format!("{}{SEP}{b}", body.text("project")), None => body.text("project").to_string() };
+    let project = seat.as_str();
+    let now = || json!({"ok": true, "manager": of_project(project).map(|m| m.json()).unwrap_or_else(|| gone_json(project))});
+    let by = body.str("by").filter(|b| !b.is_empty());
+    if by.is_some_and(|b| b != "fridae" && !bots::ready(b)) { return err_json("That bot is not connected yet. Connect it in Settings, Computers & Tools."); }
+    if by.is_some_and(bots::elsewhere) { return err_json("That Grok Bot is connected on another computer, so it can do work for this project but not run it."); }
+    // (one of the user's AIs answers there: its Bot still does what needs a browser or an account)
+    let was = of_project(project).filter(|m| m.bot_runs() && by.is_some_and(|b| b != m.by)).map(|m| m.bot.name);
+    let ok = change(project, |m| {
+        if let Some(b) = by { m.there = b != "fridae"; if !m.there { m.bot.forget_state(); } }
+        m.unasked = false;
+        if let Some(n) = body["at_once"].as_u64() { m.at_once = (n as u32).clamp(1, MOST_AT_ONCE); }
+        m.chat.clone()
+    });
+    let Some(chat) = ok else { return err_json("This project has no manager.") };
+    if let Some(name) = was && by == Some("fridae") { changed_hands(project); left_bot(chat, name); }
+    if let Some(b) = by.filter(|b| *b != "fridae") { give_to_bot(project, b); }
+    pump(project);
+    now()
+
 }
 
 /// For `project_manager` and the bots' door: the manager with its jobs and what their chats last said.
