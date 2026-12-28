@@ -178,6 +178,18 @@ test("one card at a time: what holds a job up first, and never away from the one
   assert.deepEqual(asksDue(manager([], { asks: [q1] })), [], "a job that was dropped asks nothing");
 });
 
+test("a private card goes before a question, its row says what is needed, and one without its fields is no card to fill in", () => {
+  managers.set({});
+  const asks = [{ job: "j1", chat: "c5", kind: "question", card: "q1", title: "Payments", question: "Which?" }, { job: "j2", chat: "c6", kind: "secret", card: "s1", title: "Prices", name: "Stripe secret key", text: "To read them.", allow: "Save", private: { fields: [{ label: "Stripe secret key" }], url: "" } }];
+  const jobs = [{ id: "j1", title: "Payments", chat: "c5", state: "needs" }, { id: "j2", title: "Prices", chat: "c6", state: "working" }];
+  const say = (x: any[]) => { onManagerEvent({ project: "/p/b", manager: { on: true, by: "fridae", ready: true, bot: { name: "B Bot", state: "ready" }, chat: "c2", jobs, asks: x } }); return managers.get()["/p/b"]; };
+  const m = say(asks), due = asksDue(m);
+  assert.deepEqual([due.map((a) => a.card), due[0].private!.fields[0].label], [["s1", "q1"], "Stripe secret key"]);
+  assert.deepEqual([jobNow(m.jobs[1], m.jobs, undefined, due[0]).words, countWords(countJobs(m, []))], ["Needs from you: Stripe secret key", "2 need you"]);
+  assert.equal(say([{ ...asks[1], private: undefined }]).asks[0].kind, "question");
+  managers.set({});
+});
+
 test("asks come with the Bot's own data, from another computer too, and an older app sends none", () => {
   managers.set({});
   store.set({ machines: [{ id: "mac", name: "Mac", addr: "", port: 0, fp: "", online: true }] });

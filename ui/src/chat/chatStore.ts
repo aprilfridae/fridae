@@ -659,7 +659,7 @@ export function event(p: any, e: any): string | void {
     }
     case "user": { const res = handleUser(p, e, tl); if (res) return res; break; }
     case "appcard": {
-      const pt = add(p, part("appcard", { card: e.card, title: e.title || "", text: e.text || "", allow: e.allow || "Allow", said: "", sent: false, shut: !!p.replay && !e.outside, last: p.last, now: p.now }));
+      const pt = add(p, part("appcard", { card: e.card, title: e.title || "", text: e.text || "", allow: e.allow || "Allow", private: e.private || null, said: "", sent: false, shut: !!p.replay && !e.outside, last: p.last, now: p.now }));
       pt.row = p.turn; (p.asks ||= {})[e.card] = pt;
       if (!pt.shut) { p.now = "Waiting for you"; p.last = "Needs you"; }
       retouchCards(p); break;

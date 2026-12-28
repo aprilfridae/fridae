@@ -3,13 +3,15 @@
    page's copy, for the sidebar, the jobs over the message box and the project's panel. */
 import { api } from "../api";
 import { cell, store, type Chat } from "../store";
+import type { Private } from "../chat/SecretCard";
 import { at, bare, machineOf, withM } from "../remote/route";
 
 export type JobState = "waiting" | "working" | "needs" | "done" | "stopped";
 export type Job = { id: string; title: string; chat: string; state: JobState; note: string; after: string[]; at: number;
   /** the Bot does it itself, and with what; else a chat does */ own?: "browser" | "mail" | "account" };
-/** What a job's chat asks the user, for the Bot's chat to show: an AI's question, or a change it may only make with a yes. */
-export type Ask = { job: string; chat: string; kind: "question" | "allow"; card: string; /** the job's */ title: string;
+/** What a job's chat asks the user, for the Bot's chat to show: an AI's question, a change it may only make with a yes, or a
+ *  password or key that no chat may hold (`private`). */
+export type Ask = { job: string; chat: string; kind: "question" | "allow" | "secret"; card: string; private?: Private; /** the job's */ title: string;
   /** when it is the user's (ms, by this computer's clock): the Bot may answer a question first */ due: number;
   question: string; why: string; options: { label: string; description?: string }[]; other: boolean; name: string; text: string; allow: string };
 export type Manager = { /** what names it here: its project's path, and more for one that is not the project's first */ key: string; project: string; id: string; /** what the user made it for */ role: string; name: string; on: boolean; chat: string; /** "fridae" for one of the user's AIs, else the service its Bot lives on */ by: string; at_once: number; jobs: Job[]; asks: Ask[]; /** its service takes work */ ready: boolean; /** that service answers in its chat too, and not one of the user's AIs */ there: boolean;
@@ -66,8 +68,8 @@ const read = (m: string, x: any): Manager => ({
     after: Array.isArray(j.after) ? j.after : [], at: Number(j.at) || 0, ...(j.own ? { own: j.own } : null),
   })),
   asks: (Array.isArray(x.asks) ? x.asks : []).map((a: any) => ({
-    job: String(a.job), chat: withM(m, String(a.chat)), kind: a.kind === "allow" ? "allow" as const : "question" as const, card: String(a.card), title: String(a.title || "Job"), due: Date.now() + (Number(a.in) || 0) * 1000,
-    question: String(a.question || ""), why: String(a.why || ""), options: Array.isArray(a.options) ? a.options : [], other: a.other !== false, name: String(a.name || ""), text: String(a.text || ""), allow: String(a.allow || "Allow"),
+    job: String(a.job), chat: withM(m, String(a.chat)), kind: a.kind === "allow" || (a.kind === "secret" && a.private) ? a.kind as "allow" | "secret" : "question" as const, card: String(a.card), title: String(a.title || "Job"), due: Date.now() + (Number(a.in) || 0) * 1000,
+    question: String(a.question || ""), why: String(a.why || ""), options: Array.isArray(a.options) ? a.options : [], other: a.other !== false, name: String(a.name || ""), text: String(a.text || ""), allow: String(a.allow || "Allow"), ...(a.private ? { private: a.private } : null),
   })),
 });
 
@@ -165,14 +167,14 @@ export const managerByChat = (all: Record<string, Manager>, chat: string): Manag
   (chat && Object.values(all).find((m) => m.chat === chat)) || null;
 
 /** What a Bot's jobs ask of the user now. What holds a job up (an Allow card closes by itself in minutes) comes first. */
-export const asksDue = (m: Manager): Ask[] => m.asks.filter((a) => a.due <= Date.now() && m.jobs.some((j) => j.id === a.job)).sort((a, b) => +(b.kind === "allow") - +(a.kind === "allow"));
+export const asksDue = (m: Manager): Ask[] => m.asks.filter((a) => a.due <= Date.now() && m.jobs.some((j) => j.id === a.job)).sort((a, b) => +(b.kind !== "question") - +(a.kind !== "question"));
 /** The card in front: the one that was there, as long as it is open (the user may be typing in it), else the first. */
 export const frontAsk = (due: readonly Ask[], was: string): Ask | null => due.find((a) => a.card === was) || due[0] || null;
 
 /** What a job is at, from its own state, what it asks and what its chat is doing now. */
 export function jobNow(j: Job, jobs: readonly Job[], chat?: Chat, ask?: Ask): { state: JobState; words: string; since: number } {
   if (ask && ask.due > Date.now()) return { state: "working", words: "Asking the Bot first", since: 0 };
-  if (ask) return { state: "needs", words: ask.kind === "allow" ? "Waits for your yes: " + ask.name : ask.question, since: 0 };
+  if (ask) return { state: "needs", words: ask.kind === "allow" ? "Waits for your yes: " + ask.name : ask.kind === "secret" ? "Needs from you: " + ask.name : ask.question, since: 0 };
   if (chat?.asking) return { state: "needs", words: j.note && j.state === "needs" ? j.note : "Has a question for you", since: 0 };
   if (j.state === "working" && j.own) return { state: "working", words: j.note || "Working", since: j.at * 1000 };
   if (j.state === "working") return { state: "working", words: (chat?.busy && chat.doing) || (chat?.busy ? "Working" : j.note || "Handing over its work"), since: chat?.busy ? chat.since || 0 : 0 };

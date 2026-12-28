@@ -1,11 +1,12 @@
 /* What a Bot's jobs ask the user, over its jobs: one card at a time, with the job's name. It is the card of the job's own
-   chat (Question, AppCard) and goes to that chat, so an answer from either place is the same answer. */
+   chat (Question, AppCard, SecretCard) and goes to that chat, so an answer from either place is the same answer. */
 import { useMemo, useState } from "preact/hooks";
 import { host } from "../host";
 import { AppCard } from "../chat/AppCard";
 import { CardFold } from "../chat/CardFold";
 import type { Part } from "../chat/chatStore";
 import { Question } from "../chat/Question";
+import { SecretCard } from "../chat/SecretCard";
 import { useStore } from "../store";
 import { AiLogo, AI_NAME } from "../ui/AiLogo";
 import { Chevron } from "../ui/icons";
@@ -15,17 +16,17 @@ import "./manager.css";
 
 function Card({ a, n, of, next }: { a: Ask; n: number; of: number; next: () => void }) {
   const ai = useStore((s) => s.chats.find((c) => c.id === a.chat)?.ai || "");
-  const pt = useMemo(() => ({ id: 0, k: a.kind, v: 0, born: 0, state: "open", ...a, ...(a.kind === "allow" ? { title: a.name } : { qid: a.card }) }) as Part, [a.card]);
+  const pt = useMemo(() => ({ id: 0, k: a.kind, v: 0, born: 0, state: "open", ...a, ...(a.kind === "question" ? { qid: a.card } : { title: a.name }) }) as Part, [a.card]);
   return (
     <>
       <div class="mg-ask-head">
         <button type="button" class="mg-ask-job" title={`Open the chat of ${a.title}`} onClick={() => host.openChatById(a.chat)}>
           {ai && <span class="mg-ai" title={AI_NAME[ai] || ai}><AiLogo ai={ai} size={14} /></span>}
-          <b>{a.title}</b><span>{a.kind === "allow" ? "needs your yes" : "asks you"}</span>
+          <b>{a.title}</b><span>{a.kind === "allow" ? "needs your yes" : a.kind === "secret" ? "needs a secret" : "asks you"}</span>
         </button>
         {of > 1 && <button type="button" class="mg-ask-next" title="Show the next one. This one stays open." onClick={next}>{n} of {of}{Chevron}</button>}
       </div>
-      {a.kind === "allow" ? <AppCard pt={pt} chat={a.chat} waiting={false} /> : <Question pt={pt} chat={a.chat} foot="Your answer goes straight to this job" waiting={false} />}
+      {a.kind === "allow" ? <AppCard pt={pt} chat={a.chat} waiting={false} /> : a.kind === "secret" ? <SecretCard pt={pt} chat={a.chat} waiting={false} /> : <Question pt={pt} chat={a.chat} foot="Your answer goes straight to this job" waiting={false} />}
     </>
   );
 }
