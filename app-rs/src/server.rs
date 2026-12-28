@@ -1215,6 +1215,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         })),
         "/api/unqueue" => ok_if(target.as_ref().is_some_and(|a| a.unqueue(&text_of("qid")))),
         "/api/app-card" => ok_if(crate::app_mcp::card::answer(&text_of("agent"), &text_of("card"), text_of("answer") == "allow")),
+        "/api/app-secret" => ok_err(crate::app_mcp::card::give(&text_of("agent"), &text_of("card"), &body["values"])),
         "/api/board" => {
             let project = text_of("path");
             if project.is_empty() || !paths::on_local_disk(&project) || !projects::known(&project) {

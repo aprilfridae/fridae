@@ -185,7 +185,11 @@ impl Manager {
     /// chat that nobody has open show the same. `in`: seconds until it is the user's (`BOT_FIRST`).
     fn asks(&self) -> Vec<Value> {
         self.jobs.iter().filter(|j| !j.chat.is_empty()).filter_map(|j| Some((j, agents::get(&j.chat)?))).flat_map(|(j, a)| {
-            let cards = crate::app_mcp::card::waiting(&j.chat).into_iter().map(|(id, c)| json!({"job": j.id, "chat": j.chat, "kind": "allow", "card": id, "title": j.title, "in": 0.0, "name": c.title, "text": c.text, "allow": c.allow}));
+            let cards = crate::app_mcp::card::waiting(&j.chat).into_iter().map(|(id, c, private)| {
+                let mut card = json!({"job": j.id, "chat": j.chat, "kind": if private.is_some() { "secret" } else { "allow" }, "card": id, "title": j.title, "in": 0.0, "name": c.title, "text": c.text, "allow": c.allow});
+                if let Some(p) = private { card["private"] = p.json(); }
+                card
+            });
             let question = a.open_question().map(|q| json!({"job": j.id, "chat": j.chat, "kind": "question", "card": q["card"], "title": j.title, "in": (q["asked"].as_f64().unwrap_or(0.0) + BOT_FIRST - paths::now_secs()).clamp(0.0, BOT_FIRST),
                 "question": q["question"], "why": q["why"], "options": q["options"], "other": q["other"] != false}));
             cards.chain(question).collect::<Vec<_>>()
@@ -1039,7 +1043,8 @@ fn asker(project: &str, id: &str) -> Result<(Manager, Arc<Agent>)> {
 /// What a job asks the user, for its Bot to read. A change that needs the user's yes is told without the card's id.
 pub fn read_ask(project: &str, id: &str) -> Result<Value> {
     let (_, a) = asker(project, id)?;
-    if let Some((_, c)) = crate::app_mcp::card::waiting(&a.id).into_iter().next() {
+    if let Some((_, c, private)) = crate::app_mcp::card::waiting(&a.id).into_iter().next() {
+        if private.is_some() { return Ok(json!({"job": id, "kind": "secret", "title": c.title, "text": c.text, "note": "Only the user can give this, on the private card in your chat. It goes to the job, and nobody else sees it: never ask for it yourself."})); }
         return Ok(json!({"job": id, "kind": "allow", "title": c.title, "text": c.text, "note": "Only the user can say yes to this. They see it in your chat."}));
     }
     let q = a.open_question().ok_or("That job asks nothing now.")?;

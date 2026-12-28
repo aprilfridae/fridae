@@ -869,6 +869,45 @@ fn an_allow_card_of_a_job_shows_at_once_until_it_is_over() {
 }
 
 #[test]
+fn a_jobs_private_card_is_the_users_alone() {
+    use crate::app_mcp::{card, secrets::tests::ONE};
+    let (_s, _one) = (serial(), lock(&ONE));
+    let r = Rig::new("secret");
+    let j = r.start("Payments", &[]);
+    let (a, lead) = (agents::get(&j.chat).unwrap(), agents::get(&r.chat).unwrap());
+    (a.set_running_for_test(true), lead.set_running_for_test(true));
+    let want = json!({"label": "Stripe secret key", "reason": "To read your prices.", "url": "https://dashboard.stripe.com/apikeys"});
+    // the Bot is shown no such tool and refused it by name: its jobs ask themselves
+    let has = |chat: &str| crate::app_mcp::http::shown(chat, crate::app_mcp::exposure::Mode::Full).iter().any(|d| d.name == "request_secret");
+    assert!(!has(&r.chat) && has(&j.chat));
+    assert!(!call(&lead, "tool_search", json!({"query": "request_secret"})).to_string().contains("\"request_secret") && call(&a, "tool_search", json!({"query": "request_secret"})).to_string().contains("request_secret"));
+    let direct = call(&lead, "request_secret", want.clone());
+    let through = call(&lead, "tool_call", json!({"name": "request_secret", "arguments": want}));
+    assert!([direct, through].iter().all(|r| err(r).0 == "capability_denied" && err(r).1.contains("Start a job")));
+    let n = bus_len();
+    let held = { let (a, want) = (a.clone(), want.clone()); thread::spawn(move || call(&a, "request_secret", want)) };
+    until("the page to hear of it", || told_asks(&r, n).is_some_and(|a| a.len() == 1));
+    let shown = asks(&r).remove(0);
+    let id = shown["card"].as_str().unwrap().to_string();
+    assert_eq!((shown["kind"].as_str(), shown["name"].as_str(), shown["text"].as_str(), shown["in"].as_f64()), (Some("secret"), Some("Stripe secret key"), Some("To read your prices."), Some(0.0)));
+    assert_eq!(shown["private"], json!({"fields": [{"label": "Stripe secret key", "lines": false, "plain": false}], "url": "https://dashboard.stripe.com/apikeys"}));
+    // it may read what is asked for, not answer it
+    let seen = ok(&call(&lead, "project_manager", json!({"action": "card", "job": j.id})));
+    assert!(seen["kind"] == "secret" && !seen.to_string().contains(&id) && !overview(&r.project).to_string().contains(&id), "{seen}");
+    assert_eq!(call(&lead, "project_manager", json!({"action": "answer", "job": j.id, "card": id, "message": "sk_guess-1"}))["isError"], true);
+    card::give(&j.chat, &id, &json!(["sk_live_BOTTEST-55"])).unwrap();
+    let path = ok(&held.join().unwrap())["files"][0]["path"].as_str().unwrap().to_string();
+    assert!(asks(&r).is_empty() && told_asks(&r, n).unwrap().is_empty());
+    // nor is it told afterwards, not even by a job that says it aloud
+    a.put("text", json!({"text": format!("Done with sk_live_BOTTEST-55 from {path}.")}));
+    let told = overview(&r.project).to_string() + &report(&r.m(), &r.m().jobs.iter().collect::<Vec<_>>());
+    assert!(told.contains("[redacted]") && !told.contains("BOTTEST") && !told.contains(&path), "{told}");
+    (a.set_running_for_test(false), lead.set_running_for_test(false));
+    agents::remove_agent(&j.chat);
+    assert!(!Path::new(&path).exists());
+}
+
+#[test]
 fn asks_go_with_the_chat_and_only_a_jobs_are_shown() {
     let _s = serial();
     let r = Rig::new("asks-closed");

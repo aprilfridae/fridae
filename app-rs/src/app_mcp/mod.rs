@@ -10,6 +10,7 @@ pub mod exposure;
 pub mod http;
 pub mod instructions;
 pub mod keys;
+pub mod secrets;
 pub mod tools;
 #[cfg(test)]
 mod e2e_tests;

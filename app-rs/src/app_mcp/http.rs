@@ -228,12 +228,13 @@ pub(crate) fn in_flight_for_test(sid: &str, id_json: &str) -> bool {
 /// The tools a chat is shown: a manager's only to a manager, a bot's only once one is connected. (Both are shown even
 /// where the others wait to be searched for: they are the reason such a chat works as it does.)
 pub(crate) fn shown(chat: &str, mode: exposure::Mode) -> Vec<crate::app_mcp::ToolDef> {
-    use super::tools::{ask_bot, cron, manager, scripts};
+    use super::tools::{ask_bot, cron, manager, scripts, secret};
     let (standing, manages, bot) = (crate::server_agents::is_standing_chat(chat), crate::manager::is_manager(chat), crate::bots::lead().is_some());
     listable().into_iter().filter(|d| match d.name {
         manager::NAME | scripts::NAME => manages,
         cron::NAME if manages => true,
         ask_bot::NAME => bot,
+        secret::NAME if manages => false,
         n => exposure::listed(mode, n) && (standing || !n.starts_with("director_")),
     }).collect()
 }
