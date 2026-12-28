@@ -14,7 +14,7 @@ pub mod manager;
 pub mod scripts;
 pub mod secret;
 pub mod ask_bot;
-mod pulls;
+pub(crate) mod pulls;
 mod swarm;
 pub(super) use swarm::failure_label as swarm_failure_label;
 

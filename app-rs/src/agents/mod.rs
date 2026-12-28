@@ -3897,6 +3897,10 @@ impl Agent {
         self.lock().log.iter().rev().find(|e| is_user(e)).cloned()
     }
 
+    /// What went to its AI, message by message.
+    #[cfg(test)]
+    pub fn went_for_test(&self) -> Vec<String> { self.lock().went_for_test.clone() }
+
     #[cfg(test)]
     pub fn last_user_text_for_test(&self) -> Option<String> {
         self.lock().log.iter().rev().find(|e| is_user(e)).and_then(|e| e["text"].as_str()).map(str::to_string)
@@ -4692,6 +4696,7 @@ impl Agent {
             }
         }
         let sender = sender_of(&data);
+        let by_user = (kind == "user" && sender == Sender::You).then(|| data.text("text").to_string());
         let mut ev = match data {
             Value::Object(m) => m,
             _ => Map::new(),
@@ -4744,6 +4749,7 @@ impl Agent {
         }
         // (nothing of this chat is held here: the managers are held while they look at chats)
         if matches!(kind, "question" | "appcard" | "appcard_done") { crate::manager::asks_changed(&self.id); }
+        if let Some(text) = by_user { crate::manager::user_wrote(&self.id, &text); }
         let save_sync = || {
             self.save();
             if first_user {
@@ -5999,6 +6005,7 @@ impl Agent {
             let studio = plugin::connected() && roblox_for(&self.id, project.as_deref());
             self.put("night", json!({"start": start, "commit": commit, "project": here, "studio": studio}));
         }
+        if fresh { text += &crate::manager::news_for(&self.id); }
         let notes = if !fresh { Vec::new() } else { mem::take(&mut self.lock().notes) };
         if !notes.is_empty() {
             text += &format!("\n\n[{}]", notes.join("\n"));
@@ -8109,6 +8116,7 @@ impl Agent {
             if matches!(outcome, Outcome::Needs(_)) && self.org_wake() {
                 self.save();
             }
+            if matches!(outcome, Outcome::Going) && got_result && !result_error && !stopped { crate::manager::heard_news(&self.id); }
             if !moving { crate::manager::chat_ended(&self.id, &outcome, &if matches!(outcome, Outcome::Failed) { self.last_error() } else { self.last_said() }); }
         }
         let quiet = held.is_empty() && (carry_on.is_none() || moving) && !stopped;

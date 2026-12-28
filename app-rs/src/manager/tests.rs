@@ -239,7 +239,7 @@ fn who_is_told_what() {
     let told = r.said_to(&r.chat);
     assert_eq!(told.len(), 1, "close together: one message");
     assert!(told[0].contains("needs an answer. Stripe or Paddle?") && told[0].contains("Break") && !told[0].contains("Stop (job"), "the user stopped that one: {}", told[0]);
-    assert_eq!((r.job(&a.id).state.as_str(), r.job(&a.id).note.as_str(), r.job(&b.id).state.as_str()), (NEEDS, "Stripe or Paddle?", STOPPED));
+    assert_eq!((r.job(&a.id).state.as_str(), r.job(&a.id).note.as_str(), r.job(&b.id).state.as_str()), (NEEDS, "Stripe or Paddle?", FAILED));
     chat_ended(&a.chat, &Outcome::Going, "");
     assert_eq!(r.job(&a.id).state, NEEDS, "one that carries on by itself has not stopped");
 }
@@ -961,4 +961,219 @@ fn a_bot_answers_only_a_question_and_only_the_one_it_read() {
     assert!(err(&tool(json!({"action": "answer", "job": j.id, "card": "q9", "choice": "Yes"}))).1.contains("put that question off"));
     lead.set_running_for_test(false);
     until("the job to be idle", || !a.busy());
+}
+
+// ------------------------------------------------------------------- its own line, chats taken over and given back
+
+/// A chat of the project's that the user talks to themselves.
+fn own_chat(r: &Rig, name: &str) -> Arc<Agent> {
+    let a = agents::new_agent(Some("claude"));
+    a.set_project(&r.project);
+    a.rename(name);
+    a
+}
+fn post(r: &Rig, body: Value) -> Value { let mut b = body; b["project"] = json!(r.project); api_post(&b) }
+
+#[test]
+fn a_bot_says_in_a_line_what_it_is_doing() {
+    let _s = serial();
+    let r = Rig::new("status");
+    let lead = agents::get(&r.chat).unwrap();
+    lead.set_running_for_test(true);
+    let say = |line: &str| ok(&call(&lead, "project_manager", json!({"action": "status", "message": line})))["status"].as_str().unwrap().to_string();
+    let n = bus_len();
+    assert_eq!(say("  Fixing the login,\n two chats at it "), "Fixing the login, two chats at it");
+    assert!(bus_since(n).iter().any(|e| e["kind"] == "manager" && e["manager"]["status"] == "Fixing the login, two chats at it"), "the page hears of it");
+    assert_eq!(api_get()["managers"].as_array().unwrap().iter().find(|m| m["chat"] == r.chat.as_str()).unwrap()["status"], "Fixing the login, two chats at it");
+    assert_eq!(overview(&r.project)["status"], "Fixing the login, two chats at it");
+    assert_eq!(say(&"é".repeat(200)).chars().count(), MOST_STATUS);
+    assert!(call(&lead, "project_manager", json!({"action": "status"}))["isError"] == true, "no line is no wish to take it away");
+    // a turn that went well leaves it, one that failed or was stopped takes it away
+    for (outcome, stays) in [(Outcome::Done, true), (needs("Which?"), true), (Outcome::Failed, false), (Outcome::Stopped, false)] {
+        say("Fixing the login");
+        chat_ended(&r.chat, &outcome, "");
+        assert_eq!(!r.m().status.is_empty(), stays, "{outcome:?}");
+    }
+    say("Fixing the login");
+    chat_failed(&r.chat, "No sign-in.");
+    assert_eq!(r.m().status, "");
+    say("Fixing the login");
+    // it is reminded of it where it may no longer fit
+    let j = r.start("Login", &[]);
+    lead.set_running_for_test(false);
+    chat_ended(&j.chat, &Outcome::Done, "It is in.");
+    until("the manager to be told", || !r.said_to(&r.chat).is_empty());
+    assert!(r.said_to(&r.chat)[0].contains("Your status line says \"Fixing the login\""), "{:?}", r.said_to(&r.chat));
+    lead.set_running_for_test(true);
+    assert_eq!(say(""), "");
+    lead.set_running_for_test(false);
+}
+
+#[test]
+fn a_chat_that_is_taken_over_goes_on_as_it_was() {
+    let _s = serial();
+    let r = Rig::new("adopt");
+    let a = own_chat(&r, "Checkout page");
+    a.set_running_for_test(true);
+    let before = a.log_snapshot().len();
+    let got = post(&r, json!({"action": "take_over", "chat": a.id}));
+    assert_eq!(got["ok"], true, "{got}");
+    let j = r.m().jobs.remove(0);
+    assert_eq!((j.title.as_str(), j.chat.as_str(), j.state.as_str(), r.m().used), ("Checkout page", a.id.as_str(), WORKING, true));
+    assert_eq!(got["manager"]["jobs"][0]["id"], j.id.as_str());
+    assert!(a.is_working() && a.log_snapshot().len() == before && lock(&SAID).is_empty(), "nothing is said to it or to the Bot, and it works on");
+    // pressed again it is the same job
+    assert_eq!(post(&r, json!({"action": "take_over", "chat": a.id}))["ok"], true);
+    assert_eq!((r.m().jobs.len(), r.m().events.len()), (1, 1));
+    // the Bot hears of it with its next message, and when it ends as of any other job
+    a.set_running_for_test(false);
+    chat_ended(&a.id, &Outcome::Done, "The page is in.");
+    until("the manager to be told", || r.said_to(&r.chat).iter().any(|t| t.contains("Checkout page")));
+    let news = news_for(&r.chat);
+    assert!(news.contains("The user moved the chat \"Checkout page\" to you") && news.contains(&j.id) && news.contains(&a.id), "{news}");
+    drop_chat(&a);
+}
+
+#[test]
+fn a_chat_that_rests_is_taken_over_as_it_stands() {
+    let _s = serial();
+    let r = Rig::new("adopt-idle");
+    let lead = agents::get(&r.chat).unwrap();
+    lead.set_running_for_test(true);
+    let take = |a: &Agent| ok(&call(&lead, "project_manager", json!({"action": "take_over", "chatId": a.id})));
+    let (done, asks, waits) = (own_chat(&r, "Footer"), own_chat(&r, "Shop"), own_chat(&r, "Prices"));
+    done.put("user", json!({"text": "Do it."}));
+    done.put("text", json!({"text": "The footer is in.\nSTATUS: DONE"}));
+    waits.put("user", json!({"text": "Do it."}));
+    waits.put("text", json!({"text": "I looked.\nSTATUS: NEEDS YOU: which prices: old or new?"}));
+    asks.put_question(json!({"card": "q1", "question": "Stripe or Paddle?", "options": [], "state": "open"})).unwrap();
+    assert_eq!((take(&done)["state"].as_str(), take(&asks)["state"].as_str(), take(&waits)["state"].as_str()), (Some(DONE), Some(NEEDS), Some(NEEDS)));
+    let notes: Vec<String> = r.m().jobs.iter().map(|j| j.note.clone()).collect();
+    assert_eq!(notes, ["The footer is in", "Stripe or Paddle?", "which prices: old or new?"]);
+    assert!(r.m().jobs[0].checked && r.m().events.is_empty(), "it did that itself, so it is not told");
+    let (failed, stopped) = (own_chat(&r, "Taxes"), own_chat(&r, "Icons"));
+    for (a, why) in [(&failed, "You hit your limit."), (&stopped, "Stopped.")] { a.put("user", json!({"text": "Do it."})); a.put("error", json!({"text": why})); }
+    assert_eq!((take(&failed)["state"].as_str(), take(&stopped)["state"].as_str()), (Some(FAILED), Some(STOPPED)));
+    assert_eq!(r.m().jobs[3].note, "You hit your limit.");
+    for a in [&failed, &stopped] { drop_chat(a); }
+    assert_eq!(asks_of(&r), ["q1"], "its open question shows in the Bot's chat");
+    // what cannot be one of its jobs
+    let other = agents::new_agent(None);
+    for no in [other.id.as_str(), r.chat.as_str(), "c1-nowhere"] { assert_eq!(call(&lead, "project_manager", json!({"action": "take_over", "chatId": no}))["isError"], true, "{no}"); }
+    let second = add_one(&r.project, "Painter", "The looks", Some("claude")).unwrap();
+    assert!(adopt(&second.seat(), &done.id, true).unwrap_err().contains("another Bot"));
+    remove_one(&second.seat());
+    agents::remove_agent(&second.chat);
+    lead.set_running_for_test(false);
+    for a in [&done, &asks, &waits, &other] { drop_chat(a); }
+}
+fn asks_of(r: &Rig) -> Vec<String> { asks(r).iter().map(|a| a.text("card").to_string()).collect() }
+
+#[test]
+fn a_chat_taken_back_is_the_users_and_goes_on() {
+    let _s = serial();
+    let r = Rig::new("release");
+    let j = r.start("Payments", &[]);
+    let next = r.start("Receipts", &[&j.id]);
+    let a = agents::get(&j.chat).unwrap();
+    a.set_running_for_test(true);
+    assert_eq!(post(&r, json!({"action": "give_back", "chat": j.chat}))["ok"], true);
+    assert!(a.is_working() && !a.is_closed() && r.m().jobs.iter().all(|x| x.id != j.id));
+    assert_eq!(r.job(&next.id).state, WORKING, "nothing waits for what the Bot no longer has");
+    assert!(r.m().events[0].text.contains("took the chat \"Payments\" back"), "{:?}", r.m().events);
+    // how it ends is no news to the Bot any more
+    lock(&SAID).clear();
+    a.set_running_for_test(false);
+    chat_ended(&j.chat, &Outcome::Done, "It is in.");
+    sleep(GATHER * 4);
+    assert!(r.said_to(&r.chat).is_empty());
+    assert!(other_chats(&r.project).iter().all(|(id, _)| *id != j.chat) || !a.has_talk(), "it is an ordinary chat of the project");
+    assert_eq!(post(&r, json!({"action": "give_back", "chat": j.chat}))["error"], "There is no job with that chat.");
+    assert_eq!(post(&r, json!({"action": "give_back"}))["ok"], false);
+    // the Bot gives one back itself, by the job
+    let lead = agents::get(&r.chat).unwrap();
+    lead.set_running_for_test(true);
+    let own = own_job(&r.project, "", "Mail", "mail", WORKING, "").unwrap();
+    assert_eq!(call(&lead, "project_manager", json!({"action": "give_back", "job": own.id}))["isError"], true, "what it does itself has no chat");
+    let chat = r.job(&next.id).chat;
+    assert_eq!(ok(&call(&lead, "project_manager", json!({"action": "give_back", "job": next.id})))["chatId"], chat.as_str());
+    lead.set_running_for_test(false);
+    assert_eq!(r.m().events.len(), 1);
+    for c in [&j.chat, &chat] { drop_chat(&agents::get(c).unwrap()); }
+}
+
+#[test]
+fn what_happened_meanwhile_is_told_once_and_only_once_it_was_heard() {
+    let _s = serial();
+    let r = Rig::new("events");
+    let j = r.start("Payments", &[]);
+    let a = agents::get(&j.chat).unwrap();
+    assert_eq!(news_for(&r.chat), "");
+    a.put("user", json!({"text": "Use Paddle,\nnot Stripe.", "from": "you"}));
+    a.put("user", json!({"text": "Go on.", "from": format!("chat:{}", r.chat)}));
+    a.put("user", json!({"text": "[Bot] Its answer", "from": "app"}));
+    agents::get(&r.chat).unwrap().put("user", json!({"text": "Hello", "from": "you"}));
+    assert_eq!(r.m().events.len(), 1, "only the user's own words, and only to a job: {:?}", r.m().events);
+    let news = news_for(&r.chat);
+    assert!(news.contains("The user wrote to the chat of \"Payments\"") && news.contains("\"Use Paddle, not Stripe.\""), "{news}");
+    // a turn that failed or was stopped has not heard it
+    for bad in [Outcome::Failed, Outcome::Stopped] { chat_ended(&r.chat, &bad, ""); assert_eq!(news_for(&r.chat), news, "{bad:?}"); }
+    // what comes during the turn waits for the next one
+    user_wrote(&j.chat, "And add tax.");
+    chat_ended(&r.chat, &Outcome::Done, "Fine.");
+    let news = news_for(&r.chat);
+    assert!(news.contains("And add tax.") && !news.contains("Paddle"), "{news}");
+    chat_ended(&r.chat, &Outcome::Done, "Fine.");
+    assert_eq!(news_for(&r.chat), "");
+    // a message that waited behind that turn does not say it again; one in an inbox behind another neither
+    user_wrote(&j.chat, "One more.");
+    assert!(news_for(&r.chat).contains("One more."));
+    heard_news(&r.chat);
+    assert_eq!(news_for(&r.chat), "");
+    user_wrote(&j.chat, "Two more.");
+    assert!(news_for(&r.chat).contains("Two more."));
+    left(&r.project, "t1");
+    user_wrote(&j.chat, "Three more.");
+    let news = news_for(&r.chat);
+    assert!(news.contains("Three more.") && !news.contains("Two more."), "{news}");
+    heard(&r.project, "t1");
+    assert!(r.m().events.is_empty());
+    for i in 0..30 { user_wrote(&j.chat, &format!("Word {i} {}", "x".repeat(500))); }
+    assert_eq!(r.m().events.len(), MOST_EVENTS);
+    assert!(r.m().events[0].text.contains("Word 18 ") && r.m().events[0].text.chars().count() < 450);
+}
+
+#[test]
+fn the_bots_next_message_carries_the_news() {
+    let _s = serial();
+    let r = Rig::new("events-send");
+    let j = r.start("Payments", &[]);
+    user_wrote(&j.chat, "Use Paddle.");
+    let lead = agents::get(&r.chat).unwrap();
+    lead.ask("How is it going?", &Ask { full: true, ..Default::default() });
+    until("the message to go out", || lead.went_for_test().iter().any(|t| t.contains("How is it going?") && t.contains("Use Paddle.")));
+    assert_eq!(lead.last_user_text_for_test().as_deref(), Some("How is it going?"), "the user does not see it in their own message");
+    until("the manager to be idle", || !lead.busy());
+}
+
+#[test]
+fn a_job_that_failed_is_not_one_that_was_stopped() {
+    let _s = serial();
+    let r = Rig::new("failed");
+    let (a, b) = (r.start("One", &[]), r.start("Two", &[]));
+    chat_ended(&a.chat, &Outcome::Failed, "The server said no.");
+    chat_ended(&b.chat, &Outcome::Stopped, "");
+    assert_eq!((r.job(&a.id).state.as_str(), r.job(&a.id).note.as_str(), r.job(&b.id).state.as_str()), (FAILED, "The server said no.", STOPPED));
+    until("the manager to be told", || !r.said_to(&r.chat).is_empty());
+    assert!(r.said_to(&r.chat)[0].contains("stopped with an error. The server said no."), "{:?}", r.said_to(&r.chat));
+    // closing its chat settles it, as one that was stopped
+    chat_closed(&a.chat);
+    assert_eq!(r.job(&a.id).state, DONE);
+}
+
+#[test]
+fn what_an_older_app_saved_still_loads() {
+    let old = json!({"project": "/p/a", "chat": "c1", "by": "fridae", "used": true, "jobs": [{"id": "j1", "title": "x", "chat": "c2", "state": "stopped", "note": "It stopped with an error."}], "bot": {"name": "A Bot"}, "wakes": 2});
+    let m = from_json_lenient::<Manager>(&old).unwrap();
+    assert_eq!((m.status.as_str(), m.events.len(), m.jobs[0].state.as_str(), m.wakes), ("", 0, STOPPED, 2));
 }

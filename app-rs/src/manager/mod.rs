@@ -35,6 +35,10 @@ const MOST_WAKES: u32 = 40;
 const AGAIN: [u64; 4] = [60, 600, 3600, 6 * 3600];
 /// A job's question goes to the user this long after it was asked: the Bot may know the answer already. (Seconds.)
 const BOT_FIRST: f64 = 30.0;
+/// How long a Bot's own line about its work may be. (It is told to stay near 25: a card in the sidebar shows no more, and the rest when it is pointed at.)
+const MOST_STATUS: usize = 80;
+/// What a Bot has yet to hear of, kept until its next message: past this the oldest goes.
+const MOST_EVENTS: usize = 12;
 /// Chats that stop close together are told in one message.
 const GATHER: Duration = millis(if cfg!(test) { 60 } else { 4000 });
 
@@ -76,6 +80,16 @@ pub struct Job {
     pub own: String,
     /// when the Bot last said something of it
     pub seen: f64,
+}
+
+/// Something that happened to its jobs without the Bot. It is no reason to wake it, so it goes along with the next message
+/// the Bot gets (`news_for`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Event {
+    pub text: String,
+    /// it is in a message whose turn is not over yet
+    pub told: bool,
 }
 
 /// The project's own Bot, on one of the user's services. It is made there when it gets its first message (`crate::bots`).
@@ -135,6 +149,9 @@ pub struct Manager {
     pub off: bool,
     /// reports sent since the user last said anything here
     pub wakes: u32,
+    /// what it is doing, in its own words, for its card in the sidebar. "" when it said nothing, was stopped or failed
+    pub status: String,
+    pub events: Vec<Event>,
 }
 
 /// Between a project's path and which of its managers is meant.
@@ -176,7 +193,7 @@ impl Manager {
         json!({
             "project": self.project, "id": self.id, "role": self.role, "name": self.bot.name, "on": true, "chat": self.chat, "by": if self.by_bot() { &self.by } else { "fridae" }, "at_once": self.at_once(), "share": share_of(folder(&self.project)), "used": self.used, "made": self.there && !self.bot.agent.is_empty(),
             "jobs": self.jobs.iter().map(|j| json!({"id": j.id, "title": j.title, "chat": j.chat, "state": j.state, "note": j.note, "after": j.after, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own)})).collect::<Vec<_>>(),
-            "ready": true, "there": self.bot_runs(), "asks": self.asks(),
+            "ready": true, "there": self.bot_runs(), "asks": self.asks(), "status": self.status,
             "bot": json!({"name": self.bot.name, "state": if !self.bot_runs() { READY } else if self.bot.state.is_empty() { "new" } else { &self.bot.state }, "error": self.bot.error}),
         })
     }
@@ -198,9 +215,14 @@ impl Manager {
 
     fn trim(&mut self) {
         while self.jobs.len() > MOST_JOBS {
-            let Some(i) = self.jobs.iter().position(|j| j.state == DONE).or_else(|| self.jobs.iter().position(|j| j.state == STOPPED)) else { break };
+            let Some(i) = self.jobs.iter().position(|j| j.state == DONE).or_else(|| self.jobs.iter().position(|j| j.state == STOPPED || j.state == FAILED)) else { break };
             self.jobs.remove(i);
         }
+    }
+
+    fn note(&mut self, text: String) {
+        self.events.push(Event { text, told: false });
+        while self.events.len() > MOST_EVENTS { self.events.remove(0); }
     }
 }
 
@@ -360,6 +382,7 @@ pub fn heard(project: &str, turn: &str) {
 /// What the manager was told of it has now looked at, and what comes after those jobs may start; after a turn that failed
 /// (`good` false) it is told again.
 fn settle(m: &mut Manager, good: bool) {
+    if good { m.events.retain(|e| !e.told); } else { m.events.iter_mut().for_each(|e| e.told = false); }
     for j in m.jobs.iter_mut().filter(|j| j.told) {
         j.told = false;
         if good { j.news = false; j.checked |= j.state == DONE; }
@@ -376,12 +399,12 @@ pub fn saw(chat: &str, shown: &Value) {
         let said = Value::from(last_words(&j.chat).trim()).to_string();
         said.len() > 2 && shown.contains(&said) // (with its quotes: all of a text, not words inside another)
     };
-    let ids: Vec<String> = m.jobs.iter().filter(|j| j.news && !j.told && [DONE, NEEDS, STOPPED].contains(&j.state.as_str())).filter(whole).map(|j| j.id.clone()).collect();
+    let ids: Vec<String> = m.jobs.iter().filter(|j| j.news && !j.told && [DONE, NEEDS, STOPPED, FAILED].contains(&j.state.as_str())).filter(whole).map(|j| j.id.clone()).collect();
     if !ids.is_empty() { change(&m.seat(), |m| m.jobs.iter_mut().filter(|j| ids.contains(&j.id)).for_each(|j| j.told = true)); }
 }
 /// Somebody else answers in its chat from now on: what waits for the one before is taken back, and told anew.
 fn changed_hands(project: &str) {
-    if let Some(chat) = change(project, |m| { m.left.clear(); settle(m, false); m.chat.clone() }) { bots::take_back(&chat); }
+    if let Some(chat) = change(project, |m| { m.left.clear(); m.status.clear(); settle(m, false); m.chat.clone() }) { bots::take_back(&chat); }
     wake(project);
 }
 /// Where a project's Bot lives, and what it was told it is.
@@ -647,10 +670,13 @@ pub fn named(name: &str) -> bool { read(|all| all.iter().any(|m| m.bot.name.eq_i
 /// Jobs that are down as working while their chat is not: it was cut off, or ended while nobody listened.
 fn catch_up(m: &Manager) {
     let cut: Vec<&str> = m.jobs.iter().filter(|j| j.state == WORKING && j.own.is_empty() && !bots::waits(&j.chat) && !agents::get(&j.chat).is_some_and(|a| a.is_working())).map(|j| j.id.as_str()).collect();
-    change(&m.seat(), |m| for j in &mut m.jobs {
+    change(&m.seat(), |m| {
         // (a report on its way when the app closed never arrived)
-        j.told = false;
-        if cut.contains(&j.id.as_str()) { (j.state, j.note, j.news) = (STOPPED.into(), "It ended while fridae or the manager was off.".into(), true); }
+        m.events.iter_mut().for_each(|e| e.told = false);
+        for j in &mut m.jobs {
+            j.told = false;
+            if cut.contains(&j.id.as_str()) { (j.state, j.note, j.news) = (STOPPED.into(), "It ended while fridae or the manager was off.".into(), true); }
+        }
     });
     wake(&m.seat());
     pump(&m.seat());
@@ -709,6 +735,72 @@ pub fn start(project: &str, s: Start) -> Result<Job> {
     made.ok_or("This project has no manager.")??;
     pump(project);
     of_project(project).and_then(|m| m.jobs.into_iter().find(|j| j.id == id)).ok_or_else(|| "The job is gone.".into())
+}
+
+/// How a chat that nobody led until now stands: at work, waiting for the user, stopped, or finished with what it last did.
+fn stands(a: &Agent) -> (&'static str, String) {
+    if a.is_working() { return (WORKING, String::new()); }
+    if let Some(q) = a.open_question() { return (NEEDS, clamp_chars(q.text("question"), 300)); }
+    match a.routine_outcome() {
+        ("stopped", _) => return (STOPPED, "You stopped it.".into()),
+        ("error", why) if why.trim() == "Stopped." => return (STOPPED, "You stopped it.".into()),
+        ("error", _) => return (FAILED, clamp_chars(&a.last_error(), 200)),
+        _ => {}
+    }
+    let said = a.last_reply();
+    let last = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    if last.to_uppercase().starts_with("STATUS: NEEDS YOU") { return (NEEDS, clamp_chars(last.splitn(3, ':').nth(2).unwrap_or("").trim(), 300)); }
+    (DONE, result_of(&said))
+}
+
+/// The Bot takes over an open chat of the project as it is: nothing is said in it, and what it is doing goes on. From now on
+/// it is one of the Bot's jobs. `by_user`: the user moved it there, which the Bot hears with its next message.
+pub fn adopt(project: &str, chat: &str, by_user: bool) -> Result<Job> {
+    // (pressed twice, or on two devices: one chat is one job's)
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = lock(&ONE);
+    let m = of_project(project).ok_or("This project has no Bot.")?;
+    if let Some(id) = takes_work(project, chat)? { return m.jobs.into_iter().find(|j| j.id == id).ok_or_else(|| "The job is gone.".into()); }
+    // (a job that waits to go on in it has it already)
+    if let Some(j) = m.jobs.into_iter().find(|j| j.state == WAITING && j.into == chat) { return Ok(j); }
+    let a = agents::get(chat).ok_or("That chat is not open.")?;
+    let title = clamp_chars(a.name().split_whitespace().joined(" ").as_str(), 60);
+    let (state, note) = stands(&a);
+    let j = Job { id: format!("j{}", &paths::random_hex(4)[..6]), title: if title.is_empty() { "Chat".into() } else { title }, chat: chat.into(), state: state.into(), note, at: paths::now_secs(), checked: state == DONE, ..Default::default() };
+    change(project, |m| {
+        if m.jobs.iter().filter(|j| j.state == WAITING || j.state == WORKING).count() >= MOST_JOBS { return Err("Too many jobs are open. Finish or drop some first.".to_string()); }
+        if by_user { m.note(format!("The user moved the chat \"{}\" to you: it is your job {} now (chat {}, {}). Nothing was said in it. Read it before you send it anything.", j.title, j.id, j.chat, if j.state == DONE { "idle" } else { &j.state })); }
+        m.used = true;
+        m.jobs.push(j.clone());
+        Ok(())
+    }).ok_or("This project has no Bot.")??;
+    // (its turn ended between the look and now, when it was nobody's job yet)
+    if j.state == WORKING && !a.is_working() {
+        let (state, note) = stands(&a);
+        change(project, |m| if let Some(x) = m.jobs.iter_mut().find(|x| x.id == j.id && x.state == WORKING && !x.news) { (x.state, x.note, x.checked) = (state.into(), note, state == DONE); });
+    }
+    of_project(project).and_then(|m| m.jobs.into_iter().find(|x| x.id == j.id)).ok_or_else(|| "The job is gone.".into())
+}
+
+/// A job's chat is the user's own again: it leaves the list, stays open and goes on with what it is doing. `which`: the job,
+/// or its chat. (What was to come after it no longer waits for it, as when it is dropped.)
+pub fn release(project: &str, which: &str, by_user: bool) -> Result<Job> {
+    let gone = change(project, |m| {
+        let i = m.jobs.iter().position(|j| !which.is_empty() && (j.id == which || j.chat == which || j.into == which)).ok_or("There is no job with that chat.")?;
+        if m.jobs[i].chat.is_empty() && m.jobs[i].into.is_empty() { return Err("That job has no chat yet. Drop it instead."); }
+        let j = m.jobs.remove(i);
+        if by_user { m.note(format!("The user took the chat \"{}\" back (it was your job {}). It is theirs now: send it nothing unless they ask you to.", j.title, j.id)); }
+        Ok(j)
+    }).ok_or("This project has no Bot.")??;
+    pump(project);
+    Ok(gone)
+}
+
+/// The Bot says in a few words what it is doing; "" takes the line away.
+pub fn set_status(project: &str, text: &str) -> Result<String> {
+    let line = clamp_chars(text.split_whitespace().joined(" ").as_str(), MOST_STATUS).trim_end().to_string();
+    change(project, |m| m.status.clone_from(&line)).ok_or("This project has no Bot.")?;
+    Ok(line)
 }
 
 /// Start waiting jobs while chats are free.
@@ -876,6 +968,31 @@ pub fn chat_started(chat: &str, you: bool) {
     }
 }
 
+/// The user wrote straight to a job's chat. The Bot leads that work, so it hears what they said there.
+pub fn user_wrote(chat: &str, text: &str) {
+    let Some((seat, job)) = job_of(chat) else { return };
+    let said = text.split_whitespace().joined(" ");
+    let said = if said.chars().count() > 300 { clamp_chars(&said, 299) + "…" } else { said };
+    change(&seat, |m| m.note(format!("The user wrote to the chat of \"{}\" (job {}) themselves, and it has that already: {}", job.title, job.id, if said.is_empty() { "(only files)".into() } else { format!("\"{said}\"") })));
+}
+
+/// What a Bot has yet to hear of, for the end of the message its chat now gets. It counts as heard once that turn went well.
+pub fn news_for(chat: &str) -> String {
+    let Some(m) = of_chat(chat).filter(|m| !m.events.is_empty()) else { return String::new() };
+    let lines = change(&m.seat(), |m| {
+        // (what waits in an inbox with an earlier message is read there)
+        let left = !m.left.is_empty();
+        m.events.iter_mut().filter(|e| !(left && e.told)).map(|e| { e.told = true; format!("- {}", e.text) }).collect::<Vec<_>>()
+    }).unwrap_or_default();
+    if lines.is_empty() { return String::new(); }
+    format!("\n\n[From the app, not from the user. What happened to your jobs meanwhile; it needs no answer of its own:\n{}]", lines.join("\n"))
+}
+
+/// A Bot's turn went well and another follows at once (a message waited for it): that one needs no telling again.
+pub fn heard_news(chat: &str) {
+    if let Some(m) = of_chat(chat).filter(|m| m.left.is_empty() && m.events.iter().any(|e| e.told)) { change(&m.seat(), |m| m.events.retain(|e| !e.told)); }
+}
+
 /// A chat could not even begin its turn.
 pub fn chat_failed(chat: &str, why: &str) {
     // a job's chat needs the user then (a sign-in, a missing program); a manager has looked at nothing
@@ -897,7 +1014,7 @@ pub fn chat_ended(chat: &str, outcome: &Outcome, reply: &str) {
             Outcome::Going => return,
             Outcome::Done => (DONE, result_of(reply)),
             Outcome::Needs(why) => (NEEDS, clamp_chars(why, 300)),
-            Outcome::Failed => (STOPPED, if reply.trim().is_empty() { "It stopped with an error.".to_string() } else { clamp_chars(reply.trim(), 200) }),
+            Outcome::Failed => (FAILED, if reply.trim().is_empty() { "It stopped with an error.".to_string() } else { clamp_chars(reply.trim(), 200) }),
             Outcome::Stopped => (STOPPED, "You stopped it.".to_string()),
         };
         change(&project, |m| {
@@ -916,7 +1033,7 @@ pub fn chat_ended(chat: &str, outcome: &Outcome, reply: &str) {
     } else if let Some(m) = of_chat(chat) {
         let good = matches!(outcome, Outcome::Done | Outcome::Needs(_));
         // (what a bot has yet to find in its inbox it has not looked at: `heard`)
-        let waits = change(&m.seat(), |m| { let waits = good && !m.left.is_empty(); if !waits { settle(m, good); } waits }) == Some(true);
+        let waits = change(&m.seat(), |m| { if !good { m.status.clear(); } let waits = good && !m.left.is_empty(); if !waits { settle(m, good); } waits }) == Some(true);
         if waits { lock(&TRIES).get_or_insert_with(HashMap::new).remove(&m.seat()); return; }
         if good {
             lock(&TRIES).get_or_insert_with(HashMap::new).remove(&m.seat());
@@ -937,7 +1054,7 @@ pub fn chat_closed(chat: &str) {
         let Some(j) = m.jobs.iter_mut().find(|j| j.id == job.id) else { return };
         match j.state.as_str() {
             WORKING => (j.state, j.note) = (STOPPED.into(), "Its chat was closed.".into()),
-            NEEDS | STOPPED => (j.state, j.checked) = (DONE.into(), true),
+            NEEDS | STOPPED | FAILED => (j.state, j.checked) = (DONE.into(), true),
             _ => j.checked = true,
         }
         j.news = false;
@@ -1011,6 +1128,10 @@ fn flush(project: &str) {
     say(a, text, Ask { full: true, model: own.model, effort: own.effort, silent: true, from: Sender::App, ..Default::default() });
 }
 
+/// A service helps a project whose chat one of the user's AIs answers.
+#[cfg(test)]
+pub(crate) fn keep_service_for_test(project: &str, service: &str) { change(project, |m| m.by = service.into()); }
+
 #[cfg(test)]
 pub(crate) static SAID: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
 
@@ -1070,7 +1191,7 @@ pub(crate) fn report(m: &Manager, jobs: &[&Job]) -> String {
     for j in jobs {
         // (the user has the card: a Bot that is handed the question asks them a second time)
         let card = j.state == NEEDS && agents::get(&j.chat).is_some_and(|a| a.open_question().is_some());
-        let how = match j.state.as_str() { DONE => "says it is done", NEEDS => "needs an answer", _ => "stopped before it was done" };
+        let how = match j.state.as_str() { DONE => "says it is done", NEEDS => "needs an answer", FAILED => "stopped with an error", _ => "stopped before it was done" };
         out += &format!("\n- {} (job {}, chat {}) {how}.", j.title, j.id, if j.chat.is_empty() { "none" } else { &j.chat });
         if card { out += " The user sees this question as a card in your chat and answers it there, so don't ask it again. If they already said the answer, read the card and answer it now; else leave it to them."; }
         else if !j.note.is_empty() && j.state != DONE { out += &format!(" {}", j.note); }
@@ -1082,6 +1203,7 @@ pub(crate) fn report(m: &Manager, jobs: &[&Job]) -> String {
         }
     }
     let n = |s: &str| m.jobs.iter().filter(|j| j.state == s).count();
+    if !m.status.is_empty() { out += &format!("\n\nYour status line says \"{}\". Set another when that no longer fits.", m.status); }
     out + &format!("\n\nNow {} working and {} waiting. Look at what came back, settle what you can, and tell the user in a line or two.", n(WORKING), n(WAITING))
 }
 
@@ -1142,6 +1264,8 @@ pub fn api_post(body: &Value) -> Value {
             let ok = match body.text("state") { "drop" => drop_job(project, id), s @ (DONE | STOPPED) => set_job(project, id, s, None), _ => false };
             if ok { now() } else { err_json("That job is not there.") }
         }
+        "take_over" => match adopt(project, body.text("chat"), true) { Ok(_) => now(), Err(e) => err_json(e) },
+        "give_back" => match release(project, body.text("chat"), true) { Ok(_) => now(), Err(e) => err_json(e) },
         _ => err_json("Unknown action."),
     }
 }
@@ -1195,5 +1319,5 @@ pub fn overview(project: &str) -> Value {
         })
     };
     let others: Vec<Value> = other_chats(project).into_iter().take(20).map(|(id, title)| json!({"working": agents::get(&id).is_some_and(|a| a.is_working()), "chatId": id, "title": title})).collect();
-    json!({"project": projects::name_of(folder(project)), "chatsAtOnce": m.at_once(), "jobs": m.jobs.iter().map(job).collect::<Vec<_>>(), "otherChats": others})
+    json!({"project": projects::name_of(folder(project)), "status": m.status, "chatsAtOnce": m.at_once(), "jobs": m.jobs.iter().map(job).collect::<Vec<_>>(), "otherChats": others})
 }
