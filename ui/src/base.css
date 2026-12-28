@@ -225,10 +225,8 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 #now .now.starting { display: inline-flex; align-items: center; gap: 6px; }
 .send { flex: none; position: relative; overflow: hidden; width: var(--h-m); height: var(--h-m); border-radius: 50%; display: grid; place-items: center; color: var(--main-ink); background: var(--main); box-shadow: none; transition: transform 80ms ease, background-color 150ms ease; }
 .send > svg { position: relative; }
-.send .stars { position: absolute; inset: 0; pointer-events: none; opacity: 0.35; transition: opacity 200ms ease, transform 900ms ease;
-  background: radial-gradient(1px 1px at 25% 30%, currentColor 50%, transparent 51%), radial-gradient(1px 1px at 72% 22%, currentColor 50%, transparent 51%), radial-gradient(1px 1px at 65% 75%, currentColor 50%, transparent 51%), radial-gradient(1px 1px at 30% 70%, currentColor 50%, transparent 51%); }
+.send .stars { position: absolute; inset: 0; pointer-events: none; }
 .send:hover:not([disabled]) { background: var(--main-hover); }
-.send:hover:not([disabled]) .stars { opacity: 0.9; transform: rotate(60deg); }
 .send:active:not([disabled]) { transform: translateY(1px) scale(0.94); }
 .send[disabled], .send.stop { background: color-mix(in srgb, var(--text) 12%, transparent); box-shadow: none; }
 .send.steer { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 40%, transparent); }
@@ -581,7 +579,6 @@ html:not(.mac) ::-webkit-scrollbar-button, .moreinfo > summary::-webkit-details-
 }
 @media (prefers-reduced-motion: reduce) {
   .brand img, body.working .sigil { animation: none; }
-  .send:hover .stars { transform: none; }
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; transition-delay: 0s !important; }
 }
 html.lg-refract body :is(.menu, .saytip, .bd-ac, .settings-note, .ask-card, .learn-card, .dlg), html.lg-refract body .xp-bar::before {

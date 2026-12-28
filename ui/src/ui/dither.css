@@ -13,3 +13,11 @@
 /* a chart's areas are dots that thin out downwards; the lines over them stay smooth */
 .uc-svg.areas { -webkit-mask: var(--dt-fall, none) 0 0 repeat-x; mask: var(--dt-fall, none) 0 0 repeat-x; }
 .uc-svg.areas .uc-area { fill-opacity: 0.5; }
+/* the sky behind the name: its colours over a darker breath of them, and they come down as dots (the stars stay as they are) */
+.side-top > .sky::before, .side-top > .sky::after { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--sky-fill); }
+.side-top > .sky::before { opacity: 0.42; }
+.side-top > .sky::after { -webkit-mask: var(--dt-sky-short, none) 0 0 repeat-x; mask: var(--dt-sky-short, none) 0 0 repeat-x; }
+.side > .mark .sky::after { -webkit-mask-image: var(--dt-sky, none); mask-image: var(--dt-sky, none); }
+/* the send and mic button is a ball in the same light. Pointed at, the light goes over it, one picture of the sheet at a time */
+.send .stars { inset: 0; margin: auto; width: 32px; height: 32px; image-rendering: pixelated; background: var(--dt-ball, none) -192px -128px no-repeat; transition: background-position 260ms steps(5); }
+.send:hover:not([disabled]) .stars { background-position: -352px -128px; }
