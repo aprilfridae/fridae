@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { headlineWindows, mergeLimitAccounts, overallLeft } from "../src/usage/limits.ts";
-import { usageId } from "../src/usage/usage.ts";
+import { mergeUsageRecords, usageAis, usageId } from "../src/usage/usage.ts";
 
 test("Antigravity (Gemini) headline limit and overall percentage ignore Claude and GPT secondary buckets", () => {
   const status = {
@@ -89,4 +89,14 @@ test("Antigravity account with only Claude and GPT windows never promotes them t
   assert.equal(merged[0].remaining, null);
   assert.equal(overallLeft(merged, "gemini", usageId), null);
   assert.deepEqual(headlineWindows("gemini", merged[0].windows), []);
+});
+
+test("OpenCode is left out of Stats: the list, the accounts and the totals", () => {
+  assert.deepEqual(usageAis(["claude", "opencode"], ["grokbot", "opencode"], ["opencode"]), ["claude", "grokbot"]);
+  const status = { ai: {}, limits: { accounts: [{ ai: "opencode", account: "own", label: "OpenCode", checked: 1, windows: [{ id: "weekly", label: "Weekly", used: 0.5, resets: 9, length: 604800 }] }] } };
+  assert.equal(mergeLimitAccounts([{ machineId: "", machineName: "here", status }]).length, 0);
+  const t = Date.now() / 1000;
+  const merged = mergeUsageRecords([{ machineId: "", usage: { records: [{ t, ai: "opencode", total: 500 }, { t, ai: "claude", total: 70 }] } }]);
+  assert.equal(merged.all.total, 70);
+  assert.deepEqual(merged.days.flatMap((d) => Object.keys(d.by)), ["claude"]);
 });
