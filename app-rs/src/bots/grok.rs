@@ -199,9 +199,14 @@ pub fn ensure(seat: &str) -> Result<String> {
         Some(id) => ask("UpdateGrokBotAgent", &json!({"id": id, "description": what, "partialUpdate": true})).map(|_| id),
         None => {
             manager::bot_is(seat, manager::MAKING, "");
-            let id = uuid()?;
-            ask("CreateGrokBotTemporalAgent", &json!({"agentId": id, "name": name, "title": "", "description": what, "harness": "GROK_BOT_AGENT_HARNESS_TEMPORAL", "introductionSuppressed": true, "avatarShape": "blob"}))
-                .map(|v| v["agent"].str("agentId").unwrap_or(&id).to_string())
+            // (a retry after a lost answer sends the id of the first try: the service then finds the Bot, not a second one)
+            let id = match m.bot.pending.as_str() { "" => uuid()?, p => p.to_string() };
+            manager::bot_pending(seat, &id);
+            match ask("CreateGrokBotTemporalAgent", &json!({"agentId": id, "name": name, "title": "", "description": what, "harness": "GROK_BOT_AGENT_HARNESS_TEMPORAL", "introductionSuppressed": true, "avatarShape": "blob"})) {
+                Ok(v) => Ok(v["agent"].str("agentId").unwrap_or(&id).to_string()),
+                Err(e) if e.contains("(error 409)") && all()?.iter().any(|a| a.0 == id) => Ok(id),
+                Err(e) => Err(e),
+            }
         }
     };
     match made {

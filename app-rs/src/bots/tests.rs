@@ -1103,6 +1103,19 @@ fn a_direct_bot_goes_with_its_project_and_with_the_sign_in() {
 }
 
 #[test]
+fn a_retried_creation_is_sent_under_the_id_of_the_first_try() {
+    let _s = serial();
+    let r = Rig::new("direct-retry");
+    let g = Stand::new();
+    sign_in();
+    manager::bot_pending(&r.project, "sent-before");
+    assert_eq!(grok::ensure(&r.project).unwrap(), "sent-before");
+    assert_eq!(g.asked("CreateGrokBotTemporalAgent").len(), 1);
+    assert_eq!(g.asked("CreateGrokBotTemporalAgent")[0].text("agentId"), "sent-before");
+    assert!(r.m().bot.pending.is_empty() && r.m().bot.agent == "sent-before");
+}
+
+#[test]
 fn what_a_bot_wants_is_read_apart_from_its_words() {
     let (words, wants) = grok::orders("Done.\n```fridae\n{\"do\":\"done\",\"job\":\"j1\"},\n\n```\nMore.\n```js\nlet a;\n```");
     assert_eq!((words.as_str(), wants), ("Done.\nMore.\n```js\nlet a;\n```", vec![json!({"do": "done", "job": "j1"})]));

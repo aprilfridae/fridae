@@ -84,6 +84,9 @@ pub struct Bot {
     /// its id there, where it is spoken to directly (`bots::grok`), and what of its instructions it was given (hashed)
     pub agent: String,
     pub told: String,
+    /// the id sent with the Bot's creation, kept until it is known whether that was made: a retry sends the same one, so
+    /// the service cannot make a second Bot of it
+    pub pending: String,
 }
 impl Bot {
     /// Whether the service may have it: it answered, or was sent something and has not said that it could not be made.
@@ -323,8 +326,10 @@ fn changed_hands(project: &str) {
 }
 /// Where a project's Bot lives, and what it was told it is.
 pub fn bot_lives(project: &str, agent: &str, told: &str) {
-    change(project, |m| { (m.bot.agent, m.bot.told) = (agent.into(), told.into()); if !agent.is_empty() { (m.bot.state, m.bot.error, m.bot.made) = (READY.into(), String::new(), true); } });
+    change(project, |m| { (m.bot.agent, m.bot.told) = (agent.into(), told.into()); m.bot.pending.clear(); if !agent.is_empty() { (m.bot.state, m.bot.error, m.bot.made) = (READY.into(), String::new(), true); } });
 }
+/// The id a project's Bot is being made under, before it is known whether the service made it.
+pub fn bot_pending(project: &str, id: &str) { change(project, |m| m.bot.pending = id.into()); }
 /// The chat and the seat of the Bot with this id.
 pub fn who_lives(agent: &str) -> Option<(String, String)> { find(|m| !agent.is_empty() && m.bot.agent == agent && m.bot_runs()).map(|m| (m.chat.clone(), m.seat())) }
 /// Every seat whose Bot has an id, with that.
