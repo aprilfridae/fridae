@@ -19,6 +19,7 @@ const SECTION_TWO: &str = "- `chat_launch` makes a new top-level chat, only when
 - In your reply, mention a chat by its `link`, verbatim, never a plain title or bare id. The same for a project.
 - Restyle Fridae with `theme_set` only when the user asks.
 - Some changes show the user an Allow or Don't card in this chat and wait for the answer. Declined: don't ask again in chat; say what's blocked and go on without it.
+- A password, key or token you need from the user: `request_secret`. They type it on a private card, and you get the path of a file with it. Never ask for one in chat. Use the file where it is needed (`$(cat <path>)`): never print it, copy it into the project or commit it.
 - Fridae tools may load late. Try the name once before you call it absent.";
 
 const DEFERRED_PROXY: &str = "Deferred Fridae tools: `fridae_capabilities`, `tool_search` and `tool_call` are declared directly. For any other Fridae tool (`worktree_swarm`, `pull_request`, `chat_*`, `project_*`, `settings_*`, `theme_*`), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";

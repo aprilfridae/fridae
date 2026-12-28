@@ -1419,14 +1419,23 @@ fn step_detail(input: &Value) -> Option<String> {
         Value::Array(words) if !words.is_empty() && words.iter().all(Value::is_string) => Some(words.iter().filter_map(Value::as_str).joined(" ")),
         _ => None,
     })?;
-    Some(crate::app_mcp::tools::cut(&crate::compact::mask(&text), STEP_DETAIL_MOST))
+    Some(cut_short(&text, STEP_DETAIL_MOST))
 }
 
 /// What a step is for in the AI's own words, when it gives some: the page shows them in place of a bare command.
 fn step_say(input: &Value) -> Option<String> {
     let said = ["description", "toolSummary"].iter().find_map(|k| input.str(k).nonblank())?;
     let line = said.trim().lines().next()?.trim_end_matches('.').trim();
-    Some(crate::app_mcp::tools::cut(&crate::compact::mask(line), STEP_SAY_MOST)).filter(|s| !s.is_empty())
+    Some(cut_short(line, STEP_SAY_MOST)).filter(|s| !s.is_empty())
+}
+
+/// Masked and at most `max` characters, never through a value from a private card: half of one is not known for what it is.
+fn cut_short(text: &str, max: usize) -> String {
+    let text = crate::compact::mask(&crate::app_mcp::secrets::clean(text));
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}…", &text[..crate::app_mcp::secrets::cuts(&text, at).0]),
+        None => text,
+    }
 }
 
 pub fn step_event(name: &str, input: &Value, studio: bool, call: Option<&str>) -> Option<Value> {
@@ -1462,7 +1471,7 @@ fn output_tail(content: &Value) -> Option<String> {
         Value::Array(parts) => parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p.str("text")).joined("\n"),
         _ => return None,
     };
-    let text = text.trim_end();
+    let text = crate::app_mcp::secrets::clean(text.trim_end());
     if text.trim().is_empty() {
         return None;
     }
@@ -3488,6 +3497,7 @@ fn patch_question_card(card: &mut Value, state: &str, extra: &Value, strip_kind:
         }
         obj.remove("answer");
         obj.remove("in_chat");
+        obj.remove("by");
         for (k, v) in extra.as_object().into_iter().flatten() {
             obj.insert(k.clone(), v.clone());
         }
@@ -4655,8 +4665,13 @@ impl Agent {
         self.put_then("done", json!({}), take_held)
     }
 
+    fn hide_secrets(&self, data: &mut Value) {
+        let parent = self.lock().parent.clone();
+        crate::app_mcp::secrets::hide(&self.id, parent.as_deref(), data);
+    }
+
     fn put_then<R>(&self, kind: &str, mut data: Value, then: impl FnOnce(&mut State) -> R) -> R {
-        self.flush_deltas();
+        self.flush_deltas_but(None, matches!(kind, "text" | "thinking" | "done" | "error"));
         // the turn's clock: it starts with the first `busy` (a resend inside the turn says it again)
         if kind == "done" {
             self.lock().busy_since = 0.0;
@@ -4665,6 +4680,7 @@ impl Agent {
             if st.busy_since <= 0.0 { st.busy_since = paths::now_secs(); }
         }
         crate::app_mcp::keys::global().redact_value(&mut data);
+        self.hide_secrets(&mut data);
         if kind == "text" && data.is_object() && data.get("pics").is_none() {
             let ws = self.work_folder().map(PathBuf::from).unwrap_or_else(|| {
                 let kind = self.ai();
@@ -4726,6 +4742,8 @@ impl Agent {
         if became_idle {
             notify_turn_idle();
         }
+        // (nothing of this chat is held here: the managers are held while they look at chats)
+        if matches!(kind, "question" | "appcard" | "appcard_done") { crate::manager::asks_changed(&self.id); }
         let save_sync = || {
             self.save();
             if first_user {
@@ -4769,21 +4787,41 @@ impl Agent {
         }
         let mut data = json!({"text": chunk});
         crate::app_mcp::keys::global().redact_value(&mut data);
+        self.hide_secrets(&mut data);
         let mut shown = data.as_object().cloned().unwrap_or_default();
         shown.set("agent", json!(self.id));
         BUS.put_id(kind, Value::Object(shown))
     }
 
-    pub(crate) fn flush_deltas(&self) {
+    #[cfg(test)]
+    pub(crate) fn flush_deltas(&self) { self.flush_deltas_but(None, true) }
+
+    /// What may be the start of a value from a private card waits for the rest of it, or half of one would be shown before it is
+    /// known for what it is. `thinks`: which of the two is being written (else the one there is). `over`: no more of it comes; then
+    /// such a start is left out, unless it is only a letter or two, since the whole text follows by itself.
+    fn flush_deltas_but(&self, thinks: Option<bool>, over: bool) {
         let (text, thinking) = {
             let mut db = lock(&self.delta_buf);
             if db.text.is_empty() && db.thinking.is_empty() {
                 return;
             }
             db.last_flush = Some(Instant::now());
-            (mem::take(&mut db.text), mem::take(&mut db.thinking))
+            let (mut text, mut thinking) = (mem::take(&mut db.text), mem::take(&mut db.thinking));
+            let (piece, left) = if thinks.unwrap_or(text.is_empty()) { (&mut thinking, &mut db.thinking) } else { (&mut text, &mut db.text) };
+            if !over { *left = piece.split_off(piece.len() - crate::app_mcp::secrets::begun(&self.id, piece)); }
+            (text, thinking)
         };
-        let max_bus = self.emit_delta("thinking_delta", thinking).max(self.emit_delta("text_delta", text));
+        let ready = |t: String| {
+            if !over || t.is_empty() { return t; }
+            let mut v = json!(t);
+            crate::app_mcp::keys::global().redact_value(&mut v);
+            self.hide_secrets(&mut v);
+            let mut t = v.as_str().unwrap_or_default().to_string();
+            let held = crate::app_mcp::secrets::begun(&self.id, &t);
+            if held > 3 { t.truncate(t.len() - held); }
+            t
+        };
+        let max_bus = self.emit_delta("thinking_delta", ready(thinking)).max(self.emit_delta("text_delta", ready(text)));
         if max_bus > 0 {
             Self::touch_bus(&mut self.lock(), max_bus);
         }
@@ -4794,7 +4832,7 @@ impl Agent {
     fn flush_deltas_when_due(&self) {
         let due = lock(&self.delta_buf).due();
         if due {
-            self.flush_deltas();
+            self.flush_deltas_but(None, false);
         } else {
             arm_delta_flush(&self.id);
         }
@@ -4815,7 +4853,7 @@ impl Agent {
             other_nonempty || timed_out || dst.len() >= DELTA_COALESCE_BYTES || get(&self.id).is_none()
         };
         if flush_now {
-            self.flush_deltas();
+            self.flush_deltas_but(Some(is_thinking), false);
         } else {
             arm_delta_flush(&self.id);
         }
@@ -4836,6 +4874,7 @@ impl Agent {
         self.starting(None);
         let mut data = json!({"text": text});
         crate::app_mcp::keys::global().redact_value(&mut data);
+        self.hide_secrets(&mut data);
         let piece = data.str("text").unwrap_or(text).to_string();
         {
             let mut st = self.lock();
@@ -4847,7 +4886,7 @@ impl Agent {
     }
 
     pub(crate) fn put_thinking_tokens(&self, tokens: u64) {
-        self.flush_deltas();
+        self.flush_deltas_but(None, false);
         self.starting(None);
         let bus_id = BUS.put_id("thinking_meta", json!({"agent": self.id, "tokens": tokens}));
         Self::touch_bus(&mut self.lock(), bus_id);
@@ -4933,12 +4972,11 @@ impl Agent {
             if st.purged || st.role.as_deref() == Some(GEMINI_HELPER) || (!st.persistent && !of_a_bot && user_count == 0) {
                 return;
             }
-            let queued = saved_queue(&st.queue);
-            let queued_json = if queued.is_empty() {
-                "[]".to_string()
-            } else {
-                serde_json::to_string(&queued).unwrap_or_else(|_| "[]".into())
-            };
+            let mut queued = json!(saved_queue(&st.queue));
+            // (another chat's AI may have written what waits here)
+            crate::app_mcp::keys::global().redact_value(&mut queued);
+            crate::app_mcp::secrets::hide(&self.id, st.parent.as_deref(), &mut queued);
+            let queued_json = queued.to_string();
             let handover_summary_json = st
                 .handover_summary
                 .as_ref()
@@ -8046,10 +8084,14 @@ impl Agent {
         {
             use crate::alerts::Outcome;
             let first = board::gist(reply.trim_start(), 200);
+            // what it asked by a card is open, whatever its last line says: it is not done before that is answered
+            let asked = self.open_question().map(|q| q.text("question").to_string());
             let (column, note, outcome) = if !held.is_empty() || carry_on.is_some() {
                 ("doing", None, Outcome::Going)
             } else if stopped {
                 ("todo", Some("Stopped before it finished.".to_string()), Outcome::Stopped)
+            } else if let Some(q) = asked.filter(|_| got_result && !result_error) {
+                ("needs", Some(q.clone()), Outcome::Needs(q))
             } else if said.starts_with("STATUS: NEEDS YOU") {
                 let why = last_line.splitn(2, ':').nth(1).and_then(|r| r.splitn(2, ':').nth(1)).unwrap_or("").trim().to_string();
                 ("needs", Some(why.clone()), Outcome::Needs(why))
@@ -8198,9 +8240,10 @@ fn account_slot_name(list: &[String], account: u8) -> Option<String> {
     (account >= 2).then(|| list.get(account as usize - 2).cloned()).flatten()
 }
 
+/// The last `max` characters, never from the middle of a value from a private card.
 fn tail_chars(s: &str, max: usize) -> String {
-    let n = s.chars().count();
-    s.chars().skip(n.saturating_sub(max)).collect()
+    let at = s.char_indices().rev().nth(max.saturating_sub(1)).filter(|_| max > 0).map_or(if max == 0 { s.len() } else { 0 }, |(at, _)| at);
+    s[crate::app_mcp::secrets::cuts(s, at).1..].to_string()
 }
 
 fn spawn_after(ms: u64, f: impl FnOnce() + Send + 'static) {
@@ -9741,6 +9784,7 @@ fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<Str
         hit
     };
     crate::app_mcp::keys::global().revoke_chat(agent_id);
+    crate::app_mcp::secrets::end(agent_id);
     crate::opencode::forget_chat(agent_id);
     let mut removed_id = None;
     if let Some(agent) = found {

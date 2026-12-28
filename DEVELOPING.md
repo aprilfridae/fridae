@@ -2667,6 +2667,19 @@ A project can have one chat that the user tells what they need, and that gets it
   whose whole last reply it read inside such a turn counts as told too (`saw`), or the user would hear of it twice. A chat
   the user stopped is not reported. A job that stopped 12 times without a word from the user no longer wakes it, and nor
   does anything after 40 reports: AIs could go on all night.
+- **What a job asks shows in the manager's chat.** Its `ask_user` question and its Allow/Don't card (`Manager::asks`) are part of
+  the manager's own data, read from the job's chat and from `app_mcp/card.rs` each time, never from an open pane: a page that
+  loads later, a paired computer and a chat nobody has open all show the same. `asks_changed` tells the page when one comes or
+  goes. `ui/src/manager/Asks.tsx` draws one at a time over the jobs with the chat's own components (`Question`, `AppCard`), and
+  the answer goes to the job's chat by the same addresses, so it counts once wherever it is given.
+  - **An open question is not done**, whatever the chat's `STATUS:` line says (`after_turn`): the job is `needs`, and nothing that
+    comes `after` it starts. The manager can't call it done either (`still_asks`).
+  - **The manager has 30 seconds first** (`BOT_FIRST`, sent as `in`): it reads the question (`project_manager` action card) and
+    answers it (action answer) only with what the user already said. The answer stands under its own name (`by`). Allow cards
+    show at once, and no AI can press one or is shown its id.
+  - **A secret** (`request_secret`) is an Allow card of another kind (`Ask.kind` "secret", drawn by `chat/SecretCard.tsx`): the
+    page sends what was typed to `POST /api/app-secret`, which writes it to a file before it answers. The manager is refused
+    the tool, sees that a job waits for one, and never the value or its path. See `app_mcp/secrets.rs` below.
 - **Work before it.** Each job has its own worktree, made from the main branch, so what an earlier job did is missing from it
   until that is merged. The later job is told which branches to merge first (`work_before`); what the earlier chat left
   uncommitted is committed on its own branch.
@@ -2825,6 +2838,21 @@ Rust (`app-rs/src/`):
 - `app_mcp/tools/ask.rs`: `ask_user`. One question (at most 300 characters, 2 to 4 options) as a `question` event on
   the chat; the AI is told to end its turn and the answer comes as the user's next message (`POST /api/chat/answer`).
   While a card is open another is refused with `One question at a time: wait for the answer to '<question>'.`
+- `app_mcp/tools/secret.rs`: `request_secret`, a password, key or token from the user on a private card. It holds the call as
+  an Allow card does (30 minutes, 170 seconds on Gemini) and answers with the path of a file, never the value. Refused to
+  project Bots, bots at the door, helpers and `execute_code`. The same card again (its name, fields and site) gives the same
+  file, unless `again`. Cursor cuts a call off at 60 seconds and Gemini at three minutes: the call then says that the card is
+  still open, and the same ask waits for it again (`ASKED`).
+- `app_mcp/secrets.rs`: those files. Each card has a folder with a random name under `chat-secrets/` beside the added accounts
+  (0600 in 0700; the folder above is 0300, so it can't be listed), and `private_dir()/chat-secrets.json` lists them without a
+  value. They go when the chat closes or a day later. They can't lie in `paths::app_secrets()`, which every AI is refused, so
+  the random name is what keeps other AIs out: an AI with a shell has the user's own rights, and this is no wall against one
+  that searches the whole computer. Values and folder names are blanked in everything a chat logs, streams or shows
+  (`keys::redact_value`, `secrets::hide`; a plain word, a region or a short number only in its own chat and its helpers', a
+  field marked `plain` nowhere). Half a value is not known for what it is, so nothing is split inside one: a reply that is
+  still being written waits with what may be the start (`secrets::begun`), and whatever shortens a text for a chat first
+  takes the values out (`secrets::clean`) and moves its cut (`secrets::cuts`). Keep to that in new code that shortens. What an AI's own program keeps of its session is out of reach: the
+  AI is told to read the file only inside the command that needs it.
 
 Python (`python/`):
 

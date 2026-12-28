@@ -33,6 +33,8 @@ const MOST_WAKES: u32 = 40;
 /// How long a report that did not get through waits for its next try, by how often it failed (a usage limit can last
 /// hours).
 const AGAIN: [u64; 4] = [60, 600, 3600, 6 * 3600];
+/// A job's question goes to the user this long after it was asked: the Bot may know the answer already. (Seconds.)
+const BOT_FIRST: f64 = 30.0;
 /// Chats that stop close together are told in one message.
 const GATHER: Duration = millis(if cfg!(test) { 60 } else { 4000 });
 
@@ -174,9 +176,24 @@ impl Manager {
         json!({
             "project": self.project, "id": self.id, "role": self.role, "name": self.bot.name, "on": true, "chat": self.chat, "by": if self.by_bot() { &self.by } else { "fridae" }, "at_once": self.at_once(), "share": share_of(folder(&self.project)), "used": self.used, "made": self.there && !self.bot.agent.is_empty(),
             "jobs": self.jobs.iter().map(|j| json!({"id": j.id, "title": j.title, "chat": j.chat, "state": j.state, "note": j.note, "after": j.after, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own)})).collect::<Vec<_>>(),
-            "ready": true, "there": self.bot_runs(),
+            "ready": true, "there": self.bot_runs(), "asks": self.asks(),
             "bot": json!({"name": self.bot.name, "state": if !self.bot_runs() { READY } else if self.bot.state.is_empty() { "new" } else { &self.bot.state }, "error": self.bot.error}),
         })
+    }
+
+    /// What its jobs ask the user, for its own chat to show. Read from the chats each time, so a page that loads later and a
+    /// chat that nobody has open show the same. `in`: seconds until it is the user's (`BOT_FIRST`).
+    fn asks(&self) -> Vec<Value> {
+        self.jobs.iter().filter(|j| !j.chat.is_empty()).filter_map(|j| Some((j, agents::get(&j.chat)?))).flat_map(|(j, a)| {
+            let cards = crate::app_mcp::card::waiting(&j.chat).into_iter().map(|(id, c, private)| {
+                let mut card = json!({"job": j.id, "chat": j.chat, "kind": if private.is_some() { "secret" } else { "allow" }, "card": id, "title": j.title, "in": 0.0, "name": c.title, "text": c.text, "allow": c.allow});
+                if let Some(p) = private { card["private"] = p.json(); }
+                card
+            });
+            let question = a.open_question().map(|q| json!({"job": j.id, "chat": j.chat, "kind": "question", "card": q["card"], "title": j.title, "in": (q["asked"].as_f64().unwrap_or(0.0) + BOT_FIRST - paths::now_secs()).clamp(0.0, BOT_FIRST),
+                "question": q["question"], "why": q["why"], "options": q["options"], "other": q["other"] != false}));
+            cards.chain(question).collect::<Vec<_>>()
+        }).collect()
     }
 
     fn trim(&mut self) {
@@ -259,6 +276,12 @@ pub fn is_manager(chat: &str) -> bool { of_chat(chat).is_some() }
 fn job_of(chat: &str) -> Option<(String, Job)> {
     if chat.is_empty() { return None; }
     read(|all| all.iter().filter(|m| !m.off).find_map(|m| m.jobs.iter().find(|j| j.chat == chat).map(|j| (m.seat(), j.clone()))))
+}
+
+/// A chat asks the user something, or no longer does: when it is a job's, the page hears of it with the Bot's jobs.
+pub fn asks_changed(chat: &str) {
+    if chat.is_empty() { return; }
+    read(|all| if let Some(m) = all.iter().find(|m| !m.off && m.jobs.iter().any(|j| j.chat == chat)) { tell(&m.seat(), &m.json()); });
 }
 
 /// The manager whose job a chat works on.
@@ -1011,14 +1034,46 @@ pub fn message_job(project: &str, id: &str, text: &str) -> Result {
     Ok(())
 }
 
+/// The chat of a job that is open, for its question.
+fn asker(project: &str, id: &str) -> Result<(Manager, Arc<Agent>)> {
+    let m = of_project(project).ok_or("This project has no manager.")?;
+    let chat = m.jobs.iter().find(|j| j.id == id).map(|j| j.chat.clone()).ok_or("There is no job with that id. See the overview.")?;
+    Ok((m, agents::get(&chat).ok_or("That job has no open chat.")?))
+}
+/// What a job asks the user, for its Bot to read. A change that needs the user's yes is told without the card's id.
+pub fn read_ask(project: &str, id: &str) -> Result<Value> {
+    let (_, a) = asker(project, id)?;
+    if let Some((_, c, private)) = crate::app_mcp::card::waiting(&a.id).into_iter().next() {
+        if private.is_some() { return Ok(json!({"job": id, "kind": "secret", "title": c.title, "text": c.text, "note": "Only the user can give this, on the private card in your chat. It goes to the job, and nobody else sees it: never ask for it yourself."})); }
+        return Ok(json!({"job": id, "kind": "allow", "title": c.title, "text": c.text, "note": "Only the user can say yes to this. They see it in your chat."}));
+    }
+    let q = a.open_question().ok_or("That job asks nothing now.")?;
+    Ok(json!({"job": id, "kind": "question", "card": q["card"], "question": q["question"], "why": q["why"], "options": q["options"], "other": q["other"] != false}))
+}
+/// The Bot answers a job's question for the user: only the one it has read (`card`), and never an Allow card.
+pub fn answer_ask(project: &str, id: &str, card: &str, choice: Option<&str>, text: Option<&str>) -> Result<Value> {
+    let (m, a) = asker(project, id)?;
+    if a.question(card).is_some_and(|q| q["state"] == "skipped") { bail!("The user put that question off: the job goes on without an answer."); }
+    crate::app_mcp::tools::ask::answer_as_bot(&a, &json!({"card": card, "choice": choice, "text": text}), if m.bot.name.is_empty() { PLAIN } else { &m.bot.name }, &m.chat)?;
+    Ok(json!({"job": id, "answered": true}))
+}
+/// Why the Bot can't call a job done: what it asked the user is still open.
+pub fn still_asks(project: &str, id: &str) -> Result {
+    if asker(project, id).is_ok_and(|(_, a)| a.open_question().is_some()) { bail!("Its question to the user is still open, so it is not done. Answer it if they already said it, else leave it to them."); }
+    Ok(())
+}
+
 fn last_words(chat: &str) -> String { agents::get(chat).map(|a| a.last_reply()).unwrap_or_default() }
 
 pub(crate) fn report(m: &Manager, jobs: &[&Job]) -> String {
     let mut out = String::from("[Jobs] From the app, not from the user.\n");
     for j in jobs {
+        // (the user has the card: a Bot that is handed the question asks them a second time)
+        let card = j.state == NEEDS && agents::get(&j.chat).is_some_and(|a| a.open_question().is_some());
         let how = match j.state.as_str() { DONE => "says it is done", NEEDS => "needs an answer", _ => "stopped before it was done" };
         out += &format!("\n- {} (job {}, chat {}) {how}.", j.title, j.id, if j.chat.is_empty() { "none" } else { &j.chat });
-        if !j.note.is_empty() && j.state != DONE { out += &format!(" {}", j.note); }
+        if card { out += " The user sees this question as a card in your chat and answers it there, so don't ask it again. If they already said the answer, read the card and answer it now; else leave it to them."; }
+        else if !j.note.is_empty() && j.state != DONE { out += &format!(" {}", j.note); }
         let said = last_words(&j.chat);
         let said = said.trim();
         if !said.is_empty() {

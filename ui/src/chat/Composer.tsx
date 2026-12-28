@@ -1,3 +1,4 @@
+import { Asks } from "../manager/Asks";
 import { Jobs } from "../manager/Jobs";
 import { bots, homeOf } from "../settings/bots";
 import { byBot, managerByChat, managers } from "../manager/model";
@@ -632,6 +633,7 @@ export function Dock() {
   return (
     <div class="dock" ref={dock}>
       <ExpertBar h={p} />
+      {!helper && p?.id && <Asks key={p.id} chat={p.id} />}
       {!helper && p?.id && <Jobs chat={p.id} />}
       <div class="composer" hidden={helper}>
         <div class="cm-glass" aria-hidden="true" />

@@ -119,6 +119,7 @@ fn search_handler(call: &Call, args: &Object) -> Outcome {
     let mut found = search(query, call.exposure, crate::server_agents::is_standing_chat(&call.scope.chat));
     if !crate::manager::is_manager(&call.scope.chat) { found.retain(|t| ![super::tools::manager::NAME, super::tools::scripts::NAME].iter().any(|n| t["name"] == *n)); }
     if !crate::bots::lead().is_some() { found.retain(|t| t["name"] != super::tools::ask_bot::NAME); }
+    if crate::manager::is_manager(&call.scope.chat) { found.retain(|t| t["name"] != super::tools::secret::NAME); }
     Ok(json!({"tools": found}))
 }
 

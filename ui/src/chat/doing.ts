@@ -9,7 +9,7 @@ export type Doing = { key: string; now: string; last: string; tip: string };
 const fileOf = (path: string) => path.trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
 const short = (s: string, most = 64) => { const t = s.replace(/\s+/g, " ").trim(); return t.length > most ? t.slice(0, most - 1).trimEnd() + "…" : t; };
 const quoted = (s: string) => `“${short(s, 40)}”`;
-const siteOf = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, "") || url; } catch { return short(url, 40); } };
+export const siteOf = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, "") || url; } catch { return short(url, 40); } };
 
 /** The program a command runs and what it is told to do ("cargo test"), without where it runs or what it sets first. */
 export function commandOf(line: string): string {

@@ -2,9 +2,10 @@ import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { still } from "../util";
 
+// `face`: which of its looks a card has (open, wait, done), or which card stands in this place.
 // Keep only the previous face during a swap. Both faces lay out at the real
 // column width, so wrapping, custom answers and media need no height estimates.
-export function CardFold({ face, arrive, onExit, children }: { face: "open" | "wait" | "done"; onExit?: (e: AnimationEvent) => void; arrive?: boolean; children: ComponentChildren }) {
+export function CardFold({ face, arrive, onExit, children }: { face: string; onExit?: (e: AnimationEvent) => void; arrive?: boolean; children: ComponentChildren }) {
   const box = useRef<HTMLDivElement>(null);
   const last = useRef({ face, children });
   const [settled, setSettled] = useState(face);

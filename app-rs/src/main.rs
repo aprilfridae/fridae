@@ -194,6 +194,7 @@ fn app_start() -> Option<String> {
         return testing;
     }
     if let Err(err) = chat_db::ChatDb::shared().release_legacy_chats() { eprintln!("Could not migrate saved chats: {err}"); }
+    app_mcp::secrets::start_up();
     agents::restore_open();
     worktree_cleanup::start_watcher();
     pulls::start_watcher();
