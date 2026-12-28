@@ -281,10 +281,11 @@ fn build_config(old_path: &Path, permissions: &Value, auto_web: bool, sandbox_mo
 }
 
 /// `from`: the folder whose sign-in and models it takes over.
-fn write_config(dir: &Path, from: &Path, permissions: &Value) {
+fn write_config(dir: &Path, from: &Path, permissions: &Value) -> Result {
     let cfg = build_config(&from.join("cli-config.json"), permissions, true, "disabled");
-    let _ = atomic_write_json_pretty(&dir.join("cli-config.json"), &cfg, false);
+    let written = atomic_write_json_pretty(&dir.join("cli-config.json"), &cfg, false);
     if dir != from { copy_sign_in(from, dir); }
+    written
 }
 
 /// The account's sign-in for a run with a config folder of its own, where it is kept in a file.
@@ -327,22 +328,22 @@ pub fn servers_file(servers: &Value, extra: &[(String, String)]) -> Value {
     json!({"mcpServers": out})
 }
 
-fn write_workspace(workspace: &Path, servers: &Value) {
+fn write_workspace(workspace: &Path, servers: &Value) -> Result {
     let dir = workspace.join(".cursor");
     let _ = fs::create_dir_all(&dir);
     let _ = fs::create_dir_all(workspace.join(".git"));
-    let _ = fs::write(dir.join("mcp.json"), serde_json::to_string_pretty(&servers_file(servers, &passed_env())).unwrap_or_default());
+    fs::write(dir.join("mcp.json"), serde_json::to_string_pretty(&servers_file(servers, &passed_env())).unwrap_or_default()).str_err()
 }
 
 fn project_slug(path: &Path) -> String {
     dashed(&path.canonicalize().unwrap_or_else(|_| path.to_path_buf()).shown())
 }
 
-fn write_disabled(data: &Path, workspace: &Path, users: &[String], ours: &Value) {
+fn write_disabled(data: &Path, workspace: &Path, users: &[String], ours: &Value) -> Result {
     let names: Vec<&String> = users.iter().filter(|n| ours.get(n.as_str()).is_none()).collect();
     let dir = data.join("projects").join(project_slug(workspace));
     let _ = fs::create_dir_all(&dir);
-    let _ = fs::write(dir.join("mcp-disabled.json"), serde_json::to_string_pretty(&names).unwrap_or_default());
+    fs::write(dir.join("mcp-disabled.json"), serde_json::to_string_pretty(&names).unwrap_or_default()).str_err()
 }
 
 /// CLI arguments for one headless Cursor turn (prompt read from stdin).
@@ -375,23 +376,28 @@ fn deny_reads(rules: &mut Value, secrets: &[PathBuf]) {
     }
 }
 
-/// Writes the chat's workspace `.cursor/mcp.json`, rebuilt `cli-config.json`, and `mcp-disabled.json`.
-pub fn prepare(workspace: &Path, servers: &Value, dirs: &Folders) {
-    write_workspace(workspace, servers);
+/// Writes the chat's workspace `.cursor/mcp.json`, rebuilt `cli-config.json`, and `mcp-disabled.json`. An error only for a
+/// project's manager, whose limits they are; another chat goes on with what is there.
+pub fn prepare(workspace: &Path, servers: &Value, dirs: &Folders) -> Result {
     let manager = dirs.0.file_name().is_some_and(|n| n == MANAGER_CONFIG);
-    write_config(&dirs.0, &if manager { dirs.0.with_file_name("config") } else { dirs.0.clone() }, &rules_now(servers, manager));
-    write_disabled(&dirs.1, workspace, &user_servers(&dirs.2), servers);
+    let from = if manager { dirs.0.with_file_name("config") } else { dirs.0.clone() };
+    let all = [
+        write_workspace(workspace, servers),
+        write_config(&dirs.0, &from, &rules_now(servers, manager)),
+        write_disabled(&dirs.1, workspace, &user_servers(&dirs.2), servers),
+    ];
+    if manager { all.into_iter().collect() } else { Ok(()) }
 }
 
 /// Prepares config/workspace and builds the `cursor-agent` command for one message.
 #[allow(clippy::too_many_arguments)]
-pub fn command(exe: &Path, workspace: &Path, servers: &Value, session: Option<&str>, model: Option<&str>, project: Option<&str>, kit: &Path, dirs: &Folders) -> Command {
-    prepare(workspace, servers, dirs);
+pub fn command(exe: &Path, workspace: &Path, servers: &Value, session: Option<&str>, model: Option<&str>, project: Option<&str>, kit: &Path, dirs: &Folders) -> Result<Command> {
+    prepare(workspace, servers, dirs)?;
     let mut cmd = Command::new(exe);
     cmd.args(args(workspace, kit, project, session, model));
     set_folders(&mut cmd, dirs);
     cmd.current_dir(workspace);
-    cmd
+    Ok(cmd)
 }
 
 /// Builds a tool-free sandboxed `cursor-agent` run with a temporary `CURSOR_CONFIG_DIR` cleaned up on drop.
@@ -403,8 +409,8 @@ pub fn aside_command(exe: &Path, workspace: &Path, model: Option<&str>) -> (Comm
 pub fn aside_command_for(exe: &Path, workspace: &Path, model: Option<&str>, profile: Option<&Path>) -> (Command, paths::Passing) {
     let dirs = folders_for(profile);
     let aside = paths::Passing(store().join("asides").join(paths::random_hex(6)));
-    write_workspace(workspace, &json!({}));
-    write_disabled(&dirs.1, workspace, &user_servers(&dirs.2), &json!({}));
+    let _ = write_workspace(workspace, &json!({}));
+    let _ = write_disabled(&dirs.1, workspace, &user_servers(&dirs.2), &json!({}));
     let cfg = build_config(&dirs.0.join("cli-config.json"), &aside_permissions(), false, "enabled");
     let _ = atomic_write_json_pretty(&aside.0.join("cli-config.json"), &cfg, false);
     copy_sign_in(&dirs.0, &aside.0);
@@ -636,7 +642,7 @@ mod tests {
         assert_ne!(dirs, folders_for(None));
         let mut signin = Command::new(exe);
         profile_env(&mut signin, &profile);
-        let stream = command(exe, &ws, &json!({}), None, Some("auto"), None, &ws, &dirs);
+        let stream = command(exe, &ws, &json!({}), None, Some("auto"), None, &ws, &dirs).unwrap();
         for cmd in [signin, stream] {
             let path = |name: &str| cmd.get_envs().find(|(k, _)| *k == name).and_then(|(_, v)| v).map(PathBuf::from);
             assert_eq!(path("CURSOR_CONFIG_DIR"), Some(profile.join("config")));
@@ -816,7 +822,7 @@ mod tests {
     fn the_users_own_servers_are_disabled_for_the_chat() {
         assert_eq!(project_slug(Path::new("/no/such/Fridae Studios/work/cursor/chats/c1")), "no-such-Fridae-Studios-work-cursor-chats-c1");
         let ws = paths::test_dir("cursor-disabled");
-        write_disabled(&data_dir(), &ws, &["github".into(), "rbxkit".into()], &json!({"rbxkit": {}}));
+        let _ = write_disabled(&data_dir(), &ws, &["github".into(), "rbxkit".into()], &json!({"rbxkit": {}}));
         let file = data_dir().join("projects").join(project_slug(&ws)).join("mcp-disabled.json");
         let names: Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
         assert_eq!(names, json!(["github"]), "ours stay on");
@@ -916,7 +922,7 @@ mod tests {
         let its = manager_folders(dirs.clone());
         assert_eq!((&its.0, &its.1), (&root.join("config-manager"), &dirs.1));
         let servers = json!({"rbxkit": {"command": "py"}, "fridae": {"command": "f"}});
-        prepare(&root.join("ws"), &servers, &its);
+        prepare(&root.join("ws"), &servers, &its).unwrap();
         let cfg = read_json_obj(&its.0.join("cli-config.json"));
         let texts = |k: &str| -> Vec<String> { cfg["permissions"][k].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect() };
         assert_eq!(texts("allow"), ["Mcp(fridae:*)", "Mcp(rbxkit:*)", "WebFetch(*)"], "not the programs the user allowed");
@@ -925,10 +931,17 @@ mod tests {
         assert_eq!((cfg["authInfo"]["id"].as_i64(), fs::read_to_string(its.0.join("auth.json")).unwrap().as_str()), (Some(7), "key"), "signed in as the account is");
         // the other chats' rules are as they were, and its conversation is found where it is
         assert!(read_json_obj(&dirs.0.join("cli-config.json")).get("permissions").is_none());
-        prepare(&root.join("ws"), &servers, &dirs);
+        prepare(&root.join("ws"), &servers, &dirs).unwrap();
         assert!(!read_json_obj(&dirs.0.join("cli-config.json"))["permissions"]["deny"].as_array().unwrap().contains(&json!("Shell(*)")));
         fs::create_dir_all(its.0.join("chats/w/s-m")).unwrap();
         assert!(chat_saved_for("s-m", Some(&root)) && !chat_saved_for("s-x", Some(&root)));
+        // where its rules cannot be written it is not started; another chat goes on as before
+        fs::write(root.join("file"), "").unwrap();
+        for bad in [(root.join("file/config-manager"), dirs.1.clone(), dirs.2.clone()), (its.0.clone(), root.join("file/data"), dirs.2.clone())] {
+            assert!(command(Path::new("/bin/cursor-agent"), &root.join("ws"), &servers, None, None, None, &root, &bad).is_err(), "{bad:?}");
+        }
+        assert!(command(Path::new("/bin/cursor-agent"), &root.join("file/ws"), &servers, None, None, None, &root, &its).is_err());
+        assert!(command(Path::new("/bin/cursor-agent"), &root.join("file/ws"), &servers, None, None, None, &root, &dirs).is_ok());
         // on the user's own account a key in the environment still counts, as it does for the other chats
         let (mut own, mut added) = (Command::new("x"), Command::new("x"));
         set_folders(&mut own, &manager_folders(folders_for(None)));
@@ -957,14 +970,14 @@ mod tests {
     fn files_are_written_in_the_apps_folders_only() {
         let dir = std::env::temp_dir().join("fridae-tests").join(format!("cursor-{}", std::process::id())).join("Odd é");
         let ws = dir.join("chats").join("c1");
-        write_workspace(&ws, &json!({"rbxkit": {"type": "stdio", "command": "py", "args": ["mcp.py"], "env": {"RBXKIT_AGENT_ID": "c1"}}}));
+        let _ = write_workspace(&ws, &json!({"rbxkit": {"type": "stdio", "command": "py", "args": ["mcp.py"], "env": {"RBXKIT_AGENT_ID": "c1"}}}));
         let file: Value = serde_json::from_str(&fs::read_to_string(ws.join(".cursor").join("mcp.json")).unwrap()).unwrap();
         assert_eq!(file["mcpServers"]["rbxkit"]["args"][0], "mcp.py");
         assert!(ws.join(".git").is_dir(), "the workspace is its own project top");
         let cfg = dir.join("config");
         fs::create_dir_all(&cfg).unwrap();
         fs::write(cfg.join("cli-config.json"), r#"{"version": 1, "model": {"modelId": "default"}, "sandbox": {"networkAccess": "x"}, "permissions": {"allow": ["Shell(*)"]}, "maxMode": true, "attribution": {}}"#).unwrap();
-        write_config(&cfg, &cfg, &json!({"allow": ["Mcp(rbxkit:*)"], "deny": []}));
+        write_config(&cfg, &cfg, &json!({"allow": ["Mcp(rbxkit:*)"], "deny": []})).unwrap();
         let back: Value = serde_json::from_str(&fs::read_to_string(cfg.join("cli-config.json")).unwrap()).unwrap();
         assert_eq!(back["permissions"]["allow"], json!(["Mcp(rbxkit:*)"]), "the app's permissions replace any others");
         assert_eq!(back["model"]["modelId"], "default", "what Cursor keeps there stays");

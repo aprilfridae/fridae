@@ -707,10 +707,10 @@ fn only_a_roblox_project_gets_studio_and_the_roblox_tools() {
     let dir = paths::test_dir("servers-roblox");
     fs::create_dir_all(&dir).unwrap();
     let p = dir.display().to_string();
-    assert_eq!(mcp_servers("c-1", "Chat", Some(&p), None)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "0", "an empty folder is not Roblox");
+    assert_eq!(mcp_servers("c-1", "Chat", Some(&p), None, false)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "0", "an empty folder is not Roblox");
     fs::write(dir.join("default.project.json"), "{}").unwrap();
-    assert_eq!(mcp_servers("c-1", "Chat", Some(&p), None)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "1", "a Rojo project is");
-    assert_eq!(mcp_servers("c-1", "Chat", None, None)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "0");
+    assert_eq!(mcp_servers("c-1", "Chat", Some(&p), None, false)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "1", "a Rojo project is");
+    assert_eq!(mcp_servers("c-1", "Chat", None, None, false)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "0");
 }
 
 #[test]
@@ -2278,7 +2278,7 @@ fn a_chat_in_its_own_worktree_works_in_its_copy_until_it_is_deleted_or_moved() {
     assert_eq!(a.work_folder().as_deref(), Some(here.as_str()), "its AI works in the copy");
     assert_eq!(Writer::of(&a.lock()).folder, Some(PathBuf::from(&here)), "Claude runs there and finds its sessions there");
     assert_eq!(a.project().as_deref(), Some(project.as_str()), "and the chat stays in the project: its board, notes and rules");
-    let prompt = a.build_turn_prompt("claude", "", Some(&project), None, None, None, &mut json!({}), Path::new(&here), false);
+    let prompt = a.build_turn_prompt("claude", "", Some(&project), None, None, None, &mut json!({}), Path::new(&here), false, false);
     assert!(prompt.contains(&format!("Its folder is your working directory: {here}")), "{prompt}");
     assert!(prompt.contains("THIS CHAT HAS ITS OWN GIT WORKTREE") && prompt.contains("`fridae/make-the-shop-cheaper`"));
     assert_eq!(a.tree_api("status")["status"]["branch"], "fridae/make-the-shop-cheaper");
@@ -5199,12 +5199,80 @@ fn a_manager_has_no_hands_on_any_ai_and_gets_them_back_when_it_is_none() {
         assert!(!after.4.contains("[You are this project's manager:"), "{ai}: {}", after.4);
         // it goes on where a conversation can change, and else in a new one that is handed the talk
         let st = a.st.lock().unwrap();
-        assert!(!st.limited);
+        assert_eq!(st.limited, ai == "chatgpt", "{ai}: Codex has heard it once a turn went well");
         if matches!(ai, "gemini" | "cursor") {
             assert!(st.session.is_none() && after.4.contains("Handed out.") && after.4.contains("FULL AUTO IS ON"), "{ai}: {}", after.4);
         } else { assert_eq!(st.session.as_deref(), Some("s-its"), "{ai}"); }
         if ai == "chatgpt" { assert!(after.4.contains("FULL AUTO IS ON"), "told again: {}", after.4); }
     }
+}
+
+#[test]
+fn codex_is_told_again_until_a_turn_went_well() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let (a, _, _) = as_manager_and_after("chatgpt");
+    let told = |a: &Arc<Agent>| { a.st.lock().unwrap().phase = TurnPhase::Idle; launches(a, "And this")[0].4.contains("FULL AUTO IS ON") };
+    a.turn_over_at("chatgpt", &TurnEnd { result_error: true, result_text: "no network".into(), ..TurnEnd::default() });
+    assert!(told(&a), "the message with its instructions never got there");
+    a.turn_over_at("chatgpt", &TurnEnd { began: true, ..TurnEnd::default() });
+    assert!(!a.st.lock().unwrap().limited && !told(&a));
+}
+
+/// A chat that becomes a manager is handed to a new conversation: what was said last too when that is by a compaction, and
+/// with a summary of what is too long to go whole.
+#[test]
+fn a_change_of_limits_hands_over_all_that_was_said() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = crate::manager::tests::Rig::new("limits-handover");
+    let a = get(&r.chat).unwrap();
+    a.put("user", json!({"text": "Which port?"}));
+    a.put("text", json!({"text": "Port 4100."}));
+    a.st.lock().unwrap().session = Some("s-was".into());
+    assert!(!a.keep_limits("gemini", true, true));
+    let st = a.st.lock().unwrap();
+    assert!(st.session.is_none() && st.limited && !st.no_message_yet);
+    let said = st.handover.clone().unwrap();
+    assert!(said.contains("Which port?") && said.contains("Port 4100."), "{said}");
+}
+
+#[test]
+fn a_long_chat_that_becomes_a_manager_goes_with_what_its_summary_needs() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = crate::manager::tests::Rig::new("limits-long");
+    let a = get(&r.chat).unwrap();
+    a.st.lock().unwrap().ai = Some("gemini".into());
+    for i in 0..60 { a.put("user", json!({"text": format!("Question {i}")})); a.put("text", json!({"text": "word ".repeat(200)})); }
+    { let mut st = a.st.lock().unwrap(); st.session = Some("s-was".into()); st.phase = TurnPhase::Idle; }
+    launches(&a, "Go on");
+    let (due, handed) = { let st = a.st.lock().unwrap(); (st.compact.is_some(), st.handover.is_some()) };
+    assert!(!due && handed, "its summary was asked for before it went");
+}
+
+/// What a launch gives and what it says go by one answer to whether the chat is a manager's, asked once.
+#[test]
+fn one_launch_is_a_managers_as_a_whole_or_not_at_all() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = crate::manager::tests::Rig::new("limits-once");
+    let a = get(&r.chat).unwrap();
+    // (as when it was switched on just after the launch had asked)
+    let (mut servers, _) = a.servers_for(None, Some(&r.project), None, String::new(), false);
+    assert_eq!(servers["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"], "");
+    assert!(!a.build_turn_prompt("claude", "", Some(&r.project), None, None, None, &mut servers, Path::new(&r.project), false, false).contains("You have no shell"));
+    assert_eq!(with_toolbox("http://127.0.0.1:4567/mcp", || a.toolbox_wire("claude", false)).map(|w| w.manager), Some(false));
+}
+
+/// A manager's list of tool servers has a file of its own: one that could not be written leaves none of an ordinary chat's.
+#[test]
+fn a_managers_server_list_is_not_the_file_of_before() {
+    let any = write_mcp_config("c-list", &json!({"github": {}}), false);
+    let its = write_mcp_config("c-list", &json!({"rbxkit": {}}), true);
+    assert_ne!(any, its);
+    assert_eq!(read_json(&its).unwrap()["mcpServers"], json!({"rbxkit": {}}));
+    // (a folder in its place cannot be written over)
+    fs::remove_file(&its).unwrap();
+    fs::create_dir_all(its.join("x")).unwrap();
+    assert!(read_json(write_mcp_config("c-list", &json!({"rbxkit": {}}), true)).is_none());
+    let _ = (fs::remove_dir_all(&its), fs::remove_file(&any));
 }
 
 #[test]
@@ -5223,10 +5291,10 @@ fn a_managers_command_goes_as_it_is_and_its_servers_are_ours_alone() {
     a.st.lock().unwrap().ai = Some("claude".into());
     let l = launches(&a, "/context");
     assert_eq!(l[0].4, "/context");
-    let servers = mcp_servers(&a.id, "x", Some(&r.project), None);
+    let servers = mcp_servers(&a.id, "x", Some(&r.project), None, true);
     let names: Vec<&String> = servers.as_object().unwrap().keys().collect();
     assert_eq!(names, ["rbxkit"], "Fridae's own comes with the launch");
     assert_eq!(servers["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"], "manager");
     crate::manager::turn_off(&r.project);
-    assert_eq!(mcp_servers(&a.id, "x", Some(&r.project), None)["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"], "");
+    assert_eq!(mcp_servers(&a.id, "x", Some(&r.project), None, false)["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"], "");
 }

@@ -1678,7 +1678,8 @@ fn put_session_cfg(conn: &Conn, session: &str, path: &str, body: &Value, label: 
     })
 }
 
-fn sync_mcp_servers(conn: &Conn, spec: &Spec, put: &mut impl FnMut(Out)) {
+/// False when OpenCode may still have one of this chat's from before, or not have one it should.
+fn sync_mcp_servers(conn: &Conn, spec: &Spec, put: &mut impl FnMut(Out)) -> bool {
     let mut extra = users_xdg();
     for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
         if let Some(v) = env::var(k).ok().nonempty() {
@@ -1695,23 +1696,25 @@ fn sync_mcp_servers(conn: &Conn, spec: &Spec, put: &mut impl FnMut(Out)) {
         let put_list = mine.iter().filter(|(n, cfg)| prev.and_then(|m| m.get(n)) != Some(cfg)).map(|(n, c)| (n, c)).collect();
         (del, put_list)
     };
-    let put_outcomes: Vec<(&String, &Value, bool)> = thread::scope(|scope| {
-        for name in &to_delete {
+    let (put_outcomes, gone): (Vec<(&String, &Value, bool)>, Vec<&String>) = thread::scope(|scope| {
+        let deletes: Vec<_> = to_delete.iter().map(|name| {
             let loc_q = &loc_q;
-            scope.spawn(move || { let _ = request(conn, "DELETE", &format!("/api/experimental/mcp/{}{loc_q}", quote(name)), None, secs(10)); });
-        }
+            scope.spawn(move || matches!(request(conn, "DELETE", &format!("/api/experimental/mcp/{}{loc_q}", quote(name)), None, secs(10)), Ok((s, _)) if s < 300 || s == 404).then_some(name))
+        }).collect();
         let handles: Vec<_> = to_put.iter().map(|&(name, cfg)| {
             let loc_q = &loc_q;
             scope.spawn(move || (name, cfg, matches!(call(conn, "PUT", &format!("/api/experimental/mcp/{}{loc_q}", quote(name)), Some(&json!({"config": cfg}))), Ok((s, _)) if s < 300)))
         }).collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        (handles.into_iter().filter_map(|h| h.join().ok()).collect(), deletes.into_iter().filter_map(|h| h.join().ok().flatten()).collect())
     });
     let mut bad = Vec::new();
+    let all_gone = gone.len() == to_delete.len();
     {
         let mut reg = lock(&MCP_REGISTERED);
         let entry = reg.entry((conn.port, loc_key)).or_default();
-        for name in to_delete {
-            entry.remove(&name);
+        // (one that is still there is asked again next time)
+        for name in gone {
+            entry.remove(name);
         }
         for (name, cfg, ok) in put_outcomes {
             if ok {
@@ -1725,6 +1728,7 @@ fn sync_mcp_servers(conn: &Conn, spec: &Spec, put: &mut impl FnMut(Out)) {
     if !bad.is_empty() {
         put(Out::Error(format!("Could not connect to: {}. Open Setup to see what is missing.", bad.join(", "))));
     }
+    all_gone && bad.is_empty()
 }
 
 fn kill_tampered(conn: &Conn, me: &Active, put: &mut impl FnMut(Out)) {
@@ -1781,7 +1785,9 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
     if cached_sess.as_ref().is_none_or(|(_, eh, _)| *eh != env_hash) {
         put_session_cfg(&conn, &session, &session_url(&session, "/environment"), &json!({"variables": env_vars}), "OpenCode did not take the environment for commands")?;
     }
-    sync_mcp_servers(&conn, spec, put);
+    if !sync_mcp_servers(&conn, spec, put) && spec.manager {
+        bail!("OpenCode did not take this manager's tools as they should be, so Fridae did not send the message. Send it again, or restart Fridae if it goes on.");
+    }
     if cached_sess.as_ref().is_none_or(|(_, _, ih)| *ih != instr_hash) {
         put_session_cfg(&conn, &session, &format!("/api/experimental/session/{}/instructions/entries/{INSTRUCTIONS_KEY}", quote(&session)), &json!({"value": spec.instructions}), "OpenCode did not take the app's instructions")?;
     }
@@ -3976,6 +3982,38 @@ mod tests {
         assert_eq!([decides(&its, "webfetch", "https://a.example"), decides(&its, "websearch", "x")], ["allow", "allow"]);
         assert_eq!(decides(&its, &format!("{}fridae_project_manager", chat_prefix("c1")), "*"), "allow", "its own tool servers");
         assert_eq!([decides(&its, "subagent", "*"), decides(&its, "execute", "*")], ["deny", "deny"]);
+    }
+
+    /// A server's tools stay callable until OpenCode has let go of it, so a manager waits for that.
+    #[test]
+    fn a_managers_opencode_does_not_go_on_with_the_servers_of_before() {
+        let says = Arc::new(Mutex::new(500));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let conn = Conn { port: listener.local_addr().unwrap().port(), auth: "Basic x".into() };
+        let (asked, status) = (Arc::new(Mutex::new(Vec::<String>::new())), says.clone());
+        let log = asked.clone();
+        thread::spawn(move || for s in listener.incoming() {
+            let mut r = BufReader::new(s.unwrap());
+            let (mut line, mut len) = (String::new(), 0);
+            r.read_line(&mut line).unwrap();
+            lock(&log).push(line.split_whitespace().next().unwrap_or("").to_string());
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).unwrap() == 0 || h.trim().is_empty() { break; }
+                if let Some(n) = h.to_lowercase().strip_prefix("content-length:") { len = n.trim().parse().unwrap(); }
+            }
+            r.read_exact(&mut vec![0; len]).unwrap();
+            let _ = r.get_mut().write_all(format!("HTTP/1.1 {} x\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}", *lock(&status)).as_bytes());
+        });
+        let spec = Spec { agent_id: "c-sync".into(), title: "t".into(), location: "/kit/work".into(), servers: json!({}), session: None, model: None, instructions: String::new(), text: String::new(), toolbox: None, manager: true };
+        let at = (conn.port, spec.location.shown());
+        lock(&MCP_REGISTERED).insert(at.clone(), HashMap::from([(chat_prefix("c-sync") + "github", json!({}))]));
+        assert!(!sync_mcp_servers(&conn, &spec, &mut |_| {}), "it is still there");
+        assert_eq!(lock(&MCP_REGISTERED)[&at].len(), 1, "so it is asked again");
+        *lock(&says) = 404;
+        assert!(sync_mcp_servers(&conn, &spec, &mut |_| {}), "gone is gone");
+        assert!(lock(&MCP_REGISTERED)[&at].is_empty() && *lock(&asked) == ["DELETE", "DELETE"]);
+        clear_server_caches(conn.port);
     }
 
     #[test]

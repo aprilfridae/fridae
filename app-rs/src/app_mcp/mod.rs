@@ -239,8 +239,8 @@ impl std::fmt::Debug for Wire {
 }
 
 /// Chat's toolbox wiring for an AI launch; None while the local server is not up.
-pub fn wire_for(chat: &str, ai: &str, subagent: bool) -> Option<Wire> {
-    Some(Wire { url: endpoint()?, raw: keys::global().prepare(chat, ai, subagent).raw, deferred: ai == "gemini", manager: crate::manager::lock::locked(chat) })
+pub fn wire_for(chat: &str, ai: &str, subagent: bool, manager: bool) -> Option<Wire> {
+    Some(Wire { url: endpoint()?, raw: keys::global().prepare(chat, ai, subagent).raw, deferred: ai == "gemini", manager })
 }
 
 /// Every tool a call can name: core tools, deferred tools, and test tools under cfg(test).
@@ -544,12 +544,12 @@ mod tests {
         let shown = format!("{w:?}");
         assert!(!shown.contains("sekrit") && shown.contains("[redacted]"), "{shown}");
         set_endpoint_for_test(None);
-        assert!(wire_for("c-wire", "claude", false).is_none(), "no server, no toolbox");
+        assert!(wire_for("c-wire", "claude", false, false).is_none(), "no server, no toolbox");
         set_endpoint_for_test(Some("http://127.0.0.1:9/mcp".into()));
-        let w = wire_for("c-wire", "gemini", false).unwrap();
+        let w = wire_for("c-wire", "gemini", false, false).unwrap();
         assert_eq!((w.url.as_str(), w.deferred), ("http://127.0.0.1:9/mcp", true), "Gemini takes the deferred tools");
         assert_eq!(keys::global().resolve(&w.raw).unwrap().chat, "c-wire");
-        assert!(!wire_for("c-wire2", "claude", false).unwrap().deferred);
+        assert!(!wire_for("c-wire2", "claude", false, false).unwrap().deferred);
         keys::global().revoke_chat("c-wire");
         keys::global().revoke_chat("c-wire2");
         set_endpoint_for_test(None);

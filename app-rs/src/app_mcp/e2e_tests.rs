@@ -156,7 +156,7 @@ fn every_ai_gets_a_toolbox_entry() {
             "claude" => {
                 let mut servers = json!({});
                 servers[super::SERVER_NAME] = crate::agents::claude_toolbox_entry(&wire);
-                let file = crate::agents::write_mcp_config(&chat.id, &servers);
+                let file = crate::agents::write_mcp_config(&chat.id, &servers, false);
                 let text = std::fs::read_to_string(&file).unwrap();
                 let _ = std::fs::remove_file(&file);
                 assert!(text.contains("${FRIDAE_MCP_KEY}"), "{ai}: the placeholder");

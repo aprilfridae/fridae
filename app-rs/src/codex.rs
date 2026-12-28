@@ -167,7 +167,11 @@ pub fn command(
         cmd.arg("resume");
     }
     cmd.args(["--json", "--skip-git-repo-check"]);
-    if let Some(l) = manager { limit(&mut cmd, exe, workspace, servers, l.home); } else { cmd.arg("--dangerously-bypass-approvals-and-sandbox"); }
+    match manager {
+        // (the user's own tool servers are in those settings: left out whole when they could not be turned off by name)
+        Some(l) => if !limit(&mut cmd, exe, workspace, servers, l.home) { cmd.arg("--ignore-user-config"); },
+        None => { cmd.arg("--dangerously-bypass-approvals-and-sandbox"); }
+    }
     if let Some(model) = model {
         cmd.args(["--model", model]);
     }
@@ -195,14 +199,18 @@ pub fn app_server_command(
     servers: &Value,
     toolbox: Option<&crate::app_mcp::Wire>,
     manager: Option<&Limits>,
-) -> Command {
+) -> io::Result<Command> {
     unwrite_servers(workspace);
     let mut cmd = Command::new(exe);
     cmd.args(["app-server", "--stdio"]);
-    if let Some(l) = manager { limit(&mut cmd, exe, workspace, servers, l.home); } else { cmd.args(["-c", "sandbox_mode=\"danger-full-access\""]); }
+    match manager {
+        // (it cannot be told to leave the user's settings out, so the message goes to a run of its own: `command`)
+        Some(l) => if !limit(&mut cmd, exe, workspace, servers, l.home) { return Err(io::Error::other("Codex did not say which tool servers its settings have.")); },
+        None => { cmd.args(["-c", "sandbox_mode=\"danger-full-access\""]); }
+    }
     add_servers(&mut cmd, servers, toolbox);
     cmd.current_dir(workspace);
-    cmd
+    Ok(cmd)
 }
 
 /// That a run is a project's manager's, and the Codex folder it has when that is another account's.
@@ -214,14 +222,13 @@ pub struct Limits<'a> { pub home: Option<&'a Path> }
 /// the read-only sandbox refuses what that writes.
 const MANAGER_OFF: [&str; 13] = ["shell_tool", "unified_exec", "view_image", "image_generation", "multi_agent", "multi_agent_v2", "apps", "plugins", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "goals"];
 
-/// What Codex says about itself, for `limit`. (Tests have no Codex.)
+/// What Codex says about itself, for `limit`. None when it did not answer, or not well.
 fn ask(exe: &Path, folder: &Path, home: Option<&Path>, words: &[&str]) -> Option<String> {
-    if cfg!(test) { return None; }
     let mut cmd = Command::new(exe);
     cmd.args(words).current_dir(folder);
     paths::child_env(&mut cmd, "chatgpt");
     if let Some(dir) = home { accounts::codex_home(&mut cmd, dir); }
-    run_captured(&mut cmd, secs(10), false).map(|(said, _)| said)
+    run_captured(&mut cmd, secs(10), false).filter(|(_, well)| *well).map(|(said, _)| said)
 }
 
 /// The features in `codex features list`. None when that is not what was said.
@@ -231,13 +238,16 @@ fn features_in(said: &str) -> Option<HashSet<&str>> {
 }
 
 /// The tool servers in `codex mcp list --json` that are not `ours`: from the user's own Codex settings, or the project's.
-fn theirs_in(said: &str, ours: &Value) -> Vec<String> {
-    let all = said.find('[').and_then(|at| parse_json(&said[at..])).unwrap_or_default();
-    all.as_array().into_iter().flatten().filter_map(|s| s.str("name")).filter(|n| plain_key(n) && ours.get(*n).is_none()).map(str::to_string).collect()
+/// None when it is no such list.
+fn theirs_in(said: &str, ours: &Value) -> Option<Vec<String>> {
+    let all = said.find('[').and_then(|at| parse_json(&said[at..]))?;
+    Some(all.as_array()?.iter().filter_map(|s| s.str("name")).filter(|n| plain_key(n) && ours.get(*n).is_none()).map(str::to_string).collect())
 }
 
 /// Takes from a run what a project's manager must not have (`manager::lock`). `home`: another account's Codex folder.
-fn limit(cmd: &mut Command, exe: &Path, workspace: &Path, servers: &Value, home: Option<&Path>) {
+/// False when it is not known which tool servers the user's own settings add: then they are not turned off.
+#[must_use]
+fn limit(cmd: &mut Command, exe: &Path, workspace: &Path, servers: &Value, home: Option<&Path>) -> bool {
     cmd.args(["-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\"", "-c", "web_search=\"disabled\"", "-c", "agents.enabled=false"]);
     let (features, theirs) = thread::scope(|s| {
         let features = s.spawn(|| ask(exe, workspace, home, &["features", "list"]));
@@ -249,9 +259,11 @@ fn limit(cmd: &mut Command, exe: &Path, workspace: &Path, servers: &Value, home:
         cmd.args(["--disable", f]);
     }
     // (nor with a server that is only said to be off, should the settings it is in not count after all: so it is given whole)
-    for n in theirs_in(&theirs.unwrap_or_default(), servers) {
+    let theirs = theirs.and_then(|t| theirs_in(&t, servers));
+    for n in theirs.iter().flatten() {
         cmd.args(["-c", &format!("mcp_servers.{n}={{command=\"false\",enabled=false}}")]);
     }
+    theirs.is_some()
 }
 
 /// What a side run (`/btw`) turns off: Codex keeps some built-in tools whatever is asked, so what holds it is the
@@ -673,8 +685,8 @@ mod tests {
         let limits = Limits { home: None };
         let servers = json!({"rbxkit": {"command": "python3", "args": ["mcp.py"]}});
         let exec = command(Path::new("/bin/codex"), &ws, &servers, Some("sess-42"), None, None, None, &[], Some(&limits));
-        let server = app_server_command(Path::new("/bin/codex"), &ws, &servers, None, Some(&limits));
-        for cmd in [exec, server] {
+        {
+            let cmd = exec;
             let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
             assert!(!args.iter().any(|a| a.contains("bypass") || a.contains("danger")), "{args:?}");
             for c in ["sandbox_mode=\"read-only\"", "approval_policy=\"never\"", "web_search=\"disabled\"", "agents.enabled=false"] {
@@ -691,8 +703,33 @@ mod tests {
         assert!(features_in("Error: no such command").is_none());
         let said = r#"WARNING: something
 [{"name": "github", "enabled": true}, {"name": "rbxkit"}, {"name": "odd name"}]"#;
-        assert_eq!(theirs_in(said, &servers), ["github"]);
-        assert!(theirs_in("Error", &servers).is_empty());
+        assert_eq!(theirs_in(said, &servers).unwrap(), ["github"]);
+        assert!(theirs_in("Error", &servers).is_none());
+    }
+
+    /// Codex is asked which tool servers the user's own settings have. Without an answer they cannot be turned off by name.
+    #[cfg(unix)]
+    #[test]
+    fn a_managers_codex_that_does_not_say_its_servers_goes_without_the_users_settings() {
+        use std::os::unix::fs::PermissionsExt;
+        let ws = paths::test_dir("codex-manager-ask");
+        fs::create_dir_all(&ws).unwrap();
+        let codex = |name: &str, script: &str| { let p = ws.join(name); fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap(); fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap(); p };
+        let args = |cmd: &Command| -> Vec<String> { cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect() };
+        let (servers, limits) = (json!({"rbxkit": {"command": "py"}}), Limits { home: None });
+        let exec = |exe: &Path| args(&command(exe, &ws, &servers, Some("sess-42"), None, None, None, &[], Some(&limits)));
+        let says = codex("says", r#"case "$1" in mcp) echo '[{"name": "github"}, {"name": "rbxkit"}]';; features) echo 'shell_tool stable true';; esac"#);
+        let good = exec(&says);
+        assert!(good.contains(&"mcp_servers.github={command=\"false\",enabled=false}".to_string()) && !good.contains(&"--ignore-user-config".to_string()), "{good:?}");
+        assert_eq!(good.iter().filter(|a| *a == "--disable").count(), 1, "only a feature it knows: {good:?}");
+        let kept = args(&app_server_command(&says, &ws, &servers, None, Some(&limits)).unwrap());
+        assert!(kept.contains(&"sandbox_mode=\"read-only\"".to_string()) && kept.contains(&"mcp_servers.github={command=\"false\",enabled=false}".to_string()) && !kept.iter().any(|a| a.contains("danger")), "{kept:?}");
+        for (name, script) in [("fails", "echo '[]'; exit 3"), ("babbles", "echo hello")] {
+            let exe = codex(name, script);
+            assert!(exec(&exe).contains(&"--ignore-user-config".to_string()), "{name}");
+            assert!(app_server_command(&exe, &ws, &servers, None, Some(&limits)).is_err(), "{name}: the kept one has no such switch, so it is not started");
+            assert!(app_server_command(&exe, &ws, &servers, None, None).is_ok(), "another chat asks nothing");
+        }
     }
 
     #[test]
@@ -702,7 +739,7 @@ mod tests {
         fs::create_dir_all(&ws).unwrap();
         let w = crate::app_mcp::Wire { url: "http://127.0.0.1:9/mcp".into(), raw: "k-as-raw".into(), deferred: false, manager: false };
         let servers = json!({"rbxkit": {"command": "python3", "args": ["mcp.py"]}});
-        let cmd = app_server_command(Path::new("/bin/codex"), &ws, &servers, Some(&w), None);
+        let cmd = app_server_command(Path::new("/bin/codex"), &ws, &servers, Some(&w), None).unwrap();
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
         assert_eq!(&args[..2], ["app-server", "--stdio"]);
         assert!(args.contains(&"sandbox_mode=\"danger-full-access\"".to_string()), "{args:?}");

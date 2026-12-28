@@ -853,6 +853,8 @@ struct State {
     session: Option<String>,
     /// `session` was made with a manager's limits (`Agent::keep_limits`)
     limited: bool,
+    /// what `limited` is once Codex has the message that says so
+    telling: Option<bool>,
     last_turn_ai: Option<String>,
     last_session_seen: Option<String>,
     last_now_hash: Option<u64>,
@@ -2928,7 +2930,7 @@ impl Kept for CodexLaunch {
     fn key(&self) -> String { CodexLaunch::key(self) }
 
     fn start(&self, _session: Option<&str>, key: String) -> io::Result<Arc<Live>> {
-        let mut cmd = codex::app_server_command(&self.exe, &self.workspace, &self.servers, self.toolbox.as_ref(), self.limits().as_ref());
+        let mut cmd = codex::app_server_command(&self.exe, &self.workspace, &self.servers, self.toolbox.as_ref(), self.limits().as_ref())?;
         self.homes(&mut cmd);
         let live = Live::start_as(cmd, key, "chatgpt", crate::codex_live::stray)?;
         live.set_state(Arc::new(crate::codex_live::CodexState::default()));
@@ -3321,7 +3323,7 @@ struct CursorLaunch {
 const CURSOR_HANDED_OVER: &str = "This chat's Cursor conversation was on a kept connection, which this message cannot use. It carries on in a new Cursor conversation that was handed the chat so far as text (the user's messages and Cursor's replies, without tool steps).";
 
 impl CursorLaunch {
-    fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String) {
+    fn per_turn(&self, session: Option<&str>, text: &str) -> Result<(Command, String)> {
         let mut servers = self.servers.clone();
         let own = crate::app_mcp::SERVER_NAME;
         if let Some(list) = servers.as_object_mut() {
@@ -3332,9 +3334,14 @@ impl CursorLaunch {
             entry["env"] = json!({"FRIDAE_MCP_ENDPOINT": "${env:FRIDAE_MCP_ENDPOINT}", "FRIDAE_MCP_AUTHORIZATION": "${env:FRIDAE_MCP_AUTHORIZATION}"});
             servers[own] = entry;
         }
-        let mut cmd = cursor::command(&self.exe, &self.workspace, &servers, session, self.model.as_deref(), self.project.as_deref(), &PATHS.kit, &self.folders);
+        let mut cmd = cursor::command(&self.exe, &self.workspace, &servers, session, self.model.as_deref(), self.project.as_deref(), &PATHS.kit, &self.folders)?;
         let text = toolbox_on_process(&mut cmd, self.toolbox.as_ref(), session, text);
-        (cmd, text)
+        Ok((cmd, text))
+    }
+
+    /// The same for a turn, which says why it does not start.
+    fn go(&self, a: &Agent, session: Option<&str>, text: &str) -> Option<(Command, String)> {
+        self.per_turn(session, text).map_err(|e| a.put_error(&format!("Fridae could not write this manager's limits for Cursor, so it did not send the message: {e}"))).ok()
     }
 
     /// The chat's next turn; a conversation from when Cursor's process was kept open is handed over to a new one.
@@ -3344,7 +3351,7 @@ impl CursorLaunch {
             let session = st.session.clone();
             if !session.as_deref().is_some_and(|s| cursor::kept_chat_in(&self.folders.0, s)) {
                 drop(st);
-                return Some(self.per_turn(session.as_deref(), text));
+                return self.go(a, session.as_deref(), text);
             }
             st.session = None;
             handover_before_last_user(&mut st, "Cursor", true)
@@ -3356,7 +3363,7 @@ impl CursorLaunch {
         if had {
             a.put_error(CURSOR_HANDED_OVER);
         }
-        Some(self.per_turn(None, &text))
+        self.go(a, None, &text)
     }
 }
 
@@ -3956,7 +3963,7 @@ impl Agent {
     /// The instructions its AI would start its next turn with.
     #[cfg(test)]
     pub fn prompt_for_test(&self, project: &str) -> String {
-        self.build_turn_prompt("claude", "", Some(project), self.role().as_deref(), None, None, &mut json!({}), Path::new(project), false)
+        self.build_turn_prompt("claude", "", Some(project), self.role().as_deref(), None, None, &mut json!({}), Path::new(project), false, crate::manager::lock::locked(&self.id))
     }
 
     pub fn parent(&self) -> Option<String> { self.lock().parent.clone() }
@@ -5784,8 +5791,9 @@ impl Agent {
         servers: &mut Value,
         workspace: &Path,
         has_session: bool,
+        manager: bool,
     ) -> String {
-        if crate::manager::lock::locked(&self.id) {
+        if manager {
             // what else a chat is told is of doing the work: it would contradict what a manager is told
             if kind != "claude" { let _ = fs::create_dir_all(workspace); }
             let here = project.and(self.work_folder()).filter(|h| Path::new(h).is_dir());
@@ -6156,10 +6164,12 @@ impl Agent {
         }
         let manager = crate::manager::lock::locked(&self.id);
         // (a compaction is no message to it: what it is to hear goes with the next one)
-        let tell_again = !(compacting.is_some() && kind == "chatgpt") && self.keep_limits(&kind, manager);
+        let tell_again = !(compacting.is_some() && kind == "chatgpt") && self.keep_limits(&kind, manager, compacting.is_some());
         if compacting.is_some() && { let st = self.lock(); st.session.is_none() || st.handover.is_some() } {
             return self.end_compact_turn(false, Some(COMPACT_EMPTY.to_string()));
         }
+        // (what a change of limits hands over may be too long to go whole; `before_it_goes_for` has been past already)
+        if !self.compact_handover(&kind) { return self.stopped_before_start(); }
         text = expand_feature_command(&text);
         if manager && compacting.is_none() && !text.trim_start().starts_with('/') { text += crate::manager::lock::REMINDER; }
         let body = text.clone();
@@ -6189,15 +6199,15 @@ impl Agent {
         }
         // Project-writing tools must see the same checkout as the worker's shell.
         let tool_folder = if role.as_deref() == Some(SWARM_ROLE) || self.tree().is_some_and(|t|t.is_jj()) { here.as_deref() } else { project.as_deref() };
-        let (mut servers, switches) = self.servers_for(tool_folder, project.as_deref(), role.as_deref(), switches);
-        let toolbox = self.toolbox_wire(&kind);
+        let (mut servers, switches) = self.servers_for(tool_folder, project.as_deref(), role.as_deref(), switches, manager);
+        let toolbox = self.toolbox_wire(&kind, manager);
         crate::app_mcp::keys::global().touch(&self.id);
         let workspace = match (kind.as_str(), &here) {
             ("cursor", _) => cursor::workspace(&self.id),
             (_, Some(p)) => PathBuf::from(p),
             (_, None) => paths::work(&kind).join(&self.id),
         };
-        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert_text.as_deref(), second_dir.as_deref(), &mut servers, &workspace, session.is_some());
+        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert_text.as_deref(), second_dir.as_deref(), &mut servers, &workspace, session.is_some(), manager);
         // from here on the AI's own folder: a worktree chat's AI reads and writes its copy, never the project's folder
         let project = here;
         let can_reuse_turn = session.is_some() && last_turn_ai.as_deref() == Some(kind.as_str()) && (last_session_seen.is_none() || last_session_seen.as_deref() == session.as_deref());
@@ -6266,7 +6276,7 @@ impl Agent {
                 let launch = cursor_launch(&self.id, exe, servers, prompt, body, workspace, toolbox, project.as_deref(), model, second_dir.as_deref(), manager);
                 #[cfg(test)]
                 if LAUNCHES_FOR_TEST.with(|l| l.borrow().is_some()) {
-                    return self.noted_for_test(String::new(), None, launch.per_turn(None, &text));
+                    return self.noted_for_test(String::new(), None, launch.per_turn(None, &text).unwrap());
                 }
                 self.own_turn("cursor", true, || launch.next(self, &text));
             }
@@ -6462,13 +6472,21 @@ impl Agent {
     /// The chat became a project's manager, or is none any more, and its conversation was made as the other. Gemini keeps a
     /// conversation with the tools it began with, and Cursor keeps a manager's in another folder: there the chat goes on in
     /// a new one, handed what was said. Codex takes its limits from the process and hears its instructions once: true when
-    /// it is to hear them again. (Claude and OpenCode are given both each time.)
-    fn keep_limits(&self, kind: &str, manager: bool) -> bool {
+    /// it is to hear them again, which it is until a turn went well. (Claude and OpenCode are given both each time.)
+    /// `no_message`: the chat's last message is no new one (an AI started ahead, a compaction), so it is handed over too.
+    fn keep_limits(&self, kind: &str, manager: bool, no_message: bool) -> bool {
         let left = {
             let mut st = self.lock();
-            if mem::replace(&mut st.limited, manager) == manager || st.session.is_none() { return false; }
-            if !matches!(kind, "gemini" | "cursor") { return kind == "chatgpt"; }
+            if st.limited == manager { return false; }
+            if kind == "chatgpt" && st.session.is_some() {
+                st.telling = Some(manager);
+                return true;
+            }
+            st.limited = manager;
+            if st.session.is_none() || !matches!(kind, "gemini" | "cursor") { return false; }
+            let was = mem::replace(&mut st.no_message_yet, no_message);
             handover_before_last_user(&mut st, ai_label(kind), true);
+            st.no_message_yet = was;
             st.session = None;
             take_live(&mut st)
         };
@@ -6478,8 +6496,8 @@ impl Agent {
     }
 
     /// The tools a turn's AI has, and `switches` with what belongs to them.
-    fn servers_for(&self, tool_folder: Option<&str>, project: Option<&str>, role: Option<&str>, switches: String) -> (Value, String) {
-        let mut servers = mcp_servers(&self.id, &self.name(), tool_folder, role);
+    fn servers_for(&self, tool_folder: Option<&str>, project: Option<&str>, role: Option<&str>, switches: String, manager: bool) -> (Value, String) {
+        let mut servers = mcp_servers(&self.id, &self.name(), tool_folder, role, manager);
         // Use the chat's registered project for ownership and opt-in, even in a worker checkout.
         let shorts = crate::promo_tab::access(project);
         configure_shorts(&mut servers, project, shorts);
@@ -6500,7 +6518,7 @@ impl Agent {
             prompt += &crate::app_mcp::instructions::system_text(w.manager);
         }
         let mut launch = ClaudeLaunch::new(&ClaudeSettings {
-            exe, mcp_config: &write_mcp_config(&self.id, &servers), servers: &servers,
+            exe, mcp_config: &write_mcp_config(&self.id, &servers, manager), servers: &servers,
             allowed: &paths::allowed_commands(), denied: &claude_denied(),
             prompt: &prompt, prompt_file: &write_prompt_file(&self.id, &prompt),
             kit: &PATHS.kit, project: folder, model, effort, work: &PATHS.work,
@@ -6619,22 +6637,19 @@ impl Agent {
         let manager = crate::manager::lock::locked(&self.id);
         // (Codex goes on in the same conversation, and is told with its next message)
         let session = if kind != "chatgpt" && session.is_some() {
-            self.lock().no_message_yet = true;
-            self.keep_limits(&kind, manager);
-            let mut st = self.lock();
-            st.no_message_yet = false;
-            st.session.clone()
+            self.keep_limits(&kind, manager, true);
+            self.lock().session.clone()
         } else { session };
         if kind == "claude" && session.as_deref().is_some_and(|s| !claude_transcript_valid(second.as_deref(), s)) { return None; }
         let tool_folder = if self.tree().is_some_and(|t| t.is_jj()) { here.as_deref() } else { project.as_deref() };
-        let (mut servers, switches) = self.servers_for(tool_folder, project.as_deref(), role.as_deref(), if manager { manager_switches(false) } else { switches_for(false, false, false) });
-        let toolbox = self.toolbox_wire(&kind);
+        let (mut servers, switches) = self.servers_for(tool_folder, project.as_deref(), role.as_deref(), if manager { manager_switches(false) } else { switches_for(false, false, false) }, manager);
+        let toolbox = self.toolbox_wire(&kind, manager);
         let workspace = match (kind.as_str(), &here) {
             ("cursor", _) => cursor::workspace(&self.id),
             (_, Some(p)) => PathBuf::from(p),
             (_, None) => paths::work(&kind).join(&self.id),
         };
-        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert.as_deref(), second.as_deref(), &mut servers, &workspace, session.is_some());
+        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert.as_deref(), second.as_deref(), &mut servers, &workspace, session.is_some(), manager);
         let (model, effort, folder) = (model.as_deref(), effort.as_deref(), here.as_deref());
         match kind.as_str() {
             "claude" => self.open_ahead(&self.claude_launch(&exe, servers, prompt, toolbox.as_ref(), folder, model, effort, second.as_deref(), manager), session.as_deref()),
@@ -6647,7 +6662,7 @@ impl Agent {
             "cursor" => {
                 let launch = cursor_launch(&self.id, exe, servers, prompt, String::new(), workspace, toolbox, folder, model, second.as_deref(), manager);
                 if session.as_deref().is_some_and(|s| cursor::kept_chat_in(&launch.folders.0, s)) { return None; }
-                let ahead = Ahead::start(launch.per_turn(session.as_deref(), "").0, "cursor")?;
+                let ahead = Ahead::start(launch.per_turn(session.as_deref(), "").ok()?.0, "cursor")?;
                 let late = { let mut st = self.lock(); if not_free(&st) || st.closed || shutting() { Some(ahead) } else { st.ahead.replace(ahead) } };
                 if let Some(a) = late { a.end(); }
             }
@@ -6926,13 +6941,13 @@ impl Agent {
         true
     }
 
-    fn toolbox_wire(&self, kind: &str) -> Option<crate::app_mcp::Wire> {
+    fn toolbox_wire(&self, kind: &str, manager: bool) -> Option<crate::app_mcp::Wire> {
         #[cfg(test)]
         if let Some(url) = TOOLBOX_FOR_TEST.with(|t| t.borrow().clone()) {
             let raw = crate::app_mcp::keys::global().prepare(&self.id, kind, self.is_subagent()).raw;
-            return Some(crate::app_mcp::Wire { url, raw, deferred: kind == "gemini", manager: crate::manager::lock::locked(&self.id) });
+            return Some(crate::app_mcp::Wire { url, raw, deferred: kind == "gemini", manager });
         }
-        crate::app_mcp::wire_for(&self.id, kind, self.is_subagent())
+        crate::app_mcp::wire_for(&self.id, kind, self.is_subagent(), manager)
     }
 
     fn show_tool(&self, name: &str, studio: bool) {
@@ -7344,6 +7359,7 @@ impl Agent {
             st.turned = true;
             st.last_used = paths::now_secs();
             let stopped = mem::take(&mut st.stopped);
+            if let (Some(told), Some((_, t))) = (st.telling.take(), roll) && t.began && !t.result_error { st.limited = told; }
             if let Some((kind, t)) = roll
                 && !stopped
                 && !shutting()
@@ -10090,9 +10106,8 @@ fn sort_for(agent_id: &str, project: Option<&str>) -> &'static str {
     if roblox_for(agent_id, project) { "game" } else { "plain" }
 }
 
-fn mcp_servers(agent_id: &str, agent_name: &str, project: Option<&str>, role: Option<&str>) -> Value {
+fn mcp_servers(agent_id: &str, agent_name: &str, project: Option<&str>, role: Option<&str>, manager: bool) -> Value {
     #[allow(unused_mut)]
-    let manager = crate::manager::lock::locked(agent_id);
     let role = if manager { Some(crate::manager::lock::ROLE) } else { role };
     let mut servers = mcp_servers_with(agent_id, agent_name, project, role, no_studio(), roblox_for(agent_id, project));
     #[cfg(debug_assertions)]
@@ -10216,8 +10231,10 @@ fn agent_tool_path(agent_id: &str, ext: &str) -> PathBuf {
     dir.join(format!("{agent_id}.{ext}"))
 }
 
-pub(crate) fn write_mcp_config(agent_id: &str, servers: &Value) -> PathBuf {
-    let path = agent_tool_path(agent_id, "json");
+/// A project's manager's has a file of its own: when it cannot be written, what is there is never an ordinary chat's list,
+/// and Claude Code does not start without the file.
+pub(crate) fn write_mcp_config(agent_id: &str, servers: &Value, manager: bool) -> PathBuf {
+    let path = agent_tool_path(agent_id, if manager { "manager.json" } else { "json" });
     let _ = rc::write_private(&path, json!({"mcpServers": servers}).to_string().as_bytes());
     path
 }
