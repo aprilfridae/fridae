@@ -88,6 +88,11 @@
 
 /* ---------- Hooks Forms & Feedback (.hk-*) ---------- */
 .hk-form-card { gap: 12px; padding: 16px; }
+.hk-form-card.sg > * + * { border-top: 0; }
+.hk-form-card .tq-form-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.hk-form-card h3 { margin: 0; font-size: 14.5px; font-weight: 600; }
+.hk-form-card .r-sel { width: 100%; max-width: none; }
+.hk-form-card input.field { flex: none; }
 .hk-kv-area { min-height: 62px; resize: vertical; padding: 8px 12px !important; line-height: 1.45; height: auto !important; }
 .hk-test-fb { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; border-radius: var(--r-s); font-size: 12px; line-height: 1.4; }
 .hk-test-fb.is-ok { border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent); background: color-mix(in srgb, var(--ok) 10%, transparent); color: var(--ok); }
@@ -140,6 +145,11 @@
 .cn-setup-foot { justify-content: flex-end; }
 .cn-conn-item { padding: 10px 12px; border-radius: var(--r-m); border: 1px solid var(--outline); background: color-mix(in srgb, var(--card) 60%, transparent); }
 .cn-conn-row { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
+.hk-came { display: grid; gap: 6px; max-height: 260px; margin: 0; padding: 10px 0 2px; overflow-y: auto; list-style: none; border-top: 1px solid var(--line); }
+.hk-came li { display: grid; grid-template-columns: 7px minmax(0, max-content) minmax(0, 1fr) auto; align-items: center; gap: 0 10px; font-size: 12px; line-height: 18px; color: var(--dim); }
+.hk-came b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--text); }
+.hk-came li > span:not(.ag-dot) { min-width: 0; overflow-wrap: anywhere; }
+.hk-came time { color: var(--faint); font-variant-numeric: tabular-nums; }
 .cn-conn-ico { flex: none; display: grid; place-items: center; width: 24px; height: 24px; color: var(--dim); }
 .cn-conn-meta { flex: 1 1 180px; min-width: 0; gap: 1px; }
 .cn-conn-meta b { font-size: 13px; font-weight: 600; color: var(--text); }

@@ -247,7 +247,7 @@ export function rowsOf(s: Slice): Row[] {
     });
 
     if (on && clock.length) {
-      const lines = clock.map((d) => ({ d, l: dueLine(d, now) })).sort((x, y) => x.l.at - y.l.at), soon = lines.find((x) => x.l.state === "next");
+      const lines = clock.map((d) => ({ d, l: dueLine(d, now) })).sort((x, y) => x.l.at - y.l.at), soon = lines.find((x) => x.l.state === "next" && x.d.next);
       for (const { d, l } of lines.slice(0, DUE_MOST)) out.push({ t: "due", key: "u:" + d.id, name: d.name, time: l.time, state: l.state, first: d.id === soon?.d.id, tip: d.name + " · " + d.when + (l.state === "failed" ? " · it did not work the last time" : "") });
       if (lines.length > DUE_MOST) out.push({ t: "due", key: "u:more:" + item.id, name: `${lines.length - DUE_MOST} more`, time: "", state: "off", first: false, tip: "Ask the Bot for all of them." });
     }

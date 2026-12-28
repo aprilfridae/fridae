@@ -16,7 +16,7 @@ import {
   APP_ICONS, APPS, CATS, ConnectedRow, DEFAULT_EVENTS, EMPTY_CRED, FieldList,
   uniqueMcpName,
   type AppCat, type AppSpec, type CredDraft, type HooksReply, type InboundWebhook,
-  type McpIntegration, type OutboundChannel, type SiteCredential,
+  type McpIntegration, type OutboundChannel, type RoutineName, type SiteCredential,
 } from "./integrationsCatalog";
 import { IntegrationsAdvanced } from "./IntegrationsAdvanced";
 import { Banners, FormField, usePending } from "./shared";
@@ -38,6 +38,7 @@ export function IntegrationsTab({ machine }: { machine: string }) {
   const [mcpServers, setMcpServers] = useState<McpIntegration[]>([]);
   const [outbound, setOutbound] = useState<OutboundChannel[]>([]);
   const [inbound, setInbound] = useState<InboundWebhook[]>([]);
+  const [routines, setRoutines] = useState<RoutineName[]>([]);
   const [siteCredentials, setSiteCredentials] = useState<SiteCredential[]>([]);
 
   const [cat, setCat] = useState<AppCat>("all");
@@ -80,6 +81,7 @@ export function IntegrationsTab({ machine }: { machine: string }) {
       setMcpServers(Array.isArray(r.mcp_servers) ? r.mcp_servers : []);
       setOutbound(Array.isArray(r.outbound) ? r.outbound : []);
       setInbound(Array.isArray(r.inbound) ? r.inbound : []);
+      setRoutines(Array.isArray(r.routines) ? r.routines : []);
       setSiteCredentials(Array.isArray(r.site_credentials) ? r.site_credentials : []);
     } catch {
       setErr("Could not reach server.");
@@ -464,6 +466,7 @@ export function IntegrationsTab({ machine }: { machine: string }) {
         capable={capable}
         machineProjects={machineProjects}
         inbound={inbound}
+        routines={routines}
         postHook={postHook}
         onNotice={setNotice}
         onReload={load}
