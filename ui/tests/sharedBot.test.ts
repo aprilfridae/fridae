@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { store } from "../src/store";
-import { botOf, twinsOf, unique, type Manager } from "../src/manager/model";
+import { botOf, managers, onManagerEvent, twinsOf, unique, type Manager } from "../src/manager/model";
 
 const one = (key: string, chat: string, more: Partial<Manager> = {}): Manager => ({
   key, project: key, id: "", role: "", name: "upkeep Bot", on: true, chat, by: "fridae", at_once: 3,
@@ -33,6 +33,18 @@ test("a computer that sleeps does not hide the Bot that is here, and gives way w
   const set = (online: boolean) => store.set({ ...store.get(), machines: [{ id: "mac", name: "Mac", online }] as any });
   set(false); assert.deepEqual([all(mine, theirs)[here].twin, all(mine, theirs)[mac].twin], ["", here]);
   set(true); assert.equal(all(mine, theirs)[here].twin, mac);
+});
+
+test("a server whose app is older still has its project's Bot, and the empty one here stays out of sight", () => {
+  store.set({ ...store.get(), machines: [{ id: "mac", name: "Mac", online: true }] as any, projects: [{ path: "/a/FRIDAE DEBUG", name: "fridae" }, { path: "mac~/b/Fridae", name: "Fridae" }] as any });
+  managers.set({});
+  const bot = { name: "fridae Bot", state: "ready" };
+  onManagerEvent({ project: "/a/FRIDAE DEBUG", manager: { on: true, ready: true, there: false, chat: "c300-2", by: "fridae", jobs: [], bot, share: "fridae", used: false, made: false } });
+  onManagerEvent({ project: "mac~/b/Fridae", manager: { on: true, ready: true, there: true, chat: "c100-1", by: "s1", jobs: [{ id: "j1", title: "x", state: "done" }], bot } });
+  const all = managers.get();
+  assert.equal(all["/a/FRIDAE DEBUG"].twin, "mac~/b/Fridae");
+  assert.equal(all["mac~/b/Fridae"].twin, "");
+  managers.set({});
 });
 
 test("two projects of one name on one computer, other names, more Bots and older apps keep theirs", () => {

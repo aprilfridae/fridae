@@ -5,9 +5,10 @@
    sight has something to do, and otherwise sleeps until the next blink. */
 import { BUSY_MS, onStill, Pace, still } from "../motion";
 import { clamp } from "../util";
+import { frameOf, type Lamp } from "./botDither";
 
 export type Mood = "calm" | "busy" | "needs" | "asleep";
-export type Pose = { x: number; y: number; turn: number; wide: number; tall: number; eyes: { x: number; y: number; w: number; h: number }[]; /** the eyes as arcs: 1 glad, -1 asleep, 0 open */ bend: number; arc: boolean };
+export type Pose = { /** where the light is over it */ lamp: Lamp; x: number; y: number; turn: number; wide: number; tall: number; eyes: { x: number; y: number; w: number; h: number }[]; /** the eyes as arcs: 1 glad, -1 asleep, 0 open */ bend: number; arc: boolean };
 type Point = { x: number; y: number };
 
 /** A value on a spring: `stiff` pulls it to `to`, `damp` calms it. */
@@ -26,6 +27,7 @@ const GRAVITY = 430;
 export class Life {
   mood: Mood = "calm";
   private gx = new Spring(0); private gy = new Spring(0); private squash = new Spring(0); private lean = new Spring(0); private bend = new Spring(0);
+  private lampX = new Spring(0); private lampY = new Spring(0);   /* the light goes where it looks, slower than the eyes */
   private lid = 1; private arc = false; private big = new Spring(1);
   private up = 0; private vy = 0; private crouch = 0;           /* a hop: height, speed, and the moment it gathers itself */
   private blink = -1; private nextBlink = 1; private again = false; private nextHop = 1.4;
@@ -79,6 +81,9 @@ export class Life {
     if (Math.abs(to.x - this.gx.to) > 1.2 && this.rand() < 0.3) this.doBlink();   /* a big turn of the eyes often brings a blink */
     this.gx.to = to.x; this.gy.to = to.y; this.gx.step(dt, stiff, damp); this.gy.step(dt, stiff, damp);
     this.lean.to = this.gx.at; this.lean.step(dt, 60, 11);
+    const calm = this.mood === "busy" && !near ? 0.6 : 1;       /* reading, the eyes run along the lines; the light only sways */
+    this.lampX.to = this.gx.to * calm; this.lampY.to = this.gy.to * calm - Math.min(0.5, this.up * 0.09);
+    this.lampX.step(dt, 34, 10.5); this.lampY.step(dt, 34, 10.5);
 
     // hops: it gathers itself, jumps, and lands softly
     if (this.mood === "needs" && t >= this.nextHop && !this.held) { this.hop(); this.nextHop = t + this.between(2.6, 4.4); }
@@ -121,7 +126,7 @@ export class Life {
   /** Nothing moves until `wakes`. */
   get rests() {
     return this.mood !== "asleep" && this.mood !== "busy" && this.blink < 0 && !this.up && !this.crouch && this.t >= this.gladTill
-      && (this.held ? this.arc : !this.arc && this.lid === 1) && [this.gx, this.gy, this.squash, this.lean, this.bend, this.big].every((s) => s.rests);
+      && (this.held ? this.arc : !this.arc && this.lid === 1) && [this.gx, this.gy, this.squash, this.lean, this.bend, this.big, this.lampX, this.lampY].every((s) => s.rests);
   }
   /** It moves so much that thirty frames a second would show: a hop, or being glad. */
   get lively() { return this.up > 0 || this.crouch > 0 || this.held || this.t < this.gladTill; }
@@ -138,7 +143,7 @@ export class Life {
       const a = turn + side * APART, c = Math.cos(a) / Math.cos(APART);
       return { x: 16 + Math.sin(a) * BALL, y: 15.7 + Math.sin(nod) * BALL * 0.86, w: clamp(c, 0.5, 1.1) * this.big.at * (1 + (1 - this.shown) * 0.16), h: Math.max(0.12, this.shown) * Math.cos(nod) * this.big.at };
     };
-    return { x: this.lean.at * 0.55, y: -this.up, turn: this.lean.at * 2.4, wide: 1 - s * 0.72, tall: 1 + s, eyes: [eye(-1), eye(1)], bend: this.bend.at, arc: this.arc };
+    return { lamp: { x: this.lampX.at, y: this.lampY.at }, x: this.lean.at * 0.55, y: -this.up, turn: this.lean.at * 2.4, wide: 1 - s * 0.72, tall: 1 + s, eyes: [eye(-1), eye(1)], bend: this.bend.at, arc: this.arc };
   }
 }
 const ease = (x: number) => { const c = clamp(x); return c * c * (3 - 2 * c); };
@@ -154,6 +159,8 @@ export function stillPose(mood: Mood): Pose {
 
 const n = (v: number) => Math.round(v * 100) / 100;
 export const bodyAt = (p: Pose) => `translate(${n(16 + p.x)} ${n(28.6 + p.y)}) scale(${n(p.wide)} ${n(p.tall)}) translate(-16 -28.6)`;
+/** Where its sheet of dots is pushed to, to have the light there (botDither.ts). */
+export const sheetAt = (p: Pose): [number, number] => { const [c, r] = frameOf(p.lamp); return [-32 * c || 0, -32 * r || 0]; };
 export const shapeAt = (p: Pose) => `rotate(${n(p.turn)} 16 17)`;
 /** An eye: a pill of its real width and height, so its ends stay round however it is turned. Flatter than wide, it is
     pressed together. */
@@ -167,7 +174,7 @@ export function eyeOf(p: Pose, i: number): { d: string; width: number; at: strin
 
 // ------------------------------------------------------------------------------------------------------- all of them
 
-type Face = { life: Life; svg: SVGSVGElement; body: SVGElement; shape: SVGElement; eyes: SVGElement[]; seen: boolean; box: DOMRect | null; boxAt: number; /** what each attribute was last given */ was: string[] };
+type Face = { life: Life; svg: SVGSVGElement; body: SVGElement; shape: SVGElement; dots: SVGElement | null; eyes: SVGElement[]; seen: boolean; box: DOMRect | null; boxAt: number; /** what each attribute was last given */ was: string[] };
 const faces = new Set<Face>(), byEl = new WeakMap<Element, Face>();
 const quick = new Pace(16), slow = new Pace(BUSY_MS);   /* quick: only while it follows the pointer, hops or is glad */
 const pointer = { x: 0, y: 0, at: -1e9 };
@@ -180,6 +187,7 @@ function draw(f: Face, p: Pose) {
   let i = 0;
   const put = (el: SVGElement, name: string, v: string) => { if (f.was[i] !== v) { f.was[i] = v; el.setAttribute(name, v); } i++; };
   put(f.body, "transform", bodyAt(p)); put(f.shape, "transform", shapeAt(p));
+  if (f.dots) { const [x, y] = sheetAt(p); put(f.dots, "x", String(x)); put(f.dots, "y", String(y)); }
   f.eyes.forEach((e, k) => { const o = eyeOf(p, k); put(e, "transform", o.at); put(e, "d", o.d); put(e, "stroke-width", String(o.width)); });
 }
 function lookOf(f: Face, now: number): Point | null {
@@ -223,7 +231,7 @@ export function enliven(svg: SVGSVGElement, mood: Mood) {
   listenOnce();
   const one = (s: string) => svg.querySelector(s) as SVGElement, life = new Life();
   life.become(mood);
-  const f: Face = { life, svg, body: one(".bf-body"), shape: one(".bf-shape"), eyes: [...svg.querySelectorAll<SVGElement>(".bf-eye")], seen: !sight, box: null, boxAt: 0, was: [] };
+  const f: Face = { life, svg, body: one(".bf-body"), shape: one(".bf-shape"), dots: one(".bf-dots"), eyes: [...svg.querySelectorAll<SVGElement>(".bf-eye")], seen: !sight, box: null, boxAt: 0, was: [] };
   faces.add(f); byEl.set(svg, f); sight?.observe(svg);
   draw(f, still() ? stillPose(mood) : life.pose());
   const on = svg.closest("button, a, .pmg-block") || svg;

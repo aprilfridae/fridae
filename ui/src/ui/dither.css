@@ -13,3 +13,6 @@
 /* a chart's areas are dots that thin out downwards; the lines over them stay smooth */
 .uc-svg.areas { -webkit-mask: var(--dt-fall, none) 0 0 repeat-x; mask: var(--dt-fall, none) 0 0 repeat-x; }
 .uc-svg.areas .uc-area { fill-opacity: 0.5; }
+/* the send and mic button is a ball in the same light. Pointed at, the light goes over it, one picture of the sheet at a time */
+.send .stars { inset: 0; margin: auto; width: 32px; height: 32px; image-rendering: pixelated; background: var(--dt-ball, none) -192px -128px no-repeat; transition: background-position 260ms steps(5); }
+.send:hover:not([disabled]) .stars { background-position: -352px -128px; }

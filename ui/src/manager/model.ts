@@ -51,9 +51,12 @@ export function until(at: number, now: number): string {
 /** How far it is on the way to its next time, 0 to 1, since it last ran. */
 export const wayTo = (from: number, at: number, now: number) => at > from ? Math.min(1, Math.max(0, (now - from) / (at - from))) : 0;
 
+const nameOfProject = (path: string) => store.get().projects.find((p) => p.path === path)?.name || bare(path).split(/[\\/]/).filter(Boolean).pop() || "";
 const read = (m: string, x: any): Manager => ({
   key: keyOf(withM(m, String(x.project || "")), String(x.id || "")), id: String(x.id || ""), role: String(x.role || ""), name: String(x.name || x.bot?.name || ""), project: withM(m, String(x.project || "")), on: x.on === true, chat: x.chat ? withM(m, x.chat) : "", by: String(x.by || "fridae"),
-  at_once: Number(x.at_once) || 3, ready: x.ready === true, there: x.there ?? String(x.by || "fridae") !== "fridae", ...(x.bot ? { bot: x.bot } : null), share: String(x.share || ""), used: x.used === true, made: x.made === true, twin: "",
+  at_once: Number(x.at_once) || 3, ready: x.ready === true, there: x.there ?? String(x.by || "fridae") !== "fridae", ...(x.bot ? { bot: x.bot } : null), twin: "",
+  // (a computer whose app is older says none of this: a project's name, a Bot's jobs and where it answers say it as well)
+  share: String(x.share ?? nameOfProject(withM(m, String(x.project || "")))).trim().toLowerCase(), used: x.used ?? (Array.isArray(x.jobs) && x.jobs.length > 0), made: x.made ?? (x.there === true && x.bot?.state === "ready"),
   jobs: (Array.isArray(x.jobs) ? x.jobs : []).map((j: any) => ({
     id: String(j.id), title: String(j.title || "Job"), chat: j.chat ? withM(m, j.chat) : "", state: j.state, note: String(j.note || ""),
     after: Array.isArray(j.after) ? j.after : [], at: Number(j.at) || 0, ...(j.own ? { own: j.own } : null),
