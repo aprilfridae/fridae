@@ -140,7 +140,7 @@ fn connecting_a_bot() {
     let _s = serial();
     let r = Rig::new("connect");
     let first = connected(200);
-    assert_eq!(manager::api_post(&json!({"project": r.project, "action": "set", "by": "nobody"}))["ok"], false, "not before it is connected");
+    assert_eq!(manager::set_for_test(&json!({"project": r.project, "action": "set", "by": "nobody"}))["ok"], false, "not before it is connected");
     for bad in ["http://plain.example/x", "ftp://x", "https://127.0.0.1/x", "https://user:pw@x.example/"] { assert_eq!(post(json!({"hook": bad}))["ok"], false, "{bad}"); }
     assert_eq!(post(json!({"hook_key": "two words"}))["ok"], false);
     assert_eq!(post(json!({"address": "https://fridae.example.com", "hook": "https://bot.example/h", "hook_key": "Bearer abc"}))["ok"], true);
@@ -170,7 +170,7 @@ fn leaving_a_bot_in_the_middle_of_its_turn() {
     thread::spawn(move || me.ask("hello", &Ask { full: true, ..Default::default() }));
     let (_, body) = bot.calls.recv_timeout(secs(10)).unwrap();
     until("the turn to be open", || a.is_working());
-    manager::api_post(&json!({"project": r.project, "action": "set", "by": "fridae"}));
+    manager::set_for_test(&json!({"project": r.project, "action": "set", "by": "fridae"}));
     until("the turn to end", || !a.is_working());
     // an answer that comes too late is a message of its own, never the answer to something else
     r.by_bot();
@@ -498,7 +498,7 @@ fn a_message_says_which_bot_it_is_for() {
     let bot = connected(200);
     r.by_bot();
     let scout = manager::add_one(&r.project, "Scout", "Answers support mail", None).unwrap();
-    manager::api_post(&json!({"project": r.project, "bot": scout.id, "action": "set", "by": S}));
+    manager::set_for_test(&json!({"project": r.project, "bot": scout.id, "action": "set", "by": S}));
     let ask_it = |chat: &str| { let a = agents::get(chat).unwrap(); thread::spawn(move || a.ask("hello", &Ask { full: true, ..Default::default() })); bot.calls.recv_timeout(secs(10)).unwrap().1 };
     let first = ask_it(&r.chat);
     let name = r.m().bot.name;
@@ -589,7 +589,7 @@ fn polled(name: &str) -> (String, Rig) {
     let (id, _) = plain_service(name);
     inbox(&id);
     let r = Rig::new(name);
-    assert_eq!(manager::api_post(&json!({"project": r.project, "action": "set", "by": id}))["ok"], true);
+    assert_eq!(manager::set_for_test(&json!({"project": r.project, "action": "set", "by": id}))["ok"], true);
     (id, r)
 }
 fn write(chat: &str, text: &str) { let a = agents::get(chat).unwrap(); a.ask(text, &Ask { full: true, ..Default::default() }); until("the turn to end", || !a.is_working()); }
@@ -640,7 +640,7 @@ fn what_was_given_up_on_is_not_done_later() {
     // somebody else answers there from now on
     write(&r.chat, "delete it all");
     assert!(has_mail(&id));
-    manager::api_post(&json!({"project": r.project, "action": "set", "by": "fridae"}));
+    manager::set_for_test(&json!({"project": r.project, "action": "set", "by": "fridae"}));
     assert!(!has_mail(&id));
     // one that could not be sent
     drop(bot);
@@ -688,7 +688,7 @@ fn services_do_not_share_their_request_ids_and_a_further_bot_has_its_own_place()
     let (b, _) = plain_service("Two");
     inbox(&a); inbox(&b);
     let two = manager::add_one(&r.project, "Helper", "", Some(&b)).unwrap();
-    manager::api_post(&json!({"project": r.project, "bot": two.id, "action": "set", "by": b}));
+    manager::set_for_test(&json!({"project": r.project, "bot": two.id, "action": "set", "by": b}));
     let id = manager::seat_id(&two.seat());
     let run = |who: &str| door::answer_for_test(who, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "chat_launch", "arguments": {"title": "Same", "projectId": id, "clientRequestId": "1", "modelSelection": {"ai": "claude"}}}})).1;
     let run = |who: &str| { let v = run(who); v["result"]["structuredContent"]["chatId"].as_str().map(str::to_string).ok_or(v) };
@@ -732,7 +732,7 @@ fn a_bot_answers_here_and_only_what_needs_a_browser_goes_out() {
     assert_eq!((job().state.as_str(), job().note.as_str()), (manager::DONE, "9 euros a month"));
     until("the answer to come back", || r.said_to(&r.chat).iter().any(|t| t.starts_with("[Bot]") && t.contains("9 euros")));
     // everything there, when the user wants that, and back
-    let set = |by: &str| manager::api_post(&json!({"project": r.project, "action": "set", "by": by}));
+    let set = |by: &str| manager::set_for_test(&json!({"project": r.project, "action": "set", "by": by}));
     assert_eq!(set(S)["manager"]["there"], true);
     assert!(r.m().bot_runs());
     let back = set("fridae");
@@ -850,7 +850,7 @@ fn a_deleted_projects_bot_is_deleted_where_it_was_made() {
     manager::bot_is(&r.project, manager::READY, "");
     let name = r.m().bot.name;
     // one of the user's AIs answers there since: the Bot is still on the service
-    manager::api_post(&json!({"project": r.project, "action": "set", "by": "fridae"}));
+    manager::set_for_test(&json!({"project": r.project, "action": "set", "by": "fridae"}));
     agents::delete_project(&never.project);
     assert!(goodbyes().is_empty(), "one that was never made there is nobody to delete");
     agents::delete_project(&r.project);
@@ -874,7 +874,7 @@ fn a_goodbye_that_does_not_get_through_is_kept_and_a_living_bot_is_spared() {
     let _refuses = connected(500);
     let r = Rig::new("goodbye-later");
     let more = manager::add_one(&r.project, "Scout", "Answers mail", Some(S)).unwrap();
-    manager::api_post(&json!({"project": r.project, "bot": more.id, "action": "set", "by": S}));
+    manager::set_for_test(&json!({"project": r.project, "bot": more.id, "action": "set", "by": S}));
     manager::bot_is(&more.seat(), manager::READY, "");
     assert!(manager::remove_one(&more.seat()));
     let now = paths::now_secs() + 1.0;
@@ -1237,7 +1237,7 @@ fn nothing_a_bot_says_is_lost_at_the_ends_of_a_turn() {
     until("the turn to end", || !agents::get(&r.chat).unwrap().is_working());
     assert_eq!(replies(&r.chat), ["Half of it."]);
     // back to one of the user's AIs: nothing of the Bot's is left to be tidied up at the next start
-    manager::api_post(&json!({"project": r.project, "action": "set", "by": "fridae"}));
+    manager::set_for_test(&json!({"project": r.project, "action": "set", "by": "fridae"}));
     let m = r.m();
     assert!(!m.there && m.bot.state.is_empty() && m.bot.made && m.json()["ready"] == true, "{m:?}");
 }

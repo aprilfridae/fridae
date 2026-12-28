@@ -41,7 +41,7 @@ fn on_and_off() {
     assert!(a.is_ordinary() && a.name() == r.m().bot.name && a.name().ends_with(" Bot") && a.project().is_some_and(|p| projects::same(&p, &r.project)));
     assert!(prompt(&r.chat).contains("YOU ARE THIS PROJECT'S MANAGER"));
     let n = bus_len();
-    assert_eq!(api_post(&json!({"project": r.project, "action": "set", "at_once": 99}))["manager"]["at_once"], MOST_AT_ONCE);
+    assert_eq!(set_for_test(&json!({"project": r.project, "action": "set", "at_once": 99}))["manager"]["at_once"], MOST_AT_ONCE);
     assert!(bus_since(n).iter().any(|e| e["kind"] == "manager" && e["manager"]["at_once"] == MOST_AT_ONCE));
     assert!(api_get()["managers"].as_array().unwrap().iter().any(|m| m["chat"] == r.chat.as_str()));
     assert_eq!(api_post(&json!({"project": r.project, "action": "off"}))["manager"]["on"], false);
@@ -179,7 +179,7 @@ fn work_goes_on_in_the_chat_that_knows_it() {
 fn only_so_many_at_once() {
     let _s = serial();
     let r = Rig::new("limit");
-    api_post(&json!({"project": r.project, "action": "set", "at_once": 1}));
+    set_for_test(&json!({"project": r.project, "action": "set", "at_once": 1}));
     let (a, b) = (r.start("One", &[]), r.start("Two", &[]));
     assert_eq!((a.state.as_str(), b.state.as_str(), b.chat.as_str()), (WORKING, WAITING, ""));
     let chat = agents::get(&a.chat).unwrap();
@@ -449,7 +449,7 @@ fn a_turn_the_user_stopped_loses_nothing() {
 fn closing_the_app_is_not_how_work_ends() {
     let _s = serial();
     let r = Rig::new("quit");
-    api_post(&json!({"project": r.project, "action": "set", "at_once": 2}));
+    set_for_test(&json!({"project": r.project, "action": "set", "at_once": 2}));
     let (a, b, c) = (r.start("Cut", &[]), r.start("Finished", &[]), r.start("Next", &[]));
     chat_ended(&b.chat, &Outcome::Done, "Finished is in.");
     chat_ended(&r.job(&c.id).chat, &needs("?"), "");
@@ -504,7 +504,7 @@ fn a_job_that_waits_for_grok_bot_is_not_done() {
 fn moved_and_stopped_by_the_manager() {
     let _s = serial();
     let r = Rig::new("moved");
-    api_post(&json!({"project": r.project, "action": "set", "at_once": 1}));
+    set_for_test(&json!({"project": r.project, "action": "set", "at_once": 1}));
     let (a, b) = (r.start("Goes", &[]), r.start("Next", &[]));
     chat_moved(&a.chat);
     assert_eq!((r.job(&a.id).state.as_str(), r.job(&b.id).state.as_str()), (STOPPED, WORKING), "its place is free");
@@ -558,8 +558,8 @@ fn a_project_can_have_more_than_one() {
     let scout = of_chat(&chat).unwrap().seat();
     let j = start(&scout, Start { title: "Inbox".into(), message: "Sort it.".into(), ai: Some("claude".into()), ..Default::default() }).unwrap();
     assert!(r.m().jobs.is_empty() && of_project(&scout).unwrap().jobs.len() == 1 && agents::get(&j.chat).unwrap().project().is_some_and(|p| projects::same(&p, &r.project)));
-    post(json!({"action": "set", "bot": id, "at_once": 5}));
-    assert_eq!((of_project(&scout).unwrap().at_once(), r.m().at_once()), (5, 3));
+    set_for_test(&json!({"project": r.project, "bot": id, "at_once": 7}));
+    assert_eq!((of_project(&scout).unwrap().at_once(), r.m().at_once()), (7, 5));
     assert!(prompt(&chat).contains("Answers support mail") && !prompt(&r.chat).contains("Answers support mail"));
     chat_ended(&j.chat, &Outcome::Done, "Sorted.");
     until("its own Bot to hear of it", || !r.said_to(&chat).is_empty());
@@ -579,7 +579,7 @@ fn what_the_bot_does_itself_stands_among_the_jobs() {
     let _bot = crate::bots::tests::connected(200);
     let r = Rig::new("own");
     r.by_bot();
-    api_post(&json!({"project": r.project, "action": "set", "at_once": 1}));
+    set_for_test(&json!({"project": r.project, "action": "set", "at_once": 1}));
     let j = own_job(&r.project, "", "Compare fees", "browser", WORKING, "Reading the price page").unwrap();
     assert_eq!(r.start("Footer", &[]).state, WORKING, "it takes no chat's place");
     assert_eq!(r.m().json()["jobs"][0]["own"], "browser");
@@ -660,6 +660,11 @@ fn a_new_bot_runs_on_whom_the_settings_say() {
     assert_eq!(set("")["bots"]["start"], "");
     let q = make("manager-starts-any");
     assert_ne!(agents::get(&of_project(&q).unwrap().chat).unwrap().ai(), "chatgpt");
+    // one that is made says for itself, whatever the settings are
+    let one = |name: &str, by: &str| { let v = api_post(&json!({"project": q, "action": "add", "name": name, "role": "", "by": by})); assert_eq!(v["ok"], true, "{v}"); let m = of_chat(v["manager"]["chat"].as_str().unwrap()).unwrap(); (m.there, agents::get(&m.chat).unwrap().ai(), m) };
+    let (there, ai, m) = one("Coder", "opencode");
+    assert!(!there && ai == "opencode" && m.by != "fridae", "{m:?}");
+    assert_eq!(one("Plain", "claude").1, "claude");
     for x in [p, q] { projects::forget(&x); }
 }
 
@@ -772,7 +777,7 @@ fn scripts_are_the_managers_to_run() {
 fn a_deleted_project_starts_nothing_while_its_chats_are_stopped() {
     let _s = serial();
     let r = Rig::new("deleted");
-    api_post(&json!({"project": r.project, "action": "set", "at_once": 1}));
+    set_for_test(&json!({"project": r.project, "action": "set", "at_once": 1}));
     let (a, _b) = (r.start("One", &[]), r.start("Two", &[]));
     agents::get(&a.chat).unwrap().set_running_for_test(true);
     let n = bus_len();
