@@ -55,8 +55,6 @@ export function layDither() {
   put("--dt-dark", picture(S, S, 1, (x, y) => (0.95 - Math.hypot(S - x - 0.5, S - y - 0.5) / 14 > low(x, y) ? DARK : null)));
   put("--dt-tip", picture(T, 4, 1, (x, y) => ((x + 0.5) / T > low(x, y) ? LIGHT : null)));
   put("--dt-tail", picture(T, 4, 1, (x, y) => (0.8 - (x + 0.5) / T > low(x, y) ? DARK : null)));
-  // the sky behind the name: whole at the top, then dots that thin out (the short one is for a bar without buttons under it)
-  for (const [name, h] of [["--dt-sky", 47], ["--dt-sky-short", 23]] as const) put(name, picture(4, h, 2, (x, y) => (1.36 - (1.4 * (y + 0.5)) / h > low(x, y) ? [0, 0, 0, 255] : null)));
   put("--dt-ball", sheet(BUTTON));
   put("--dt-fall", picture(4, F, 2, (x, y) => (0.92 - (0.8 * (y + 0.5)) / F > low(x, y) ? [0, 0, 0, 255] : null)));
 }
