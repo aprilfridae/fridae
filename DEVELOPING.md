@@ -2668,17 +2668,23 @@ A project can have one chat that the user tells what they need, and that gets it
   - Codex: read-only sandbox, never asks, `agents.enabled=false`, and `codex::MANAGER_OFF`. It reads files through its shell,
     so it loses reading and the web too. `code_mode_host` must stay on: every tool is called through it, ours as well. Codex
     ends at once over a feature it does not know, so it is asked for its list first; the user's own tool servers are asked
-    for too (`codex mcp list --json`) and turned off.
-  - OpenCode: the last rules of the session deny `shell`, `edit` and `external_directory`.
+    for too (`codex mcp list --json`) and turned off. Without an answer the kept process is not started and the message goes
+    to a run of its own without the user's settings (`--ignore-user-config`). Its patch tool stays, and the sandbox refuses it.
+  - OpenCode: the last rules of the session deny `shell`, `edit` and `external_directory`. A message is not sent
+    while OpenCode may still have a tool server of before (`sync_mcp_servers`).
   - Gemini, measured with agy 1.6.4: in the mode "default" it **edits files in the workspace without asking**, so the gate
     (`acp::decide`) is not enough. A manager runs as an agent of its own that has two tools (`antigravity::manager_files`,
     `--agent fridae-manager`). When agy does not find that agent it goes on as its usual one and says nothing, so the
     process also has settings of its own (`--cli_dir_name`) that deny writing and commands.
   - Cursor: deny rules for `Shell`, `Write` and with that Delete. They are in a file that all chats of an account share, so
-    managers have a config folder of their own beside it (`cursor::manager_folders`), with their conversations.
+    managers have a config folder of their own beside it (`cursor::manager_folders`), with their conversations. Where these
+    files cannot be written, it is not started.
+  - Whether a chat is a manager is asked **once per launch** and handed on (`manager: bool`): asked again further down, it
+    could be switched on or off in between, and the launch would be half of each.
   - **A chat that becomes a manager, or is none any more**, starts a new conversation on Gemini and Cursor, handed what was
     said: agy keeps a conversation with the agent it began with, and Cursor's is in the other folder (`Agent::keep_limits`,
-    `limited` in the saved chat). Codex goes on in the same one and hears its instructions again. A process that is kept is
+    `limited` in the saved chat). Codex goes on in the same one and hears its instructions again, until a
+    turn went well (`State::telling`). A process that is kept is
     never used for the other: the limits are part of its key.
   - What it is told (`lock::instructions`) leaves out everything about doing work, and each message ends with one line that
     says what it is: Gemini, Codex and Cursor hear their instructions once and can lose them in a compaction.
