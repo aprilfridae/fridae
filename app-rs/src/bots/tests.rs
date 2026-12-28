@@ -871,6 +871,8 @@ fn a_deleted_projects_bot_is_deleted_where_it_was_made() {
 #[test]
 fn a_goodbye_that_does_not_get_through_is_kept_and_a_living_bot_is_spared() {
     let _s = serial();
+    // (a test that ran before may have left some: its project went with its Bot)
+    change(|all| all.tasks.retain(|t| t.delete.is_empty()));
     let _refuses = connected(500);
     let r = Rig::new("goodbye-later");
     let more = manager::add_one(&r.project, "Scout", "Answers mail", Some(S)).unwrap();
