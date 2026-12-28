@@ -832,6 +832,10 @@ enum TurnPhase {
 struct State {
     name: String,
     named: bool,
+    title_locked: bool,
+    auto_titled: bool,
+    title_turn: usize,
+    last_title_at: f64,
     saved_at: f64,
     last_used: f64,
     purged: bool,
@@ -2395,6 +2399,15 @@ fn saved_extra(st: &State) -> String {
     }
     if not_free(st) {
         extra.insert("turn_open".into(), json!(true));
+    }
+    if st.title_locked {
+        extra.insert("title_locked".into(), json!(true));
+    }
+    if st.auto_titled {
+        extra.insert("auto_titled".into(), json!(true));
+    }
+    if st.title_turn > 0 {
+        extra.insert("title_turn".into(), json!(st.title_turn));
     }
     Value::Object(extra).to_string()
 }
@@ -4389,6 +4402,8 @@ impl Agent {
             let mut st = chat.lock();
             st.name = named.clone();
             st.named = true;
+            st.auto_titled = true;
+            st.title_turn = kept.iter().filter(|e| e["kind"] == "user" && e["auto"] != true).count();
             st.model = model;
             st.log = kept.clone().into();
             hand_over(&mut st, kept.len(), ai_label(&ai), true);
@@ -5040,10 +5055,57 @@ impl Agent {
         {
             let mut st = self.lock();
             st.named = true;
+            st.title_locked = true;
             st.name = name;
         }
         self.put("renamed", json!({"name": self.name()}));
         true
+    }
+
+    pub(crate) fn title_state(&self) -> crate::chat_title::TitleState {
+        let st = self.lock();
+        crate::chat_title::TitleState {
+            eligible: ordinary(&st) && !st.title_locked && !st.closed && !st.purged,
+            name: st.name.clone(),
+            auto_titled: st.auto_titled,
+            title_turn: st.title_turn,
+            last_title_at: st.last_title_at,
+            project: st.project.clone(),
+            writer: Writer::of(&st),
+        }
+    }
+
+    pub(crate) fn mark_title_attempt(&self) {
+        self.lock().last_title_at = paths::now_secs();
+    }
+
+    pub(crate) fn apply_auto_title(&self, title: &str, turn: usize, changed: bool) -> bool {
+        let emitted = {
+            let mut st = self.lock();
+            if st.title_locked || st.closed || st.purged || !ordinary(&st) {
+                return false;
+            }
+            st.auto_titled = true;
+            st.title_turn = st.title_turn.max(turn);
+            if !changed {
+                None
+            } else {
+                let clean = clamp_chars(&title.split_whitespace().joined(" "), crate::chat_title::TITLE_MAX);
+                if clean.is_empty() || clean.eq_ignore_ascii_case(&st.name) {
+                    None
+                } else {
+                    st.named = true;
+                    st.name = clean.clone();
+                    Some(clean)
+                }
+            }
+        };
+        if let Some(name) = emitted {
+            self.put("renamed", json!({"name": name}));
+            true
+        } else {
+            false
+        }
     }
 
     pub fn ask(self: &Arc<Self>, text: &str, ask: &Ask) {
@@ -5571,7 +5633,7 @@ impl Agent {
                 false
             } else {
                 st.named = true;
-                st.name = clamp_chars(&title, 34);
+                st.name = crate::chat_title::clamp_word_boundary(&title, 34);
                 true
             }
         };
@@ -5589,6 +5651,7 @@ impl Agent {
             return;
         }
         self.name_from(format!("Texture: {what}"));
+        self.lock().title_locked = true;
         self.put("busy", json!({"value": true}));
         self.put("tool", json!({"label": "Making the texture"}));
         self.lock().phase = TurnPhase::Making;
@@ -5905,6 +5968,10 @@ impl Agent {
                     "att": infos.iter().map(|i| i.name.clone()).collect::<Vec<_>>(),
                 }),
             );
+            if fresh && !silent {
+                let att_labels: Vec<String> = infos.iter().map(|i| i.label.clone()).collect();
+                crate::chat_title::on_first_message(self, &raw, &att_labels);
+            }
         }
         if self.role().as_deref() == Some(SWARM_ROLE) {
             // Never follow the ordinary chat fallback into the shared checkout on a retry.
@@ -8007,6 +8074,7 @@ impl Agent {
         }
         let mut held = self.done_take_held();
         crate::learning::after_turn(self, &crate::learning::End { stopped, failed: result_error || !got_result, compaction });
+        crate::chat_title::after_turn(self, stopped, result_error || !got_result, compaction);
         let reply = self.last_reply();
         let last_line = reply.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
         let said = last_line.to_uppercase();
@@ -8937,6 +9005,13 @@ pub fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<A
         st.result_written = b_or(&d, "result_written");
         st.turned = true;
         st.named = true;
+        st.title_locked = b_or(&d, "title_locked");
+        st.auto_titled = b_or(&d, "auto_titled");
+        st.title_turn = d["title_turn"].as_u64().unwrap_or(0) as usize;
+        if rec.updated.is_finite() && rec.updated > 0.0 {
+            st.last_event = rec.updated;
+            st.saved_at = rec.updated;
+        }
         st.session = s_opt(&d, "session");
         st.project = s_opt(&d, "project");
         st.role = s_opt(&d, "role");

@@ -1488,4 +1488,46 @@ mod tests {
         let _ = std::fs::remove_file(crate::paths::work("chats").join(format!("{id}.json")));
         drop_chat(&a);
     }
+
+    #[test]
+    fn chat_list_keeps_restored_open_chats_in_recency_order_above_older_closed_chats() {
+        let _serial = serial();
+        let dir = project_dir("restore-sort");
+        crate::projects::add(&dir, Some("plain")).unwrap();
+        let pid = crate::app_mcp::project_id(&dir);
+        let store = crate::chat_db::ChatDb::shared();
+        let make = |title: &str, ts: f64| {
+            let c = test_chat("claude");
+            c.set_project(&dir);
+            c.rename(title);
+            c.add_user_event_for_test("hi");
+            c.save();
+            let id = c.id.clone();
+            agents::remove_agent(&id);
+            let (mut rec, _, _) = store.read_outline(&id).unwrap();
+            rec.updated = ts;
+            store.save_chat(&rec, &[json!({"kind": "user", "text": "hi"})], 0).unwrap();
+            id
+        };
+        let closed_mid = make("Closed mid", 1_700_000_500.0);
+        let open_new = make("Restored new", 1_700_000_900.0);
+        let open_old = make("Restored old", 1_700_000_100.0);
+
+        let _r1 = agents::open_chat_inner(&open_new, true, true).unwrap();
+        let _r2 = agents::open_chat_inner(&open_old, true, true).unwrap();
+
+        let a = caller(false);
+        let got = ok(&call(&a, "chat_list", json!({"projectId": pid, "limit": 20})));
+        let ids: Vec<&str> = got["chats"].as_array().unwrap().iter().filter_map(|c| c["chatId"].as_str()).collect();
+        let pos = |id: &str| ids.iter().position(|x| *x == id).expect(id);
+        assert!(pos(&open_new) < pos(&closed_mid), "restored newer open chat must sort before older closed chat: {ids:?}");
+        assert!(pos(&closed_mid) < pos(&open_old), "older closed chat must sort before even older restored open chat: {ids:?}");
+
+        for id in [&open_new, &open_old, &closed_mid] {
+            drop_id(id);
+            store.purge_chat(id);
+        }
+        drop_chat(&a);
+        crate::projects::forget(&dir);
+    }
 }
