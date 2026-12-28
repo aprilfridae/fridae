@@ -9692,12 +9692,14 @@ pub fn remove_agent(agent_id: &str) {
     remove_agent_opts(agent_id, true, true);
 }
 
-/// A chat without a word in it goes for good: nothing of it is among the saved or the deleted ones.
+/// A chat without a word in it goes for good: nothing of it is among the saved or the deleted ones. One with words stays.
 pub(crate) fn drop_empty(chat_id: &str) {
     let chat_id = paths::base_name(chat_id);
-    if get(&chat_id).is_some_and(|a| a.has_talk()) { return; }
-    remove_agent(&chat_id);
-    crate::chat_db::ChatDb::shared().purge_chat(&chat_id);
+    if let Some(a) = get(&chat_id) {
+        if a.has_talk() || a.shown(false).iter().any(|e| ["text", "job_result"].contains(&e.text("kind"))) { return; }
+        remove_agent(&chat_id);
+    }
+    crate::chat_db::ChatDb::shared().purge_empty(&chat_id);
 }
 
 fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<String> {

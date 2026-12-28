@@ -110,6 +110,34 @@ fn a_bot_nobody_wrote_to_is_the_same_one_after_a_restart() {
 }
 
 #[test]
+fn a_bots_chat_with_anything_to_read_is_never_purged() {
+    let _s = serial();
+    let there = |c: &str| crate::chat_db::ChatDb::shared().read_meta(c).is_some();
+    // switched off it is an ordinary chat, and written in as one
+    let r = Rig::new("words-off");
+    turn_off(&r.project);
+    let a = agents::get(&r.chat).unwrap();
+    a.add_user_event_for_test("my own words");
+    a.save();
+    projects::forget(&r.project);
+    assert!(there(&r.chat), "the project left the app, the words did not");
+    // switched on again it counts as used
+    let r = Rig::new("words-on");
+    turn_off(&r.project);
+    agents::get(&r.chat).unwrap().add_user_event_for_test("my own words");
+    assert!(turn_on(&r.project).unwrap().used && !unused(&r.chat));
+    // and so does one that a routine reported to
+    let r = Rig::new("words-routine");
+    reported_to(&r.chat);
+    assert!(r.m().used && !unused(&r.chat));
+    // an empty one leaves nothing behind
+    let r = Rig::new("words-none");
+    assert!(there(&r.chat));
+    assert!(agents::delete_chat(&r.chat));
+    assert!(!there(&r.chat) && !agents::restore_chat(&r.chat), "not among the deleted ones either");
+}
+
+#[test]
 fn work_goes_on_in_the_chat_that_knows_it() {
     let _s = serial();
     let _bot = crate::bots::tests::connected(200);
@@ -130,6 +158,15 @@ fn work_goes_on_in_the_chat_that_knows_it() {
     let other = agents::new_agent(None);
     for no in [other.id.as_str(), r.chat.as_str(), "c1-nowhere"] { assert!(give(no, "x").is_err(), "{no}"); }
     assert_eq!(r.m().jobs.len(), 1);
+    // two that wait for the same chat are one job: only one of them could ever hear of its end
+    let free = agents::new_agent(None);
+    free.set_project(&r.project);
+    let later = |t: &str| start(&r.project, Start { title: t.into(), message: format!("Do {t}."), chat: free.id.clone(), after: vec![j.id.clone()], ..Default::default() }).unwrap();
+    change(&r.project, |m| m.jobs[0].state = WORKING.into());
+    let (one, two) = (later("Colours"), later("Fonts"));
+    assert!(one.id == two.id && two.state == WAITING && two.message == "Do Colours.\n\nAnd after that: Do Fonts.", "{two:?}");
+    drop_job(&r.project, &one.id);
+    drop_chat(&free);
     // without one it gets a new chat, on one of the three that have a strong model, whatever the Bot's chat was made with
     let new = give("", "Header").unwrap();
     let a = agents::get(&new.chat).unwrap();

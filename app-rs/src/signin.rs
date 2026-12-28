@@ -2038,7 +2038,7 @@ mod tests {
         let _ = std::fs::remove_file(&got);
         // a stand-in Claude Code that prints what the real one printed, then reads the code as the real one does
         let script = format!(
-            "[ \"$FRIDAE_SIGNIN_WAY\" = link ] || {{ echo 'Error: started the wrong way'; exit 3; }}; {} read line; printf '%s' \"$line\" > '{}'; echo \"Couldn't log in: That code wasn't accepted.\" >&2; exit 1",
+            "[ \"$FRIDAE_SIGNIN_WAY\" = link ] || {{ echo 'Error: started the wrong way'; exit 3; }}; {} read line; printf '%s' \"$line\" > '{}'; sleep 0.4; echo \"Couldn't log in: That code wasn't accepted.\" >&2; exit 1",
             CLAUDE_LINK.iter().map(|l| format!("printf '%s\\n' \"{}\";", l.replace('"', "\\\""))).collect::<String>(),
             got.display()
         );

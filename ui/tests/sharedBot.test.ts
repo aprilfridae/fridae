@@ -5,27 +5,34 @@ import { botOf, twinsOf, unique, type Manager } from "../src/manager/model";
 
 const one = (key: string, chat: string, more: Partial<Manager> = {}): Manager => ({
   key, project: key, id: "", role: "", name: "upkeep Bot", on: true, chat, by: "fridae", at_once: 3,
-  jobs: [], ready: true, there: false, share: "upkeep", used: false, twin: "", ...more,
+  jobs: [], ready: true, there: false, share: "upkeep", used: false, made: false, twin: "", ...more,
 });
 const all = (...ms: Manager[]) => unique(Object.fromEntries(ms.map((m) => [m.key, m])));
 const here = "/a/upkeep", mac = "mac~/b/upkeep";
 store.set({ ...store.get(), machines: [{ id: "mac", name: "Mac", online: true }] as any });
 
 test("a project on two computers has the Bot that was used, whichever computer the page is on", () => {
-  const served = all(one(here, "c100-1", { used: true, there: true }), one(mac, "mac~c50-2"));
+  const served = all(one(here, "c100-1", { used: true, made: true }), one(mac, "mac~c50-2"));
   assert.deepEqual([served[here].twin, served[mac].twin], ["", here]);
   assert.equal(botOf(served, mac)!.key, here);
   assert.deepEqual(twinsOf(served, here).map((m) => m.key), [mac], "nobody wrote to it: it goes with the project's Bot");
   // the same two, as the Mac sees them
-  const onMac = all(one(here, "c50-2"), one(mac, "mac~c100-1", { used: true, there: true }));
+  const onMac = all(one(here, "c50-2"), one(mac, "mac~c100-1", { used: true, made: true }));
   assert.deepEqual([onMac[here].twin, onMac[mac].twin], [mac, ""]);
 });
 
 test("of two that were used, Grok Bot's is it, then the older one; nothing the user wrote is taken for unused", () => {
-  const a = all(one(here, "c100-1", { used: true }), one(mac, "mac~c200-1", { used: true, there: true }));
+  const a = all(one(here, "c100-1", { used: true }), one(mac, "mac~c200-1", { used: true, made: true }));
   assert.equal(a[here].twin, mac);
   assert.deepEqual(twinsOf(a, mac), []);
   assert.equal(all(one(here, "c100-1"), one(mac, "mac~c50-1"))[here].twin, mac);
+});
+
+test("a computer that sleeps does not hide the Bot that is here, and gives way when it is back", () => {
+  const mine = one(here, "c100-1"), theirs = one(mac, "mac~c50-1", { used: true, made: true });
+  const set = (online: boolean) => store.set({ ...store.get(), machines: [{ id: "mac", name: "Mac", online }] as any });
+  set(false); assert.deepEqual([all(mine, theirs)[here].twin, all(mine, theirs)[mac].twin], ["", here]);
+  set(true); assert.equal(all(mine, theirs)[here].twin, mac);
 });
 
 test("two projects of one name on one computer, other names, more Bots and older apps keep theirs", () => {

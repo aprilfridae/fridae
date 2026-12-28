@@ -701,9 +701,10 @@ fn collect_local_chats(max_saved: usize, include_events: bool) -> Vec<StreamedCh
     let mut out: Vec<StreamedChat> = agents::agents().iter().filter(|a| !crate::manager::unused(&a.id)).map(|a| open_agent_to_streamed(a, include_events)).collect();
     let open_ids: HashSet<String> = out.iter().map(|c| c.chat_id.clone()).collect();
     let mut saved = agents::history();
+    saved.retain(|c| !crate::manager::unused(c.text("id")));
     saved.sort_by(|a, b| b.float("updated").total_cmp(&a.float("updated")));
     for c in saved.into_iter().take(max_saved) {
-        let Some(id) = c.str("id").map(paths::base_name).filter(|s| !s.is_empty() && !open_ids.contains(s) && !crate::manager::unused(s)) else { continue };
+        let Some(id) = c.str("id").map(paths::base_name).filter(|s| !s.is_empty() && !open_ids.contains(s)) else { continue };
         if include_events {
             if let Some(sc) = collect_local_chat_by_id(&id) {
                 out.push(sc);

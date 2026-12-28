@@ -1,0 +1,15 @@
+/* The Bots' dither on whatever else is there for its colour: projects' badges, people's initials, usage bars and charts.
+   Controls and text stay plain. The pictures are drawn once, in botDither.ts. (`!important`: the colour under them is set in
+   place with `background`, which would take them away again.) */
+.t3-badge:not(.img), .wg-av:is(.a1, .a2, .a3, .a4), .us-share > i { image-rendering: pixelated; }
+.t3-badge:not(.img) { background-image: var(--dt-light, none), var(--dt-dark, none) !important; background-position: 0 0, 100% 100% !important; background-repeat: no-repeat !important; }
+.t3-badge.xs:not(.img), .t3-badge.sm:not(.img) { background-size: 12px 12px !important; }
+.wg-av.a1 { --av: linear-gradient(135deg, #f6c177, #eb8f6a); }
+.wg-av.a2 { --av: linear-gradient(135deg, #9ccfd8, #6fa8dc); }
+.wg-av.a3 { --av: linear-gradient(135deg, #c4a7e7, #9a7bd6); }
+.wg-av.a4 { --av: linear-gradient(135deg, #a6d189, #6fbf8e); }
+.wg-av:is(.a1, .a2, .a3, .a4) { background: var(--dt-light, none) 0 0 no-repeat, var(--dt-dark, none) 100% 100% no-repeat, var(--av); }
+.us-meter-fill, .lw-fill, .us-share > i { image-rendering: pixelated; background-image: var(--dt-tip, none), var(--dt-tail, none) !important; background-position: 100% 0, 0 0 !important; background-repeat: repeat-y !important; }
+/* a chart's areas are dots that thin out downwards; the lines over them stay smooth */
+.uc-svg.areas { -webkit-mask: var(--dt-fall, none) 0 0 repeat-x; mask: var(--dt-fall, none) 0 0 repeat-x; }
+.uc-svg.areas .uc-area { fill-opacity: 0.5; }

@@ -27,6 +27,8 @@ import "./palette/palette.css";
 import "./project/issues.css";
 import "./ui/window.css";
 import "./ui/slide.css";
+import "./ui/dither.css";
+import { layDither } from "./ui/botDither";
 import "./promos/shorts.css";
 import "./chat/shortsMenus.css";
 import { ChatMain, TopBar, chat } from "./chat/index";
@@ -41,6 +43,7 @@ import { installKeys, run as runCommand } from "./palette/commands";
 import * as remoteRoute from "./remote/route";
 import { boxStatus, projectsGone, start as startRemote, withHistory, withProjects } from "./remote/remote";
 
+layDither();
 let ovMod: { stats?: () => any; kstats?: (w?: boolean, h?: string) => any } = {};
 
 const newProject = {

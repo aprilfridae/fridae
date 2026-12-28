@@ -1258,6 +1258,13 @@ impl ChatDb {
 
     /// Permanently deletes a chat (and cascades its `chat_events` and `chat_fts` rows).
     pub fn purge_chat(&self, chat_id: &str) -> bool { self.change(chat_id, drop_chat_tx) }
+    /// Purges a chat, saved or deleted, that nobody wrote in and nothing was said in. One with anything to read stays.
+    pub fn purge_empty(&self, chat_id: &str) -> bool {
+        self.change(chat_id, |tx, id| {
+            let held: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM chats WHERE id = ?1 AND user_count > 0) OR EXISTS(SELECT 1 FROM chat_events WHERE chat_id = ?1 AND json_extract(payload_json, '$.kind') IN ('user', 'text', 'job_result'))", [id], |r| r.get(0)).str_err()?;
+            if held { Ok(0) } else { drop_chat_tx(tx, id) }
+        })
+    }
 
     /// Purges expired saved non-persistent helper chats (plus any legacy `.json` files for them).
     pub fn purge_saved_helpers(&self, open: &[String], now: f64, max_age_secs: f64, gemini_helper_role: &str) -> Vec<String> {

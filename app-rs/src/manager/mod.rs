@@ -164,7 +164,7 @@ impl Manager {
     /// As the page has it.
     pub fn json(&self) -> Value {
         json!({
-            "project": self.project, "id": self.id, "role": self.role, "name": self.bot.name, "on": true, "chat": self.chat, "by": if self.by_bot() { &self.by } else { "fridae" }, "at_once": self.at_once(), "share": share_of(folder(&self.project)), "used": self.used,
+            "project": self.project, "id": self.id, "role": self.role, "name": self.bot.name, "on": true, "chat": self.chat, "by": if self.by_bot() { &self.by } else { "fridae" }, "at_once": self.at_once(), "share": share_of(folder(&self.project)), "used": self.used, "made": self.there && !self.bot.agent.is_empty(),
             "jobs": self.jobs.iter().map(|j| json!({"id": j.id, "title": j.title, "chat": j.chat, "state": j.state, "note": j.note, "after": j.after, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own)})).collect::<Vec<_>>(),
             "ready": true, "there": self.bot_runs(),
             "bot": json!({"name": self.bot.name, "state": if !self.bot_runs() { READY } else if self.bot.state.is_empty() { "new" } else { &self.bot.state }, "error": self.bot.error}),
@@ -243,6 +243,8 @@ pub fn of_project(project: &str) -> Option<Manager> { find(|m| m.sits(project)) 
 /// The manager whose chat this is.
 pub fn of_chat(chat: &str) -> Option<Manager> { find(|m| !chat.is_empty() && m.chat == chat) }
 /// A Bot's chat that nobody has written in: it waits there for the user, and in a list of chats it would only mislead.
+/// Something came of a routine in this chat: there is something to read in it now.
+pub fn reported_to(chat: &str) { if let Some(m) = of_chat(chat).filter(|m| !m.used) { change(&m.seat(), |m| m.used = true); } }
 pub fn unused(chat: &str) -> bool { of_chat(chat).is_some_and(|m| !m.used) }
 pub fn is_manager(chat: &str) -> bool { of_chat(chat).is_some() }
 /// The project and job a chat works on.
@@ -445,8 +447,9 @@ fn let_go(m: &Manager) {
     tell(&m.seat(), &gone_json(&m.seat()));
     bots::take_back(&m.chat);
     // (nothing on the page shows what still runs without a Bot. Paused it is not lost: a new one finds it and can go on)
-    let theirs: Vec<String> = read(|all| all.iter().filter(|x| !x.off && !x.id.is_empty()).map(|x| x.chat.clone()).collect());
-    for r in crate::routines::all_of(Some(folder(&m.project))).into_iter().filter(|r| r.enabled && !r.chat_id.as_ref().is_some_and(|c| theirs.contains(c))) {
+    // What reports to another chat that is still there is not the Bot's.
+    let elsewhere = |c: &String| *c != m.chat && agents::chat_exists(c);
+    for r in crate::routines::all_of(Some(folder(&m.project))).into_iter().filter(|r| r.enabled && !r.chat_id.as_ref().is_some_and(elsewhere)) {
         crate::routines::api_post(&json!({"action": "toggle", "id": r.id, "enabled": false}));
     }
     if !m.used { agents::drop_empty(&m.chat); }
@@ -473,11 +476,13 @@ pub fn turn_on(project: &str) -> Result<Manager> {
     let had = read(|all| all.iter().find(|m| m.sits(project)).map(|m| m.chat.clone())).filter(|c| chat_there(c));
     if let Some(c) = &had && agents::get(c).is_none() { agents::open_chat(c); }
     let chat = had.unwrap_or_else(|| new_chat(project));
+    // (written in while it was off, as an ordinary chat)
+    let talk = agents::get(&chat).is_some_and(|a| a.has_talk());
     {
         let mut all = lock(&STORE);
         let list = all.get_or_insert_with(load);
         match list.iter_mut().find(|m| m.sits(project)) {
-            Some(m) => (m.chat, m.off) = (chat, false),
+            Some(m) => (m.chat, m.off, m.used) = (chat, false, m.used || talk),
             None if project.contains(SEP) => bail!("That Bot is gone."),
             None => list.push(Manager { project: project.to_string(), chat, by: "fridae".into(), at_once: AT_ONCE, ..Default::default() }),
         }
@@ -641,6 +646,11 @@ pub fn start(project: &str, s: Start) -> Result<Job> {
     if !into.is_empty() && let Some(id) = takes_work(project, &into)? {
         message_job(project, &id, &s.message)?;
         return of_project(project).and_then(|m| m.jobs.into_iter().find(|j| j.id == id)).ok_or_else(|| "The job is gone.".into());
+    }
+    // (a job that waits to go on in that chat takes this along: one chat is one job's)
+    if !into.is_empty() && !s.message.trim().is_empty() {
+        let more = change(project, |m| m.jobs.iter_mut().find(|j| j.state == WAITING && j.into == into).map(|j| { j.message += &format!("\n\nAnd after that: {}", s.message.trim()); j.clone() })).flatten();
+        if let Some(j) = more { return Ok(j); }
     }
     let title = clamp_chars(s.title.split_whitespace().joined(" ").as_str(), 60);
     if title.is_empty() || s.message.trim().is_empty() { bail!("A job needs a title and a message."); }

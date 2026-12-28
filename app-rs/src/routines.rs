@@ -1790,6 +1790,7 @@ fn deliver_outcome(
     if let Some(dest_chat) = target.strip_prefix("chat:").trimmed()
         && let Some(dest) = agents::open_chat(dest_chat)
     {
+        crate::manager::reported_to(dest_chat);
         dest.put("job_result", json!({"text": said(routine_name, status, text)}));
         dest.save();
     } else if let Some(chat) = target.strip_prefix("agent:")

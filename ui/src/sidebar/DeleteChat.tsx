@@ -4,7 +4,8 @@ import { api } from "../api";
 import { cell, store } from "../store";
 import { host } from "../host";
 import { chatOf, rowOf } from "./ProjectMenu";
-import { byBot, managerByChat, managers, twinsOf } from "../manager/model";
+import { machineOf, nameOf } from "../remote/route";
+import { byBot, managerByChat, heirOf, managers, twinsOf } from "../manager/model";
 
 export function ModalShell({
   id, on, busy, title, err, descId, okLabel, onClose, onConfirm, wrapRef, getStops, children,
@@ -72,12 +73,14 @@ export function DeleteChat() {
       setErr("It could not be deleted. " + (store.get().chats.some((x) => x.id === a.id) ? "Try again in a moment." : "It may already be gone."));
       return;
     }
-    for (const t of twins) await api("/api/delete-chat", { id: t.chat, confirm: "delete" }).catch(() => null);
+    const left: string[] = [];
+    for (const t of twins) if (!(await api("/api/delete-chat", { id: t.chat, confirm: "delete" }).catch(() => null))?.ok) left.push(nameOf(machineOf(t.key)));
     asking.set({ ...a, on: false });
     await host.reloadSaved();
-    host.sayTop(a.bot ? `“${a.name}” is deleted. To give the project a Bot again, open the project's menu.` : `“${a.name}” is deleted. To put it back, open the chat list over a conversation and look under Deleted.`);
+    host.sayTop(a.bot ? `“${a.name}” is deleted. ` + (left.length ? `${left.join(" and ")} could not be reached, so its own copy stays there.` : "To give the project a Bot again, open the project's menu.") : `“${a.name}” is deleted. To put it back, open the chat list over a conversation and look under Deleted.`);
   };
   const kids = a.on ? store.get().chats.filter((x) => x.parent === a.id).length : 0;
+  const own = a.bot && a.on ? managerByChat(managers.get(), a.id) : null, heir = own && heirOf(managers.get(), own.key);
   const what = a.expert ? "expert" : a.bot ? "Bot" : "chat";
 
   return (
@@ -88,7 +91,7 @@ export function DeleteChat() {
       getStops={() => [document.getElementById("ch-del-no"), document.getElementById("ch-del-go")]}
     >
       <p class="sub" id="ch-del-say">
-        {(a.busy ? "It is working: it stops first. " : "") + (a.bot ? "It leaves the project, on every computer, and its routines are paused. The chats it started stay. Its own chat moves to Deleted." : `The ${what} closes and moves to Deleted, at the bottom of the chat list over a conversation. You can put it back from there.`)}
+        {(a.busy ? "It is working: it stops first. " : "") + (a.bot ? (heir ? `It leaves the project, and its routines are paused. You also wrote to the one on ${nameOf(machineOf(heir.key))}: that one takes its place.` : "It leaves the project, on every computer, and its routines are paused.") + " The chats it started stay. Its own chat moves to Deleted." : `The ${what} closes and moves to Deleted, at the bottom of the chat list over a conversation. You can put it back from there.`)}
         {kids > 0 ? ` ${kids === 1 ? "The expert it started closes too." : `The ${kids} experts it started close too.`}` : ""}
       </p>
     </ModalShell>

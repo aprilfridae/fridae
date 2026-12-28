@@ -11,7 +11,7 @@ export type Job = { id: string; title: string; chat: string; state: JobState; no
 export type Manager = { /** what names it here: its project's path, and more for one that is not the project's first */ key: string; project: string; id: string; /** what the user made it for */ role: string; name: string; on: boolean; chat: string; /** "fridae" for one of the user's AIs, else the service its Bot lives on */ by: string; at_once: number; jobs: Job[]; /** its service takes work */ ready: boolean; /** that service answers in its chat too, and not one of the user's AIs */ there: boolean;
   /** what it is there */ bot?: { name: string; state: "new" | "making" | "ready" | "failed"; error?: string };
   /** what makes the project the same on every computer it is on (its name) */ share: string;
-  /** the user wrote to it, or it has jobs */ used: boolean;
+  /** the user wrote to it, or it has jobs */ used: boolean; /** it is one of the user's Grok Bots, not only to become one */ made: boolean;
   /** the project's Bot is another computer's, by this key; "" when it is this one */ twin: string };
 const SEP = "\x1f";
 export const keyOf = (project: string, id: string) => (id ? project + SEP + id : project);
@@ -53,7 +53,7 @@ export const wayTo = (from: number, at: number, now: number) => at > from ? Math
 
 const read = (m: string, x: any): Manager => ({
   key: keyOf(withM(m, String(x.project || "")), String(x.id || "")), id: String(x.id || ""), role: String(x.role || ""), name: String(x.name || x.bot?.name || ""), project: withM(m, String(x.project || "")), on: x.on === true, chat: x.chat ? withM(m, x.chat) : "", by: String(x.by || "fridae"),
-  at_once: Number(x.at_once) || 3, ready: x.ready === true, there: x.there ?? String(x.by || "fridae") !== "fridae", ...(x.bot ? { bot: x.bot } : null), share: String(x.share || ""), used: x.used === true, twin: "",
+  at_once: Number(x.at_once) || 3, ready: x.ready === true, there: x.there ?? String(x.by || "fridae") !== "fridae", ...(x.bot ? { bot: x.bot } : null), share: String(x.share || ""), used: x.used === true, made: x.made === true, twin: "",
   jobs: (Array.isArray(x.jobs) ? x.jobs : []).map((j: any) => ({
     id: String(j.id), title: String(j.title || "Job"), chat: j.chat ? withM(m, j.chat) : "", state: j.state, note: String(j.note || ""),
     after: Array.isArray(j.after) ? j.after : [], at: Number(j.at) || 0, ...(j.own ? { own: j.own } : null),
@@ -63,15 +63,17 @@ const read = (m: string, x: any): Manager => ({
 /** Without a connected Grok Bot there are no Bots on the page at all: what a project had is then an ordinary chat. */
 const shows = (v: Manager) => v.on && byBot(v) && v.ready;
 
+const reached = (m: string) => !m || !!store.get().machines.find((x) => x.id === m)?.online;
 /** When a chat was made: its id says so. */
 const born = (chat: string) => Number(/^c(\d+)/.exec(bare(chat))?.[1] || Infinity);
-/** A project that is on several computers has one Bot: the one that was used; of two such, or none, the one that lives on
- *  Grok Bot, then the oldest. Every computer's page comes to the same one that way. Another computer's for that project is its
+/** A project that is on several computers has one Bot: of those that can be reached the one that was used; of two such, or
+ *  none, the one that was made on Grok Bot, then the oldest. Every computer's page comes to the same one that way. Another computer's for that project is its
  *  `twin`: no Bot on the page, and when nothing was ever said to it its chat is not listed either. Only across computers: two
  *  projects of one name on the same computer are two, and what the user added themselves always shows. */
 export function unique(all: Record<string, Manager>): Record<string, Manager> {
+  const near = (m: Manager) => reached(machineOf(m.key));
   const best = new Map<string, Manager>();
-  const before = (a: Manager, b: Manager) => (+b.used - +a.used || +b.there - +a.there || born(a.chat) - born(b.chat) || (a.key < b.key ? -1 : 1)) < 0;
+  const before = (a: Manager, b: Manager) => (+near(b) - +near(a) || +b.used - +a.used || +b.made - +a.made || born(a.chat) - born(b.chat) || (a.key < b.key ? -1 : 1)) < 0;
   for (const v of Object.values(all)) if (v.share && !v.id) { const b = best.get(v.share); if (!b || before(v, b)) best.set(v.share, v); }
   const out: Record<string, Manager> = {};
   for (const [k, v] of Object.entries(all)) {
@@ -83,6 +85,9 @@ export function unique(all: Record<string, Manager>): Record<string, Manager> {
 /** The Bot a project has, which may be on another computer. */
 export const botOf = (all: Record<string, Manager>, key: string): Manager | null => { const m = all[key]; return (m?.twin && all[m.twin]) || m || null; };
 
+/** Another computer's Bot for the same project that the user wrote to as well: it is the project's when this one goes. */
+export const heirOf = (all: Record<string, Manager>, key: string): Manager | null => Object.values(all).find((m) => m.twin === key && m.used) || null;
+
 /** What other computers keep ready for the same project, which nobody ever wrote to. They go when the project's Bot does: one
  *  of them would take its place on the page at once. */
 export const twinsOf = (all: Record<string, Manager>, key: string): Manager[] => Object.values(all).filter((m) => m.twin === key && !m.used);
@@ -93,6 +98,13 @@ function put(m: string, list: any[]) {
   for (const x of list) { const v = read(m, x); if (shows(v)) next[v.key] = v; }
   managers.set(unique(next));
 }
+
+/* a computer that went to sleep, or came back: another one's Bot may be the project's now */
+let online = "";
+store.subscribe(() => {
+  const now = store.get().machines.map((m) => m.id + +!!m.online).join();
+  if (now !== online) { online = now; managers.set(unique(managers.get())); }
+});
 
 export async function loadManagers(m = "") {
   let r: any = null;
