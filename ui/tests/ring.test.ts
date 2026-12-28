@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dayAt, dotOf, heightOf, radii, type Beam } from "../src/usage/ring";
+import { low } from "../src/ui/botDither";
+import { dayAt, dotOf as at, heightOf, placeOf, radii, type Beam } from "../src/usage/ring";
 
+const { from: F, to: T } = radii(300);
+/** What stands at a dot of the picture, in words. */
+function dotOf(px: number, py: number, dx: number, dy: number, size: number, beams: Beam[], lamp: { x: number; y: number }) {
+  const p = placeOf(dx, dy, size, beams.length); if (!p) return null;
+  const d = at(p.r, p.side, p.nx, p.ny, low(px, py), low(px + 2, py + 1), beams[p.day], F, T, lamp.x, lamp.y);
+  return d === 0 ? null : d === 1 ? { who: -1, tone: 0 } : { who: Math.floor((d - 2) / 3), tone: ((d - 2) % 3) - 1 };
+}
 const SIZE = 300, UP = { x: -0.62, y: -0.78 };
 const beam = (long: number, more: Partial<Beam> = {}): Beam => ({ long, parts: [[0, 0.5], [1, 1]], main: 0, full: 1, ...more });
 /** Everything drawn along one day's middle, a few dots wide, by distance from the middle. */
