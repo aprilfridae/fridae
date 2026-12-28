@@ -208,10 +208,11 @@ pub fn app_server_command(
 /// That a run is a project's manager's, and the Codex folder it has when that is another account's.
 pub struct Limits<'a> { pub home: Option<&'a Path> }
 
-/// What a project's manager has not got on Codex: a shell, helpers, pictures, a browser, and the user's apps and plugins.
+/// What a project's manager has not got on Codex: a shell, helpers, pictures, a browser, goals to work
+/// towards on its own, and the user's apps and plugins.
 /// `code_mode_host` stays on: Codex calls every tool through it, Fridae's too. It keeps its patch tool whatever is asked;
 /// the read-only sandbox refuses what that writes.
-const MANAGER_OFF: [&str; 12] = ["shell_tool", "unified_exec", "view_image", "image_generation", "multi_agent", "multi_agent_v2", "apps", "plugins", "browser_use", "browser_use_external", "in_app_browser", "computer_use"];
+const MANAGER_OFF: [&str; 13] = ["shell_tool", "unified_exec", "view_image", "image_generation", "multi_agent", "multi_agent_v2", "apps", "plugins", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "goals"];
 
 /// What Codex says about itself, for `limit`. (Tests have no Codex.)
 fn ask(exe: &Path, folder: &Path, home: Option<&Path>, words: &[&str]) -> Option<String> {
