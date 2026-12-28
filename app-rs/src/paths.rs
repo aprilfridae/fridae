@@ -2273,6 +2273,16 @@ fn compact_after_of(v: Option<&Value>) -> Option<u64> {
     v.and_then(Value::as_u64).filter(|n| COMPACT_AFTER_RANGE.contains(n))
 }
 
+/// How many days a settled chat is kept before it goes for good; 0 for ever, as it is until somebody says otherwise.
+pub fn settled_days() -> u64 { settled_days_in(&load_config_arc()) }
+pub(crate) fn settled_days_in(cfg: &Object) -> u64 { cfg.get("delete_settled_days").and_then(Value::as_u64).filter(|d| SETTLED_DAYS.contains(d)).unwrap_or(0) }
+const SETTLED_DAYS: [u64; 4] = [0, 1, 7, 30];
+pub fn set_settled_days(body: &Value) -> Value {
+    let Some(days) = body["days"].as_u64().filter(|d| SETTLED_DAYS.contains(d)) else { return err_json("Pick when settled chats are deleted: never, after a day, a week or a month.") };
+    update_config(|cfg| { cfg.set("delete_settled_days", json!(days)); });
+    json!({"ok": true, "delete_settled_days": settled_days()})
+}
+
 pub fn set_compact_settings(body: &Value) -> Value {
     let idle = body.get("idle").filter(|v| !v.is_null());
     if let Some(v) = idle

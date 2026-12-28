@@ -3,6 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { copyText } from "../util";
 import { DotRow } from "../ui/controls";
 import { Switch } from "../ui/Switch";
+import { AI_NAME } from "../ui/AiLogo";
 import { useStore } from "../store";
 import { BotFaceOf } from "../manager/ProjectBotFace";
 import { byBot, countJobs, countWords, managers } from "../manager/model";
@@ -12,11 +13,36 @@ import { openLink } from "../ai";
 import { askBots, bots, connectorMessage, serviceSays, type Bots, type Service } from "./bots";
 import "./bot.css";
 
+const AIS = ["claude", "chatgpt", "gemini", "opencode", "cursor"];
+
 export function BotSettings() {
   const b = bots.use();
   useEffect(() => { void askBots(); }, []);
   if (!b) return <div class="sg-list"><DotRow dot="" name="Grok Bot"><small>{b === null ? "Checking…" : "Update fridae on this computer to connect it."}</small></DotRow></div>;
-  return <All b={b} />;
+  return <><Start b={b} /><All b={b} /></>;
+}
+
+/** Whether projects start with a Bot, and who runs a new one. */
+function Start({ b }: { b: Bots }) {
+  const [busy, setBusy] = useState(false), [error, setError] = useState(""), ai: any = useStore("status")?.ai || {};
+  const set = async (body: Record<string, unknown>) => { setBusy(true); setError(""); const r = await askBots(body); setBusy(false); if (!r.ok) setError(r.error || "That did not work."); };
+  const live = b.services.filter((s) => s.ready), mine = AIS.filter((id) => ai.installed?.[id]);
+  const now = b.start || b.lead || (mine.includes(ai.default) ? ai.default : mine[0]) || "";
+  return <div class="gb-all gb-start">
+    <div class="gb-may">
+      <label for="gb-each"><span>Start every project with a Bot</span><small>It runs the project's chats and looks after its routines. You can make more with the + over a project's chats.</small></label>
+      <Switch id="gb-each" on={b.each} disabled={busy} onChange={(on) => void set({ each: on })} />
+    </div>
+    {b.start !== undefined && <div class="gb-may">
+      <label for="gb-start"><span>New Bots run on</span><small>{b.start && live.length ? `${live[0].name} still does what needs a browser or your accounts.` : "The Bots you have stay as they are. You can change each in its project's details."}</small></label>
+      <select class="r-sel" id="gb-start" value={now} disabled={busy} onChange={(e) => void set({ start: e.currentTarget.value })}>
+        {live.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+        {!live.length && <option value="" disabled>Grok Bot (sign in below)</option>}
+        {mine.map((id) => <option key={id} value={id}>{AI_NAME[id]}</option>)}
+      </select>
+    </div>}
+    {error && <div class="notice coffee-inline" role="alert">{error}</div>}
+  </div>;
 }
 
 function All({ b }: { b: Bots }) {
@@ -57,14 +83,6 @@ function All({ b }: { b: Bots }) {
         {offers.map((o) => <button key={o.machine} type="button" class="pill sm" disabled={busy} title="It does what needs a browser or your accounts. Your own AIs answer here." onClick={() => void send({ use: o.machine })}>{`Use the one on ${o.name}`}</button>)}
       </div>}
       {(error || b.sign_error) && !b.signing && <div class="notice coffee-inline" role="alert">{error || b.sign_error}</div>}
-      <div class="gb-may">
-        <label for="gb-each"><span>A Bot for every project</span><small>Also for new ones. It runs the chats of its project and looks after its routines. You can make more for a project with the + over its chats.</small></label>
-        <Switch id="gb-each" on={b.each} disabled={busy} onChange={(on) => void send({ each: on })} />
-      </div>
-      {b.services.filter((s) => s.ready).length > 1 && <div class="gb-may">
-        <label for="gb-lead"><span>New Bots live on</span></label>
-        <select class="r-sel" id="gb-lead" value={b.lead} disabled={busy} onChange={(e) => void send({ lead: e.currentTarget.value })}>{b.services.filter((s) => s.ready).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
-      </div>}
       <List />
     </div>
   );

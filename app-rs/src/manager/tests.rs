@@ -646,6 +646,23 @@ fn a_chat_that_is_made_again_keeps_its_bots_name() {
     remove_one(&two.seat());
 }
 
+#[test]
+fn a_new_bot_runs_on_whom_the_settings_say() {
+    let _s = serial();
+    let _bot = crate::bots::tests::connected(200);
+    let set = |start: &str| crate::bots::api_post(&json!({"start": start}));
+    assert_eq!(set("nobody")["ok"], false);
+    assert_eq!(set("chatgpt")["bots"]["start"], "chatgpt");
+    let make = |name: &str| { let project = project_dir(name); projects::add_with_git(&project, Some("plain"), false).unwrap(); let _ = turn_off(&project); forget(&project); api_post(&json!({"project": project, "action": "on"})); project };
+    let p = make("manager-starts-ai");
+    let m = of_project(&p).unwrap();
+    assert!(!m.there && m.by != "fridae" && agents::get(&m.chat).unwrap().ai() == "chatgpt", "the AI answers, and the connected Bot helps: {m:?}");
+    assert_eq!(set("")["bots"]["start"], "");
+    let q = make("manager-starts-any");
+    assert_ne!(agents::get(&of_project(&q).unwrap().chat).unwrap().ai(), "chatgpt");
+    for x in [p, q] { projects::forget(&x); }
+}
+
 /// What the lead's chat is shown, by name.
 fn shown_to(chat: &str, mode: crate::app_mcp::exposure::Mode) -> Vec<&'static str> { crate::app_mcp::http::shown(chat, mode).iter().map(|d| d.name).collect() }
 

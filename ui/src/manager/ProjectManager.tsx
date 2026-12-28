@@ -3,7 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { host } from "../host";
 import { machineOf, nameOf } from "../remote/route";
 import { Segmented } from "../ui/Segmented";
-import { Switch } from "../ui/Switch";
+import { askDeleteChat } from "../sidebar/DeleteChat";
 import { BotFaceOf, ProjectFace } from "./ProjectBotFace";
 import { bots, canBots } from "../settings/bots";
 import { newBot } from "./NewBot";
@@ -14,7 +14,7 @@ import { boxStatus } from "../remote/remote";
 import { giveChat } from "../chat/compose";
 import { closeProject } from "../project/strip";
 import { openSetup } from "../windows";
-import { askManager, botOf, byBot, loadManagers, managers, managersOf, managersReady, projectName, twinsOf, type Manager } from "./model";
+import { askManager, botOf, byBot, loadManagers, managers, managersOf, managersReady, projectName, type Manager } from "./model";
 import "./manager.css";
 
 const Minus = stroke(12, 12, 1.5, "M2.5 6h7"), Plus = stroke(12, 12, 1.5, "M6 2.5v7M2.5 6h7");
@@ -35,7 +35,6 @@ export function ProjectManager({ project }: { project: string }) {
   const change = async (body: Record<string, unknown>) => {
     setBusy(true); setError("");
     const r = await askManager(m?.key || project, body);
-    if (r.ok && m && body.action === "off") for (const x of twinsOf(all, m.key)) await askManager(x.key, body);
     setBusy(false);
     if (!r.ok) setError(r.error || "That did not work.");
     return r;
@@ -50,9 +49,11 @@ export function ProjectManager({ project }: { project: string }) {
     <div class="ps-settings"><div class="pmg-block" id="pd-manager-part">
       <div class="ps-line">
         {bot && (m ? <BotFaceOf m={m} size={40} /> : <ProjectFace project={project} size={40} mood="asleep" />)}
-        <label class="pmg-say" for="pd-manager"><span>{bot ? name : "Project manager"}</span><small role="status" class={m?.bot?.state === "failed" ? "bad" : ""}>{about}</small></label>
-        {m && <button type="button" class="pd-btn sm" id="pd-manager-open" onClick={() => { closeProject(); void openManager(project); }}>Open</button>}
-        <Switch id="pd-manager" on={!!m} disabled={busy || ready === undefined} onChange={(on) => change({ action: on ? "on" : "off" })} />
+        <div class="pmg-say"><span>{bot ? name : "Project manager"}</span><small role="status" class={m?.bot?.state === "failed" ? "bad" : ""}>{about}</small></div>
+        {m ? <>
+          <button type="button" class="pd-btn sm" id="pd-manager-open" onClick={() => { closeProject(); void openManager(project); }}>Open</button>
+          <button type="button" class="pd-btn sm" onClick={() => askDeleteChat(m.chat)}>Delete…</button>
+        </> : <button type="button" class="pd-btn sm" id="pd-manager" disabled={busy || ready === undefined} onClick={() => void change({ action: "on" })}>Give it a Bot</button>}
       </div>
       <div class={"pmg-open" + (m ? " on" : "")} inert={!m}><div>{m && <Options m={m} busy={busy} change={change} />}</div></div>
       {more.map((x) => <div class="ps-line pmg-more" key={x.key}>
@@ -62,7 +63,7 @@ export function ProjectManager({ project }: { project: string }) {
         <button type="button" class="pd-btn sm" onClick={() => { closeProject(); void openManager(x.key); }}>Open</button>
         <button type="button" class="pd-btn sm" disabled={busy} title="It leaves the project. Its chat stays in your history, and it stays where it lives until you delete it there." onClick={() => void askManager(x.key, { action: "remove" })}>Remove</button>
       </div>)}
-      <div class="ps-line pmg-plus"><button type="button" class="pd-btn sm" id="pd-manager-more" onClick={() => newBot(project)}>{Plus}<span>Another Bot</span></button></div>
+      <div class="ps-line pmg-plus"><button type="button" class="pd-btn sm" id="pd-manager-more" onClick={() => newBot(m?.project || project)}>{Plus}<span>Another Bot</span></button></div>
       {error && <p class="pmg-said bad" role="alert">{error}</p>}
     </div></div>
   );

@@ -6,7 +6,7 @@ import { cell } from "../store";
 /** `via`: it is connected on a paired computer, which is called `on` */
 export type Service = { via?: string; on?: string; id: string; kind: string; name: string; hook: string; hook_key: string; key: boolean; ready: boolean; /** how it hears of a message */ wakes: "hook" | "looks";
   sent: number; heard: number; looked: number; error: string; chat: string; manages: boolean; /** its main bot's name */ main: string; /** signed in to: it is spoken to directly */ direct?: boolean };
-export type Bots = { /** the page where the user says yes is open */ signing?: boolean; sign_error?: string; address: string; door: string; /** a Bot for every project */ each: boolean; /** the service new Bots live on */ lead: string; services: Service[] };
+export type Bots = { /** the page where the user says yes is open */ signing?: boolean; sign_error?: string; address: string; door: string; /** a Bot for every project */ each: boolean; /** the AI new Bots run on, "" for the service they live on */ start?: string; /** the service new Bots live on */ lead: string; services: Service[] };
 /** null until it was asked for, false when this computer's app is older than this page. */
 export const bots = cell<Bots | null | false>(null);
 

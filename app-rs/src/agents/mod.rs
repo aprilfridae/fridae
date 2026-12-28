@@ -3387,6 +3387,7 @@ pub(crate) fn keep_lives() {
     }
     ONCE.call_once(|| {
         thread::spawn(|| {
+            let (up, mut swept) = (Instant::now(), Instant::now());
             loop {
                 sleep(secs(15));
                 if shutting() {
@@ -3403,6 +3404,8 @@ pub(crate) fn keep_lives() {
                 if p_disk > 0 && p_open == 0 {
                     BUS.put("history_changed", json!({}));
                 }
+                // (once an hour; the first time a while after the start, when every open chat is open again)
+                if up.elapsed() > secs(300) && (SWEEP.swap(false, Ordering::Relaxed) || swept.elapsed() > secs(3600)) { swept = Instant::now(); sweep_settled(now, paths::settled_days()); }
             }
         });
     });
@@ -9593,6 +9596,34 @@ pub fn delete_project(path: &str) -> projects::Files {
     BUS.put("history_changed", json!({}));
     files
 }
+
+/// Settled chats that nothing has happened in for as long as the user keeps them go for good: what was said, what their AI kept
+/// of it, and their own work folder. Their work is committed on their branch first, as with any deleted chat, and a folder
+/// with files that are in no branch stays where it is. Never one that is open, pinned or archived, or a Bot's.
+pub(crate) fn sweep_settled(now: f64, days: u64) -> usize {
+    if days == 0 { return 0; }
+    let store = crate::chat_db::ChatDb::shared();
+    let mut gone = 0;
+    for id in store.settled_before(now - days as f64 * 86_400.0) {
+        if shutting() { break; }
+        if get(&id).is_some() || is_protected_standing_chat(&id) || crate::manager::is_manager(&id) || crate::bots::home_of(&id).is_some() { continue; }
+        let Some(rec) = store.read_meta(&id) else { continue };
+        if let Some((tree, ..)) = own_tree(None, &id) && crate::chat_tree::holds_own_files(&tree) && let Some(json) = &rec.tree_json { store.clear_tree_pointer(&id, json, false); }
+        if !delete_chat(&id) { continue; }
+        if let Some(s) = rec.session.as_deref().filter(|s| !store.session_shared(&id, s)) { crate::carry::erase(&rec.ai, s, rec.account_name.as_deref()); }
+        store.purge_chat(&id);
+        let _ = fs::remove_file(chat_file(&id));
+        let _ = fs::remove_file(paths::work("chats").join("deleted").join(format!("{id}.json")));
+        let _ = fs::remove_dir_all(carried_dir(&id));
+        crate::chat_index::note_deleted(&id);
+        gone += 1;
+    }
+    if gone > 0 { BUS.put("history_changed", json!({})); }
+    gone
+}
+static SWEEP: AtomicBool = AtomicBool::new(true);
+/// The setting changed: look now, and not only at the next full hour.
+pub fn sweep_settled_soon() { SWEEP.store(true, Ordering::Relaxed); }
 
 /// Permanently delete a non-persistent helper/subagent chat (open or saved).
 pub fn purge_helper(chat_id: &str) -> bool {
