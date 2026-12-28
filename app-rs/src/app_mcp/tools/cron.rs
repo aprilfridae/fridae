@@ -358,7 +358,13 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
             body.set("id", json!(existing.id));
             let mut out = change(Value::Object(body), "Could not update cronjob.")?;
             let by_it = |s: &crate::routines::Schedule| *s == crate::routines::Schedule::Webhook;
-            if let Some(hooked) = hooked { out["webhook"] = hooked.connect(&existing)?; }
+            if let Some(hooked) = hooked {
+                match hooked.connect(&existing) {
+                    Ok(hook) => out["webhook"] = hook,
+                    // (it keeps the times it had: with neither those nor an address it would never run)
+                    Err(e) => { crate::routines::api_post(&json!({"action": "update", "id": existing.id, "schedule": existing.schedule})); return Err(e); }
+                }
+            }
             // (from now on it goes by the clock: nobody outside starts it any more)
             else if by_it(&existing.schedule) && !reach.find(&existing.id)?.schedule.eq(&existing.schedule) { crate::server_hooks::delete_of_routine(&existing.id); }
             Ok(out)

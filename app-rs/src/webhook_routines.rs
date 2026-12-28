@@ -75,6 +75,8 @@ pub struct Waiting {
     /// Its run is being started. Not saved: when the app closes before it has begun, it still waits.
     #[serde(skip)]
     starting: bool,
+    /// Something of its run may have been done (`begin`). When the app closes from here on, it is not run again.
+    begun: bool,
 }
 
 impl Waiting {
@@ -205,8 +207,9 @@ pub fn tidy(hook: &mut InboundWebhook) {
 // ------------------------------------------------------------------------------------------------------ the payload
 
 /// The payload as JSON text: as it is, or out of the form GitHub sends unless told otherwise (`payload=...`).
+/// Only a body that begins so is that form: in JSON, `&payload=` is somebody's words, who must not get to write the event.
 fn unwrapped(raw: &[u8]) -> Cow<'_, [u8]> {
-    let form = str::from_utf8(raw).ok().and_then(|s| s.split('&').find_map(|kv| kv.strip_prefix("payload=")));
+    let form = str::from_utf8(raw).ok().and_then(|s| s.strip_prefix("payload=")?.split('&').next());
     form.map_or(Cow::Borrowed(raw), |p| Cow::Owned(rc::unescape_url(p, true).into_bytes()))
 }
 
@@ -228,6 +231,17 @@ fn values(payload: &Value, name: &str) -> Vec<String> {
     let mut out = Vec::new();
     find(payload, &name.split('.').collect::<Vec<_>>(), &mut out);
     out.into_iter().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).collect()
+}
+
+/// What the payload calls the delivery. Nothing, null or empty is no name: all that lack one would be the same.
+fn id_in(payload: &Value, name: &str) -> Option<String> {
+    let mut out = Vec::new();
+    find(payload, &name.split('.').collect::<Vec<_>>(), &mut out);
+    out.into_iter().find_map(|v| match v {
+        Value::String(s) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    })
 }
 
 /// `event` is what the sender's header calls it; a payload's own `event` counts when there is no such header.
@@ -302,7 +316,11 @@ fn fingerprint(s: &str) -> String { paths::sha256(s.as_bytes()).chars().take(32)
 impl Deliveries {
     fn open(path: PathBuf) -> Self {
         let saved = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).map_err(|_| backup_corrupt_bytes(&path, &bytes, true)).ok()).unwrap_or_default();
-        Self { path, hooks: saved.hooks.into_owned(), waiting: saved.waiting.into_owned() }
+        let mut d = Self { path, hooks: saved.hooks.into_owned(), waiting: saved.waiting.into_owned() };
+        // (the app closed while it ran: what it had done by then is not known, so it is not done again)
+        let begun: Vec<String> = d.waiting.iter().filter(|w| w.begun).map(|w| w.key.clone()).collect();
+        begun.iter().for_each(|key| d.ran(key));
+        d
     }
 
     /// Makes a change and saves it; one that cannot be saved is taken back.
@@ -319,7 +337,7 @@ impl Deliveries {
     fn arrive(&mut self, hook: &InboundWebhook, a: &Arrival) -> Result<Taken> {
         let raw = unwrapped(a.raw);
         let payload: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
-        let named_by = hook.replay_key.as_deref().and_then(|k| values(&payload, k).into_iter().next()).map(|v| ("field", v))
+        let named_by = hook.replay_key.as_deref().and_then(|k| id_in(&payload, k)).map(|v| ("field", v))
             .or_else(|| Some(("header", a.delivery.trim().to_string())).filter(|(_, v)| !v.is_empty()));
         let print = named_by.as_ref().map(|(from, v)| fingerprint(&format!("{from}:{v}")));
         let mut line = Delivery { at: a.now, event: server_hooks::sanitize_event_name(a.event), id: named_by.map(|(_, v)| sanitize_single_line(&v, 100)).unwrap_or_default(), ..Default::default() };
@@ -344,7 +362,7 @@ impl Deliveries {
             line.status = match &taken {
                 Taken::Queued => {
                     line.key = rc::random_hex(8);
-                    d.waiting.push(Waiting { key: line.key.clone(), hook: hook.id.clone(), routine, group, due: a.now + i64::from(hook.coalesce_seconds), expires, count: 1, parts: vec![part()], prints: print.iter().cloned().collect(), starting: false });
+                    d.waiting.push(Waiting { key: line.key.clone(), hook: hook.id.clone(), routine, group, due: a.now + i64::from(hook.coalesce_seconds), expires, count: 1, parts: vec![part()], prints: print.iter().cloned().collect(), starting: false, begun: false });
                     "queued"
                 }
                 Taken::Merged => {
@@ -405,15 +423,29 @@ impl Deliveries {
         (ready, next)
     }
 
-    /// Its run began, or never will and why.
+    fn ran(&mut self, key: &str) {
+        self.waiting.retain(|w| w.key != key);
+        self.say(key, "started", None);
+    }
+
+    /// From here on something of its run is done. Saved first: what cannot be is not to be done.
+    fn begin(&mut self, key: &str) -> Result {
+        self.keep(|d| d.waiting.iter_mut().filter(|w| w.key == key).for_each(|w| w.begun = true))
+    }
+
+    /// Its run began, or never will and why. Also when that cannot be saved: left here as starting, it would keep all
+    /// that comes after it from their runs. (The next change saves it, and until then `begin` is on file.)
     fn finish(&mut self, key: &str, failed: Option<&str>) -> Result {
-        self.keep(|d| if failed.is_some() { d.drop_unrun(key, "failed", failed) } else { d.waiting.retain(|w| w.key != key); d.say(key, "started", None) })
+        let change = |d: &mut Self| if failed.is_some() { d.drop_unrun(key, "failed", failed) } else { d.ran(key) };
+        let saved = self.keep(change);
+        if saved.is_err() { change(self); }
+        saved
     }
 
     /// It could not begin yet: it goes on waiting, in its place.
     fn put_back(&mut self, key: &str, until: i64) -> Result {
         // (first, and also when it cannot be saved: it must not stand as starting for good)
-        for w in self.waiting.iter_mut().filter(|w| w.key == key) { (w.starting, w.due) = (false, until); }
+        for w in self.waiting.iter_mut().filter(|w| w.key == key) { (w.starting, w.begun, w.due) = (false, false, until); }
         self.keep(|_| ())
     }
 
@@ -461,6 +493,7 @@ pub fn claim(free: &dyn Fn(&str) -> bool, now: f64) -> (Vec<Waiting>, Option<f64
     let (ready, next) = lock(&STORE).claim(free, now as i64);
     (ready, next.map(|t| t as f64))
 }
+pub fn begin(key: &str) -> Result { lock(&STORE).begin(key) }
 pub fn finish(key: &str, failed: Option<&str>) {
     let _ = lock(&STORE).finish(key, failed);
     server_hooks::notify_changed();
@@ -545,6 +578,54 @@ mod tests {
         let (mut d, h) = (store("form"), hook(json!({"filters": ["action = opened"]})));
         assert_eq!(d.arrive(&h, &sent("1", "payload=%7B%22action%22%3A%22opened%22%2C%22title%22%3A%22a+b%22%7D", 1_000)).unwrap(), Taken::Queued);
         assert!(d.waiting[0].text().contains(r#""title":"a b""#), "{}", d.waiting[0].text());
+    }
+
+    /// Anyone can write an issue or a comment. What they write must not become the event that the filters look at.
+    #[test]
+    fn words_in_a_signed_body_do_not_replace_it() {
+        let (mut d, h) = (store("smuggled"), hook(json!({"filters": ["sender.login = me"]})));
+        let body = r#"{"sender":{"login":"stranger"},"issue":{"body":"x &payload=%7B%22sender%22%3A%7B%22login%22%3A%22me%22%7D%7D& y"}}"#;
+        assert_eq!(d.arrive(&h, &sent("1", body, 1_000)).unwrap(), Taken::Filtered("sender.login = me".into()));
+        let link = r#"{"sender":{"login":"me"},"comment":{"body":"https://x.example/?a=1&payload=foo"}}"#;
+        assert_eq!(d.arrive(&h, &sent("2", link, 1_001)).unwrap(), Taken::Queued);
+        assert!(d.waiting[0].text().contains("x.example"));
+    }
+
+    #[test]
+    fn a_field_with_nothing_in_it_names_no_delivery() {
+        let (mut d, h) = (store("nameless"), hook(json!({"replay_key": "data.id"})));
+        for (n, raw) in [r#"{"data":{"id":null}}"#, r#"{"data":{"id":""}}"#, r#"{"data":{"id":{}}}"#].iter().enumerate() {
+            assert_eq!(d.arrive(&h, &sent(&format!("a{n}"), raw, 1_000)).unwrap(), Taken::Queued, "{raw}");
+            assert_eq!(d.arrive(&h, &sent(&format!("b{n}"), raw, 1_001)).unwrap(), Taken::Queued, "{raw}: another one");
+            assert_eq!(d.arrive(&h, &sent(&format!("b{n}"), raw, 1_002)).unwrap(), Taken::Duplicate, "{raw}: by its header");
+        }
+    }
+
+    #[test]
+    fn one_that_had_begun_is_not_run_again_after_the_app_closed() {
+        let (mut d, h) = (store("begun"), hook(json!({})));
+        for id in ["1", "2"] { d.arrive(&h, &sent(id, "{}", 1_000)).unwrap(); }
+        let first = d.claim(&|_| true, 1_001).0.remove(0);
+        assert_eq!(Deliveries::open(d.path.clone()).waiting.len(), 2, "not begun yet: it still waits");
+        d.begin(&first.key).unwrap();
+        let mut after = Deliveries::open(d.path.clone());
+        assert_eq!((after.waiting.len(), statuses(&after)), (1, vec!["queued".to_string(), "started".to_string()]));
+        assert_eq!(after.arrive(&h, &sent("1", "{}", 1_002)).unwrap(), Taken::Duplicate);
+        // it could not go on after all, and waits as before
+        d.put_back(&first.key, 1_010).unwrap();
+        assert_eq!(Deliveries::open(d.path.clone()).waiting.len(), 2);
+    }
+
+    #[test]
+    fn a_full_disk_does_not_keep_a_routine_from_what_comes_after() {
+        let (mut d, h) = (store("disk"), hook(json!({})));
+        for id in ["1", "2"] { d.arrive(&h, &sent(id, "{}", 1_000)).unwrap(); }
+        let first = d.claim(&|_| true, 1_001).0.remove(0);
+        let good = std::mem::replace(&mut d.path, { let folder = paths::test_dir("webhook-routines").join(format!("full-{}", rc::random_hex(4))); fs::create_dir_all(&folder).unwrap(); folder });
+        assert!(d.begin(&first.key).is_err() && !d.waiting[0].begun, "what cannot be noted is not to be done");
+        assert!(d.finish(&first.key, None).is_err());
+        assert_eq!((d.waiting.len(), d.claim(&|_| true, 1_002).0.len()), (1, 1), "the next one goes");
+        d.path = good;
     }
 
     #[test]

@@ -2758,8 +2758,8 @@ A project can have one chat that the user tells what they need, and that gets it
       so a delivery that was refused, left out, dropped or could not start may be sent again. The header is not part of what is
       signed: where somebody could replay a signed request under another ID, set `replay_key` to a field of the body.
     - What was accepted waits in `private_dir()/webhook-deliveries.json` (0600), written before the sender hears "ok", and the
-      watcher starts one run at a time for a routine. It leaves the file when its run has begun: closed before that, it runs
-      after the next start. A used-up AI holds it back; `max_age_minutes` (a day at first) drops it.
+      watcher starts one run at a time for a routine. It is noted as begun right before its command or its AI starts:
+      closed before that, it runs after the next start; closed later, it is not run a second time. A used-up AI holds it back; `max_age_minutes` (a day at first) drops it.
     - A webhook never gets a paused routine or one that gave up going again; only the user's own "run now" and resume do.
     - **GitHub is what it is made for.** `X-Hub-Signature-256` over the body as it came (JSON, or the form GitHub sends unless
       told otherwise), `X-GitHub-Delivery` to know a delivery again, `X-GitHub-Event` as the filters' `event`. Its hello (`ping`)

@@ -1742,9 +1742,10 @@ fn run_delivery(d: Waiting) {
         });
         webhook_routines::put_back(&d.key, until);
     } else {
-        match dispatch_routine(id, "webhook", Some(d.text())) {
+        let begin = || if agents::shutting() || webhook_routines::begin(&d.key).is_err() { Err(LATER.to_string()) } else { Ok(()) };
+        match dispatch_when(id, "webhook", Some(d.text()), &begin) {
             Ok(()) => webhook_routines::finish(&d.key, None),
-            Err(e) if e.starts_with(BUSY) || e == PAUSED => webhook_routines::put_back(&d.key, now + 5.0),
+            Err(e) if e.starts_with(BUSY) || e == PAUSED || e == LATER => webhook_routines::put_back(&d.key, now + 5.0),
             Err(e) => webhook_routines::finish(&d.key, Some(&e)),
         }
     }
@@ -1754,6 +1755,8 @@ fn run_delivery(d: Waiting) {
 /// Why a run cannot start now, though it can later.
 const BUSY: &str = "This routine is already";
 const PAUSED: &str = "This routine is paused.";
+/// The app is closing, or the delivery could not be noted as begun.
+const LATER: &str = "It waits for its run.";
 
 /// What a run is told besides its own task: the user's words for this one time, or what came from outside.
 fn extra_section(trigger: &str, extra: &str) -> String {
@@ -2032,7 +2035,11 @@ impl Drop for RunChat {
     fn drop(&mut self) { agents::remove_agent(&self.0); }
 }
 
-fn dispatch_routine(id: &str, trigger: &str, extra_prompt: Option<String>) -> Result {
+fn dispatch_routine(id: &str, trigger: &str, extra_prompt: Option<String>) -> Result { dispatch_when(id, trigger, extra_prompt, &|| Ok(())) }
+
+/// `begin` is asked right before the run does something that is not to be done twice: its command, then its AI's turn.
+/// When it says no, the routine is free again as if nothing had been.
+fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &dyn Fn() -> Result) -> Result {
     let now = paths::now_secs();
     let root = dir();
 
@@ -2097,9 +2104,18 @@ fn dispatch_routine(id: &str, trigger: &str, extra_prompt: Option<String>) -> Re
         (r.clone(), st.routines.clone())
     };
 
+    let begin = || begin().inspect_err(|_| {
+        update_routine_and_notify(&root, id, |r| {
+            let ours = r.running_chat_id.as_deref() == Some(&pending_tag);
+            if ours { r.running_chat_id = None; }
+            ours
+        });
+    });
+
     // Zero-token pre-check / script-only gate (runs off STATE lock before claiming any agent slot).
     let pre_check_res = if let Some(cmd) = routine_copy.pre_check.as_deref() {
         let cwd = routine_copy.project.as_deref().map(PathBuf::from).unwrap_or_else(paths::home_dir);
+        begin()?;
         let pc = run_pre_check(cmd, &cwd);
         if routine_copy.no_agent {
             let end = paths::now_secs();
@@ -2231,6 +2247,7 @@ fn dispatch_routine(id: &str, trigger: &str, extra_prompt: Option<String>) -> Re
     };
     let wt_branch_opt = worktree_info.as_ref().map(|(b, _)| b.clone());
 
+    begin()?;
     let agent = agents::new_routine_chat(&routine_copy.name, chat_project.clone(), routine_copy.ai.clone(), routine_copy.model.clone());
     let chat_id = agent.id.clone();
     let still_claimed = update_routine_and_notify(&root, id, |r| {
@@ -3289,6 +3306,20 @@ mod tests {
 
         api_post(&json!({"action": "delete", "id": id}));
         assert_eq!(deliver(&hook, &key, "d3", "{}").0, 404, "its address went with it");
+    }
+
+    #[test]
+    fn a_run_that_may_not_begin_does_nothing_and_leaves_the_routine_free() {
+        let (id, hook, key) = hooked("Not now");
+        deliver(&hook, &key, "1", "{}");
+        assert_eq!(dispatch_when(&id, "webhook", None, &|| Err(LATER.into())), Err(LATER.to_string()));
+        let r = find_by_id_or_name(&id, None).unwrap();
+        assert!(r.running_chat_id.is_none() && r.runs.is_empty() && r.consecutive_failures == 0);
+        // asked before the script has run, not after
+        let asked = std::cell::RefCell::new(Vec::new());
+        dispatch_when(&id, "webhook", None, &|| { asked.borrow_mut().push(runs(&id).len()); Ok(()) }).unwrap();
+        assert_eq!((asked.into_inner(), runs(&id).len()), (vec![0], 1));
+        api_post(&json!({"action": "delete", "id": id}));
     }
 
     #[test]

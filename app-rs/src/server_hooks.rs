@@ -1676,6 +1676,13 @@ pub(crate) fn delete_of_routine(routine: &str) {
 const MAX_WEBHOOK_FAILS: usize = 15;
 static WEBHOOK_RATE: rc::FailLimit = rc::FailLimit::new(secs(300), MAX_WEBHOOK_FAILS, 512);
 
+/// Whose failures count together: an address's for each webhook there is, and those at addresses there are none at.
+/// Behind a proxy everyone has the same address, and who only guesses must not get GitHub's own deliveries refused.
+pub fn webhook_rate_key(hook_id: &str, peer: &str) -> String {
+    let id = hook_id.trim();
+    if lock(&GLOBAL_STORE).inbound.iter().any(|h| h.id == id) { format!("{peer} {id}") } else { peer.to_string() }
+}
+
 /// Returns `true` if `peer` is within the dedicated inbound webhook failure rate limit
 /// (15 failures per 5 minutes -> `false` => HTTP 429). Isolated from `web_ui::WebState`.
 pub fn check_webhook_rate(peer: &str) -> bool { !WEBHOOK_RATE.reached(peer) }
@@ -3668,6 +3675,19 @@ mod tests {
         let (code, said) = handle_inbound_webhook("hk_orphan", &format!("Bearer {}", "k".repeat(20)), "", "", "push", "", b"{}");
         assert_eq!((code, said["task_id"].clone()), (410, Value::Null), "{said}");
         handle_post(&json!({"action": "delete_inbound", "id": "hk_orphan"}));
+    }
+
+    #[test]
+    fn who_guesses_addresses_does_not_shut_out_a_webhook_that_is_there() {
+        with_store(|s| s.inbound.push(InboundWebhook { id: "hk_there".into(), name: "There".into(), enabled: true, secret: "k".repeat(20), ..Default::default() }));
+        let proxy = format!("198.51.100.{}", rc::random_hex(2));
+        for n in 0..MAX_WEBHOOK_FAILS { record_webhook_failure(&webhook_rate_key(&format!("hk_guess{n}"), &proxy)); }
+        assert!(!check_webhook_rate(&webhook_rate_key("hk_other", &proxy)));
+        assert!(check_webhook_rate(&webhook_rate_key("hk_there", &proxy)));
+        // wrong keys for it do count
+        for _ in 0..MAX_WEBHOOK_FAILS { record_webhook_failure(&webhook_rate_key("hk_there", &proxy)); }
+        assert!(!check_webhook_rate(&webhook_rate_key("hk_there", &proxy)));
+        handle_post(&json!({"action": "delete_inbound", "id": "hk_there"}));
     }
 
     /// The example GitHub gives for checking one's own code (docs: Validating webhook deliveries).

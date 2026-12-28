@@ -1532,7 +1532,7 @@ fn handle_webhook(req: &mut Request, hook_id: &str, web: Option<&crate::web_ui::
     if let Some(ws) = web && !ws.host_allowed(head_str(req, "Host")) {
         return with_web_headers(forbidden());
     }
-    let peer = peer_rate_key(req);
+    let peer = crate::server_hooks::webhook_rate_key(hook_id, &peer_rate_key(req));
     if !crate::server_hooks::check_webhook_rate(&peer) {
         return wrap(refuse(429, "Too many webhook attempts. Wait a few minutes and try again."));
     }
