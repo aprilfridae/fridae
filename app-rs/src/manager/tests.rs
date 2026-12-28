@@ -790,3 +790,136 @@ fn a_deleted_project_starts_nothing_while_its_chats_are_stopped() {
     assert!(!fs::read_to_string(file()).unwrap().contains("manager-deleted"));
     assert!(bus_since(n).iter().any(|e| e["kind"] == "manager" && e["manager"]["on"] == false) && bus_since(n).iter().any(|e| e["kind"] == "projects_changed"));
 }
+
+/// A job whose chat asks the user something, by its own tool.
+fn asking_job(r: &Rig, title: &str) -> (Job, Arc<Agent>, String) {
+    let j = r.start(title, &[]);
+    let a = agents::get(&j.chat).unwrap();
+    a.set_running_for_test(true);
+    ok(&call(&a, "ask_user", json!({"question": "Stripe or Paddle?", "why": "It sets the fees.", "options": [{"label": "Stripe", "description": "Cheaper"}, {"label": "Paddle"}]})));
+    a.set_running_for_test(false);
+    let card = a.open_question().unwrap().text("card").to_string();
+    (j, a, card)
+}
+fn asks(r: &Rig) -> Vec<Value> { r.m().json()["asks"].as_array().unwrap().clone() }
+/// The asks in the last word the page got of this project's Bot since `n`.
+fn told_asks(r: &Rig, n: usize) -> Option<Vec<Value>> {
+    bus_since(n).iter().rev().find(|e| e["kind"] == "manager" && e["project"] == r.project.as_str()).map(|e| e["manager"]["asks"].as_array().unwrap().clone())
+}
+
+#[test]
+fn a_jobs_question_is_the_bots_to_show_and_is_answered_once() {
+    let _s = serial();
+    let r = Rig::new("asks");
+    assert!(asks(&r).is_empty());
+    let n = bus_len();
+    let (j, a, card) = asking_job(&r, "Payments");
+    let shown = told_asks(&r, n).expect("the page hears of it at once");
+    assert_eq!((shown.len(), &shown[0]["job"], &shown[0]["chat"], &shown[0]["kind"]), (1, &json!(j.id), &json!(j.chat), &json!("question")));
+    assert_eq!((shown[0]["card"].as_str(), shown[0]["title"].as_str(), shown[0]["question"].as_str(), shown[0]["why"].as_str()), (Some(card.as_str()), Some("Payments"), Some("Stripe or Paddle?"), Some("It sets the fees.")));
+    assert_eq!((shown[0]["options"][0]["label"].as_str(), shown[0]["other"].as_bool()), (Some("Stripe"), Some(true)));
+    let wait = shown[0]["in"].as_f64().unwrap();
+    assert!(wait > BOT_FIRST - 10.0 && wait <= BOT_FIRST, "the Bot may answer first: {wait}");
+    // a page that loads asks for the list and sees the same
+    let page = api_get();
+    let now = page["managers"].as_array().unwrap().iter().find(|m| m["chat"] == r.chat.as_str()).unwrap();
+    assert_eq!(now["asks"][0]["card"], card.as_str());
+    // answered from the Bot's chat, by the job's id: the job has it once, and nobody can answer it again from elsewhere
+    let n = bus_len();
+    let answer = |choice: &str| crate::app_mcp::tools::ask::answer(&json!({"chat": j.chat, "card": card, "choice": choice}));
+    assert_eq!(answer("Paddle")["ok"], true);
+    assert_eq!(answer("Stripe")["error"], "Already answered.");
+    until("the job to hear it", || a.last_user_text_for_test().as_deref() == Some("Answer: Paddle"));
+    until("the page to hear it is over", || told_asks(&r, n).is_some_and(|a| a.is_empty()));
+    assert_eq!(a.log_snapshot().iter().filter(|e| e["kind"] == "user").count(), 1);
+    until("the job to be idle", || !a.busy());
+}
+
+#[test]
+fn an_allow_card_of_a_job_shows_at_once_until_it_is_over() {
+    use crate::app_mcp::card::{self, Answer, CardSpec, tests::wait_event};
+    let _s = serial();
+    let r = Rig::new("allow");
+    let j = r.start("Tidy up", &[]);
+    let a = agents::get(&j.chat).unwrap();
+    a.set_running_for_test(true);
+    let ask = |ai: &'static str| {
+        let a = a.clone();
+        thread::spawn(move || card::ask(&a, ai, CardSpec { title: "Remove project".into(), text: "It goes to the trash.".into(), allow: "Remove it".into() }, &AtomicBool::new(false)))
+    };
+    let n = bus_len();
+    let held = ask("claude");
+    let id = wait_event(&a, "appcard", None).text("card").to_string();
+    until("the page to hear of it", || told_asks(&r, n).is_some_and(|a| a.len() == 1));
+    let shown = asks(&r).remove(0);
+    assert_eq!((shown["kind"].as_str(), shown["card"].as_str(), shown["title"].as_str(), shown["name"].as_str(), shown["text"].as_str(), shown["allow"].as_str(), shown["in"].as_f64()),
+        (Some("allow"), Some(id.as_str()), Some("Tidy up"), Some("Remove project"), Some("It goes to the trash."), Some("Remove it"), Some(0.0)));
+    // its id opens the door, so no AI is shown it
+    assert!(!overview(&r.project).to_string().contains(&id) && !read_ask(&r.project, &j.id).unwrap().to_string().contains(&id));
+    assert!(card::answer(&j.chat, &id, true));
+    assert_eq!(held.join().unwrap(), Answer::Allowed);
+    assert!(asks(&r).is_empty() && told_asks(&r, n).unwrap().is_empty());
+    // one that nobody answers in time goes too, on Gemini sooner
+    let n = bus_len();
+    let held = ask("gemini");
+    until("the page to hear of it", || told_asks(&r, n).is_some_and(|a| a.len() == 1));
+    assert_eq!(held.join().unwrap(), Answer::TimedOut);
+    assert!(asks(&r).is_empty() && told_asks(&r, n).unwrap().is_empty());
+    a.set_running_for_test(false);
+}
+
+#[test]
+fn asks_go_with_the_chat_and_only_a_jobs_are_shown() {
+    let _s = serial();
+    let r = Rig::new("asks-closed");
+    let lead = agents::get(&r.chat).unwrap();
+    lead.put_question(json!({"card": "qown", "question": "Mine?", "options": [], "state": "open"})).unwrap();
+    assert!(asks(&r).is_empty(), "the Bot's own question stands in its chat already");
+    let (j, _, _) = asking_job(&r, "Payments");
+    let n = bus_len();
+    assert_eq!(asks(&r).len(), 1);
+    agents::remove_agent(&j.chat);
+    assert!(asks(&r).is_empty() && told_asks(&r, n).unwrap().is_empty(), "a closed chat asks nothing");
+}
+
+#[test]
+fn the_report_leaves_the_question_to_the_card() {
+    let _s = serial();
+    let r = Rig::new("asks-report");
+    let (j, _, _) = asking_job(&r, "Payments");
+    chat_ended(&j.chat, &needs("Stripe or Paddle?"), "");
+    until("the manager to be told", || r.said_to(&r.chat).len() == 1);
+    let told = r.said_to(&r.chat).remove(0);
+    assert!(told.contains("The user sees this question as a card in your chat") && !told.contains("Stripe or Paddle?"), "{told}");
+}
+
+#[test]
+fn a_bot_answers_only_a_question_and_only_the_one_it_read() {
+    let _s = serial();
+    let r = Rig::new("asks-tool");
+    let (j, a, card) = asking_job(&r, "Payments");
+    let lead = agents::get(&r.chat).unwrap();
+    lead.set_running_for_test(true);
+    let tool = |args: Value| call(&lead, "project_manager", args);
+    let seen = ok(&tool(json!({"action": "card", "job": j.id})));
+    assert_eq!((seen["kind"].as_str(), seen["question"].as_str(), seen["card"].as_str(), seen["options"][1]["label"].as_str()), (Some("question"), Some("Stripe or Paddle?"), Some(card.as_str()), Some("Paddle")));
+    // while it is open its job is not done, also not by the Bot's word
+    assert!(err(&tool(json!({"action": "update", "job": j.id, "state": "done"}))).1.contains("question"));
+    assert!(err(&tool(json!({"action": "answer", "job": j.id, "card": "q-old", "choice": "Paddle"}))).1.contains("gone"));
+    assert!(err(&tool(json!({"action": "answer", "job": j.id, "card": card, "choice": "Klarna"}))).1.contains("not on the card"));
+    assert!(err(&tool(json!({"action": "answer", "job": j.id, "card": card}))).1.contains("choice"));
+    ok(&tool(json!({"action": "answer", "job": j.id, "card": card, "choice": "Paddle", "message": "They said so on Monday."})));
+    let q = a.question(&card).unwrap();
+    assert_eq!((q["state"].as_str(), q["answer"].as_str(), q["by"].as_str()), (Some("answered"), Some("Paddle: They said so on Monday."), Some(r.m().bot.name.as_str())));
+    until("the job to hear it", || a.last_user_text_for_test().as_deref() == Some("Answer: Paddle\n\nThey said so on Monday."));
+    assert_eq!(agents::sender_of(&a.last_user_event_for_test().unwrap()), Sender::Chat(r.chat.clone()), "in the Bot's name, not the user's");
+    assert!(err(&tool(json!({"action": "answer", "job": j.id, "card": card, "choice": "Stripe"}))).1.contains("Already answered"));
+    assert!(err(&tool(json!({"action": "card", "job": j.id}))).1.contains("asks nothing"));
+    // what the user put off stays put off
+    until("the job to be idle", || !a.busy());
+    a.put_question(json!({"card": "q9", "question": "Dark too?", "options": [{"label": "Yes"}, {"label": "No"}], "state": "open"})).unwrap();
+    a.set_question("q9", "skipped", json!({}));
+    assert!(err(&tool(json!({"action": "answer", "job": j.id, "card": "q9", "choice": "Yes"}))).1.contains("put that question off"));
+    lead.set_running_for_test(false);
+    until("the job to be idle", || !a.busy());
+}

@@ -2667,6 +2667,16 @@ A project can have one chat that the user tells what they need, and that gets it
   whose whole last reply it read inside such a turn counts as told too (`saw`), or the user would hear of it twice. A chat
   the user stopped is not reported. A job that stopped 12 times without a word from the user no longer wakes it, and nor
   does anything after 40 reports: AIs could go on all night.
+- **What a job asks shows in the manager's chat.** Its `ask_user` question and its Allow/Don't card (`Manager::asks`) are part of
+  the manager's own data, read from the job's chat and from `app_mcp/card.rs` each time, never from an open pane: a page that
+  loads later, a paired computer and a chat nobody has open all show the same. `asks_changed` tells the page when one comes or
+  goes. `ui/src/manager/Asks.tsx` draws one at a time over the jobs with the chat's own components (`Question`, `AppCard`), and
+  the answer goes to the job's chat by the same addresses, so it counts once wherever it is given.
+  - **An open question is not done**, whatever the chat's `STATUS:` line says (`after_turn`): the job is `needs`, and nothing that
+    comes `after` it starts. The manager can't call it done either (`still_asks`).
+  - **The manager has 30 seconds first** (`BOT_FIRST`, sent as `in`): it reads the question (`project_manager` action card) and
+    answers it (action answer) only with what the user already said. The answer stands under its own name (`by`). Allow cards
+    show at once, and no AI can press one or is shown its id.
 - **Work before it.** Each job has its own worktree, made from the main branch, so what an earlier job did is missing from it
   until that is merged. The later job is told which branches to merge first (`work_before`); what the earlier chat left
   uncommitted is committed on its own branch.

@@ -58,7 +58,7 @@ fn the_door_speaks_mcp_for_the_projects_it_manages() {
     assert_eq!(door::answer_for_test(S, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).0, 202);
     let names = || ask("tools/list", json!({}))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     let all = names();
-    assert!(all.len() == 2 + 22 + 8 && all[0] == "fridae_inbox", "{all:?}");
+    assert!(all.len() == 2 + 22 + 10 && all[0] == "fridae_inbox", "{all:?}");
     r.by_bot();
     assert_eq!(names(), all, "always the same list: it may be kept by the other side");
     let mine = crate::app_mcp::project_id(&r.project);
@@ -1240,4 +1240,26 @@ fn nothing_a_bot_says_is_lost_at_the_ends_of_a_turn() {
     manager::set_for_test(&json!({"project": r.project, "action": "set", "by": "fridae"}));
     let m = r.m();
     assert!(!m.there && m.bot.state.is_empty() && m.bot.made && m.json()["ready"] == true, "{m:?}");
+}
+
+#[test]
+fn grok_bot_reads_and_answers_a_jobs_question() {
+    let _s = serial();
+    let r = Rig::new("mcp-asks");
+    let _bot = connected(200);
+    r.by_bot();
+    let j = r.start("Payments", &[]);
+    let a = agents::get(&j.chat).unwrap();
+    a.put_question(json!({"card": "q7", "question": "Stripe or Paddle?", "options": [{"label": "Stripe"}, {"label": "Paddle"}], "other": false, "state": "open"})).unwrap();
+    let order = |name: &str, args: Value| door::order(S, &r.project, name, args, false);
+    assert_eq!(order("manager_card", json!({"job": j.id})).unwrap()["question"], "Stripe or Paddle?");
+    assert!(order("manager_update", json!({"job": j.id, "state": "done"})).is_err());
+    assert!(order("manager_answer", json!({"job": j.id, "card": "q7", "text": "Klarna"})).is_err(), "it takes only its choices");
+    order("manager_answer", json!({"job": j.id, "card": "q7", "choice": "Stripe"})).unwrap();
+    assert_eq!(a.question("q7").unwrap()["answer"], "Stripe");
+    until("the job to be idle", || a.last_user_text_for_test().is_some() && !a.busy());
+    // the same by the block that ends its message, and it is told what it asked to see
+    assert_eq!(grok::as_tool(&json!({"do": "card", "job": "j1"})).unwrap(), ("manager_card", json!({"job": "j1"}), false));
+    assert_eq!(grok::as_tool(&json!({"do": "answer", "job": "j1", "card": "q7", "choice": "Stripe"})).unwrap(), ("manager_answer", json!({"job": "j1", "card": "q7", "choice": "Stripe"}), false));
+    assert!(grok::tells(&json!({"do": "card"})) && !grok::tells(&json!({"do": "answer"})));
 }

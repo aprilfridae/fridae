@@ -60,19 +60,35 @@ pub fn wait_for(ai: &str) -> Duration {
     }
 }
 
-/// Waiting cards: card id → (its chat, the answer once given).
-static PENDING: Mutex<Option<HashMap<String, (String, Option<bool>)>>> = Mutex::new(None);
+/// A waiting card: its chat, what it says (a project's Bot shows its jobs' cards too: `crate::manager`), and the answer
+/// once given.
+struct Waiting { chat: String, spec: CardSpec, at: f64, answer: Option<bool> }
 
-fn pending<R>(f: impl FnOnce(&mut HashMap<String, (String, Option<bool>)>) -> R) -> R {
+/// By card id.
+static PENDING: Mutex<Option<HashMap<String, Waiting>>> = Mutex::new(None);
+
+fn pending<R>(f: impl FnOnce(&mut HashMap<String, Waiting>) -> R) -> R {
     f(lock(&PENDING).get_or_insert_with(HashMap::new))
+}
+
+/// The cards that wait for the user in a chat, the oldest first: id and words. The id is for the page alone, never for an AI:
+/// whoever has it can press the button.
+pub fn waiting(chat: &str) -> Vec<(String, CardSpec)> {
+    let mut found: Vec<(f64, String, CardSpec)> = pending(|p| p.iter().filter(|(_, w)| w.chat == chat && w.answer.is_none()).map(|(id, w)| (w.at, id.clone(), w.spec.clone())).collect());
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.into_iter().map(|(_, id, spec)| (id, spec)).collect()
 }
 
 /// Shows the card in the chat and holds the call until the user answers, the run ends, the call is cancelled, or the
 /// wait runs out. Always closes the card (`appcard_done`).
 pub fn ask(agent: &Arc<agents::Agent>, ai: &str, spec: CardSpec, cancelled: &AtomicBool) -> Answer {
     let card = rc::random_hex(16);
-    pending(|p| p.insert(card.clone(), (agent.id.clone(), None)));
-    let mut shown = json!({"card": card, "title": spec.title, "text": spec.text, "allow": spec.allow});
+    let mut shown = json!({"title": spec.title, "text": spec.text, "allow": spec.allow});
+    // (as every event of a chat is, since a Bot's chat shows this copy)
+    super::keys::global().redact_value(&mut shown);
+    let kept = CardSpec { title: shown.text("title").into(), text: shown.text("text").into(), allow: shown.text("allow").into() };
+    pending(|p| p.insert(card.clone(), Waiting { chat: agent.id.clone(), spec: kept, at: paths::now_secs(), answer: None }));
+    shown["card"] = json!(card);
     // the page takes a card in a chat that is not at work for one left over from an earlier run: not a bot's
     if ai == crate::bots::AI { shown["outside"] = json!(true); }
     agent.put("appcard", shown);
@@ -85,7 +101,7 @@ pub fn ask(agent: &Arc<agents::Agent>, ai: &str, spec: CardSpec, cancelled: &Ato
         if cancelled.get() || agent.is_closed() || run_over {
             break Answer::Cancelled;
         }
-        match pending(|p| p.get(&card).and_then(|(_, a)| *a)) {
+        match pending(|p| p.get(&card).and_then(|w| w.answer)) {
             Some(true) => break Answer::Allowed,
             Some(false) => break Answer::Declined,
             None => {}
@@ -103,8 +119,8 @@ pub fn ask(agent: &Arc<agents::Agent>, ai: &str, spec: CardSpec, cancelled: &Ato
 /// The user pressed a card's button (`POST /api/app-card`). False when no such card waits in that chat.
 pub fn answer(agent_id: &str, card_id: &str, allow: bool) -> bool {
     pending(|p| match p.get_mut(card_id) {
-        Some((chat, slot @ None)) if chat == agent_id => {
-            *slot = Some(allow);
+        Some(w) if w.chat == agent_id && w.answer.is_none() => {
+            w.answer = Some(allow);
             true
         }
         _ => false,
@@ -210,6 +226,23 @@ pub(crate) mod tests {
         assert!(!answer(&a.id, "0123456789abcdef0123456789abcdef", true));
         assert!(pending_for_test(&id), "still waiting");
         assert!(answer(&a.id, &id, false));
+        assert_eq!(h.join().unwrap(), Answer::Declined);
+        drop_chat(&a);
+    }
+
+    #[test]
+    fn what_is_kept_of_a_card_holds_no_key() {
+        let a = test_chat("claude");
+        a.set_running_for_test(true);
+        let raw = crate::app_mcp::keys::global().prepare(&a.id, "claude", false).raw;
+        let b = a.clone();
+        let words = CardSpec { title: "Rename project".into(), text: format!("Rename it to {raw}."), allow: "Rename it".into() };
+        let h = thread::spawn(move || ask(&b, "claude", words, &AtomicBool::new(false)));
+        let id = wait_event(&a, "appcard", None)["card"].as_str().unwrap().to_string();
+        let kept = waiting(&a.id);
+        assert_eq!((kept.len(), kept[0].0.as_str(), kept[0].1.title.as_str()), (1, id.as_str(), "Rename project"));
+        assert!(!kept[0].1.text.contains(&raw), "a Bot's chat shows this copy");
+        assert!(answer(&a.id, &id, false) && waiting(&a.id).is_empty(), "an answered card waits for nobody");
         assert_eq!(h.join().unwrap(), Answer::Declined);
         drop_chat(&a);
     }

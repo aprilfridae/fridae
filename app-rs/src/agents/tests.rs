@@ -5094,3 +5094,52 @@ fn settled_chats_go_for_good_after_their_time_and_no_others() {
     for id in [&open.id, &pinned.id, &kept.id] { delete_chat(id); store.purge_chat(id); }
     let _ = fs::remove_dir_all(&config);
 }
+
+// ---------------------------------------------------------------------- a job of a project's Bot that asks the user
+
+/// A turn's end after `text`, as an AI's own process reports it.
+fn turn_ends_with(a: &Arc<Agent>, text: &str) {
+    a.put("text", json!({"text": text}));
+    a.after_turn("claude", TurnEnd { got_result: true, ..TurnEnd::default() }, "", Some((true, 0)), false);
+}
+fn asks_paddle(a: &Agent) {
+    a.put_question(json!({"card": "q1", "question": "Stripe or Paddle?", "options": [{"label": "Stripe"}, {"label": "Paddle"}], "other": true, "state": "open"})).unwrap();
+}
+
+#[test]
+fn a_job_with_an_open_question_is_not_done_whatever_its_last_line_says() {
+    use crate::manager::{NEEDS, WAITING, tests::Rig};
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = Rig::new("asked-done");
+    let a = r.start("Payments", &[]);
+    let b = r.start("Checkout page", &[&a.id]);
+    let chat = get(&a.chat).unwrap();
+    for last in ["I need to know one thing.\nSTATUS: DONE", "I need to know one thing.", "STATUS: NEEDS YOU: something else"] {
+        if chat.open_question().is_none() { asks_paddle(&chat); }
+        turn_ends_with(&chat, last);
+        assert_eq!((r.job(&a.id).state.as_str(), r.job(&a.id).note.as_str()), (NEEDS, "Stripe or Paddle?"), "{last}");
+        // the Bot looks at it and ends its turn: nothing that comes after may start
+        crate::manager::chat_ended(&r.chat, &crate::alerts::Outcome::Done, "It asks you something.");
+        assert!(r.job(&b.id).state == WAITING && !r.job(&a.id).checked, "{last}");
+    }
+    // answered, "done" is done again
+    chat.set_question("q1", "answered", json!({"answer": "Stripe"}));
+    turn_ends_with(&chat, "Stripe is in.\nSTATUS: DONE");
+    assert_eq!(r.job(&a.id).state, crate::manager::DONE);
+}
+
+#[test]
+fn a_job_that_hit_its_plans_limit_says_so() {
+    use crate::manager::{STOPPED, tests::Rig};
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = Rig::new("used-up");
+    let j = r.start("Search page", &[]);
+    let chat = get(&j.chat).unwrap();
+    chat.lock().accounts_for_test = Some(crate::accounts::StandIn::default());
+    let mut t = TurnEnd { got_result: true, ..TurnEnd::default() };
+    chat.record_result_failure("claude", "You've hit your weekly limit \u{b7} resets Friday 9am", &mut t);
+    let stopped = chat.turn_over_at("claude", &t);
+    chat.after_turn("claude", t, "", Some((false, 1)), stopped);
+    assert_eq!(r.job(&j.id).state, STOPPED, "it does not look busy");
+    assert!(r.job(&j.id).note.contains("weekly limit"), "{}", r.job(&j.id).note);
+}

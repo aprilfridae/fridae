@@ -3488,6 +3488,7 @@ fn patch_question_card(card: &mut Value, state: &str, extra: &Value, strip_kind:
         }
         obj.remove("answer");
         obj.remove("in_chat");
+        obj.remove("by");
         for (k, v) in extra.as_object().into_iter().flatten() {
             obj.insert(k.clone(), v.clone());
         }
@@ -4726,6 +4727,8 @@ impl Agent {
         if became_idle {
             notify_turn_idle();
         }
+        // (nothing of this chat is held here: the managers are held while they look at chats)
+        if matches!(kind, "question" | "appcard" | "appcard_done") { crate::manager::asks_changed(&self.id); }
         let save_sync = || {
             self.save();
             if first_user {
@@ -8046,10 +8049,14 @@ impl Agent {
         {
             use crate::alerts::Outcome;
             let first = board::gist(reply.trim_start(), 200);
+            // what it asked by a card is open, whatever its last line says: it is not done before that is answered
+            let asked = self.open_question().map(|q| q.text("question").to_string());
             let (column, note, outcome) = if !held.is_empty() || carry_on.is_some() {
                 ("doing", None, Outcome::Going)
             } else if stopped {
                 ("todo", Some("Stopped before it finished.".to_string()), Outcome::Stopped)
+            } else if let Some(q) = asked.filter(|_| got_result && !result_error) {
+                ("needs", Some(q.clone()), Outcome::Needs(q))
             } else if said.starts_with("STATUS: NEEDS YOU") {
                 let why = last_line.splitn(2, ':').nth(1).and_then(|r| r.splitn(2, ':').nth(1)).unwrap_or("").trim().to_string();
                 ("needs", Some(why.clone()), Outcome::Needs(why))
