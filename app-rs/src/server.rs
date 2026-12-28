@@ -1539,7 +1539,7 @@ fn handle_webhook(req: &mut Request, hook_id: &str, web: Option<&crate::web_ui::
     let mut raw = Vec::new();
     let _ = req.as_reader().take(crate::server_hooks::MAX_RAW_WEBHOOK_BYTES as u64 + 1).read_to_end(&mut raw);
     if raw.len() > crate::server_hooks::MAX_RAW_WEBHOOK_BYTES {
-        return wrap(refuse(413, "Webhook payload exceeds 256 KB limit."));
+        return wrap(refuse(413, "Webhook payload too large (max 4 MB)."));
     }
     let event_hdr = ["X-GitHub-Event", "X-Hook-Event", "X-Event"].into_iter().map(|h| head_str(req, h)).find(|v| !v.is_empty()).unwrap_or("");
     // (what each calls the delivery, the same when it is sent again; GitHub, Gitea, GitLab, Standard Webhooks, Svix, Shopify)
@@ -2335,10 +2335,14 @@ mod tests {
         assert_eq!(send(key, "g-1", r#"{"action":"opened"}"#), (200, json!("queued")));
         assert_eq!(send(key, "g-1", r#"{"action":"opened"}"#), (200, json!("duplicate")));
         assert_eq!(send(key, "g-2", r#"{"action":"closed"}"#), (200, json!("filtered")));
+        // a push of many commits is no small one, and GitHub does not try again by itself
+        let long = |bytes: usize| format!(r#"{{"action":"opened","commits":"{}"}}"#, "x".repeat(bytes));
+        assert_eq!(send(key, "g-3", &long(3_000_000)), (200, json!("queued")));
+        assert_eq!(send(key, "g-4", &long(crate::server_hooks::MAX_RAW_WEBHOOK_BYTES)).0, 413);
 
         let all = crate::server_hooks::list_json();
         let shown = all.items("inbound").find(|h| h["id"] == hook["hook"]["id"]).unwrap();
-        assert_eq!((shown["waiting"].clone(), shown.items("deliveries").map(|d| d.text("status")).collect::<Vec<_>>()), (json!(1), vec!["filtered", "duplicate", "queued"]));
+        assert_eq!((shown["waiting"].clone(), shown.items("deliveries").map(|d| d.text("status")).collect::<Vec<_>>()), (json!(2), vec!["queued", "filtered", "duplicate", "queued"]));
         assert!(!all.to_string().contains(key) && all.items("routines").any(|r| r["id"] == job.as_str() && r["name"] == "Over HTTP"));
         crate::routines::api_post(&json!({"action": "delete", "id": job}));
         server.unblock();

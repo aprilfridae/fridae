@@ -56,7 +56,8 @@ pub const MAX_NAME_CHARS: usize = 80;
 pub const MAX_DESCRIPTION_CHARS: usize = 400;
 pub const MAX_TEMPLATE_CHARS: usize = 4_000;
 pub const MAX_WEBHOOK_PAYLOAD_CHARS: usize = 8_000;
-pub const MAX_RAW_WEBHOOK_BYTES: usize = 256 * 1024;
+/// Room for GitHub's longest push (2,048 commits). It does not send again by itself what was refused.
+pub const MAX_RAW_WEBHOOK_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_URL_CHARS: usize = 2_048;
 pub const MAX_ARGS: usize = 64;
 pub const MAX_ENV_ENTRIES: usize = 64;
@@ -1528,7 +1529,7 @@ fn authenticate<'a>(
     if raw_body.len() > MAX_RAW_WEBHOOK_BYTES {
         return Err((
             413,
-            err_json("Webhook payload too large (max 256 KiB)."),
+            err_json("Webhook payload too large (max 4 MB)."),
         ));
     }
     let key = hook_id.trim();

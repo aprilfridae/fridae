@@ -267,6 +267,34 @@ fn without_ballast(v: &Value) -> Value {
     }
 }
 
+/// Its long texts end after so many characters, and of its long lists the last things stay (a push has its newest commit last).
+fn shortened(v: &Value, chars: usize, items: usize) -> Value {
+    match v {
+        Value::String(s) => match s.chars().count() {
+            n if n > chars => json!(format!("{} [{} more characters]", s.chars().take(chars).collect::<String>(), n - chars)),
+            _ => v.clone(),
+        },
+        Value::Array(all) => {
+            let gone = all.len().saturating_sub(items);
+            (gone > 0).then(|| json!(format!("[{gone} earlier ones left out]"))).into_iter().chain(all[gone..].iter().map(|v| shortened(v, chars, items))).collect()
+        }
+        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), shortened(v, chars, items))).collect()),
+        _ => v.clone(),
+    }
+}
+
+/// GitHub's payload in words that a run gets whole. Cut off at the end instead, a pull request with a long description
+/// would lose its title and its address, and a long push its branch.
+fn facts(payload: &Value) -> String {
+    let (all, most) = (without_ballast(payload), server_hooks::MAX_WEBHOOK_PAYLOAD_CHARS - 200);
+    let mut said = all.to_string();
+    for (chars, items) in [(5_000, 60), (2_500, 30), (1_000, 20), (400, 12), (150, 6)] {
+        if said.chars().count() <= most { break; }
+        said = shortened(&all, chars, items).to_string();
+    }
+    said
+}
+
 fn fingerprint(s: &str) -> String { paths::sha256(s.as_bytes()).chars().take(32).collect() }
 
 // ------------------------------------------------------------------------------------------------- what is kept
@@ -311,7 +339,7 @@ impl Deliveries {
 
         self.keep(|d| {
             let expires = (hook.max_age_minutes > 0).then(|| a.now + i64::from(hook.max_age_minutes) * 60);
-            let told = if from_github(&payload) { Cow::Owned(without_ballast(&payload).to_string().into_bytes()) } else { raw.clone() };
+            let told = if from_github(&payload) { Cow::Owned(facts(&payload).into_bytes()) } else { raw.clone() };
             let part = || server_hooks::render_webhook_prompt(&hook.prompt_template, a.event, &told);
             line.status = match &taken {
                 Taken::Queued => {
@@ -732,5 +760,27 @@ mod tests {
         assert!((0..15).all(|n| text.contains(&format!("Change number {n}")) && text.contains(&format!("src/file{n}.rs"))) && !text.contains("a@example.com"), "{text}");
         // what is not GitHub's stays as it came
         assert!(told("x", r#"{"url":"https://a.example","email":"b@c.example"}"#).contains(r#"{"url":"https://a.example","email":"b@c.example"}"#));
+    }
+
+    /// Dependabot writes 40,000 characters under a pull request, and a branch brought up to date can push hundreds of commits.
+    #[test]
+    fn a_long_event_from_github_keeps_its_facts() {
+        let told = |event: &str, raw: &Value| { let mut d = store("long"); d.arrive(&hook(json!({})), &Arrival { event, ..sent("1", &raw.to_string(), 1_000) }).unwrap(); d.waiting[0].text() };
+        let mut pull: Value = serde_json::from_str(github("pull_request")).unwrap();
+        pull["pull_request"]["body"] = json!(format!("Bumps left-pad.{}", " Changelog é".repeat(4_000)));
+        let text = told("pull_request", &pull);
+        for fact in ["Bumps left-pad.", "Update the README with new information.", r#""number":2"#, r#""ref":"changes""#, "https://github.com/Codertocat/Hello-World/pull/2", r#""full_name":"Codertocat/Hello-World""#, "more characters]"] {
+            assert!(text.contains(fact), "lacks {fact}: {text}");
+        }
+        assert!(!text.contains("[truncated]"), "{text}");
+
+        let mut push: Value = serde_json::from_str(github("push")).unwrap();
+        push["ref"] = json!("refs/heads/main");
+        push["commits"] = (0..900).map(|n| json!({"id": format!("{n:040}"), "message": format!("Change number {n}\n\n{}", "Why it was made. ".repeat(30)), "timestamp": "2026-12-28T12:00:00Z", "author": {"name": "A"}, "modified": [format!("src/file{n}.rs")]})).collect();
+        let text = told("push", &push);
+        for fact in ["Change number 899", "src/file899.rs", "earlier ones left out]", r#""ref":"refs/heads/main""#, r#""full_name":"Codertocat/Hello-World""#] {
+            assert!(text.contains(fact), "lacks {fact}: {text}");
+        }
+        assert!(!text.contains("[truncated]"), "{text}");
     }
 }

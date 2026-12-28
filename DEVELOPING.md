@@ -2764,7 +2764,9 @@ A project can have one chat that the user tells what they need, and that gets it
     - **GitHub is what it is made for.** `X-Hub-Signature-256` over the body as it came (JSON, or the form GitHub sends unless
       told otherwise), `X-GitHub-Delivery` to know a delivery again, `X-GitHub-Event` as the filters' `event`. Its hello (`ping`)
       is answered and starts nothing. A run gets the payload `without_ballast`: a pull request's 24 KB are 1.5 KB of facts, and
-      whole it would be cut off before a push's commits. Filters see all of it. The form's choices (`GITHUB` in `webhookForm.ts`:
+      whole it would be cut off before a push's commits. What is still too long after that
+      (`facts`) loses the end of its long texts and the oldest of its long lists, never its title, address or branch. A body
+      may have 4 MB. Filters see all of it. The form's choices (`GITHUB` in `webhookForm.ts`:
       pull requests, issues, comments, failed checks, pushes to main) are tried in `webhook_routines.rs` against GitHub's own examples
       (`app-rs/tests/github`). "Redeliver" in GitHub sends the same ID: one that ran does not run again.
     - What a run does in GitHub under the user's name (a comment, a push) is an event too. A routine that comments and starts on
