@@ -1,236 +1,236 @@
 {
-  "built_at": 1798500084,
+  "built_at": 1798501311,
   "files": {
     "app.css": {
-      "sha256": "d2ba33763ddf32521f698a63d781f0623feadd8ef234d1fe4082ccfdac61db75",
-      "size": 328150
+      "sha256": "6788a0faf9a0ca9bbb5895b50318a6512e9f3ae9662354aa7a6661e4049a1e2f",
+      "size": 328512
     },
     "app.js": {
-      "sha256": "487edaa4bdaea22876c9e45ff8299fccbb25af3af6f0c03396b236479ed141da",
+      "sha256": "bb1c63ed50897ca2801efea944cc5d0549b707fe4819a08a57de97e2ddf64f63",
       "size": 36
     },
-    "chunks/About-V6CWK7SD.js": {
-      "sha256": "784dc09f69726c3535bb1583e2358dce711bc108248022d282ff2707eb568e3d",
+    "chunks/About-7MVHYSXF.js": {
+      "sha256": "1489d70fd4d31aeffb2cfbe972c2d872c91d69b7b0b2a0e63cc5385de302d7e8",
       "size": 5993
     },
-    "chunks/AboutYou-MWJADO5E.js": {
-      "sha256": "f9f9c6c85a4e1516c61504785580b76550b6f71e75c5f943cdbeb66995c581be",
+    "chunks/AboutYou-JBX6S33N.js": {
+      "sha256": "2bf40aa676e3a7310fdbed75a357d88d29c17c5ac23064a44bd5181319d77a15",
       "size": 142
     },
-    "chunks/Appearance-IG6RGAV5.js": {
-      "sha256": "c180f233d542b20a63afcec9e1860dd3748d712dfa039e2178de21c4616b8af0",
+    "chunks/Appearance-POCVRN4I.js": {
+      "sha256": "f9d3e7d4598c44ae95d4ef4df9e84cad10ae73422f3a3508105544d278a8d3bd",
       "size": 7825
     },
-    "chunks/Changes-6WITN5TQ.js": {
-      "sha256": "bbf808bc68296a0addef60f318b180fe02d806cb464d67c7257b3c21ba9b5fd2",
+    "chunks/Changes-7RBWAL2W.js": {
+      "sha256": "f4387b616d738d59d60d06772bf2ec488c8bb1152f21334fa9ede52782e09c40",
       "size": 32559
     },
-    "chunks/Chats-KKBQWAGH.js": {
-      "sha256": "fd90245dcc9d209bcb2d119533669db23c628d3d7ff26667a2dbfc51c8628ef4",
+    "chunks/Chats-XKJHE7TL.js": {
+      "sha256": "242eab552e28a3cddc59c75075b380e85dad3722d1965341634b0e2298091e22",
       "size": 240
     },
-    "chunks/Connections-PAECII52.js": {
-      "sha256": "84fca371f64b918a99a4a95b452a3de7af452dfe5c37bba45d81fc406c2d47bc",
+    "chunks/Connections-ZQZK4XZ2.js": {
+      "sha256": "2f88a9e5521ddf623d53cb6aa8ef949ccac6ee5a5f4d5d68cb5fe1df07d954c6",
       "size": 16201
     },
-    "chunks/Find-MMI3SFII.js": {
-      "sha256": "fdce35115ec0dc7f1b579146108f84ce9a27714e8c5c28824df1f3dcb716ddd3",
+    "chunks/Find-4NVJOR4P.js": {
+      "sha256": "1e6a240aa1b637580dbc078430ed9887c70ad3242b8c40c146d7f9626ccf4199",
       "size": 4246
     },
-    "chunks/History-2ZM5NKEH.js": {
-      "sha256": "036abc28b4dc46aaa2e342b1b1d29f7a153db935bbb86e9b3ebfc1cbf73b503f",
+    "chunks/History-EJNNFOD2.js": {
+      "sha256": "cfee88f72aec49cccf839af1e2dd846ec0f062ac9ac832dc7d8cfb870114a747",
       "size": 3585
     },
-    "chunks/ImportChats-EWINEENW.js": {
-      "sha256": "8e20f1cb2546fe5ba553137709c0dfb2b2e72027b9f5275ccfd6d4232d40bc91",
+    "chunks/ImportChats-RBZIDCTP.js": {
+      "sha256": "8379be2306b2995bcc47d120f26b14e060ca387aa47351d5d5f09a10d490fadc",
       "size": 11491
     },
-    "chunks/IntegrationsTab-CJDGHHGL.js": {
-      "sha256": "6793440449d1471010f167245cb5381cad91cff8b8a93f74ac961b9f92e2f6cc",
+    "chunks/IntegrationsTab-NOINMKPZ.js": {
+      "sha256": "01d8aab997e0c1de7cc67897c94893d8015fc7691522124a84ccd58ece15fb8e",
       "size": 29218
     },
-    "chunks/Issues-B6OFV76U.js": {
-      "sha256": "bd3271e5571140af6cce5f9355eb89d30c522cd5b5d104de28bfbfba990144b0",
+    "chunks/Issues-NCT4GWUD.js": {
+      "sha256": "efa2400b149c5144b4a32ef5b91646680936858f38917c4c6177b8617b9a10c7",
       "size": 6083
     },
-    "chunks/Knowledge-6MBKHWMY.js": {
-      "sha256": "d45a5b13cef6b3e750f4a179107e3385115cff8e863dfc034a728ce564f2c24b",
+    "chunks/Knowledge-NXZQISPI.js": {
+      "sha256": "6849d5f5fb825df1b3d31a69bb9a9639ca1e7f3365227c5745f246ace818dea3",
       "size": 229
     },
-    "chunks/Learning-GXVQTQQE.js": {
-      "sha256": "bfee2bbdc1b2afb4be2694f95f836ef09a49da79464287857975c3df1d8ed69f",
+    "chunks/Learning-LJ5W6DEO.js": {
+      "sha256": "85e30a15986af7b96a424a0f6397f26b35ecbc972c28c127c3227c6aa0d2055b",
       "size": 5788
     },
-    "chunks/Lightbox-JMIX34LJ.js": {
-      "sha256": "97714c865a1100c20d94cb674f9b27e4ac3b905c3027b1d67f3424d003b71331",
+    "chunks/Lightbox-UCB7KNGH.js": {
+      "sha256": "41dfaa2f106eaea01e2e97a2b5957470dcdce804584ebcef723eae63724be8a6",
       "size": 1757
     },
-    "chunks/MemoryPanel-R5SHSALM.js": {
-      "sha256": "6cce37ba5505cfe631f4c3cc1af8e60d8fa0eb8a944c3738b7ffddc9377425c0",
+    "chunks/MemoryPanel-FNPK3VAO.js": {
+      "sha256": "77c45dc144776511a8fb30d48fea7d3e5f0955b559d667ff55966ea532e60153",
       "size": 6109
     },
-    "chunks/NewProject-LE5SYCC2.js": {
-      "sha256": "1b3580ea78f0dec168a045d2a5415deb463d895dbd17a970745b74ba5da492cc",
+    "chunks/NewProject-RHF4QYDR.js": {
+      "sha256": "caeaae72745a63b62180f88019cfa85f29a53dec99f9e7f24393c3d0ce2e6183",
       "size": 215
     },
-    "chunks/OvNav-Q7W2PJEC.js": {
-      "sha256": "13f2f638ec22e7c1690228735e7d1671abbd3eef7d1cc52c3e887d7baa8c0211",
+    "chunks/OvNav-46WK2AME.js": {
+      "sha256": "7da280627c066bc6f1c415ee6d51cf748175f5b15ec201262f16df44b9c959cd",
       "size": 1890
     },
-    "chunks/Overview-WDT2CFAP.js": {
-      "sha256": "a8b1b4b46b6e2725c5b2e42c79c517d1eb84c9e29d393ee39c585449d3d84daa",
+    "chunks/Overview-7HE6ZYA7.js": {
+      "sha256": "d826fa9f23e41daab3a13663b39419018f71e8d2ca9b90e1d47471e91ac4c3f2",
       "size": 5198
     },
-    "chunks/Pair-SYFE6WOZ.js": {
-      "sha256": "c1dad1dcd12afd2db0893bdec616153771641cee97e4794008e32585f58fb9ca",
+    "chunks/Pair-H53QSIT7.js": {
+      "sha256": "5fede9492e4efbdfec3be7f8fa04e232755e8f728a0af05fd5fa6df16b41bddd",
       "size": 148
     },
-    "chunks/Palette-7FUH2GT3.js": {
-      "sha256": "f42aa8f7f5c5737b825a3dbaa7a9c0bfb2e45f900a408e515ff28b0511017a04",
+    "chunks/Palette-P33NQX5G.js": {
+      "sha256": "63f677d53866102cbf382955ec5ce444b54cdc451c780590c34158253396871f",
       "size": 14392
     },
-    "chunks/Project-PIZ3DQHO.js": {
-      "sha256": "baa8e52c3f581f453b9174dc25a4878b071bc29ae17f6c74a2983c04b8a4440d",
+    "chunks/Project-TMD7AXCF.js": {
+      "sha256": "08942e8ec19d4aa007c4e21493b5f79886a452372607162be9f4285ed5e66579",
       "size": 11688
     },
-    "chunks/PromoNav-VQBLGDPW.js": {
-      "sha256": "36abd1341f1e0f7ded1569c88ae878fc142cb276037646a9ed5f168630aed4c0",
+    "chunks/PromoNav-H4XOVFRV.js": {
+      "sha256": "cc2a6f263a63db67ac1a402a618e33b663e2102b7d59885fff5f17d14a737262",
       "size": 147
     },
-    "chunks/Promos-RSPKMZ4W.js": {
-      "sha256": "fbf5ea218a320108663ef0ea5d02ec31ab11eaa04502fc46be075826921c3fdd",
+    "chunks/Promos-GOYTGSPP.js": {
+      "sha256": "64bcef7a265da4f690737e313f942ef21a6ad13f19ee827697969884b5518efe",
       "size": 34455
     },
-    "chunks/Rag-LZ37JEB7.js": {
-      "sha256": "bd12d994b50fde5d19c99286d1dda61e98e94c3792293ec976c9ad886dfa7038",
+    "chunks/Rag-SBF7I3HY.js": {
+      "sha256": "e7b47e7d973f9767ff4667f089ced36c2e7bda89113e076417b18190fcf80e7e",
       "size": 8936
     },
-    "chunks/Remote-XPXW2KQN.js": {
-      "sha256": "804825cac17e43d8cc1a227f25a46a0f99b78a2f98d852f66adc0b1636a455cd",
+    "chunks/Remote-YT4CHKPV.js": {
+      "sha256": "32af7e7730b61dbdf0607d3412c6f002c90bf0af50b77ccc7d8e65b779a32f9d",
       "size": 3888
     },
-    "chunks/Settings-P5U7KDQN.js": {
-      "sha256": "1f2ea0098f3df74bd2673b966cd6bc13bb72a03eda22c07472f3721040ba297d",
+    "chunks/Settings-QPU5QBX2.js": {
+      "sha256": "b93c07fe6dc035662df0239ee50a6ac980e34318ae15c2a5398a0342ccf1546b",
       "size": 42128
     },
-    "chunks/SetupWizard-DYV4W3OL.js": {
-      "sha256": "38997e62b37a7dc6abcc31d163b4de588160c89962a659028720ad11422dc933",
+    "chunks/SetupWizard-VGXYHJRB.js": {
+      "sha256": "b88cf982245e7913aec8346bca46b2940dc9df4ff55c0dbb42911e538268aadc",
       "size": 14275
     },
-    "chunks/Skills-KZWFX6NF.js": {
-      "sha256": "69a9080ab369d9244cf214d3dffe9e71209a82b7b5e76533884d3aae0e846e49",
+    "chunks/Skills-EGVT7SRT.js": {
+      "sha256": "c1cf2e2fc7604357104f024b57478d749598f3db588e19c930c6c553447b4101",
       "size": 216
     },
-    "chunks/SkillsCleanup-2HU7TB6K.js": {
-      "sha256": "b619f822cd2e2351d9f25fa18401308dcf915c13eb38d2e10ae419305da7c9d3",
+    "chunks/SkillsCleanup-2VYRZX5B.js": {
+      "sha256": "ec9c67fe20a21a44bb42a401e056750eff262514fe01525f0e9b0bc8c9bd2f8e",
       "size": 3172
     },
-    "chunks/Tools-RAGGLP7G.js": {
-      "sha256": "e778ad239784fadb665980acf8f5aab01535d9e12a21e95c6e04ef44c7f379a2",
+    "chunks/Tools-4CUQWGPC.js": {
+      "sha256": "c04b9e3ce8541e612b05a06045b1eb0bae12acd73caee67f6442e8f5940ac3c5",
       "size": 223
     },
-    "chunks/UsageWindow-5JYKF3EC.js": {
-      "sha256": "fb44037fb2d16e60570fcd42042f897aec910b11d227fedc26715aedec5767b1",
+    "chunks/UsageWindow-O6BSR7UG.js": {
+      "sha256": "d4a002a3e7d3cf90d6cf8a72c41cccf87f1a2094def1f3d91fbdd21304c7b5ec",
       "size": 32759
     },
-    "chunks/chunk-4535VCBX.js": {
-      "sha256": "dc1db8ad142aeabd4ab6ae65bff0817992853109ef8d99f6d94756cfbb82a956",
-      "size": 9861
-    },
-    "chunks/chunk-5E4TKYRY.js": {
-      "sha256": "4cbdcb324ed326ff6dd35a8531f459d61e9d16f59cbfd593ae63ad0df8df5d23",
-      "size": 505
-    },
-    "chunks/chunk-5JA7ODQY.js": {
-      "sha256": "44478aad8d4846c6e16d0d6e2621c8ad092e0d0528d930c7c41045d9ed17ed4e",
-      "size": 10070
-    },
-    "chunks/chunk-5W7DBVVP.js": {
-      "sha256": "cc04d343a227959040c2db1e1ee80684a73666fc87c4e735da847b04e0de8bb2",
-      "size": 923
-    },
-    "chunks/chunk-5ZEGKKOB.js": {
-      "sha256": "e4dd253f7acbc81de6b3a042ac586c4eec412c8ca9a76ceaf89f49d891e40454",
+    "chunks/chunk-2ACSUI2M.js": {
+      "sha256": "ac2cdd38a6d97c9bfd39065b43a0189503faf74a6d96a3e795162b3168367ae4",
       "size": 18248
     },
-    "chunks/chunk-6RL57CNF.js": {
-      "sha256": "cf6eb194ed071cc90e85958d19db5766e0194bf685cc4b8c5bf12564e006493e",
-      "size": 7845
-    },
-    "chunks/chunk-6ULQUZIG.js": {
-      "sha256": "f189b906a85c3a2487f7656df7e0399c0b4372eee17d945db8ff3efbe7643bcd",
-      "size": 579
-    },
-    "chunks/chunk-A6CTEN2I.js": {
-      "sha256": "93d1d82d4a8f93ccfd928b6b478b732419c64642dcd2d53954c1ffa6d154354c",
-      "size": 632533
-    },
-    "chunks/chunk-DADKEFQ5.js": {
-      "sha256": "d240ca79290528606491f6e2b9c31b19f0776cfef360686d798450132bd8673d",
-      "size": 575
-    },
-    "chunks/chunk-DWJ5LTYF.js": {
-      "sha256": "85109c53da63610eb2a9130cbfc0b0b0021507e17a5f5e617a85bc2762216cae",
-      "size": 1741
-    },
-    "chunks/chunk-EEVN5LFH.js": {
-      "sha256": "4c629401b402eeff12d22710150e5714b2c9cfc8103f5727e90b7527d1ff2cfa",
-      "size": 1436
-    },
-    "chunks/chunk-HJYLWSIA.js": {
-      "sha256": "39509d193ded1e2f9920779c292b2dae2dfa1c42089a2d1cc6a8d4595077ed32",
-      "size": 1200
-    },
-    "chunks/chunk-IBJMHP7Q.js": {
-      "sha256": "266c41a18a2ca59a1ec186fe2332b755d7824a12c986aa73412fa80d578ec9ff",
-      "size": 8297
-    },
-    "chunks/chunk-J4XTQYEK.js": {
-      "sha256": "4b4cbf181bf71a2b82367c636ea5035f9268812644f9fa40a7561b079f914ffd",
-      "size": 2223
-    },
-    "chunks/chunk-KO2LVXZN.js": {
-      "sha256": "2b3e8a7bd1c1f58283541389cf812e3bfac5d65f8c71e30720f2ef74b3c60983",
-      "size": 26970
-    },
-    "chunks/chunk-LG2RJFMS.js": {
-      "sha256": "fc6172a8ed31f9f40784ff8650165ea85c64d4cf65ce14c2fe08b913be41f671",
-      "size": 726
-    },
-    "chunks/chunk-Q7ZKQYSM.js": {
-      "sha256": "9bbedfd0c2159be7e7eb2189221a7842163cc965532fe9f8aba00c1d9ad44fc8",
-      "size": 5273
-    },
-    "chunks/chunk-RLXI54OZ.js": {
-      "sha256": "3a2cc1bc52cd75ca3a6c8504fd5357b54b92dc5da83d0b92cfb5e892e402e7cf",
-      "size": 2526
-    },
-    "chunks/chunk-V2EHLSRY.js": {
-      "sha256": "638903699aaf8c522b2e3326852ee75fdcd9e0f5c54b8b928916b8df56057382",
-      "size": 396
-    },
-    "chunks/chunk-V6CBBQWE.js": {
-      "sha256": "eae6fb84d59c1b9ff2085c24e64d3b26761b073890fa62647d3aa93356c68401",
-      "size": 2128
-    },
-    "chunks/chunk-ZCK25W43.js": {
-      "sha256": "459b32978338280c200cd808f450bf3d9a6d629e47f74291a3f95652a44ca934",
+    "chunks/chunk-52A4PEOS.js": {
+      "sha256": "36b2a7317e24ebe3aa88540b2545688ab61aaaf4a58c622003078c464fe554f4",
       "size": 829
     },
-    "chunks/chunk-ZF33DHV3.js": {
-      "sha256": "a6c8f838123fa39b4fed0bdd2e464d873142cb7087464e6b0f2181941b9cf224",
+    "chunks/chunk-5EUWOVTJ.js": {
+      "sha256": "6254e5c34fbf6113ee4917ffbb2050ecf592325862e526dcfb1205510882938c",
+      "size": 505
+    },
+    "chunks/chunk-5XJFIBF7.js": {
+      "sha256": "d4590ad7974008f8704f0fd375d6c4cb6f8a198be9eff7a94b8182e258f12600",
+      "size": 26970
+    },
+    "chunks/chunk-6R4IS4JH.js": {
+      "sha256": "cfac109fc4205d5b27a33bfcc5e47b6e8c3e985a557078aff4e34ccc9beded01",
+      "size": 2128
+    },
+    "chunks/chunk-B6OHFZKL.js": {
+      "sha256": "e8e56a3f555a13957da90cc669ad13f073947ccbc05b1e8d4eab06e68d72418b",
+      "size": 923
+    },
+    "chunks/chunk-CCHFHGGV.js": {
+      "sha256": "14ab4758353584b8c9434750e04c0a466fbe72b907aadb0647a7d6a48836a101",
+      "size": 634634
+    },
+    "chunks/chunk-D4SOST3B.js": {
+      "sha256": "7792491aa78a9399c05c2c30c5bc343825f970e5a27034ce8bae451cd94f19d0",
+      "size": 2526
+    },
+    "chunks/chunk-DLXSY45D.js": {
+      "sha256": "e1460ad436ea89144a0dfad77b32dfd489af23bf3d33d5d7e9fd27555159f30f",
+      "size": 1436
+    },
+    "chunks/chunk-DUD74TYA.js": {
+      "sha256": "a6a1743adfc1c69e207d8811d34fee50b211e84ddf0cac9c71dea10679313bd0",
+      "size": 1741
+    },
+    "chunks/chunk-FYWFV4OT.js": {
+      "sha256": "641ae9cae61c5cc39f82b54294e918eed13afed8b9126a120ba289c50c0a9dc3",
+      "size": 7845
+    },
+    "chunks/chunk-HPOWDGOW.js": {
+      "sha256": "fe88851a00548b0f47a99359914231ed8f926fb9632e01d02850b6064ab1d3d1",
+      "size": 2223
+    },
+    "chunks/chunk-I4YCWCP5.js": {
+      "sha256": "292dd0bf15d18c3dc04faba25e4fbc447eacc40c741d846ac584075f6c68263d",
+      "size": 9861
+    },
+    "chunks/chunk-JL2YLUJB.js": {
+      "sha256": "858469e482993e35075f275706e47e5b6fa108a123f6efe2898b7cce2f4ef480",
+      "size": 726
+    },
+    "chunks/chunk-MFJS4TPX.js": {
+      "sha256": "e284c4a089ed65531f571336f7acf549b18c8ccd6f14c5d2c39c39e4ab061c24",
+      "size": 1200
+    },
+    "chunks/chunk-MMIJ4P66.js": {
+      "sha256": "b95bd0a9b713db5f60ba8ba6e029d38dc79775b426d45ddb823c48c828777c3e",
       "size": 2412
     },
-    "chunks/graph-OVGHTU57.js": {
-      "sha256": "3e47e1944cb20c1c3443461f4a2f3bb9a0e26c710e7adef87a1a4b9c80a18ab2",
+    "chunks/chunk-MZHRJZNY.js": {
+      "sha256": "1176718f8f060e8b350996421b2e62c73117851ce32b656df2bb40811dbe53b2",
+      "size": 5273
+    },
+    "chunks/chunk-MZK4DCW2.js": {
+      "sha256": "f38434b35c6ea7c04a46204954581890e8be22857680e2e7a411accd14e30c82",
+      "size": 10070
+    },
+    "chunks/chunk-PLS7AG74.js": {
+      "sha256": "bebcd69770d34728c661344eef87c38bc6e31fd56e915dae7593bb2c10a99f6a",
+      "size": 575
+    },
+    "chunks/chunk-Q2ZZFQLZ.js": {
+      "sha256": "da96baebc78cd22a11ac2998f62bc9309207aa5d756ec931fabc864b60be6be6",
+      "size": 579
+    },
+    "chunks/chunk-SZWQ67SW.js": {
+      "sha256": "4ca9e7810e8b52b7c22b3614b4ad7ea126b6b3fee375708d3c747124b9227a16",
+      "size": 8297
+    },
+    "chunks/chunk-TUYUVPZK.js": {
+      "sha256": "d140cc89396f69e8f4c054999dedccc6e4b53c4cde77233a1349e454e63073c6",
+      "size": 396
+    },
+    "chunks/graph-OT36RYGT.js": {
+      "sha256": "4d23d98a3497c6963719999988004d934f1a6c2152d2870c73483820d23bcd30",
       "size": 150
     },
-    "chunks/guide-data-MK2J2U3K.js": {
-      "sha256": "0ff5064ac1903c2cafb6d10b0fce3bd00fc8166376efb991b5cc434a1822baee",
+    "chunks/guide-data-Z75EBRCU.js": {
+      "sha256": "8dfe58067dcf76707a59c63aa89f7cc6327517fa5b42974c6ef427a6d2c990b7",
       "size": 15931
     },
-    "chunks/pele-PIYNYQMK.js": {
-      "sha256": "69eeabb90a9cd729bd9f0218ec9f1f058a9ec0d7e77386fb04a389bff3aebee0",
+    "chunks/pele-WWJNFO2P.js": {
+      "sha256": "fb118d552fa15f1d16834605d403d782677a72fd22a816b015b8190136ee5d24",
       "size": 733418
     },
     "fonts/Geist-Variable.woff2": {
@@ -242,7 +242,7 @@
       "size": 600231
     },
     "index.html": {
-      "sha256": "b9f056df51b00c1ed63e2f3c99084ca9f99117699d37d126a1a38794b033f4cd",
+      "sha256": "84beafb7cd5c87b94a767693b4fa9c2dec592911cbf61ba44b675bc80b130171",
       "size": 27435
     },
     "logo.png": {
@@ -254,6 +254,6 @@
       "size": 21643
     }
   },
-  "hash": "ce09e1c8cc16ab508c9fe00cb9d332049a2715e8df9e6c359fe8f76a5a6ca50e",
+  "hash": "b37b2dc9e761c37b2f7456643f4d845190745312dfff20c041c745028a2c0ccb",
   "version": "3.0.39"
 }

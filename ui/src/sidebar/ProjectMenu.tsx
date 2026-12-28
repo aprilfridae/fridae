@@ -7,7 +7,7 @@ import { clamp, cssZoom, listen } from "../util";
 import { askDelete } from "./DeleteProject";
 import { askDeleteChat, isBotChat } from "./DeleteChat";
 import { renameChat, renameProject } from "./Rename";
-import { machineOf } from "../remote/route";
+import { bare, machineOf } from "../remote/route";
 import { closeSidebarTray } from "./scope";
 import { BOXES, boxOfProject } from "./model";
 import { apps, loadApps, openIn } from "../project/apps";
@@ -15,13 +15,13 @@ import { openProject } from "../project/strip";
 import { moveChat, moveTargets } from "./moveChat";
 import { stroke } from "../ui/icons";
 import { moveProjectBox } from "./ProjectBar";
-import { managerOf } from "../manager/model";
+import { askManager, leadOf, managerOf, managers, takersOf, type Manager } from "../manager/model";
 import { canBots, bots } from "../settings/bots";
 import { openManager } from "../manager/ProjectManager";
 
 type At = Element | { x: number; y: number };
-/** Project, chat, expert or no project. A chat can open the group or move panel. */
-export type MenuKind = "p" | "c" | "x" | "none" | "g" | "mv";
+/** Project, chat, expert or no project. A chat can open the group, move or Bot panel. */
+export type MenuKind = "p" | "c" | "x" | "none" | "g" | "mv" | "b";
 export const menu = cell<{ kind: MenuKind; path: string; name: string; at: At; on: boolean; n: number }>({
   kind: "p", path: "", name: "Project", at: { x: 0, y: 0 }, on: false, n: 0,
 });
@@ -31,11 +31,14 @@ export const rowOf = (k: string) =>
   (k.startsWith("p:") ? document.getElementById("t3-proj-btn") || undefined : undefined);
 export const projRow = (path: string) => rowOf("p:" + path);
 
+/** What opened the menu, while it is there; else the chat's row in the sidebar. */
+const cameFrom = (m: { at: At; kind: MenuKind; path: string }) => (m.at instanceof HTMLElement && m.at.isConnected ? m.at : rowOf(keyOf(m.kind, m.path)));
+
 export function closeMenu(refocus: boolean) {
   const m = menu.get();
   if (!m.on) return;
   menu.set({ ...m, on: false });
-  if (refocus) rowOf(keyOf(m.kind, m.path))?.focus();
+  if (refocus) cameFrom(m)?.focus();
 }
 
 export function openMenu(path: string, at: At) {
@@ -65,6 +68,23 @@ export function chatOf(id: string): { id: string; name: string; busy: boolean; o
   return saved ? { id, name: saved.name || "Chat", busy: false, open: false } : null;
 }
 
+/** The same menu from a button or a row elsewhere: pressed again, it closes. */
+export function flipRowMenu(k: string, at: At): boolean {
+  const m = menu.get();
+  if (m.on && m.at === at) { closeMenu(true); return true; }
+  return openRowMenu(k, at);
+}
+
+/** A chat becomes one of a Bot's jobs, or is the user's own again. Either way it goes on as it was. */
+async function handOver(id: string, name: string, bot: Manager, take: boolean) {
+  if (busyOps.has("bot:" + id)) return;
+  busyOps.add("bot:" + id);
+  const r = await askManager(bot.key, { action: take ? "take_over" : "give_back", chat: bare(id) });
+  busyOps.delete("bot:" + id);
+  const who = bot.name || "the Bot";
+  host.sayTop(!r.ok ? r.error || "That did not work." : take ? `${who} looks after “${name}” now. It goes on as it was.` : `“${name}” is yours again. ${who} leaves it alone.`);
+}
+
 const pinnedIds = (): string[] => (store.get().saved as any).pinned || [];
 const busyOps = new Set<string>();
 
@@ -91,15 +111,17 @@ async function moveToBox(path: string, box: string, label: string) {
 }
 
 export function ProjectMenu() {
-  const m = menu.use(), ref = useRef<HTMLDivElement>(null), openWith = apps.use();
+  const m = menu.use(), ref = useRef<HTMLDivElement>(null), openWith = apps.use(), all = managers.use();
 
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || !m.on) return;
     const z = cssZoom(), at = m.at as any, r = at.getBoundingClientRect ? at.getBoundingClientRect() : null;
-    const left = r ? r.left / z : at.x / z;
-    el.style.left = clamp(left, 8, innerWidth / z - el.offsetWidth - 8) + "px";
-    el.style.top = clamp((r ? r.bottom + 4 : at.y) / z, 8, innerHeight / z - el.offsetHeight - 8) + "px";
+    const left = r ? r.left / z : at.x / z, w = el.offsetWidth, h = el.offsetHeight, wide = innerWidth / z - 8, tall = innerHeight / z - 8;
+    /* without room under what opened it, it stands over that, and lines up with its right edge: never on it */
+    const over = r && (r.bottom + 4) / z + h > tall && (r.top - 4) / z - h >= 8;
+    el.style.left = clamp(r && left + w > wide ? r.right / z - w : left, 8, wide - w) + "px";
+    el.style.top = clamp(over ? (r!.top - 4) / z - h : (r ? r.bottom + 4 : at.y) / z, 8, tall - h) + "px";
     el.querySelector<HTMLElement>("[data-first], button")?.focus();
   }, [m.n]);
 
@@ -131,7 +153,7 @@ export function ProjectMenu() {
       <span>{text}</span>{stroke(9, 9, 1.5, "M3 1.5l3 3-3 3")}
     </button>
   );
-  const back = () => rowOf(keyOf(m.kind, path))?.focus();
+  const back = () => cameFrom(m)?.focus();
 
   let body: any;
   if (m.kind === "g") {
@@ -160,6 +182,14 @@ export function ProjectMenu() {
         <div class="menu-moves" role="presentation">{moves.map((t) => item(t.name, () => { void moveChat(path, t.to); back(); }))}</div>
       </>
     );
+  } else if (m.kind === "b") {
+    const chat = store.get().chats.find((x) => x.id === path);
+    body = (
+      <>
+        <div class="menu-sub" role="presentation">Move to Bot</div>
+        <div class="menu-moves" role="presentation">{chat && takersOf(managers.get(), chat).map((b) => item(b.name || "Bot", () => { void handOver(path, m.name, b, true); back(); }))}</div>
+      </>
+    );
   } else if (m.kind !== "p") {
     const c = m.kind === "none" ? null : chatOf(path);
     const isDir = !!store.get().chats.find((x) => x.id === path && x.persistent);
@@ -169,6 +199,7 @@ export function ProjectMenu() {
     /* unread, wake and groups need this computer's Fridae to be 3.0.14 or later; Settle works on any */
     const org = mine && orgReady(store.get().saved);
     const moves = chat && c!.open && !c!.busy ? moveTargets(path) : [];
+    const own = chat && c!.open ? store.get().chats.find((x) => x.id === path) : undefined, takers = own ? takersOf(all, own) : [], lead = chat ? leadOf(all, path) : null, led = !!lead?.moves;
     body = (
       <>
         {m.kind === "none" && item("New chat", () => host.newChat(path))}
@@ -180,7 +211,10 @@ export function ProjectMenu() {
         {chat && c!.open && item(c!.busy ? "Stop and settle" : "Settle", () => settleChats([path]))}
         {org && asleep && item("Wake now", () => { void wakeChat(path); back(); })}
         {here && !c!.busy && item("Archive", () => void archiveChat(path, c!.name))}
-        {(org || moves.length > 0) && <hr />}
+        {(org || moves.length > 0 || takers.length > 0 || led) && <hr />}
+        {takers.length === 1 && item("Move to Bot", () => { void handOver(path, c!.name, takers[0], true); back(); })}
+        {takers.length > 1 && go("Move to Bot", "b")}
+        {led && item("Take back from Bot", () => { void handOver(path, c!.name, lead!, false); back(); })}
         {org && go("Add to group…", "g")}
         {moves.length > 0 && go("Move to", "mv")}
         {m.kind === "x" && c?.open && item(c.busy ? "Stop and close" : "Close", () => { void api("/api/remove", { agent: path }); back(); })}

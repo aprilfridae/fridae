@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { store, type Chat } from "../src/store";
-import { asksDue, frontAsk, countJobs, countShort, countWords, dueLine, dueOf, inOrder, jobNow, managerByChat, managers, moodOf, onManagerEvent, type Ask, type Due, type Job, type Manager, until, wayTo } from "../src/manager/model";
+import { asksDue, frontAsk, leadOf, lineOf, takersOf, countJobs, countShort, countWords, dueLine, dueOf, inOrder, jobNow, managerByChat, managers, moodOf, onManagerEvent, type Ask, type Due, type Job, type Manager, until, wayTo } from "../src/manager/model";
 import { standsOut } from "../src/ui/mainColor";
 import { connectorMessage, homeOf, serviceSays, type Bots, type Service } from "../src/settings/bots";
 import { rowsOf, type ThreadCardRow } from "../src/sidebar/model";
@@ -12,7 +12,7 @@ const chat = (id: string, more: Partial<Chat> = {}): Chat => ({
 });
 const job = (id: string, state: Job["state"], more: Partial<Job> = {}): Job => ({ id, title: "Job " + id, chat: "c-" + id, state, note: "", after: [], at: Number(id.slice(1)) || 0, ...more });
 const manager = (jobs: Job[], more: Partial<Manager> = {}): Manager => ({
-  key: "/p/a", id: "", role: "", name: "", project: "/p/a", on: true, chat: "c-lead", by: "fridae", at_once: 3, jobs, ready: false, there: false, bot: { name: "A Bot", state: "ready" }, asks: [], share: "a", used: true, made: false, twin: "", ...more,
+  key: "/p/a", id: "", role: "", name: "", project: "/p/a", on: true, chat: "c-lead", by: "fridae", at_once: 3, jobs, ready: false, there: false, bot: { name: "A Bot", state: "ready" }, asks: [], status: "", moves: true, share: "a", used: true, made: false, twin: "", ...more,
 });
 const ask = (card: string, more: Partial<Ask> = {}): Ask => ({ job: "j1", chat: "c-j1", kind: "question", card, title: "Job j1", due: 0, question: "Stripe or Paddle?", why: "", options: [], other: true, name: "", text: "", allow: "", ...more });
 
@@ -34,9 +34,9 @@ test("counts: what needs you first, and the short form leaves the rest out", () 
   const n = countJobs(m, []);
   assert.equal(countWords(n), "1 needs you · 2 working · 1 waiting");
   assert.equal(countShort(n), "1 needs you · 2 working");
-  assert.equal(countShort({ needs: 0, working: 0, waiting: 2, done: 1, stopped: 0 }), "2 waiting");
-  assert.equal(countWords({ needs: 2, working: 0, waiting: 0, done: 9, stopped: 0 }), "2 need you");
-  assert.equal(countWords({ needs: 0, working: 0, waiting: 0, done: 9, stopped: 0 }), "");
+  assert.equal(countShort({ needs: 0, working: 0, waiting: 2, done: 1, stopped: 0, failed: 0 }), "2 waiting");
+  assert.equal(countWords({ needs: 2, working: 0, waiting: 0, done: 9, stopped: 0, failed: 0 }), "2 need you");
+  assert.equal(countWords({ needs: 0, working: 0, waiting: 0, done: 9, stopped: 0, failed: 0 }), "");
 });
 
 test("rows go by what matters, and the newest finished one first", () => {
@@ -214,5 +214,47 @@ test("when the Bot's moment is over the page looks again by itself", async () =>
   await new Promise((r) => setTimeout(r, 120));
   assert.ok(managers.get() !== before, "whoever shows it is told");
   assert.equal(asksDue(managers.get()["/p/a"]).length, 1);
+  managers.set({});
+});
+
+test("a Bot's card says what needs the user, then its own words, then how its jobs stand", () => {
+  const line = (jobs: Job[], status = "Fixing the login") => { const m = manager(jobs, { status }); return lineOf(m, countJobs(m, [])); };
+  assert.equal(line([job("j1", "needs"), job("j2", "working")]), "1 needs you · 1 working");
+  assert.equal(line([job("j2", "working")]), "Fixing the login");
+  assert.equal(line([]), "Fixing the login");
+  assert.equal(line([job("j2", "working")], ""), "1 working");
+  const s = store.get(), card = (more: Partial<Manager>) => (rowsOf({ ...s, projects: [{ path: "/p/a", name: "A" }], chats: [chat("c-lead")], defaultAi: "claude", scope: "a", managers: { "/p/a": manager([], more) } })[1] as any).rows[0] as ThreadCardRow;
+  assert.equal(card({ status: "Fixing the login" }).jobs, "Fixing the login");
+  assert.ok(card({ status: "Fixing the login" }).tip.includes("Fixing the login"), "whole, where the card cuts it off");
+  assert.equal(card({}).jobs, "Nothing to do");
+});
+
+test("a job that failed stands apart from one that was stopped", () => {
+  const m = manager([job("j1", "stopped"), job("j2", "failed", { note: "The server said no." }), job("j3", "failed"), job("j4", "waiting"), job("j5", "done")]);
+  assert.deepEqual(inOrder(m.jobs, []).map((r) => r.job.id), ["j4", "j2", "j3", "j1", "j5"]);
+  assert.equal(countWords(countJobs(m, [])), "1 waiting · 2 failed · 1 stopped");
+  assert.deepEqual([jobNow(m.jobs[1], []).words, jobNow(m.jobs[2], []).words], ["The server said no.", "Stopped with an error"]);
+});
+
+test("a chat can be moved to its project's Bots, and taken back from the one that has it", () => {
+  const first = manager([job("j1", "working")]), more = manager([], { key: "/p/a+", id: "b1", chat: "c-a2" }), all = { "/p/a": first, "/p/a+": more, "/p/b": manager([], { key: "/p/b", project: "/p/b", chat: "c-b" }) };
+  const ids = (c: Chat, of: Record<string, Manager> = all) => takersOf(of, c).map((m) => m.key);
+  assert.deepEqual(ids(chat("c1")), ["/p/a", "/p/a+"], "the project's first one first");
+  for (const c of [chat("c-j1"), chat("c-lead"), chat("c1", { project: "" }), chat("c1", { helper: true }), chat("c1", { project: "/p/none" })]) assert.deepEqual(ids(c), [], c.id);
+  assert.equal(leadOf(all, "c-j1")?.key, "/p/a");
+  assert.deepEqual([leadOf(all, "c1"), leadOf(all, "")], [null, null], "what a Bot does itself has no chat");
+  assert.deepEqual(ids(chat("c1"), { "/p/a": manager([], { moves: false }) }), [], "an older app cannot");
+  assert.deepEqual(ids(chat("c1"), { "/p/a": manager([], { twin: "mac~/p/a" }) }), [], "the project's Bot is on another computer than the chat");
+});
+
+test("an older app's Bot has no line and cannot take a chat, and a state from a newer one is no crash", () => {
+  managers.set({});
+  const bot = { on: true, by: "fridae", ready: true, bot: { name: "A Bot", state: "ready" }, chat: "c1", jobs: [{ id: "j1", title: "x", chat: "c5", state: "paused" }] };
+  onManagerEvent({ project: "/p/a", manager: bot });
+  let m = managers.get()["/p/a"];
+  assert.deepEqual([m.status, m.moves, m.jobs[0].state], ["", false, "stopped"]);
+  onManagerEvent({ project: "/p/a", manager: { ...bot, status: "" } });
+  m = managers.get()["/p/a"];
+  assert.deepEqual([m.status, m.moves], ["", true]);
   managers.set({});
 });

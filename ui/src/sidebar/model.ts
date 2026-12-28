@@ -9,7 +9,7 @@ import { projectBadge, shortAgo, type ProjectBadge } from "./badge";
 import { ALL_PROJECTS } from "./scope";
 import { groupProjects, projectBadgeFor, resolveActiveScope } from "./ProjectBar";
 import type { Mood } from "../ui/BotFace";
-import { byBot, countJobs, countShort, dueLine, dueOf, moodOf, type Due, type Manager } from "../manager/model";
+import { byBot, countJobs, dueLine, lineOf, dueOf, moodOf, type Due, type Manager } from "../manager/model";
 import { SECTIONS, SETTLED_FIRST, orgOf, secOpen, settledAll, settling, snoozedNow, wakeLabel, type SecId } from "./org";
 
 export const BOXES: [string, string][] = [["game", "Games"], ["program", "Programs"], ["website", "Websites"]];
@@ -226,14 +226,14 @@ export function rowsOf(s: Slice): Row[] {
     const unread = !!o.unread && !on && sec !== "settled", wake = (sec === "snoozed" || sec === "pinned") && snoozedNow(o, now) ? wakeLabel(o.snooze!) : "";
     const state = p ? (p.busy ? p.doing || p.now || "Working" : p.last) : "Settled";
     const tip = [
-      item.projName, item.name, asking ? "needs you: a question waits for your answer" : "",
+      item.projName, item.name, runner?.status || "", asking ? "needs you: a question waits for your answer" : "",
       draft ? "has a message you did not send" : "", unread ? "finished while you were elsewhere" : "", wake ? "snoozed until " + wake : "",
       pins.has(item.id) ? "pinned" : "", item.branch ? "on its own branch, " + item.branch : "", aiName(item.ai), state,
       xs.length ? `${xs.length} ${xs.length === 1 ? "expert" : "experts"}${at ? `, ${at} working` : ""}` : "",
       hostName,
     ].filter(Boolean).join(" · ");
 
-    const clock = runner && byBot(runner) ? dueOf(runner, s.due || {}, botChats) : [], upNext = clock.find((d) => d.next && !d.running), open_ = runner ? countShort(countJobs(runner, chats)) : "";
+    const clock = runner && byBot(runner) ? dueOf(runner, s.due || {}, botChats) : [], upNext = clock.find((d) => d.next && !d.running), open_ = runner ? lineOf(runner, countJobs(runner, chats)) : "";
     out.push({
       t: "card", key: "c:" + item.id, id: item.id, name: item.name,
       projectPath: item.projPath, projectName: item.projName, badge: item.badge,
