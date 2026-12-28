@@ -4,7 +4,8 @@ const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 /** Dots across a face of this size: each is a whole pixel, two on a big face. */
 export const dotsAcross = (size: number) => Math.round(size / (size >= 44 ? 2 : 1));
 
-const low = (x: number, y: number) => (BAYER[(y % 4) * 4 + (x % 4)] + 0.5) / 16;
+/** The dither's threshold at a place, 0 to 1. */
+export const low = (x: number, y: number) => (BAYER[(y % 4) * 4 + (x % 4)] + 0.5) / 16;
 /** Where the light stands over a ball, from its middle: -1 to 1 across. At rest it comes from the upper left. */
 export type Lamp = { x: number; y: number };
 export const REST: Lamp = { x: 0, y: 0 };
@@ -47,14 +48,13 @@ export function frameOf(lamp: Lamp): [number, number] {
 }
 
 /** The same dither for everything else that is there for its colour (ui/dither.css says for what): light in one corner, dark
- *  in the other, the glow at the end of a bar, and the fall of a chart's area. */
+ *  in the other, and the glow at the end of a bar. */
 const BUTTON = 32;
 export function layDither() {
-  const S = 16, T = 40, F = 88, put = (name: string, url: string) => { if (url) document.documentElement.style.setProperty(name, `url("${url}")`); };
+  const S = 16, T = 40, put = (name: string, url: string) => { if (url) document.documentElement.style.setProperty(name, `url("${url}")`); };
   put("--dt-light", picture(S, S, 1, (x, y) => (0.95 - Math.hypot(x + 0.5, y + 0.5) / 15 > low(x, y) ? LIGHT : null)));
   put("--dt-dark", picture(S, S, 1, (x, y) => (0.95 - Math.hypot(S - x - 0.5, S - y - 0.5) / 14 > low(x, y) ? DARK : null)));
   put("--dt-tip", picture(T, 4, 1, (x, y) => ((x + 0.5) / T > low(x, y) ? LIGHT : null)));
   put("--dt-tail", picture(T, 4, 1, (x, y) => (0.8 - (x + 0.5) / T > low(x, y) ? DARK : null)));
   put("--dt-ball", sheet(BUTTON));
-  put("--dt-fall", picture(4, F, 2, (x, y) => (0.92 - (0.8 * (y + 0.5)) / F > low(x, y) ? [0, 0, 0, 255] : null)));
 }

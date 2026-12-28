@@ -15,7 +15,7 @@ import { SlideTabs } from "../ui/SlideTabs";
 import { navListKey, useNavSlide } from "../ui/slide";
 import { Chevron, stroke } from "../ui/icons";
 import { ago, fmtTokens } from "../util";
-import { aiColor, Days, LimitWindows, ShareBar, useNow } from "./Charts";
+import { Days, LimitWindows, useNow } from "./Charts";
 import { checkedLine, formatResetsIn, mergeLimitAccounts, overallLeft, type LimitSource, type MergedAccount } from "./limits";
 import { emptySum, loadAllRemoteUsage, loadUsage, mergeUsageRecords, newTokens, remoteUsageCache, setUsageMetric, setUsageWindow, summarizeWindow, usageAis, usageId, usageMetric, usagePick, usageUnavailable, usageWindow, type UsageMetric, type WindowDays } from "./usage";
 import { installs } from "../settings/catalog";
@@ -66,6 +66,8 @@ function AccountRow({ acc, showAi, expanded, onToggle, now }: { acc: MergedAccou
     </div>
   );
 }
+
+const money = (v: number) => "$" + (v >= 1000 ? Math.round(v).toLocaleString("en-US") : v.toFixed(2));
 
 export function UsageWindow() {
   const status = useStore("status"), ais = useStore("ais"), usage = useStore("usage");
@@ -184,19 +186,11 @@ export function UsageWindow() {
             {hasUsage && <div class="us-summary">
               <Stat label="Today" value={metric === "turns" ? String(todaySum.turns) : mergedUsage.first ? "…" : tokenCount(todaySum)} tip={todayTip} />
               <Stat label={`Last ${winDays}d`} value={metric === "turns" ? String(win.all.turns) : tokenCount(win.all)} tip={winTip} />
-              {win.all.cost > 0 ? <Stat label="Est. API value" value={`$${win.all.cost.toFixed(2)}`} tip={`${win.activeDays}/${winDays} active days · Today $${todaySum.cost.toFixed(2)} (reported at API rates)`} />
+              {win.all.cost > 0 ? <Stat label="Est. API value" value={money(win.all.cost)} tip={`${win.activeDays}/${winDays} active days · Today $${todaySum.cost.toFixed(2)} (reported at API rates)`} />
                 : <Stat label="Active days" value={`${win.activeDays}/${winDays}`} tip={`${win.chats} chats · ${win.all.turns} turns across ${win.activeDays} active days`} />}
             </div>}
             <div class="us-chart-wrap">
-              <Days days={win.days} ais={chartAis} metric={metric} note={activityNote || undefined} label={(metric === "turns" ? "Turns" : "Tokens") + " each day" + (here === "all" ? "" : ", " + aiName(here))} />
-              {!activityNote && here === "all" && win.byAi.length > 1 && <>
-                <ShareBar label={(metric === "turns" ? "Turns" : "Tokens") + " by AI"} parts={win.byAi.map(([id, s]) => ({ id, value: metric === "turns" ? s.turns : newTokens(s), said: metric === "turns" ? s.turns + " turns" : fmtTokens(newTokens(s)) }))} />
-                <ul class="us-legend" aria-label="Filter by AI">
-                  {win.byAi.map(([id, s]) => <li key={id}><button type="button" class="us-leg-btn" onClick={() => usagePick.set(id)} title={`Show ${aiName(id)} only`}>
-                    <i class="us-sw" style={{ background: aiColor(id) }} aria-hidden="true" /><span>{aiName(id)}</span><em>{metric === "turns" ? String(s.turns) : fmtTokens(newTokens(s))}</em>
-                  </button></li>)}
-                </ul>
-              </>}
+              <Days days={win.days} ais={chartAis} metric={metric} note={activityNote || undefined} label={(metric === "turns" ? "Turns" : "Tokens") + " each day" + (here === "all" ? "" : ", " + aiName(here))} pick={here === "all" ? (id) => usagePick.set(id) : undefined} />
             </div>
           </Group>
           </>}
