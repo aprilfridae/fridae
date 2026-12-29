@@ -8,24 +8,24 @@ use super::{chat_chip, max_len, need, opt_choice, opt_text, text, words};
 
 pub const NAME: &str = "project_manager";
 const MOST: usize = 120_000;
-const ACTIONS: [&str; 6] = ["overview", "start", "update", "card", "answer", "drop"];
+const ACTIONS: [&str; 9] = ["overview", "start", "update", "card", "answer", "status", "take_over", "give_back", "drop"];
 
 pub(super) fn definition() -> ToolDef {
     tool_def(NAME, "Project manager",
-        "The jobs of the project you manage. overview: every job, what it is at and its chat's last words, and the project's other chats. start: give a piece of work to a new chat (`title`, `message`; `after`: jobs to be finished first). It starts at once, or by itself when a chat is free. update: mark a job done, needs (the user must answer) or stopped, or give one that still waits a new `message`. card: read what a job asks the user. answer: answer that question (`card`, and `choice` or `message`), only with what the user already said. drop: take it off the list. To talk to a job's chat use chat_send. You are told when a job stops: never wait or poll.",
+        "The jobs of the project you manage. overview: every job, what it is at and its chat's last words, and the project's other chats. start: give a piece of work to a new chat (`title`, `message`; `after`: jobs to be finished first). It starts at once, or by itself when a chat is free. update: mark a job done, needs (the user must answer) or stopped, or give one that still waits a new `message`. card: read what a job asks the user. answer: answer that question (`card`, and `choice` or `message`), only with what the user already said. status: your own line under your name in the sidebar (`message`, about 25 characters; empty takes it away). take_over: an open chat of the project (`chatId`) becomes one of your jobs as it is; nothing is said in it. give_back: a job's chat is the user's own again and goes on. drop: take it off the list. To talk to a job's chat use chat_send. You are told when a job stops: never wait or poll.",
         schema, Hints::WRITE, |a| if matches!(text(a, "action"), Some("overview" | "card")) { Access::Reads } else { Access::WritesThreads }, labels, run)
 }
 
 fn schema() -> Value {
     obj_schema(&[
         ("action", prop_enum(&ACTIONS, "")),
-        ("job", prop_str("update, card, answer, drop: the job's id.")),
+        ("job", prop_str("update, card, answer, give_back, drop: the job's id.")),
         ("title", prop_str_max(60, "start: a few words, as on a sticky note.")),
-        ("message", prop_str_max(MOST, "start: the whole task. The chat knows nothing else. update: the new one, for a job that still waits. answer: your own words, alone or with a `choice`.")),
+        ("message", prop_str_max(MOST, "start: the whole task. The chat knows nothing else. update: the new one, for a job that still waits. answer: your own words, alone or with a `choice`. status: what you are doing.")),
         ("card", prop_str("answer: the `card` that action card gave you.")),
         ("choice", prop_str("answer: the label of one of its options.")),
         ("after", prop_str_arr("start: ids of jobs to be finished first.")),
-        ("chatId", prop_str("start: an open chat of the project that knows the subject already. The work goes on there, not in a new chat.")),
+        ("chatId", prop_str("start: an open chat of the project that knows the subject already. The work goes on there, not in a new chat. take_over: the chat.")),
         ("modelSelection", model_selection_prop()),
         ("state", prop_enum(&[DONE, NEEDS, STOPPED], "update.")),
         ("note", prop_str_max(300, "update: what came of it, or the question for the user, in a few words.")),
@@ -38,13 +38,16 @@ fn labels(args: &Object) -> (Labels, Summary) {
         Some("update") => words("Mark", "Marking", "Marked", "a job", "Marked", "job", "jobs"),
         Some("card") => words("Read", "Reading", "Read", "a job's question", "Read", "question", "questions"),
         Some("answer") => words("Answer", "Answering", "Answered", "a job", "Answered", "job", "jobs"),
+        Some("status") => words("Set", "Setting", "Set", "its status line", "Set its status line", "time", "times"),
+        Some("take_over") => words("Take over", "Taking over", "Took over", "a chat", "Took over", "chat", "chats"),
+        Some("give_back") => words("Give back", "Giving back", "Gave back", "a chat", "Gave back", "chat", "chats"),
         Some("drop") => words("Drop", "Dropping", "Dropped", "a job", "Dropped", "job", "jobs"),
         _ => words("Look at", "Looking at", "Looked at", "the jobs", "Looked at the jobs", "time", "times"),
     }
 }
 
 fn run(call: &Call, args: &Object) -> Outcome {
-    let action = opt_choice(args, "action", &ACTIONS)?.ok_or_else(|| invalid("Pass action: overview, start, update, card, answer or drop."))?;
+    let action = opt_choice(args, "action", &ACTIONS)?.ok_or_else(|| invalid("Pass action: overview, start, update, card, answer, status, take_over, give_back or drop."))?;
     let caller = if matches!(action.as_str(), "overview" | "card") { access::read_caller(call.scope)? } else { access::writing_caller(call.scope)? };
     let m = manager::of_chat(&caller.agent.id).ok_or_else(|| fail("capability_denied", "This chat is not a project's manager."))?;
     let gone = || -> Failure { invalid("There is no job with that id, or it has not started yet. See overview.") };
@@ -79,6 +82,19 @@ fn run(call: &Call, args: &Object) -> Outcome {
         }
         "card" => manager::read_ask(&m.seat(), need(args, "job", "Pass `job`.")?).map_err(invalid),
         "answer" => manager::answer_ask(&m.seat(), need(args, "job", "Pass `job`.")?, need(args, "card", "Pass `card`, from action card.")?, opt_text(args, "choice")?.as_deref(), opt_text(args, "message")?.as_deref()).map_err(invalid),
+        "status" => {
+            let line = args.get("message").and_then(Value::as_str).ok_or_else(|| invalid("Pass `message`: the line, or \"\" to take it away."))?;
+            Ok(json!({"status": manager::set_status(&m.seat(), line).map_err(invalid)?}))
+        }
+        "take_over" => {
+            let j = manager::adopt(&m.seat(), need(args, "chatId", "Pass `chatId`.")?, false).map_err(invalid)?;
+            if !j.chat.is_empty() { call.links(vec![chat_chip(&j.chat, &j.title)]); }
+            Ok(json!({"job": j.id, "title": j.title, "state": j.state, "chatId": j.chat}))
+        }
+        "give_back" => {
+            let j = manager::release(&m.seat(), need(args, "job", "Pass `job`.")?, false).map_err(invalid)?;
+            Ok(json!({"chatId": j.chat, "title": j.title, "givenBack": true}))
+        }
         _ => {
             let id = need(args, "job", "Pass `job`.")?;
             if !manager::drop_job(&m.seat(), id) { return Err(gone()); }

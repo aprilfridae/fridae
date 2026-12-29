@@ -1746,7 +1746,7 @@ fn a_job_with_an_open_question_is_not_done_whatever_its_last_line_says() {
 
 #[test]
 fn a_job_that_hit_its_plans_limit_says_so() {
-    use crate::manager::{STOPPED, tests::Rig};
+    use crate::manager::{FAILED, tests::Rig};
     let _s = crate::app_mcp::tools::testing::serial();
     let r = Rig::new("used-up");
     let j = r.start("Search page", &[]);
@@ -1756,7 +1756,7 @@ fn a_job_that_hit_its_plans_limit_says_so() {
     chat.record_result_failure("claude", "You've hit your weekly limit \u{b7} resets Friday 9am", &mut t);
     let stopped = chat.turn_over_at("claude", &t);
     chat.after_turn("claude", t, "", Some((false, 1)), stopped);
-    assert_eq!(r.job(&j.id).state, STOPPED, "it does not look busy");
+    assert_eq!(r.job(&j.id).state, FAILED, "it does not look busy");
     assert!(r.job(&j.id).note.contains("weekly limit"), "{}", r.job(&j.id).note);
 }
 

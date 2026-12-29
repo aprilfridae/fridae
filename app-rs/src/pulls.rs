@@ -88,6 +88,9 @@ pub struct Pull {
     pub fork: bool,
     /// Merge it once its checks pass: the user pressed Merge while they ran.
     pub auto: bool,
+    /// The one commit that may merge by itself: a bot asked for the merge, and the user said yes to what was there then.
+    /// Empty when they pressed Merge themselves.
+    pub only: String,
     pub opened: u64,
     pub updated: u64,
     pub ended: u64,
@@ -398,6 +401,7 @@ fn ask(project: &str, place: &Place, fresh: bool) -> Result<Arc<Seen>, String> {
             let was = p.open();
             (p.title, p.body, p.base, p.url) = (s("title"), s("body"), s("base"), s("url"));
             (p.state, p.step, p.say, p.head) = (s("state"), s("step"), s("say"), s("head"));
+            if p.auto && !p.only.is_empty() && p.only != p.head { (p.auto, p.held) = (false, NEWER.into()); p.only.clear(); }
             if p.open() { p.ended = 0; }
             if was && !p.open() { (p.ended, p.auto, merged) = (x["ended"].as_u64().unwrap_or_else(now), false, p.state == "merged"); }
         }).unwrap_or(note);
@@ -595,13 +599,20 @@ pub fn look(project: &str, which: &Which, fresh: bool) -> Result<Value, String> 
     })
 }
 
+const NEWER: &str = "New commits came in after you said yes to the merge.";
+
 /// Merges a request into its base. `by`: the chat whose AI asked, when one did.
-pub fn merge(project: &str, which: &Which, how: How, by: Option<&str>) -> Result<Value, String> {
+pub fn merge(project: &str, which: &Which, how: How, by: Option<&str>) -> Result<Value, String> { merge_of(project, which, how, by, None) }
+/// The same, as long as the request still stands at the commit `head`, now and when it waits for its checks.
+pub fn merge_only(project: &str, which: &Which, how: How, by: Option<&str>, head: &str) -> Result<Value, String> { merge_of(project, which, how, by, Some(head)) }
+
+fn merge_of(project: &str, which: &Which, how: How, by: Option<&str>, only: Option<&str>) -> Result<Value, String> {
     let lock = lock_of("change", project);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut v = look(project, which, true)?;
     let (step, say, base) = (v["step"].as_str().unwrap_or("").to_string(), v["say"].as_str().unwrap_or("").to_string(), v["base"].as_str().unwrap_or("").to_string());
     let number = v["number"].as_u64().unwrap_or(0);
+    if v["state"] == "open" && only.is_some_and(|h| v["head"] != h) { return Err(format!("#{number} was not merged. {NEWER} Look at it again, then ask once more.")); }
     match step.as_str() {
         "merged" => { v["said"] = json!(format!("#{number} is merged already.")); return Ok(v); }
         "closed" => return Err(format!("#{number} was closed without merging. Open it again first.")),
@@ -619,7 +630,7 @@ pub fn merge(project: &str, which: &Which, how: How, by: Option<&str>) -> Result
                 book(|all| all.push(p.clone()));
                 p
             });
-            change(&p, |p| { p.auto = true; p.held.clear(); });
+            change(&p, |p| { p.auto = true; p.held.clear(); p.only = only.unwrap_or("").into(); });
             wake();
             (v["auto"], v["said"]) = (json!(true), json!(format!("#{number} merges by itself when its checks pass.")));
             return Ok(v);
@@ -867,7 +878,7 @@ fn watch(project: &str) {
         let number = v["number"].as_u64().unwrap_or(0);
         match v["step"].as_str() {
             // refused although its checks passed (a merge queue, a rule of the repository): said once, and left to the user
-            Some("ready") => if let Err(why) = merge(project, &Which::Number(number, Some(&place.repo)), How::default(), None)
+            Some("ready") => if let Err(why) = merge_of(project, &Which::Number(number, Some(&place.repo)), How::default(), None, note_for(project, v).map(|p| p.only).filter(|o| !o.is_empty()).as_deref())
                 && let Some(p) = note_for(project, v) { change(&p, |p| (p.auto, p.held) = (false, why)); },
             Some("running" | "waiting") => {}
             // it needs someone first: a failed check, a conflict, a review

@@ -517,9 +517,13 @@ pub(super) fn as_tool(o: &Value) -> Result<(&str, Value, bool)> {
         "read" => ("manager_read", args, false),
         "card" => ("manager_card", args, false),
         "answer" => ("manager_answer", args, false),
+        "rebrief" => ("manager_rebrief", args, false),
+        "status" => ("manager_status", args, false),
+        "take" => ("manager_take_over", args, false),
+        "give" => ("manager_give_back", args, false),
         "routine" => ("cronjob", if args["action"].is_string() { args } else { with(args, "action", "create") }, true),
         "tool" => (o.str("name").ok_or("`name` is missing.")?, o["with"].as_object().map(|_| o["with"].clone()).unwrap_or_else(|| json!({})), true),
-        _ => bail!("There is no such order. `do` is start, tell, done, needs, stop, drop, read, card, answer, routine or tool."),
+        _ => bail!("There is no such order. `do` is start, tell, done, needs, stop, drop, read, card, answer, rebrief, status, take, give, routine or tool."),
     })
 }
 /// Orders whose answer the Bot asked for.
@@ -581,6 +585,7 @@ pub(super) fn message(seat: &str, text: &str) -> String {
     if !jobs.is_empty() { now += &format!("\nJobs: {}", jobs.join("; ")); }
     if !others.is_empty() { now += &format!("\nOther open chats: {}", others.join("; ")); }
     if !runs.is_empty() { now += &format!("\nRoutines: {}", runs.join("; ")); }
+    if !m.status.is_empty() { now += &format!("\nYour status line: {}", m.status); }
     if now.is_empty() { text.into() } else { format!("{text}\n\n[From Fridae, not the user. How things stand:{now}]") }
 }
 /// Work that a chat hands to a Bot.
