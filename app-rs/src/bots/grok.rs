@@ -579,13 +579,15 @@ pub(super) fn message(seat: &str, text: &str) -> String {
     let open = m.jobs.iter().filter(|j| j.state != manager::DONE).chain(m.jobs.iter().rev().filter(|j| j.state == manager::DONE).take(12));
     // (chats of the project that no job of the Bot's is about: it can give them work too, `start` with "chat")
     let others: Vec<String> = manager::other_chats(seat).into_iter().take(12).map(|(id, name)| format!("{id} \"{}\"", clamp_chars(&name, 60))).collect();
-    let jobs: Vec<String> = open.take(25).map(|j| format!("{} \"{}\" {}{}", j.id, j.title, j.state, if j.note.is_empty() { String::new() } else { format!(" ({})", clamp_chars(&j.note, 120)) })).collect();
+    let jobs: Vec<String> = open.take(25).map(|j| format!("{} \"{}\" {}{}", j.id, j.title, j.on().map_or_else(|| j.state.clone(), |c| format!("{} on {c}", j.state)), if j.note.is_empty() { String::new() } else { format!(" ({})", clamp_chars(&j.note, 120)) })).collect();
     let runs: Vec<String> = crate::routines::due().iter().filter(|d| projects::same(d.text("project"), manager::folder(seat))).take(15).map(|d| format!("{} \"{}\" {}{}", d.text("id"), d.text("name"), d.text("when"), if d["next"].is_null() { " (paused)" } else { "" })).collect();
     let mut now = String::new();
     if !jobs.is_empty() { now += &format!("\nJobs: {}", jobs.join("; ")); }
     if !others.is_empty() { now += &format!("\nOther open chats: {}", others.join("; ")); }
     if !runs.is_empty() { now += &format!("\nRoutines: {}", runs.join("; ")); }
     if !m.status.is_empty() { now += &format!("\nYour status line: {}", m.status); }
+    let computers = manager::other_computers(seat);
+    if !computers.is_empty() { now += &format!("\nOther computers: {computers}"); }
     if now.is_empty() { text.into() } else { format!("{text}\n\n[From Fridae, not the user. How things stand:{now}]") }
 }
 /// Work that a chat hands to a Bot.

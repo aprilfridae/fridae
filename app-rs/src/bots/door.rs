@@ -226,6 +226,7 @@ fn tools() -> Vec<Value> {
             "ai": {"type": "string", "enum": paths::AIS, "description": "Who does it. Leave it out for the user's best"}, "model": s("One of that AI's models, from fridae_capabilities"),
             "effort": {"type": "string", "enum": agents::ALL_EFFORTS, "description": "How hard it thinks: one that fridae_capabilities lists for that AI. Leave it out for the usual"},
             "account": s("One of that AI's accounts, from fridae_capabilities. Leave it out for the usual one"),
+            "machine": s("Another of the user's computers, by a name from otherComputers in manager_overview, when the work needs that one or the user asks. While it is off the job waits"),
         }), &["project", "title", "message"]),
         tool("manager_card", "Read what a job asks", "What a job asks the user: they see it as a card in the project's chat, so never ask it again.", true, json!({"project": of(), "job": job()}), &["project", "job"]),
         tool("manager_answer", "Answer a job's question", "Answer it for the user, only with what they already said. What needs their yes only they can answer.", false, json!({
@@ -249,9 +250,9 @@ fn tools() -> Vec<Value> {
 /// The app's own tools that the Bot has. Not among them: what runs commands or code itself (`project_scripts`, and those
 /// parts of `cronjob`), what belongs to a chat's own turn or folder, handing work to itself, and waiting for a chat (it is
 /// told when a job stops). Of `pull_request` it has what `pulls::at_the_door` leaves.
-const FRIDAE: [&str; 22] = [
+const FRIDAE: [&str; 23] = [
     "fridae_capabilities", "chat_list", "chat_search", "chat_read", "chat_launch", "chat_send", "chat_interrupt", "chat_update", "chat_organize",
-    "chat_configure", "chat_queue", "project_list", "project_read", "project_create", "project_update", "project_delete", "settings_read", "settings_update",
+    "chat_configure", "chat_queue", "chat_handoff", "project_list", "project_read", "project_create", "project_update", "project_delete", "settings_read", "settings_update",
     "theme_read", "theme_set", cron::NAME, pulls::NAME,
 ];
 
@@ -312,11 +313,11 @@ fn call(who: &str, name: &str, args: &Value) -> Option<Result<Value>> {
     let done = |went: bool| if went { Ok(json!({"ok": true})) } else { Err("There is no job with that id, or it has not started yet.".to_string()) };
     Some(match name {
         "manager_overview" => Ok(manager::overview(p)),
-        "manager_read" => job().map(|j| json!({"job": j.id, "title": j.title, "state": j.state, "reply": agents::get(&j.chat).map(|a| clamp_chars(a.last_reply().trim(), 30_000)).unwrap_or_else(|| format!("(Its chat is closed. What came of it: {})", j.note))})),
+        "manager_read" => job().map(|j| json!({"job": j.id, "title": j.title, "state": j.state, "reply": manager::last_reply_of(&j).map(|r| clamp_chars(r.trim(), 30_000)).unwrap_or_else(|| format!("(Its chat is closed. What came of it: {})", j.note))})),
         "manager_start" => {
             if let Some(e) = args.str("effort").nonempty().filter(|e| !agents::ALL_EFFORTS.contains(e)) { return Some(Err(format!("There is no effort {e}. It is one of {}.", agents::ALL_EFFORTS.join(", ")))); }
             let after = args["after"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
-            manager::start(p, Start { title: args.text("title").into(), message: clamp_chars(args.text("message"), 60_000), after, chat: args.text("chat").into(), ai: match args.str("ai").nonempty() { Some(a) if paths::AIS.contains(&a) => Some(a.into()), Some(a) => return Some(Err(format!("There is no AI called {a}. It is one of {}.", paths::AIS.join(", ")))), None => None }, model: args.str("model").nonempty().owned(), effort: args.str("effort").nonempty().owned(), account: args.str("account").nonempty().owned() }).map(|j| json!({"job": j.id, "state": j.state}))
+            manager::start(p, Start { title: args.text("title").into(), message: clamp_chars(args.text("message"), 60_000), after, chat: args.text("chat").into(), ai: match args.str("ai").nonempty() { Some(a) if paths::AIS.contains(&a) => Some(a.into()), Some(a) => return Some(Err(format!("There is no AI called {a}. It is one of {}.", paths::AIS.join(", ")))), None => None }, model: args.str("model").nonempty().owned(), effort: args.str("effort").nonempty().owned(), account: args.str("account").nonempty().owned(), machine: args.text("machine").into() }).map(|j| json!({"job": j.id, "state": j.state, "note": j.waits_for()}))
         }
         "manager_card" => manager::read_ask(p, id),
         "manager_answer" => manager::answer_ask(p, id, args.text("card"), args.str("choice"), args.str("text")),
@@ -329,7 +330,7 @@ fn call(who: &str, name: &str, args: &Value) -> Option<Result<Value>> {
             let state = args.text("state");
             if ![DONE, NEEDS, STOPPED].contains(&state) { return Some(Err("state is done, needs or stopped.".into())); }
             if state == DONE && let Err(e) = manager::still_asks(p, id) { return Some(Err(e)); }
-            if state == STOPPED && let Ok(j) = job() && let Some(a) = agents::get(&j.chat) { a.stop_with_helpers(); }
+            if state == STOPPED && let Err(e) = manager::stop_job(p, id) { return Some(Err(e)); }
             done(manager::set_job(p, id, state, args.str("note")))
         }
         "manager_own" => {
