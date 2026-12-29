@@ -428,7 +428,7 @@ pub fn set_works(project: &str, itself: bool) -> Result<bool> {
     let m = of_project(project).ok_or("This project has no Bot.")?;
     if m.works == itself { return Ok(false); }
     change(project, |m| m.works = itself);
-    if !m.bot_runs() && let Some(a) = agents::get(&m.chat).filter(|a| a.is_working()) {
+    if (!m.bot_runs() || bots::runs_here(&m.by)) && let Some(a) = agents::get(&m.chat).filter(|a| a.is_working()) {
         let seat = project.to_string();
         thread::spawn(move || {
             let end = Instant::now() + secs(if cfg!(test) { 2 } else { 900 });
@@ -480,7 +480,7 @@ fn bot_name(project: &str) -> String {
 /// A project's new Bot goes to whoever the user wants new ones to run on. With an AI of theirs that answers in its chat, and a
 /// service that is connected still does what needs a browser or an account.
 fn start_out(project: &str) {
-    let service = bots::lead().unwrap_or_else(|| "fridae".into());
+    let service = bots::new_on().unwrap_or_else(|| "fridae".into());
     give_to_bot(project, &service);
     if bots::start_ai().is_some() { change(project, |m| m.there = false); }
 }
@@ -544,7 +544,8 @@ pub fn who_lives(agent: &str) -> Option<(String, String)> { find(|m| !agent.is_e
 pub fn living() -> Vec<(String, String)> { read(|all| all.iter().filter(|m| !m.off && m.there && !m.bot.agent.is_empty()).map(|m| (m.seat(), m.bot.agent.clone())).collect()) }
 /// A service is spoken to directly from now on: it answers itself in every project, and each gets its Bot there.
 pub fn moves_in(service: &str) {
-    let seats: Vec<String> = read(|all| all.iter().filter(|m| !m.off).map(Manager::seat).collect());
+    // (one that is a program here stays that: the user made it so)
+    let seats: Vec<String> = read(|all| all.iter().filter(|m| !m.off && !(m.there && bots::runs_here(&m.by))).map(Manager::seat).collect());
     // (another account may be the one now: each Bot is looked for again)
     for s in seats { change(&s, |m| { m.there = true; m.bot.agent.clear(); m.bot.told.clear(); }); give_to_bot(&s, service); }
     make_there();
@@ -553,7 +554,7 @@ pub fn moves_in(service: &str) {
 fn make_there() {
     if cfg!(test) { return; }
     thread::spawn(|| for m in read(|all| all.iter().filter(|m| !m.off && m.there && m.bot.agent.is_empty()).cloned().collect::<Vec<_>>()) {
-        if bots::direct(&m.by) && projects::known(folder(&m.project)) && !bots::grok::made_elsewhere(&m.seat()) && let Err(e) = bots::grok::ensure(&m.seat()) { eprintln!("[bots] {}: {e}", m.bot.name); }
+        if bots::direct(&m.by) && !bots::runs_here(&m.by) && projects::known(folder(&m.project)) && !bots::grok::made_elsewhere(&m.seat()) && let Err(e) = bots::grok::ensure(&m.seat()) { eprintln!("[bots] {}: {e}", m.bot.name); }
     });
 }
 /// What is known of a project's Bot.
@@ -564,7 +565,7 @@ pub fn bot_is(project: &str, state: &str, error: &str) {
 pub fn one_for_each() {
     if !bots::each() { return; }
     // (without a bot of the user's, one of their AIs is it)
-    let service = bots::lead().unwrap_or_else(|| "fridae".into());
+    let service = bots::new_on().unwrap_or_else(|| "fridae".into());
     static ONE: Mutex<()> = Mutex::new(());
     let _one = lock(&ONE);
     let mut new = false;
@@ -597,7 +598,7 @@ pub fn add_one(project: &str, name: &str, role: &str, by: Option<&str>) -> Resul
         if list.iter().any(|m| m.bot.name.eq_ignore_ascii_case(&name)) { Err(format!("There is already one called {name}.")) }
         else if list.iter().filter(|m| !m.id.is_empty() && projects::same(&m.project, project)).count() >= MOST_MORE { Err(format!("A project can have {MOST_MORE} more besides its first.")) }
         else {
-            let m = Manager { project: project.to_string(), id, works: sounds_like_work(&role), role, chat: chat.clone(), by: by.filter(|b| *b == "fridae" || bots::known(b)).owned().or_else(bots::lead).unwrap_or_else(|| "fridae".into()), bot: Bot { name, ..Default::default() }, ..Default::default() };
+            let m = Manager { project: project.to_string(), id, works: sounds_like_work(&role), role, chat: chat.clone(), by: by.filter(|b| *b == "fridae" || bots::known(b)).owned().or_else(bots::new_on).unwrap_or_else(|| "fridae".into()), bot: Bot { name, ..Default::default() }, ..Default::default() };
             list.push(m.clone());
             save(list);
             Ok(m)

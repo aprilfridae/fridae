@@ -446,7 +446,7 @@ fn open_of(agent: &str, f: impl FnOnce(&mut Open)) -> bool {
     true
 }
 /// What a turn hears while it is open.
-pub enum Heard { Said(String), Doing(String) }
+pub enum Heard { Said(String), Doing(String), /** as one of the user's AIs says it, piece by piece (`cli`) */ Out(crate::antigravity::Out) }
 
 /// One turn: the message goes out, and what the Bot says and does comes in as it happens.
 pub(super) fn turn(agent: &str, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {

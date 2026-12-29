@@ -1,0 +1,381 @@
+//! A Bot that is a program on this computer: any that speaks the Agent Client Protocol (ACP, JSON-RPC over its input and
+//! output), which some fifty do (`shelf`). It is a service like the others here, and answers in its projects' chats itself. For
+//! the rest it is a Bot as one of the user's own AIs is: it acts for its chat with Fridae's own tools, hears the same
+//! instructions, and keeps the same limits when it leads.
+//!
+//! Its process stays open between messages. What it said before it knows by a session of its own, which a new process goes on
+//! with; one that cannot is handed the chat so far.
+
+use serde::{Deserialize, Serialize};
+
+use super::grok::Heard;
+use super::{Came, Service};
+use crate::acp::{self, rpc_req};
+use crate::antigravity::Out;
+use crate::agents;
+use crate::live::{CLOSE_WAIT, IDLE, Line, Live};
+use crate::prelude::*;
+
+const FILE: &str = "cli-sessions.json";
+/// How long a program may take to say hello, or to open a session: one that is fetched by `npx` comes first.
+const HELLO: Duration = secs(if cfg!(test) { 5 } else { 180 });
+/// A turn in which nothing at all is heard for this long is over.
+const SILENT: Duration = secs(if cfg!(test) { 3 } else { 30 * 60 });
+/// How long one that was told to stop has for it.
+const STOPS: Duration = secs(if cfg!(test) { 1 } else { 8 });
+/// So many stay open without work.
+const MOST_OPEN: usize = 6;
+
+/// The program that a Bot is.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Program {
+    /// what the public list calls it; "" for one that the user named themselves
+    pub id: String,
+    pub version: String,
+    /// the program and its arguments. Empty until it is there
+    pub run: Vec<String>,
+    /// (may hold a key: never leaves the store)
+    pub env: BTreeMap<String, String>,
+    /// it said hello and opened a session, so it is installed and signed in
+    pub ok: bool,
+    /// how it says that the user signs in to it
+    pub how: Vec<Way>,
+}
+/// One way to sign in, as the program says it (`authMethods`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Way {
+    pub id: String,
+    pub name: String,
+    pub says: String,
+    /// the command that does it in a terminal; "" when the program does it by itself
+    pub command: String,
+    /// the names of the keys it takes instead
+    pub keys: Vec<String>,
+}
+
+/// What a chat's own turn would be given (`agents::Agent::for_a_program`).
+pub struct Setting { pub folder: PathBuf, pub servers: Value, pub wire: Option<crate::app_mcp::Wire>, pub told: String, /** it hands work out and does none (`manager::lock`) */ pub leads: bool }
+
+// ------------------------------------------------------------------------------------------------------------ sessions
+
+/// By chat: whose session it is, and which.
+fn sessions() -> Object { read_json(paths::private_dir().join(FILE)).and_then(|v| v.as_object().cloned()).unwrap_or_default() }
+fn remember(chat: &str, service: &str, session: Option<&str>) {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = lock(&ONE);
+    let mut all = sessions();
+    all.retain(|c, _| c == chat || crate::manager::chat_there(c));
+    match session { Some(s) => { all.insert(chat.into(), json!({"service": service, "session": s})); } None => { all.remove(chat); } }
+    if let Err(e) = crate::task_queue::write_private_json_700(&paths::private_dir().join(FILE), &all) { eprintln!("[bots] could not save a session: {e}"); }
+}
+fn session_of(chat: &str, service: &str) -> Option<String> { sessions().get(chat).filter(|s| s["service"] == service).and_then(|s| s.str("session")).nonempty().owned() }
+
+// ----------------------------------------------------------------------------------------------------------- processes
+
+/// One that is open, for a chat.
+struct Open { service: String, live: Arc<Live>, session: String, /** what it was started with */ key: String, names: Vec<String> }
+static OPEN: Mutex<Option<HashMap<String, Arc<Open>>>> = Mutex::new(None);
+/// Those in the middle of a turn.
+static AT_WORK: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+fn close(open: Vec<Arc<Open>>) { for o in open { thread::spawn(move || { o.live.shut(CLOSE_WAIT); o.live.kill(); }); } }
+fn take(which: impl Fn(&str, &Open) -> bool) -> Vec<Arc<Open>> {
+    let mut all = lock(&OPEN);
+    let all = all.get_or_insert_with(HashMap::new);
+    let gone: Vec<String> = all.iter().filter(|(c, o)| which(c, o)).map(|(c, _)| c.clone()).collect();
+    gone.iter().filter_map(|c| all.remove(c)).collect()
+}
+/// A chat that was deleted, or got somebody else to answer.
+pub fn end_chat(chat: &str) { close(take(|c, _| c == chat)); if sessions().contains_key(chat) { remember(chat, "", None); } }
+/// The user disconnected it.
+pub(super) fn end_service(id: &str) { close(take(|_, o| o.service == id)); }
+/// The app closes.
+pub fn shut_down() { for o in take(|_, _| true) { o.live.kill(); } }
+/// Every minute: those that nobody wrote to for a while.
+pub(super) fn look() {
+    let busy = |c: &str| lock(&AT_WORK).as_ref().is_some_and(|w| w.contains(c));
+    close(take(|c, o| !busy(c) && (o.live.idle_for() > IDLE || o.live.exited())));
+    loop {
+        let oldest = { let all = lock(&OPEN); let Some(all) = all.as_ref().filter(|a| a.len() > MOST_OPEN) else { return }; all.iter().filter(|(c, _)| !busy(c)).max_by_key(|(_, o)| o.live.idle_for()).map(|(c, _)| c.clone()) };
+        let Some(chat) = oldest else { return };
+        close(take(|c, _| c == chat));
+    }
+}
+
+fn start(p: &Program, folder: &Path) -> Result<Arc<Live>> {
+    let (exe, args) = p.run.split_first().ok_or("It is not installed yet.")?;
+    let mut cmd = Command::new(exe);
+    cmd.args(args).current_dir(folder);
+    paths::child_env(&mut cmd, "cli");
+    cmd.envs(&p.env);
+    paths::quiet(&mut cmd);
+    paths::own_group(&mut cmd);
+    Live::start_as(cmd, String::new(), "bot-cli", |_| false).map_err(|e| format!("{exe} could not be started: {e}"))
+}
+
+/// Why something came to nothing.
+#[derive(Debug, PartialEq)]
+enum No { /** it ended, or says nothing */ Gone, /** what it answered: its code and words */ Said(i64, String) }
+impl No {
+    /// Whether the user has to sign in to it first. (The protocol's own code for that is -32000.)
+    fn signed_out(&self) -> bool {
+        let No::Said(code, why) = self else { return false };
+        let why = why.to_lowercase();
+        *code == -32000 || ["auth", "sign in", "signed in", "log in", "logged in", "login", "api key", "unauthorized"].iter().any(|w| why.contains(w))
+    }
+}
+
+fn parse(line: Line) -> Option<Value> { line.and_then(|l| serde_json::from_slice::<Value>(&l).ok()).filter(Value::is_object) }
+fn call(live: &Live, rx: &mpsc::Receiver<Line>, method: &str, params: Value, wait: Duration) -> Result<Value, No> {
+    let id = live.next_request();
+    live.write(&rpc_req(id, method, params)).map_err(|_| No::Gone)?;
+    let end = Instant::now() + wait;
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        let Some(m) = rx.recv_timeout(left).map_err(|_| No::Gone).map(parse)? else { continue };
+        if m["method"].is_string() { if !m["id"].is_null() { refuse(live, &m["id"]); } continue; }
+        if m["id"] != json!(id) { continue; }
+        return match m.get("error") { Some(e) => Err(No::Said(e["code"].as_i64().unwrap_or(0), e["data"].str("message").nonblank().or(e.str("message")).unwrap_or("").trim().to_string())), None => Ok(m["result"].clone()) };
+    }
+    Err(No::Gone)
+}
+fn refuse(live: &Live, id: &Value) { let _ = live.write(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Fridae does not offer this."}})); }
+
+/// How the user signs in, as the program's first answer has it.
+fn ways(p: &Program, hello: &Value) -> Vec<Way> {
+    hello.items("authMethods").take(6).map(|m| {
+        let args = m["args"].as_array().or_else(|| m["_meta"]["terminal-auth"]["args"].as_array()).map(|a| a.iter().filter_map(Value::as_str).joined(" ")).unwrap_or_default();
+        let terminal = m["type"] == "terminal" || m["_meta"]["terminal-auth"].is_object();
+        let exe = m["_meta"]["terminal-auth"].str("command").or(p.run.first().map(String::as_str)).unwrap_or("");
+        let keys = m["vars"].as_array().map(|v| v.iter().filter_map(|x| x.str("name").or(x.as_str())).owned().collect()).or_else(|| m.str("varName").map(|v| vec![v.to_string()])).unwrap_or_default();
+        Way { id: m.text("id").into(), name: clamp_chars(m.text("name"), 80), says: clamp_chars(m.text("description"), 300), command: if terminal { format!("{exe} {args}").trim().to_string() } else { String::new() }, keys }
+    }).collect()
+}
+
+/// Hello, and a session: the one it had when it still knows that, else a new one (`true`).
+fn open(p: &Program, live: &Live, set: &Setting, had: Option<&str>) -> Result<(String, bool, Vec<Way>), (No, Vec<Way>)> {
+    let rx = live.lines();
+    let hello = call(live, &rx, "initialize", json!({"protocolVersion": acp::PROTOCOL, "clientInfo": {"name": "fridae", "title": "Fridae", "version": paths::VERSION},
+        "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}}), HELLO).map_err(|no| (no, Vec::new()))?;
+    let (can, how) = (&hello["agentCapabilities"], ways(p, &hello));
+    let servers = acp::servers_param(&set.servers, set.wire.as_ref(), can["mcpCapabilities"]["http"] == true);
+    let place = |id: Option<&str>| { let mut v = json!({"cwd": set.folder, "mcpServers": servers}); if let Some(id) = id { v["sessionId"] = json!(id); } v };
+    if let Some(id) = had {
+        let method = if can["sessionCapabilities"]["resume"].is_object() { Some("session/resume") } else if can["loadSession"] == true { Some("session/load") } else { None };
+        // (what it says of the old talk while it loads is skipped: the chat has it)
+        if let Some(m) = method && call(live, &rx, m, place(Some(id)), HELLO).is_ok() { return Ok((id.to_string(), false, how)); }
+    }
+    let made = match call(live, &rx, "session/new", place(None), HELLO) { Ok(v) => v, Err(no) => return Err((no, how)) };
+    let id = made.str("sessionId").nonempty().owned().ok_or((No::Gone, how.clone()))?;
+    set_mode(live, &rx, &id, &made, set.leads);
+    Ok((id, true, how))
+}
+/// Every chat runs Full auto: the program is put in the mode in which it does not ask, when it has one, and what it still asks is
+/// answered with a yes. One that leads is to ask, so that what is not a lead's can be refused.
+fn set_mode(live: &Live, rx: &mpsc::Receiver<Line>, session: &str, made: &Value, leads: bool) {
+    const ASKS: [&str; 6] = ["default", "ask", "manual", "normal", "supervised", "interactive"];
+    const FREE: [&str; 9] = ["bypasspermissions", "yolo", "fullaccess", "fullauto", "autopilot", "allowall", "dangerfullaccess", "auto", "build"];
+    let plain = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
+    let wanted: &[&str] = if leads { &ASKS } else { &FREE };
+    let best = |all: Vec<&str>| wanted.iter().find_map(|f| all.iter().find(|m| { let m = plain(m); m == *f || m.ends_with(f) && f.len() > 5 }).map(|m| (*m).to_string()));
+    let modes = &made["modes"];
+    if let Some(mode) = best(modes.items("availableModes").filter_map(|m| m.str("id")).collect()) {
+        if modes["currentModeId"] != mode.as_str() { let _ = call(live, rx, "session/set_mode", json!({"sessionId": session, "modeId": mode}), secs(20)); }
+    } else if let Some(o) = made.items("configOptions").find(|o| o["category"] == "mode" || o["id"] == "mode") && let Some(mode) = best(o.items("options").filter_map(|m| m.str("value")).collect()) && o["currentValue"] != mode.as_str() {
+        let _ = call(live, rx, "session/set_config_option", json!({"sessionId": session, "configId": o["id"], "value": mode}), secs(20));
+    }
+}
+
+/// Whether it is there and signed in. With what it says of signing in.
+pub(super) fn check(p: &Program, name: &str) -> (Result, Vec<Way>) {
+    let folder = paths::work("bot-cli-check");
+    if let Err(e) = fs::create_dir_all(&folder) { return (Err(format!("Its folder could not be made: {e}")), Vec::new()); }
+    let live = match start(p, &folder) { Ok(l) => l, Err(e) => return (Err(e), Vec::new()) };
+    let got = open(p, &live, &Setting { folder, servers: json!({}), wire: None, told: String::new(), leads: true }, None);
+    let out = match got {
+        Ok((_, _, how)) => (Ok(()), how),
+        Err((no, how)) => (Err(why(&no, name, &how, &live)), how),
+    };
+    live.kill();
+    out
+}
+/// Has the program sign the user in by itself, which opens a page in their browser. True when it worked.
+pub(super) fn sign_in(p: &Program, way: &str) -> Result {
+    let folder = paths::work("bot-cli-check");
+    fs::create_dir_all(&folder).str_err()?;
+    let live = start(p, &folder)?;
+    let got = (|| {
+        let rx = live.lines();
+        call(&live, &rx, "initialize", json!({"protocolVersion": acp::PROTOCOL, "clientInfo": {"name": "fridae", "version": paths::VERSION}, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}}), HELLO)?;
+        call(&live, &rx, "authenticate", json!({"methodId": way}), secs(if cfg!(test) { 3 } else { 600 }))
+    })();
+    let out = got.map(|_| ()).map_err(|no| match no { No::Said(_, w) if !w.is_empty() => clamp_chars(&w, 300), _ => "It did not finish signing in.".into() });
+    live.kill();
+    out
+}
+
+fn why(no: &No, name: &str, how: &[Way], live: &Live) -> String {
+    if no.signed_out() {
+        let way = how.iter().find(|w| !w.command.is_empty()).map(|w| format!(" In a terminal on this computer: {}", w.command))
+            .or_else(|| how.iter().find(|w| !w.says.is_empty()).map(|w| format!(" It says: {}", w.says))).unwrap_or_default();
+        return format!("You are not signed in to {name} yet.{way}");
+    }
+    match no {
+        No::Said(_, w) if !w.is_empty() => format!("{name} did not take it: {}", clamp_chars(w, 300)),
+        _ => {
+            let last = live.err_text(millis(300));
+            let last = last.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+            if last.is_empty() { format!("{name} stopped, or does not answer.") } else { format!("{name} stopped: {}", clamp_chars(&crate::compact::mask(last), 300)) }
+        }
+    }
+}
+
+// --------------------------------------------------------------------------------------------------------------- turns
+
+/// A tool call under the name that the chat knows it by. Each program words it in its own way; the kind they share.
+fn known(u: &mut Value, names: &[String]) {
+    if !u["sessionUpdate"].as_str().is_some_and(|s| s.starts_with("tool_call")) { return; }
+    let said = u.str("name").nonempty().or(u.str("title")).unwrap_or("").to_string();
+    let bare = ["mcp__", "mcp_", "mcp."].iter().find_map(|p| said.strip_prefix(p)).unwrap_or(&said);
+    // (some call tools by way of a line of code)
+    let code = u["rawInput"].text("code").to_string();
+    let by_code = || names.iter().find_map(|n| [format!("tools.{n}."), format!("{n}_")].iter().find_map(|p| code.split_once(p.as_str())).map(|(_, t)| t.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>()).filter(|t| !t.is_empty()).map(|t| format!("mcp_{n}_{t}")))
+        .or_else(|| (!code.is_empty()).then(|| format!("mcp_{}_{}", crate::app_mcp::SERVER_NAME, if code.contains("search(") { crate::app_mcp::exposure::TOOL_SEARCH } else { "execute_code" })));
+    let ours = names.iter().find_map(|n| bare.strip_prefix(n.as_str())?.trim_start_matches(['_', '.', '/', '-', ':']).split_whitespace().next().filter(|t| t.is_plain("_")).map(|t| format!("mcp_{n}_{t}"))).or_else(by_code);
+    let name = ours.or_else(|| match u.text("kind") { "read" => Some("Read"), "edit" | "delete" | "move" => Some("Edit"), "search" => Some("Grep"), "execute" => Some("Bash"), "fetch" => Some("WebFetch"), _ => None }.map(str::to_string));
+    if let Some(n) = name {
+        u["name"] = json!(n);
+        if u["rawInput"].as_object().is_none_or(Map::is_empty) {
+            let at = u["locations"][0].str("path").owned();
+            u["rawInput"] = match (n.as_str(), at) { ("Read" | "Edit", Some(p)) => json!({"file_path": p}), ("Bash", _) => json!({"command": said}), _ => u["rawInput"].take() };
+        }
+    }
+}
+
+/// Tool calls that were announced before it was said what they do: each is shown once, when that is known.
+#[derive(Default)]
+struct Announced(HashMap<String, Value>);
+impl Announced {
+    fn settled(&mut self, mut u: Value) -> Option<Value> {
+        let id = u.text("toolCallId").to_string();
+        let bare = |u: &Value| u["rawInput"].as_object().is_none_or(Map::is_empty) && u["locations"].as_array().is_none_or(Vec::is_empty);
+        match u.text("sessionUpdate") {
+            "tool_call" if bare(&u) && matches!(u.text("status"), "" | "pending") => { self.0.insert(id, u); None }
+            "tool_call_update" => {
+                let Some(mut first) = self.0.remove(&id) else { return Some(u) };
+                let renamed = u.str("title").is_some_and(|t| t != first.text("title"));
+                if let (Some(to), Some(from)) = (first.as_object_mut(), u.as_object_mut()) { for (k, v) in mem::take(from) { if k != "sessionUpdate" && !v.is_null() && !(k == "rawInput" && v.as_object().is_some_and(Map::is_empty)) { to.insert(k, v); } } }
+                if bare(&first) && !renamed && !matches!(first.text("status"), "completed" | "failed") { self.0.insert(id, first); return None; }
+                Some(first)
+            }
+            _ => Some(u),
+        }
+    }
+}
+
+/// What a program that asks first is told. One that leads reads and uses Fridae's tools, and nothing else.
+fn allows(call: &Value, names: &[String], leads: bool) -> bool {
+    if !leads { return true; }
+    let mut u = call.clone();
+    u["sessionUpdate"] = json!("tool_call");
+    known(&mut u, names);
+    matches!(call.text("kind"), "read" | "search" | "fetch" | "think") || u.text("name").starts_with("mcp_")
+}
+fn permission(m: &Value, allow: bool) -> Value {
+    let pick = |kinds: [&str; 2]| kinds.iter().find_map(|k| m["params"].items("options").find(|o| o["kind"] == *k).and_then(|o| o.str("optionId")));
+    let outcome = match pick(if allow { ["allow_always", "allow_once"] } else { ["reject_once", "reject_always"] }) { Some(id) => json!({"outcome": "selected", "optionId": id}), None => json!({"outcome": "cancelled"}) };
+    json!({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": outcome}})
+}
+
+/// One turn of a chat whose Bot this is.
+pub(super) fn turn(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
+    let a = agents::get(chat).ok_or("That chat is not open.")?;
+    let p = s.program.clone().filter(|p| !p.run.is_empty()).ok_or_else(|| format!("{} is not installed yet.", s.name))?;
+    struct Works(String);
+    impl Drop for Works { fn drop(&mut self) { if let Some(w) = lock(&AT_WORK).as_mut() { w.remove(&self.0); } } }
+    lock(&AT_WORK).get_or_insert_with(HashSet::new).insert(chat.to_string());
+    let _works = Works(chat.to_string());
+
+    let set = a.for_a_program();
+    // (other instructions, tools or another folder: a new process, in the same talk)
+    let key = paths::sha256(format!("{:?}|{:?}|{}|{}|{}|{}|{}", p.run, p.env, set.folder.display(), set.servers, set.leads, set.wire.as_ref().map_or("", |w| &w.raw), paths::sha256(&set.told)));
+    close(take(|c, o| c == chat && (o.key != key || o.service != s.id || o.live.exited())));
+    let kept = lock(&OPEN).as_ref().and_then(|all| all.get(chat).cloned());
+    let (o, text) = match kept {
+        Some(o) => (o, text.to_string()),
+        None => {
+            hear(Heard::Doing(format!("Starting {}", s.name)));
+            let live = start(&p, &set.folder)?;
+            let had = session_of(chat, &s.id);
+            let (session, new, _) = match open(&p, &live, &set, had.as_deref()) {
+                Ok(v) => v,
+                Err((no, how)) => { let w = why(&no, &s.name, &how, &live); live.kill(); return Err(w); }
+            };
+            let names = set.servers.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default().into_iter().chain([crate::app_mcp::SERVER_NAME.to_string()]).collect();
+            let o = Arc::new(Open { service: s.id.clone(), live, session, key, names });
+            lock(&OPEN).get_or_insert_with(HashMap::new).insert(chat.to_string(), o.clone());
+            remember(chat, &s.id, Some(&o.session));
+            // a new talk begins with what it is there for, and what was said here before
+            let told = if new { format!("{}\n\n{}{text}", set.told, a.said_so_far(&s.name)) } else { text.to_string() };
+            (o, told)
+        }
+    };
+    if over() { return Ok(Came::Stopped); }
+    let text = if set.leads { text + crate::manager::lock::REMINDER } else { text };
+
+    let got = run(&o, &s.name, &text, set.leads, over, hear);
+    o.live.touch();
+    if matches!(got, Err(_) | Ok(Came::Stopped)) && o.live.exited() { close(take(|c, _| c == chat)); }
+    got
+}
+
+fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
+    if !o.live.drain() { return Err(why(&No::Gone, name, &[], &o.live)); }
+    let rx = o.live.lines();
+    let id = o.live.next_request();
+    o.live.write(&rpc_req(id, "session/prompt", json!({"sessionId": o.session, "prompt": [{"type": "text", "text": text}]}))).map_err(|_| why(&No::Gone, name, &[], &o.live))?;
+    let mut t = acp::Turn::new(&o.names, None);
+    t.who = name.to_string();
+    let (mut said, mut failed): (Vec<String>, Option<String>) = (Vec::new(), None);
+    let mut pass = |outs: Vec<Out>, hear: &mut dyn FnMut(Heard)| for out in outs {
+        match &out {
+            Out::Text(w) => said.push(w.clone()),
+            Out::Failed(w) => { failed = Some(w.clone()); continue; }
+            // (a Bot's chat names no model, and has no menu of its program's commands)
+            Out::Conversation(_) | Out::Model(_) | Out::Commands(_) | Out::Starting(_) | Out::Finished | Out::Helpers(..) => continue,
+            _ => {}
+        }
+        hear(Heard::Out(out));
+    };
+    let (mut heard, mut stopping, mut calls) = (Instant::now(), None::<Instant>, Announced::default());
+    let answer = loop {
+        if stopping.is_none() && over() {
+            let _ = o.live.write(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": o.session}}));
+            stopping = Some(Instant::now());
+        }
+        if stopping.is_some_and(|t| t.elapsed() > STOPS) { o.live.kill(); return Ok(Came::Stopped); }
+        if heard.elapsed() > SILENT { o.live.kill(); return Err(format!("{name} said nothing for a long time, so it was stopped. Write again and it goes on.")); }
+        let m = match rx.recv_timeout(millis(200)) {
+            Ok(line) => { heard = Instant::now(); match parse(line) { Some(m) => m, None => continue } }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => { if stopping.is_some() { return Ok(Came::Stopped); } return Err(why(&No::Gone, name, &[], &o.live)); }
+        };
+        match m.str("method") {
+            Some("session/request_permission") if !m["id"].is_null() => { let _ = o.live.write(&permission(&m, stopping.is_none() && allows(&m["params"]["toolCall"], &o.names, leads))); }
+            Some("session/update") if m["params"]["sessionId"] == o.session.as_str() => if let Some(mut u) = calls.settled(m["params"]["update"].clone()) { known(&mut u, &o.names); pass(t.feed(&u), hear); }
+            Some(_) if !m["id"].is_null() => refuse(&o.live, &m["id"]),
+            Some(_) => {}
+            None if m["id"] == json!(id) => break m,
+            None => {}
+        }
+    };
+    pass(t.finish(&answer), hear);
+    if stopping.is_some() || answer["result"]["stopReason"] == "cancelled" { return Ok(Came::Stopped); }
+    if let Some(w) = failed {
+        let e = &answer["error"];
+        let no = No::Said(e["code"].as_i64().unwrap_or(0), e["data"].str("message").nonblank().or(e.str("message")).unwrap_or("").to_string());
+        return Err(if e.is_object() && no.signed_out() { why(&no, name, &[], &o.live) } else { w });
+    }
+    Ok(Came::Told(said.join("\n\n")))
+}
