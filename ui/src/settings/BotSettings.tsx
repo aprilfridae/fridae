@@ -12,6 +12,7 @@ import { closeSetup } from "../windows";
 import { openLink } from "../ai";
 import { askBots, bots, connectorMessage, serviceSays, type Bots, type Service } from "./bots";
 import { CliBots } from "./CliBots";
+import { OtherBots } from "./OtherBots";
 import "./bot.css";
 
 const AIS = ["claude", "chatgpt", "gemini", "opencode", "cursor"];
@@ -20,7 +21,7 @@ export function BotSettings() {
   const b = bots.use();
   useEffect(() => { void askBots(); }, []);
   if (!b) return <div class="sg-list"><DotRow dot="" name="Grok Bot"><small>{b === null ? "Checking…" : "Update fridae on this computer to connect it."}</small></DotRow></div>;
-  return <><Start b={b} /><All b={b} />{b.services.every((s) => s.program !== undefined) && <CliBots b={b} />}<List /></>;
+  return <><Start b={b} /><All b={b} />{b.services.every((s) => s.tools !== undefined) && <><OtherBots b={b} /><CliBots b={b} /></>}<List /></>;
 }
 
 /** Whether projects start with a Bot, and who runs a new one. */
@@ -49,7 +50,7 @@ function Start({ b }: { b: Bots }) {
 
 function All({ b }: { b: Bots }) {
   const [offers, setOffers] = useState<{ machine: string; name: string }[]>([]);
-  const services = b.services.filter((s) => !s.program);
+  const services = b.services.filter((s) => s.kind === "grok");
   useEffect(() => { if (!services.length) void askBots({ offers: true }).then((r) => setOffers(r.offers || [])); }, [services.length]);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [link, setLink] = useState("");
   /* the keys made on this page, by service: they are shown once, so one can only be copied while the page is open */

@@ -491,8 +491,8 @@ fn give_to_bot(project: &str, service: &str) {
         m.by = service.into();
         if m.bot.name.is_empty() { m.bot = Bot { name, ..Default::default() }; }
         if m.bot.state == FAILED { m.bot.forget_state(); }
-        // (one that is spoken to directly answers there itself)
-        m.there |= bots::direct(service);
+        // (the one that the user picked answers there itself)
+        m.there |= bots::answers(service);
         (m.chat.clone(), m.bot.name.clone())
     });
     if let Some((chat, name)) = chat && let Some(a) = agents::get(&chat) && a.name() == PLAIN { a.rename(&name); a.save(); }
@@ -604,7 +604,7 @@ pub fn add_one(project: &str, name: &str, role: &str, by: Option<&str>) -> Resul
             Ok(m)
         }
     };
-    if let Ok(m) = &made && bots::direct(&m.by) && ai.is_none() && (by.is_some() || bots::start_ai().is_none()) { change(&m.seat(), |m| m.there = true); make_there(); }
+    if let Ok(m) = &made && bots::answers(&m.by) && ai.is_none() && (by.is_some() || bots::start_ai().is_none()) { change(&m.seat(), |m| m.there = true); make_there(); }
     if let Ok(m) = &made { keep_chat(&m.chat); }
     match &made { Ok(m) => tell(&m.seat(), &of_project(&m.seat()).unwrap_or_else(|| m.clone()).json()), Err(_) => agents::drop_empty(&chat) }
     made
