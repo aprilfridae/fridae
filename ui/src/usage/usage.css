@@ -71,7 +71,7 @@ button.us-row:active { background: var(--press); }
 .us-stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; cursor: default; }
 .us-stat-lbl { font-size: 11px; line-height: 15px; font-weight: 500; color: var(--dim); }
 .us-stat-val { font-size: 26px; line-height: 32px; font-weight: 600; letter-spacing: -0.02em; color: var(--text); font-variant-numeric: tabular-nums; }
-.us-chart-wrap { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 16px; }
+.us-chart-wrap { container: activity / inline-size; display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 16px; }
 .uc-note { margin: 0; padding: 0 12px; text-align: center; font-size: 13px; line-height: 1.5; color: var(--dim); }
 .ur { display: flex; align-items: center; gap: 28px; padding: 8px 4px 0; }
 .ur.idle { justify-content: center; min-height: 176px; }
@@ -86,21 +86,25 @@ button.us-row:active { background: var(--press); }
 .ur-mid { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; pointer-events: none; }
 .ur-mid b { font-size: 30px; line-height: 34px; font-weight: 600; letter-spacing: -0.03em; color: var(--text); font-variant-numeric: tabular-nums; }
 .ur-mid span { font-size: 12px; line-height: 16px; color: var(--dim); }
-.ur-side { container: ur-side / inline-size; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
-.ur-rows { display: flex; flex-direction: column; margin: 0 -8px; padding: 0; list-style: none; font-size: 13px; line-height: 18px; }
-.ur-rows li > * { position: relative; display: grid; grid-template-columns: 10px minmax(64px, auto) minmax(30px, 1fr) 46px; align-items: center; gap: 10px; width: 100%; padding: 6px 8px; border-radius: calc(var(--r-s) * 0.75); text-align: left; color: var(--dim); transition: background-color var(--t-fast) ease, color var(--t-fast) ease, opacity var(--t-fast) ease; }
+.ur-side { container: ur-side / inline-size; flex: 1; min-width: 0; max-width: 100%; display: flex; flex-direction: column; gap: 16px; }
+.ur-rows { display: flex; flex-direction: column; margin: 0 -8px; padding: 0; list-style: none; font-size: 13px; line-height: 18px; min-width: 0; }
+.ur-rows li { min-width: 0; }
+.ur-rows li > * { position: relative; display: grid; grid-template-columns: 10px minmax(0, max-content) minmax(0, 1fr) 46px; align-items: center; gap: 10px; width: 100%; min-width: 0; padding: 6px 8px; border-radius: calc(var(--r-s) * 0.75); text-align: left; color: var(--dim); transition: background-color var(--t-fast) ease, color var(--t-fast) ease, opacity var(--t-fast) ease; }
+.ur-rows li > * > span:not(.ur-bar) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ur-rows button:hover { background: var(--hover); color: var(--text); }
 .ur-rows .off > * { opacity: 0.45; }
 .ur-rows em { font-style: normal; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
-.ur-bar { height: 6px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, var(--text) 7%, transparent); }
+.ur-bar { min-width: 0; height: 6px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, var(--text) 7%, transparent); }
 .ur-bar i { display: block; height: 100%; min-width: 2px; border-radius: 999px; background-color: var(--c); transition: width 260ms var(--ease); }
 .off .ur-bar i { min-width: 0; }
 .ur-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0; padding-top: 14px; border-top: 1px solid var(--line); }
 .ur-facts dt { font-size: 11px; line-height: 15px; color: var(--dim); }
 .ur-facts dd { margin: 1px 0 0; font-size: 15px; line-height: 20px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
-.ur-facts small { margin-left: 5px; font-size: 11px; font-weight: 400; color: var(--faint); }
+.ur-facts small { margin-left: 5px; font-size: 11px; font-weight: 400; color: var(--faint); overflow-wrap: anywhere; }
 .ur-day { margin: -4px 0 0; min-height: 16px; font-size: 12px; line-height: 16px; color: var(--dim); font-variant-numeric: tabular-nums; }
 @container usage (max-width: 610px) { .ur { flex-direction: column; gap: 16px; } .ur-side { flex: none; align-self: stretch; } }
+/* The ring stays 348px, so a card narrower than ring + legend stacks before the bars disappear. */
+@container activity (max-width: 520px) { .ur { flex-direction: column; gap: 16px; } .ur-side { flex: none; align-self: stretch; } }
 /* With little room (a narrow window, or large text): the facts below each other, then the bars without their numbers. */
 @container ur-side (max-width: 290px) {
   .ur-facts { grid-template-columns: minmax(0, 1fr); gap: 6px; }
@@ -108,7 +112,7 @@ button.us-row:active { background: var(--press); }
   .ur-facts dd { margin: 0; }
 }
 @container ur-side (max-width: 230px) {
-  .ur-rows li > * { grid-template-columns: 10px minmax(64px, auto) minmax(30px, 1fr); }
+  .ur-rows li > * { grid-template-columns: 10px minmax(0, max-content) minmax(0, 1fr); }
   .ur-rows em { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .ur-facts > div { display: block; }
 }
