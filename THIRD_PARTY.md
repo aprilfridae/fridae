@@ -114,6 +114,15 @@ browser games, which it does not install.
   adds a PyTorch backend (CUDA/MPS/CPU) reading the same safetensors weights downloaded on demand into
   `<app_data>/tts/caramel-2/` (not bundled in installers).
 
+## Muse Gadget SDK (`muse/kit/musegadget/`)
+
+Part of Meta's Muse Gadget SDK, `linux/src/musegadget` at commit `decedeb` (29 December 2026), Copyright (c) Meta Platforms,
+Inc. and affiliates, Apache License 2.0 (`licenses/muse-gadget-sdk-LICENSE.txt`, and beside the files). It keeps the connection
+to the user's Muse and speaks to the Muse app while pairing. Changed: `executor.py` is Fridae's own and does nothing, so the
+kit's commands (a shell, files) are not there; the rest is unchanged, and files that are not needed are left out
+(`muse/README.md`). When it is used, `uv` fetches `cryptography`, `websockets` and, for pairing, `bless` (MIT) from PyPI. Using
+Muse this way is under Meta's Gadget SDK Terms (gadgets.muse.ai/sdk-terms): personal use, with the user's own token and account.
+
 ## Knowledge index (`rbxrag/`)
 
 Bundled in the app's tools (each keeps its own licence; the licence files ship inside the bundle with each

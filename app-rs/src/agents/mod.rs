@@ -6173,6 +6173,7 @@ impl Agent {
         if compacting.is_none() && let Some(project) = crate::bots::runs_chat(&self.id) {
             return self.bot_turn(project, text);
         }
+        crate::bots::answers_else(&self.id);
         #[cfg(test)]
         {
             if self.before_it_goes_for(&kind, model).is_none() {
@@ -10095,6 +10096,7 @@ pub fn shut_down() {
     opencode::shut_down();
     crate::bots::road::close();
     crate::bots::cli::shut_down();
+    crate::bots::muse::shut_down();
     crate::signin::shut_down();
     let until = Instant::now() + secs(3);
     while all.iter().any(|a| a.lock().phase == TurnPhase::Running) && Instant::now() < until {

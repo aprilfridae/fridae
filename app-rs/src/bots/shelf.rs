@@ -79,10 +79,37 @@ pub(super) fn offered(have: &[String]) -> Result<Value> {
 /// What one of them is called, and the version the list has.
 pub(super) fn named(id: &str) -> Result<(String, String)> { let v = list()?; v.items("agents").find(|a| a["id"] == id).map(|a| (clamp_chars(a.text("name"), 40), a.text("version").to_string())).ok_or_else(|| "That program is not on the list any more.".into()) }
 
-fn dir() -> PathBuf { crate::live::app_data_dir(&paths::home_dir(), env::var_os("XDG_DATA_HOME"), "bot-programs") }
+pub(super) fn dir() -> PathBuf { crate::live::app_data_dir(&paths::home_dir(), env::var_os("XDG_DATA_HOME"), "bot-programs") }
+
+/// `uv` (astral.sh), which starts a Python program with its libraries: the user's own, or one fetched from its releases and
+/// checked against the sum that GitHub gives.
+pub(super) fn uv() -> Result<PathBuf> {
+    if let Some(p) = paths::which("uv") { return Ok(p); }
+    let exe = if cfg!(windows) { "uv.exe" } else { "uv" };
+    let own = paths::private_dir().join("tools").join(exe);
+    if own.is_file() { return Ok(own); }
+    let of = match (env::consts::OS, env::consts::ARCH) { ("linux", a) => format!("uv-{a}-unknown-linux-gnu"), ("macos", a) => format!("uv-{a}-apple-darwin"), (_, a) => format!("uv-{a}-pc-windows-msvc") };
+    let (name, inside) = if cfg!(windows) { (format!("{of}.zip"), PathBuf::from(exe)) } else { (format!("{of}.tar.gz"), Path::new(&of).join(exe)) };
+    let got = rc::http_client(30).build().new_agent().get("https://api.github.com/repos/astral-sh/uv/releases/latest").header("User-Agent", "fridae").call().map_err(|e| format!("uv, which this needs, could not be fetched: {e}"))?;
+    let release: Value = serde_json::from_reader(got.into_body().into_reader()).str_err()?;
+    let file = release.items("assets").find(|a| a["name"] == name.as_str()).ok_or("uv, which this needs, has no file for this computer.")?;
+    let sum = file.text("digest").strip_prefix("sha256:").filter(|d| d.len() == 64).ok_or("uv's release names no checksum, so it was not fetched.")?;
+    let from = unpacked(&json!({"cmd": inside.shown(), "archive": file["browser_download_url"], "sha256": sum}), &paths::private_dir().join("tools").join("uv-files"))?;
+    fs::copy(&from, &own).str_err()?;
+    #[cfg(unix)]
+    paths::set_mode(&own, 0o700);
+    let _ = fs::remove_dir_all(paths::private_dir().join("tools").join("uv-files"));
+    Ok(own)
+}
 
 /// What was fetched for one goes when the user disconnects it. (Its own settings and sign-in are its own, and stay.)
 pub(super) fn drop_files(id: &str) { if !id.is_empty() && id.is_plain("-_.") && !id.starts_with('.') { let _ = fs::remove_dir_all(dir().join(id)); } }
+
+/// The other versions of one go, once it is settled that this is the one in use.
+pub(super) fn tidy(p: &Program) {
+    let Some(exe) = p.run.first().map(Path::new).filter(|e| !p.id.is_empty() && e.starts_with(dir().join(&p.id))) else { return };
+    for e in fs::read_dir(dir().join(&p.id)).into_iter().flatten().flatten().filter(|e| !exe.starts_with(e.path())) { let _ = fs::remove_dir_all(e.path()); }
+}
 
 /// Gets one of them here, and says how it is started.
 pub(super) fn fetch(id: &str) -> Result<Program> {
@@ -97,10 +124,7 @@ pub(super) fn fetch(id: &str) -> Result<Program> {
         Way::Archive(v) => {
             if !id.is_plain("-_.") || !version.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c)) || version.starts_with('.') || id.starts_with('.') { bail!("The list has it in a way fridae cannot read."); }
             let here = dir().join(id).join(&version);
-            let exe = unpacked(v, &here)?;
-            // (the versions before it go once this one is there)
-            for e in fs::read_dir(dir().join(id)).into_iter().flatten().flatten().filter(|e| e.path() != here) { let _ = fs::remove_dir_all(e.path()); }
-            Ok(of(v, vec![exe.shown()]))
+            Ok(of(v, vec![unpacked(v, &here)?.shown()]))
         }
     }
 }
@@ -198,6 +222,22 @@ mod tests {
         assert!(out.join("tool").is_file());
         for cmd in ["../evil", "/bin/sh", "a/../../b", ""] { assert!(unpacked(&json!({"cmd": cmd, "archive": "https://example.com/x"}), &d.join("v")).unwrap_err().contains("cannot read"), "{cmd}"); }
         assert!(download("http://example.com/x", &d.join("x")).is_err(), "never without https");
+    }
+
+    #[test]
+    fn an_update_that_does_not_work_leaves_the_version_that_does() {
+        let id = format!("tidy-{}", paths::random_hex(1));
+        let at = |v: &str| dir().join(&id).join(v);
+        for v in ["1.0", "1.1"] { fs::create_dir_all(at(v)).unwrap(); fs::write(at(v).join("tool"), "x").unwrap(); }
+        let of = |run: String| Program { id: id.clone(), run: vec![run], ..Default::default() };
+        // (one that `npx` starts has no files here, and one of the user's own is never touched)
+        tidy(&of("/usr/bin/npx".into()));
+        tidy(&Program { run: vec!["/usr/bin/tool".into()], ..Default::default() });
+        assert!(at("1.0").exists() && at("1.1").exists());
+        tidy(&of(at("1.0").join("tool").shown()));
+        assert!(at("1.0").join("tool").is_file() && !at("1.1").exists());
+        drop_files(&id);
+        assert!(!dir().join(&id).exists());
     }
 
     #[test]

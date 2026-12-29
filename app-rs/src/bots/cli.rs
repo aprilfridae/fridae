@@ -60,17 +60,17 @@ pub struct Setting { pub folder: PathBuf, pub servers: Value, pub wire: Option<c
 
 // ------------------------------------------------------------------------------------------------------------ sessions
 
-/// By chat: whose session it is, and which.
+/// By chat: whose session it is, which, and what it was told it is there for (hashed).
 fn sessions() -> Object { read_json(paths::private_dir().join(FILE)).and_then(|v| v.as_object().cloned()).unwrap_or_default() }
-fn remember(chat: &str, service: &str, session: Option<&str>) {
+fn remember(chat: &str, service: &str, session: Option<(&str, &str)>) {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = lock(&ONE);
     let mut all = sessions();
     all.retain(|c, _| c == chat || crate::manager::chat_there(c));
-    match session { Some(s) => { all.insert(chat.into(), json!({"service": service, "session": s})); } None => { all.remove(chat); } }
+    match session { Some((s, told)) => { all.insert(chat.into(), json!({"service": service, "session": s, "told": told})); } None => { all.remove(chat); } }
     if let Err(e) = crate::task_queue::write_private_json_700(&paths::private_dir().join(FILE), &all) { eprintln!("[bots] could not save a session: {e}"); }
 }
-fn session_of(chat: &str, service: &str) -> Option<String> { sessions().get(chat).filter(|s| s["service"] == service).and_then(|s| s.str("session")).nonempty().owned() }
+fn session_of(chat: &str, service: &str) -> Option<(String, String)> { sessions().get(chat).filter(|s| s["service"] == service).and_then(|s| Some((s.str("session").filter(|x| !x.is_empty())?.to_string(), s.text("told").to_string()))) }
 
 // ----------------------------------------------------------------------------------------------------------- processes
 
@@ -87,7 +87,12 @@ fn take(which: impl Fn(&str, &Open) -> bool) -> Vec<Arc<Open>> {
     let gone: Vec<String> = all.iter().filter(|(c, o)| which(c, o)).map(|(c, _)| c.clone()).collect();
     gone.iter().filter_map(|c| all.remove(c)).collect()
 }
-/// A chat that was deleted, or got somebody else to answer.
+/// Whether one of its Bots is in the middle of a turn.
+pub(super) fn at_work(service: &str) -> bool {
+    let busy: Vec<String> = lock(&AT_WORK).iter().flatten().cloned().collect();
+    busy.iter().any(|c| lock(&OPEN).as_ref().and_then(|all| all.get(c)).is_none_or(|o| o.service == service))
+}
+/// A chat got somebody else to answer.
 pub fn end_chat(chat: &str) { close(take(|c, _| c == chat)); if sessions().contains_key(chat) { remember(chat, "", None); } }
 /// The user disconnected it.
 pub(super) fn end_service(id: &str) { close(take(|_, o| o.service == id)); }
@@ -181,7 +186,11 @@ fn open(p: &Program, live: &Live, set: &Setting, had: Option<&str>) -> Result<(S
     if let Some(id) = had {
         let method = if can["sessionCapabilities"]["resume"].is_object() { Some("session/resume") } else if can["loadSession"] == true { Some("session/load") } else { None };
         // (what it says of the old talk while it loads is skipped: the chat has it)
-        if let Some(m) = method && call(live, &rx, m, place(Some(id)), HELLO).is_ok() { return Ok((id.to_string(), false, how)); }
+        if let Some(m) = method && let Ok(back) = call(live, &rx, m, place(Some(id)), HELLO) {
+            // (it may lead now and did not before, or the other way)
+            set_mode(live, &rx, id, &back, set.leads);
+            return Ok((id.to_string(), false, how));
+        }
     }
     let made = match call(live, &rx, "session/new", place(None), HELLO) { Ok(v) => v, Err(no) => return Err((no, how)) };
     let id = made.str("sessionId").nonempty().owned().ok_or((No::Gone, how.clone()))?;
@@ -302,7 +311,8 @@ fn known(u: &mut Value, names: &[String]) {
     let code = u["rawInput"].text("code").to_string();
     let by_code = || names.iter().find_map(|n| [format!("tools.{n}."), format!("{n}_")].iter().find_map(|p| code.split_once(p.as_str())).map(|(_, t)| t.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>()).filter(|t| !t.is_empty()).map(|t| format!("mcp_{n}_{t}")))
         .or_else(|| (!code.is_empty()).then(|| format!("mcp_{}_{}", crate::app_mcp::SERVER_NAME, if code.contains("search(") { crate::app_mcp::exposure::TOOL_SEARCH } else { "execute_code" })));
-    let ours = names.iter().find_map(|n| bare.strip_prefix(n.as_str())?.trim_start_matches(['_', '.', '/', '-', ':']).split_whitespace().next().filter(|t| t.is_plain("_")).map(|t| format!("mcp_{n}_{t}"))).or_else(by_code);
+    let plain = bare.len() == said.len();
+    let ours = names.iter().find_map(|n| bare.strip_prefix(n.as_str()).filter(|r| !plain || r.starts_with(['_', '.', '/', '-', ':']))?.trim_start_matches(['_', '.', '/', '-', ':']).split_whitespace().next().filter(|t| t.is_plain("_")).map(|t| format!("mcp_{n}_{t}"))).or_else(by_code);
     let name = ours.or_else(|| match u.text("kind") { "read" => Some("Read"), "edit" | "delete" | "move" => Some("Edit"), "search" => Some("Grep"), "execute" => Some("Bash"), "fetch" => Some("WebFetch"), _ => None }.map(str::to_string));
     if let Some(n) = name {
         u["name"] = json!(n);
@@ -334,9 +344,14 @@ impl Announced {
     }
 }
 
-/// What a program that asks first is told. One that leads reads and uses Fridae's tools, and nothing else.
+/// What a program that asks first is told. One that leads reads and uses Fridae's tools, and nothing else. A line of code counts
+/// as that when all it calls is Fridae's.
 fn allows(call: &Value, names: &[String], leads: bool) -> bool {
     if !leads { return true; }
+    if let Some(code) = call["rawInput"].str("code") {
+        return code.contains("tools.") && !["child_process", "require(", "import(", "eval("].iter().any(|w| code.contains(w))
+            && code.split("tools.").skip(1).all(|r| names.iter().any(|n| r.strip_prefix(n.as_str()).is_some_and(|r| r.starts_with(['.', '_', '['])))) ;
+    }
     let mut u = call.clone();
     u["sessionUpdate"] = json!("tool_call");
     known(&mut u, names);
@@ -348,8 +363,17 @@ fn permission(m: &Value, allow: bool) -> Value {
     json!({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": outcome}})
 }
 
-/// One turn of a chat whose Bot this is.
+/// One turn of a chat whose Bot this is. A process that was kept and has died since is not what the user has to hear of: the
+/// message goes to a new one.
 pub(super) fn turn(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
+    let mut heard = false;
+    let kept = lock(&OPEN).as_ref().is_some_and(|all| all.contains_key(chat));
+    match once(s, chat, text, over, &mut |h| { heard |= !matches!(h, Heard::Doing(_)); hear(h) }) {
+        Err(_) if kept && !heard && !over() && !lock(&OPEN).as_ref().is_some_and(|all| all.contains_key(chat)) => once(s, chat, text, over, hear),
+        got => got,
+    }
+}
+fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
     let a = agents::get(chat).ok_or("That chat is not open.")?;
     let p = s.program.clone().filter(|p| !p.run.is_empty()).ok_or_else(|| format!("{} is not installed yet.", s.name))?;
     struct Works(String);
@@ -368,33 +392,40 @@ pub(super) fn turn(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool,
             hear(Heard::Doing(format!("Starting {}", s.name)));
             let live = start(&p, &set.folder)?;
             let had = session_of(chat, &s.id);
-            let (session, new, _) = match open(&p, &live, &set, had.as_deref()) {
+            let (session, new, _) = match open(&p, &live, &set, had.as_ref().map(|h| h.0.as_str())) {
                 Ok(v) => v,
                 Err((no, how)) => { let w = why(&no, &s.name, &how, &live); live.kill(); return Err(if no.signed_out() { format!("{w} {WHERE}") } else { w }); }
             };
             let names = set.servers.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default().into_iter().chain([crate::app_mcp::SERVER_NAME.to_string()]).collect();
             let o = Arc::new(Open { service: s.id.clone(), live, session, key, names });
             lock(&OPEN).get_or_insert_with(HashMap::new).insert(chat.to_string(), o.clone());
-            remember(chat, &s.id, Some(&o.session));
+            let what = paths::sha256(&set.told);
+            remember(chat, &s.id, Some((&o.session, &what)));
             // a new talk begins with what it is there for, and what was said here before
-            let told = if new { format!("{}\n\n{}{text}", set.told, a.said_so_far(&s.name)) } else { text.to_string() };
+            let told = if new { format!("{}\n\n{}{text}", set.told, a.said_so_far(&s.name)) }
+                else if had.is_some_and(|h| h.1 != what) { format!("[From the app] What you are here for has changed. This holds from now on, in place of what you were told before:\n\n{}\n\n{text}", set.told) }
+                else { text.to_string() };
             (o, told)
         }
     };
     if over() { return Ok(Came::Stopped); }
     let text = if set.leads { text + crate::manager::lock::REMINDER } else { text };
 
-    let got = run(&o, &s.name, &text, set.leads, over, hear);
+    let mut gone = false;
+    let got = run(&o, &s.name, &text, set.leads, over, hear, &mut gone);
     o.live.touch();
-    if matches!(got, Err(_) | Ok(Came::Stopped)) && o.live.exited() { close(take(|c, _| c == chat)); }
+    // (one that ends has closed its output a moment before the system says that it ended)
+    if gone || matches!(got, Err(_) | Ok(Came::Stopped)) && o.live.exited() { close(take(|c, _| c == chat)); }
     got
 }
 
-fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
-    if !o.live.drain() { return Err(why(&No::Gone, name, &[], &o.live)); }
+/// `gone`: the process is of no use any more.
+fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard), gone: &mut bool) -> Result<Came> {
+    let mut lost = || { *gone = true; why(&No::Gone, name, &[], &o.live) };
+    if !o.live.drain() { return Err(lost()); }
     let rx = o.live.lines();
     let id = o.live.next_request();
-    o.live.write(&rpc_req(id, "session/prompt", json!({"sessionId": o.session, "prompt": [{"type": "text", "text": text}]}))).map_err(|_| why(&No::Gone, name, &[], &o.live))?;
+    o.live.write(&rpc_req(id, "session/prompt", json!({"sessionId": o.session, "prompt": [{"type": "text", "text": text}]}))).map_err(|_| lost())?;
     let mut t = acp::Turn::new(&o.names, None);
     t.who = name.to_string();
     let (mut said, mut failed): (Vec<String>, Option<String>) = (Vec::new(), None);
@@ -419,7 +450,7 @@ fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, h
         let m = match rx.recv_timeout(millis(200)) {
             Ok(line) => { heard = Instant::now(); match parse(line) { Some(m) => m, None => continue } }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => { if stopping.is_some() { return Ok(Came::Stopped); } return Err(why(&No::Gone, name, &[], &o.live)); }
+            Err(mpsc::RecvTimeoutError::Disconnected) => { let w = lost(); return if stopping.is_some() { Ok(Came::Stopped) } else { Err(w) }; }
         };
         match m.str("method") {
             Some("session/request_permission") if !m["id"].is_null() => { let _ = o.live.write(&permission(&m, stopping.is_none() && allows(&m["params"]["toolCall"], &o.names, leads))); }
@@ -437,4 +468,22 @@ fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, h
         return Err(if e.is_object() { { let no = fault(e); let w = why(&no, name, &[], &o.live); if no.signed_out() { format!("{w} {WHERE}") } else { w } } } else { w });
     }
     Ok(Came::Told(said.join("\n\n")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_that_leads_may_use_our_tools_and_nothing_that_looks_like_them() {
+        let names = ["rbxkit".to_string(), "fridae".into(), "git".into()];
+        let ask = |kind: &str, title: &str, input: Value| allows(&json!({"kind": kind, "title": title, "rawInput": input}), &names, true);
+        for title in ["mcp__fridae__project_manager", "mcp_fridae_project_manager", "fridae_project_manager", "fridae.project_manager", "fridae: project_manager"] { assert!(ask("other", title, json!({})), "{title}"); }
+        for title in ["git commit -am x", "fridaes own script", "rm -rf /", "node run.js"] { assert!(!ask("execute", title, json!({"command": title})), "{title}"); }
+        // a line of code that calls ours, and one that does more
+        assert!(ask("other", "execute", json!({"code": "return await tools.fridae.project_manager({})"})));
+        for code in ["console.log(1)", "await tools.fridae.x({}); await tools.bash.run({})", "tools.fridae.x(require('child_process'))"] { assert!(!ask("other", "execute", json!({"code": code})), "{code}"); }
+        assert!(ask("read", "README.md", json!({})) && !ask("edit", "README.md", json!({})));
+        assert!(allows(&json!({"kind": "execute", "title": "rm x"}), &names, false), "one with a job of its own has a free hand");
+    }
 }
