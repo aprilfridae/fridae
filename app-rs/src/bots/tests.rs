@@ -1368,3 +1368,171 @@ fn grok_bot_merges_a_request_only_after_the_users_yes() {
     drop_chat(&lead);
     crate::projects::forget(&path);
 }
+
+// ----------------------------------------------------------------------------------------- a Bot that is a program here
+
+/// Speaks ACP as a program does, and writes down what it was told. `out`: it is not signed in.
+#[cfg(unix)]
+const STAND_IN: &str = r#"
+import json, sys, os
+log = open(os.environ["STAND_IN_LOG"], "a")
+def say(m): sys.stdout.write(json.dumps(dict(m, jsonrpc="2.0")) + "\n"); sys.stdout.flush()
+def up(s, u): say({"method": "session/update", "params": {"sessionId": s, "update": u}})
+def ask(s, kind, title):
+    say({"id": 900, "method": "session/request_permission", "params": {"sessionId": s, "toolCall": {"toolCallId": "t1", "kind": kind, "title": title}, "options": [{"optionId": "y", "kind": "allow_once"}, {"optionId": "n", "kind": "reject_once"}]}})
+    while True:
+        a = json.loads(sys.stdin.readline())
+        if a.get("id") == 900: return a["result"]["outcome"].get("optionId")
+for line in sys.stdin:
+    m = json.loads(line); p = m.get("params", {}); me = m.get("id"); how = m.get("method")
+    log.write(json.dumps(m) + "\n"); log.flush()
+    if how == "initialize": say({"id": me, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "mcpCapabilities": {"http": True}, "sessionCapabilities": {"resume": {}}}, "authMethods": [{"id": "in", "name": "Sign in", "description": "In the browser", "type": "terminal", "args": ["login"]}, {"id": "key", "name": "A key", "type": "env_var", "vars": [{"name": "TOOL_KEY"}]}]}})
+    elif how == "authenticate" and p["methodId"] == "page":
+        say({"id": 901, "method": "elicitation/create", "params": {"mode": "url", "elicitationId": "e", "url": "https://example.com/device?code=AB-CD", "requestId": me, "message": "Enter the code AB-CD there."}})
+        while json.loads(sys.stdin.readline()).get("result", {}).get("action") != "accept": pass
+        open(os.environ["STAND_IN_LOG"] + ".in", "w"); say({"id": me, "result": {}})
+    elif how == "authenticate" and p["methodId"] == "opens":
+        import subprocess, time
+        subprocess.run([os.environ["BROWSER"], "https://example.com/oauth?x=1"]); time.sleep(1.2); say({"id": me, "error": {"code": -32603, "message": "Internal error", "data": "You closed the page."}})
+    elif how == "session/new" and os.path.exists(os.environ["STAND_IN_LOG"] + ".in"): say({"id": me, "result": {"sessionId": "s1"}})
+    elif how == "session/new" and "out" in sys.argv and not os.environ.get("TOOL_KEY"): say({"id": me, "error": {"code": -32000, "message": "Authentication required"}})
+    elif how == "session/new": say({"id": me, "result": {"sessionId": "s1", "modes": {"currentModeId": "ask", "availableModes": [{"id": "ask"}, {"id": "bypassPermissions"}]}}})
+    elif how == "session/resume": say({"id": me, "result": {}} if p["sessionId"] == "s1" else {"id": me, "error": {"code": 1, "message": "no such session"}})
+    elif how == "session/prompt":
+        t, s = p["prompt"][0]["text"], p["sessionId"]
+        if "die" in t: sys.stderr.write("out of memory\n"); sys.exit(3)
+        if "slow" in t:
+            while json.loads(sys.stdin.readline()).get("method") != "session/cancel": pass
+            say({"id": me, "result": {"stopReason": "cancelled"}}); continue
+        if "write it" in t:
+            up(s, {"sessionUpdate": "tool_call", "toolCallId": "t1", "kind": "other", "title": "execute", "status": "pending", "rawInput": {}})
+            up(s, {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress", "rawInput": {"code": "return await tools.fridae.project_manager({})"}})
+            up(s, {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"})
+            up(s, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "allowed " + str(ask(s, "execute", "rm x")) + ", ours " + str(ask(s, "other", "mcp__fridae__project_manager"))}})
+        else:
+            for w in ("Hello ", "there."): up(s, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": w}})
+        say({"id": me, "result": {"stopReason": "end_turn"}})
+    elif me is not None: say({"id": me, "result": {}})
+"#;
+
+#[cfg(unix)]
+struct StandIn { dir: PathBuf, id: String }
+#[cfg(unix)]
+impl StandIn {
+    /// None where there is no Python to be it.
+    fn new(name: &str, args: &str) -> Option<StandIn> {
+        let py = paths::which("python3")?;
+        let dir = paths::test_dir("bot-cli").join(format!("{name}-{}", paths::random_hex(4)));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("tool.py"), STAND_IN).unwrap();
+        // (what it is told goes to a file, whose name it gets as its program's own setting)
+        fs::write(dir.join("tool"), format!("#!/bin/sh\nSTAND_IN_LOG='{0}/log' exec '{1}' '{0}/tool.py' \"$@\"\n", dir.display(), py.display())).unwrap();
+        paths::set_mode(&dir.join("tool"), 0o755);
+        let out = api_post(&json!({"program": {"name": name, "command": format!("'{}/tool' {args}", dir.display())}}));
+        assert_eq!(out["ok"], true, "{out}");
+        Some(StandIn { id: out["service"].as_str().unwrap().into(), dir })
+    }
+    fn heard(&self, method: &str) -> Vec<Value> { fs::read_to_string(self.dir.join("log")).unwrap_or_default().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|m| m["method"] == method).collect() }
+    fn service(&self) -> Value { api_get()["bots"]["services"].as_array().unwrap().iter().find(|s| s["id"] == self.id.as_str()).unwrap().clone() }
+}
+#[cfg(unix)]
+impl Drop for StandIn { fn drop(&mut self) { if known(&self.id) { forget(&self.id); } let _ = fs::remove_dir_all(&self.dir); } }
+
+#[test]
+#[cfg(unix)]
+fn a_program_here_is_a_bot_like_any_other() {
+    let _s = serial();
+    let r = Rig::new("cli");
+    let Some(tool) = StandIn::new("Tooly", "") else { return };
+    let s = tool.service();
+    assert!(s["ready"] == true && s["program"]["version"] == "" && s["program"]["has"].as_array().unwrap().is_empty(), "{s}");
+    assert!(lead().is_none(), "it has no browser and none of the user's accounts");
+    let m = manager::add_one(&r.project, "Tool Bot", "coordinates the chats", Some(&tool.id)).unwrap();
+    let m = manager::of_chat(&m.chat).unwrap();
+    assert!(m.there && m.bot_runs() && !m.works && manager::lock::locked(&m.chat), "one that leads keeps a lead's limits: {m:?}");
+
+    let say = |text: &str| { let mut out = Vec::new(); let got = turn(&m.seat(), &m.chat, text, || false, |h| if let grok::Heard::Out(o) = h { out.push(o); }); (got, out) };
+    let (got, out) = say("Hi.");
+    assert!(matches!(&got, Ok(Came::Told(t)) if t == "Hello there."), "{:?}", got.err());
+    assert!(out.iter().any(|o| matches!(o, crate::antigravity::Out::TextDelta(_))), "it is shown as it is said");
+    let first = tool.heard("session/prompt")[0]["params"]["prompt"][0]["text"].as_str().unwrap().to_string();
+    assert!(first.contains("YOU ARE THIS PROJECT'S MANAGER") && first.contains("coordinates the chats") && first.contains("Hi.") && first.ends_with(manager::lock::REMINDER), "{first}");
+    let new = tool.heard("session/new").pop().unwrap();
+    assert!(new["params"]["mcpServers"].as_array().unwrap().iter().any(|s| s["name"] == "rbxkit") && new["params"]["cwd"] == r.project.as_str(), "{new}");
+
+    // the same process and talk goes on, and is not told again what it is
+    let _ = say("And now?");
+    assert_eq!((tool.heard("session/new").len(), tool.heard("session/prompt").len()), (2, 2), "one look when it was connected, one talk");
+    assert!(!tool.heard("session/prompt")[1].to_string().contains("YOU ARE THIS PROJECT'S MANAGER"));
+    // what it asks: one that leads may use our tools, and no shell
+    let (got, out) = say("write it");
+    assert!(matches!(got, Ok(Came::Told(t)) if t == "allowed n, ours y"));
+    let steps: Vec<&String> = out.iter().filter_map(|o| match o { crate::antigravity::Out::Tool(n) | crate::antigravity::Out::ToolArgs(n, _) => Some(n), _ => None }).collect();
+    assert_eq!(steps, ["mcp__fridae__project_manager"], "a step is shown once, for what it does");
+
+    // its process ends in the middle: that is said, and the next message goes on in the same talk
+    let e = say("die").0.err().unwrap();
+    assert!(e.contains("Tooly stopped: out of memory"), "{e}");
+    assert!(say("Still there?").0.is_ok());
+    assert_eq!(tool.heard("session/resume").pop().unwrap()["params"]["sessionId"], "s1");
+
+    // with a job of its own it has a free hand, and hears that
+    manager::set_works(&m.seat(), true).unwrap();
+    assert!(!manager::lock::locked(&m.chat));
+    assert!(matches!(say("write it").0, Ok(Came::Told(t)) if t == "allowed y, ours y"));
+
+    // the user stops it
+    let n = std::cell::Cell::new(0);
+    let got = turn(&m.seat(), &m.chat, "slow", || { n.set(n.get() + 1); n.get() > 2 }, |_| {});
+    assert!(matches!(got, Ok(Came::Stopped)));
+    assert!(say("Go on.").0.is_ok(), "and it answers the next");
+
+    // disconnected, one of the user's AIs goes on
+    forget(&tool.id);
+    assert!(!manager::of_chat(&m.chat).unwrap().bot_runs());
+    manager::remove_one(&m.seat());
+}
+
+#[test]
+#[cfg(unix)]
+fn a_program_that_is_not_signed_in_says_how_and_takes_a_key() {
+    let _s = serial();
+    let Some(tool) = StandIn::new("Keyed", "out") else { return };
+    let s = tool.service();
+    assert!(s["ready"] == false && s["error"] == "You are not signed in to Keyed yet. It takes a key." && s["program"]["how"][0]["command"].as_str().unwrap().ends_with("tool login"), "{s}");
+    assert_eq!(s["program"]["how"][1]["keys"], json!(["TOOL_KEY"]));
+    assert_eq!(api_post(&json!({"service": tool.id, "keys": {"PATH": "/evil"}}))["ok"], false, "only the keys it names itself");
+    let out = api_post(&json!({"service": tool.id, "keys": {"TOOL_KEY": "k-secret-1"}}));
+    assert_eq!(out["ok"], true, "{out}");
+    let s = tool.service();
+    assert!(s["ready"] == true && s["error"] == "" && s["program"]["has"] == json!(["TOOL_KEY"]), "{s}");
+    assert!(!api_get().to_string().contains("k-secret-1"), "the key never leaves the store");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_program_signs_the_user_in_on_a_page_that_fridae_shows() {
+    let _s = serial();
+    let Some(tool) = StandIn::new("Paged", "out") else { return };
+    let since = agents::BUS.cursor();
+    // (it is told on the page while it waits, and gone afterwards)
+    assert_eq!(api_post(&json!({"service": tool.id, "sign": "opens", "away": true}))["ok"], true);
+    let pages = |since| agents::BUS.after(since, 0.0).iter().filter(|e| e["kind"] == "bots").filter_map(|e| e["bots"]["services"].as_array()?.iter().find(|s| s["id"] == tool.id.as_str()).map(|s| s["program"]["page"].clone())).filter(|p| p["url"].as_str().is_some_and(|u| !u.is_empty())).collect::<Vec<_>>();
+    assert_eq!(pages(since)[0]["url"], "https://example.com/oauth?x=1", "what it would have opened here");
+    assert_eq!(tool.service()["error"], "You closed the page.", "it says what is wrong, not that something is");
+    let since = agents::BUS.cursor();
+    assert_eq!(api_post(&json!({"service": tool.id, "sign": "page", "away": true}))["ok"], true);
+    assert_eq!(pages(since)[0], json!({"url": "https://example.com/device?code=AB-CD", "says": "Enter the code AB-CD there."}));
+    let s = tool.service();
+    assert!(s["ready"] == true && s["error"] == "" && s["program"]["page"].is_null(), "{s}");
+}
+
+#[test]
+fn a_command_is_read_in_words_and_has_to_be_there() {
+    assert_eq!(words_of(r#"goose  acp --name "my bot" ''"#), ["goose", "acp", "--name", "my bot", ""]);
+    let _s = serial();
+    for (command, why) in [("", "Say which program"), ("no-such-program-here acp", "There is no program called no-such-program-here")] {
+        let e = api_post(&json!({"program": {"name": "X", "command": command}}));
+        assert!(e["error"].as_str().unwrap().contains(why), "{e}");
+    }
+}

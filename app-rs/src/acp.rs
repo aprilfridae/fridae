@@ -305,11 +305,13 @@ pub struct Turn {
     generated_pics: bool,
     pub refused: bool,
     pub mode_lost: bool,
+    /// what it is called where something went wrong
+    pub who: String,
 }
 
 impl Turn {
     pub fn new(servers: &[String], pictures: Option<&Path>) -> Turn {
-        Turn { servers: servers.to_vec(), pictures: pictures.map(Path::to_path_buf), ..Default::default() }
+        Turn { servers: servers.to_vec(), pictures: pictures.map(Path::to_path_buf), who: "Gemini".into(), ..Default::default() }
     }
     pub fn watch(&mut self, dir: PathBuf) { self.made.watch(dir); }
     pub fn tool_open(&self) -> bool { !self.open.is_empty() }
@@ -455,9 +457,9 @@ impl Turn {
             let msg = if signed_out(e) {
                 antigravity::SIGNED_OUT.to_string()
             } else if said.is_empty() {
-                "Gemini could not run this message.".to_string()
+                format!("{} could not run this message.", self.who)
             } else {
-                format!("Gemini could not run this message: {said}")
+                format!("{} could not run this message: {said}", self.who)
             };
             out.extend([Out::Failed(msg), Out::Finished]);
             return out;
@@ -472,12 +474,12 @@ impl Turn {
         match r.text("stopReason") {
             "end_turn" => {
                 if !(self.said || self.compacted || self.refused || self.generated_pics) && self.seen.is_empty() {
-                    out.push(Out::Error("Gemini ended this turn without saying anything.".into()));
+                    out.push(Out::Error(format!("{} ended this turn without saying anything.", self.who)));
                 }
             }
             "cancelled" => {}
-            "refusal" => out.push(Out::Failed("Gemini refused this message: its usage limit was reached, or it would not answer. Try again once the limit resets.".into())),
-            other => out.push(Out::Error(format!("Gemini stopped: {}.", if other.is_empty() { "no reason given" } else { other }))),
+            "refusal" => out.push(Out::Failed(format!("{} refused this message: its usage limit was reached, or it would not answer. Try again once the limit resets.", self.who))),
+            other => out.push(Out::Error(format!("{} stopped: {}.", self.who, if other.is_empty() { "no reason given" } else { other }))),
         }
         out.push(Out::Finished);
         out

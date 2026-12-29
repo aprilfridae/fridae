@@ -2819,8 +2819,8 @@ worktrees and the project's Bots. `agents::delete_project` does it on one comput
 ## Bots
 
 Agents that live with others and have a computer, a browser and the user's accounts of their own (`app-rs/src/bots/`,
-`ui/src/settings/{bots.ts,BotSettings.tsx}`). For now that is Grok Bot alone: the bot, not the Grok *model*, which is an AI
-and picked in a chat. ChatGPT dots, Claude Duet, Muse and any other bot are built on the branch `fridae/more-bots` (MCP
+`ui/src/settings/{bots.ts,BotSettings.tsx}`). That is Grok Bot: the bot, not the Grok *model*, which is an AI
+and picked in a chat. And any command line agent on this computer (below), which has no browser and no accounts. ChatGPT dots, Claude Duet, Muse and any other bot are built on the branch `fridae/more-bots` (MCP
 Events, a key in the address, plain HTTP) and wait there until they have been tried.
 
 - **Grok Bot is spoken to directly** (`bots/grok.rs`): the calls its own app makes, found by
@@ -2837,6 +2837,21 @@ Events, a key in the address, plain HTTP) and wait there until they have been tr
   another round of thinking. `carry_out` does it with the door's tools (`door::order`), for its own project and with the same
   limits, and tells it only what it asked to see or what failed. Every message to it ends with how its jobs and routines
   stand, so it never has to ask.
+- **Any CLI can be a Bot** (`bots/cli.rs`, `ui/src/settings/CliBots.tsx`): one that speaks the Agent Client Protocol, which some
+  fifty do. The list is the public one of its makers (`bots/shelf.rs`, cdn.agentclientprotocol.com), without those that are an
+  AI here anyway; the user can also name a command of their own. An archive is checked against the list's sum and unpacked in
+  the app's data folder (`bot-programs`), and the rest is started by `npx` or `uvx`. A newer version is looked for once a day,
+  and taken only when it answers. A program that is disconnected has its files removed, not its own settings.
+  - It is a `Service` with a `program`. In its projects it is given what one of the user's AIs gets there (`for_a_program`:
+    folder, tools, instructions), and its session goes on after a restart (`cli-sessions.json`). One that leads is put in the
+    mode that asks, and is refused what is not a lead's; one that works has a free hand. **That limit is only as good as the
+    program**: one that never asks is held by its instructions alone.
+  - Signing in: the program says how (`authMethods`). A page comes by `elicitation/create` (Muse Code), or is caught where the
+    program would open a browser while the user is at another computer (`catch_pages`). Else it is a command for a terminal, or
+    a key, which never leaves `bots.json`.
+  - It never does what needs a browser or the user's accounts (`All::lead` skips it).
+  - Tried on 29 December 2026: OpenCode as a lead and as a worker, with routines; goose, Qwen Code, Muse Code and VT Code up to
+    their sign-in.
 - **The webhook** (below) is the old way, still there for a service that was connected by it and for one on a paired computer.
 - **A service is connected once** (`Service`), in Settings, Computers & Tools, Bots, with a key of its own. What a kind of
   bot needs from the user is `KINDS` in `bots.ts`, and which can be connected `KINDS` in `bots/mod.rs`.

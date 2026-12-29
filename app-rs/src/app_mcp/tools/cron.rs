@@ -335,8 +335,10 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
             for (key, usual) in [("full_auto", true), ("enabled", true), ("notify", true), ("no_agent", false)] { unless_said(key, json!(usual)); }
             if let Some(project) = reach.project.clone().or_else(|| caller.agent.project()) { unless_said("project", json!(project)); }
             // (a bot is no AI that could do the work here: the user's usual one does it)
-            if !reach.outside && paths::AIS.contains(&caller.agent.ai().as_str()) { unless_said("ai", json!(caller.agent.ai())); }
-            if body.str("ai") == Some(&caller.agent.ai()) && let Some(model) = caller.agent.model() { body.entry("model").or_insert(json!(model)); }
+            // (nor does the AI that a Bot's chat was made with say anything where a service answers in it)
+            let its_own = !reach.outside && !manager::of_chat(&caller.agent.id).is_some_and(|m| m.bot_runs());
+            if its_own && paths::AIS.contains(&caller.agent.ai().as_str()) { unless_said("ai", json!(caller.agent.ai())); }
+            if its_own && body.str("ai") == Some(&caller.agent.ai()) && let Some(model) = caller.agent.model() { body.entry("model").or_insert(json!(model)); }
             if let Some(project) = &reach.project { body.set("project", json!(project)); }
             body.set("chat_id", json!(reach.chat));
             body.set("action", json!("create"));
