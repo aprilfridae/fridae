@@ -64,6 +64,8 @@
 #nb-about { text-align: center; text-wrap: balance; margin: 0 0 14px; }
 .nb-f { display: grid; gap: 6px; margin-bottom: 12px; font-size: 12.5px; color: var(--dim); }
 .nb-by { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.nb-by.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 480px) { .nb-by { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .nb-by button { display: flex; align-items: center; gap: 8px; min-width: 0; height: 36px; padding: 0 11px; border: 1px solid var(--outline); border-radius: var(--r-s); font-size: 13px; color: var(--dim); transition: background-color var(--t-fast) ease, color var(--t-fast) ease; }
 .nb-by button svg { flex: none; }
 .nb-by button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

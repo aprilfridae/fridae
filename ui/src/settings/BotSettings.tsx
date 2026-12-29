@@ -3,7 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { copyText } from "../util";
 import { DotRow } from "../ui/controls";
 import { Switch } from "../ui/Switch";
-import { AI_NAME } from "../ui/AiLogo";
+import { AI_NAME, AiLogo } from "../ui/AiLogo";
 import { useStore } from "../store";
 import { BotFaceOf } from "../manager/ProjectBotFace";
 import { byBot, countJobs, countWords, managers } from "../manager/model";
@@ -95,7 +95,7 @@ function One({ s, b, busy, secret, send }: { s: Service; b: Bots; busy: boolean;
   const [open, setOpen] = useState(false);
   const says = serviceSays(s, Date.now() / 1000), to = (x: Record<string, unknown>) => send({ service: s.id, ...x });
   return (
-    <DotRow dot={says.dot} name={s.name}>
+    <DotRow dot={says.dot} name={<span class="gb-name"><AiLogo ai="grokbot" size={16} />{s.name}</span>}>
       <small role="status">{says.text}</small>
       <div class="act">
         {s.ready && !s.via && <button type="button" class="pill sm" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Close" : "More"}</button>}

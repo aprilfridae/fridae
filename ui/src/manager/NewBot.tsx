@@ -68,7 +68,7 @@ export function NewBot() {
       <label class="nb-f"><span>Name</span><input class="field" id="nb-name" maxLength={40} autocomplete="off" placeholder="Scout" value={name} onInput={(e) => setName(e.currentTarget.value)} onKeyDown={enter} /></label>
       <label class="nb-f"><span>What is it for?</span><input class="field" id="nb-role" maxLength={300} autocomplete="off" placeholder="Answers support mail" value={role} onInput={(e) => setRole(e.currentTarget.value)} onKeyDown={enter} /></label>
       {choices.length > 1 && <div class="nb-f"><span id="nb-by-l">Runs on</span>
-        <div class="nb-by" role="radiogroup" aria-labelledby="nb-by-l" onKeyDown={move}>{choices.map((c) =>
+        <div class={"nb-by" + (choices.some((c) => c.name.length > 10) ? " two" : "")} role="radiogroup" aria-labelledby="nb-by-l" onKeyDown={move}>{choices.map((c) =>
           <button key={c.id} type="button" id={"nb-by-" + c.id} role="radio" aria-checked={c.id === pick} tabIndex={c.id === pick ? 0 : -1} disabled={busy} title={c.name} onClick={() => setBy(c.id)}>{c.icon}<span>{c.name}</span></button>)}</div>
       </div>}
     </ModalShell>
