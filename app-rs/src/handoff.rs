@@ -8,9 +8,15 @@ use crate::remote_client as rcl;
 /// The page's name for one move, so a second one of the same chat cannot come between.
 fn new_move() -> String { paths::random_hex(8) }
 
+/// A paired computer for a test: its name (its id too), that can go on with any chat, and what it was asked.
+#[cfg(test)]
+pub(crate) static PAIRED_FOR_TEST: Mutex<Option<(String, Vec<Value>)>> = Mutex::new(None);
+
 /// Another paired computer, by its name or id: (id, name).
 pub fn computer(asked: &str) -> Result<(String, String)> {
     let asked = asked.trim();
+    #[cfg(test)]
+    if let Some((name, _)) = lock(&PAIRED_FOR_TEST).as_ref().filter(|p| p.0 == asked) { return Ok((name.clone(), name.clone())); }
     if asked == rc::identity().text("id") || asked.eq_ignore_ascii_case(rc::identity().text("name")) { bail!("The chat is on that computer already."); }
     let all: Vec<(String, String)> = rcl::book().lock().iter().map(|m| (m.id.clone(), m.name.clone())).collect();
     let hit = all.iter().find(|m| m.0 == asked).or_else(|| all.iter().find(|m| m.1.eq_ignore_ascii_case(asked))).cloned();
@@ -20,6 +26,8 @@ pub fn computer(asked: &str) -> Result<(String, String)> {
 /// The other computer's `/api/chat-move`.
 type There<'a> = &'a dyn Fn(Value) -> Option<Value>;
 fn there(machine: &str, body: &Value) -> Option<Value> {
+    #[cfg(test)]
+    if let Some((_, asked)) = lock(&PAIRED_FOR_TEST).as_mut().filter(|p| p.0 == machine) { asked.push(body.clone()); return Some(json!({"ok": true, "installed": true})); }
     let a = rcl::forward_within(rcl::book(), machine, "POST", "/api/chat-move", &[("Content-Type".into(), "application/json".into())], body.to_string().as_bytes(), secs(120));
     if a.status != 200 { return None; }
     serde_json::from_reader(a.body).ok()

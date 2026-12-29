@@ -535,3 +535,34 @@ fn a_chat_let_go_while_its_computer_was_off_is_free_once_it_is_back() {
     assert!(adopt(&r.project, &a.id, false).is_err());
     assert_eq!(adopt(&r.project, &a.id, true).unwrap().chat, a.id);
 }
+
+/// A manager has `chat_handoff` though it has no hands (`lock::TOOLS`): nothing goes anywhere until the user says yes.
+#[test]
+fn a_manager_may_move_a_jobs_chat_and_the_user_is_asked_first() {
+    let _s = serial();
+    let r = Rig::new("far-handoff");
+    *lock(&crate::handoff::PAIRED_FOR_TEST) = Some(("Workbench".into(), Vec::new()));
+    let j = r.start("Windows build", &[]);
+    let lead = agents::get(&r.chat).unwrap();
+    lead.set_running_for_test(true);
+    assert!(lock::locked(&r.chat) && !lock::refuses(&r.chat, "chat_handoff"));
+    assert!(crate::app_mcp::http::shown(&r.chat, crate::app_mcp::exposure::Mode::Full).iter().any(|d| d.name == "chat_handoff"));
+    let args = json!({"machine": "Workbench", "chatId": j.chat});
+    let mut before = None;
+    // by its name, and by way of the tool that calls others
+    for (tool, args) in [("chat_handoff", args.clone()), ("tool_call", json!({"name": "chat_handoff", "arguments": args}))] {
+        let a = lead.clone();
+        let held = thread::spawn(move || call(&a, tool, args));
+        let id = || lead.log_snapshot().iter().rev().find(|e| e["kind"] == "appcard").map(|e| e.text("card").to_string());
+        until("the user to be asked", || id().is_some() && id() != before);
+        let card = id().unwrap();
+        assert!(!held.is_finished(), "{tool}: it waits for the user");
+        assert!(card::answer(&r.chat, &card, false));
+        assert_eq!(err(&held.join().unwrap()).0, "declined", "{tool}");
+        before = Some(card);
+    }
+    let (_, asked) = lock(&crate::handoff::PAIRED_FOR_TEST).take().unwrap();
+    assert!(asked.len() == 2 && asked.iter().all(|b| b["action"] == "check"), "nothing was sent: {asked:?}");
+    assert!(agents::get(&j.chat).is_some() && r.m().json()["jobs"][0]["far"].is_null(), "the job is where it was");
+    lead.set_running_for_test(false);
+}
