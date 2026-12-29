@@ -368,7 +368,7 @@ fn sync_once() {
             if got.0 > 0 {
                 let home = &PATHS.home;
                 let kept: Vec<_> = [super::files::Kept::about(home), super::files::Kept::rules(home)].into_iter().chain(projects::saved_paths().iter().map(|p| super::files::Kept::rules_of(home, p))).collect();
-                super::files::with_the_server(|path| remote_get(&peer.id, path), super::api_post, MemoryStore::shared().dir(), &kept);
+                super::files::with_the_server(|path| remote_get(&peer.id, path), super::api_post, MemoryStore::shared().dir(), &peer.id, &kept);
             }
             got
         } else {
