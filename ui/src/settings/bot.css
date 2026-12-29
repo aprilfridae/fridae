@@ -73,4 +73,5 @@
 .gb-steps li.done span { color: var(--dim); }
 .gb-steps .act { margin: 8px 0 0; }
 .gb-steps + .gb-note { margin-top: 14px; }
-.gb-end { margin-top: 14px; }
+.gb-all .act.gb-end { margin-top: 16px; }
+@media (max-width: 640px) { .gb-others > .gb-may { flex-wrap: wrap; gap: 12px; } .gb-others > .gb-may .gb-what { flex-basis: 100%; } }

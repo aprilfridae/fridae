@@ -50,12 +50,15 @@ export function OtherBots({ b }: { b: Bots }) {
 function One({ s, b, busy, secret, send }: { s: Service; b: Bots; busy: boolean; secret: string; send: To }) {
   const [open, setOpen] = useState(false), now = Date.now() / 1000, says = serviceSays(s, now), to: To = (x) => send({ service: s.id, ...x });
   const show = open || !s.ready;
+  /* its link is shown once: one that never came needs a new link when this page was closed since */
+  const lost = !secret && !s.ready && !s.tools && !!b.address;
   return <DotRow dot={says.dot} name={<span class="gb-name"><OtherMark kind={s.kind} />{s.name}</span>}>
-    <small role="status">{says.text}</small>
+    <small role="status">{lost ? "It never connected. Its link is only shown when it is made, so make a new one." : says.text}</small>
     {s.ready && <div class="act"><button type="button" class="pill sm" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Close" : "More"}</button></div>}
     <div class={"wg-grow gb-grow" + (show ? " open" : "")} inert={!show}><div class="wg-grow-in">
-      <Steps s={s} b={b} busy={busy} secret={secret} to={to} send={send} />
-      <div class="act gb-end">
+      {!lost && <Steps s={s} b={b} busy={busy} secret={secret} to={to} send={send} />}
+      <div class={"act" + (lost ? "" : " gb-end")}>
+        {(lost || (s.kind === "other" && !secret && !s.ready)) && <button type="button" class="pill sm" disabled={busy} onClick={() => void to({ new_key: true })}>Make a new link</button>}
         {s.ready && <button type="button" class="pill sm" disabled={busy} onClick={() => void to({ test: true })}>Send it a test</button>}
         <button type="button" class="pill sm" disabled={busy} title="Its link stops working, and your own AIs go on in the projects it had." onClick={() => void to({ forget: true })}>Disconnect</button>
       </div>
@@ -76,8 +79,8 @@ function Steps({ s, b, busy, secret, to, send }: { s: Service; b: Bots; busy: bo
     <button type="submit" class="pill sm" disabled={busy || !/^https:\/\/\S+\.\S+/.test(address.trim())}>Save</button>
   </form>;
   /* (what a dot is told second has no link in it, so it can still be copied after the page was closed) */
-  const steps = !!link || (s.kind === "dots" && !!s.tools);
-  if (!steps && !s.ready) return <div class="gb-form gb-named"><p class="gb-note">Its link is only shown when it is made.</p><button type="button" class="pill sm" disabled={busy} onClick={() => void to({ new_key: true })}>Make a new link</button></div>;
+  const steps = !!link || (s.kind === "dots" && !!s.tools), at = kind.steps.findIndex((st) => !st.done(s));
+  if (!steps && !s.ready) return null;
   return <>
     {steps && <ol class="gb-steps">
       {kind.steps.map((st, i) => {
@@ -86,7 +89,7 @@ function Steps({ s, b, busy, secret, to, send }: { s: Service; b: Bots; busy: bo
           <i aria-label={done ? "Done" : undefined}>{done ? Done : i + 1}</i>
           <div><span>{st.say}</span>
             {st.copy && (link || st.copy === "message") && <div class="act">
-              <button type="button" class={"pill sm" + (done ? "" : " main")} onClick={() => void copy(String(i), st.copy === "link" ? link + "/mcp" : kind.message(link))}>{copied === String(i) ? "Copied" : st.copy === "link" ? "Copy the link" : "Copy the message"}</button>
+              <button type="button" class={"pill sm" + (i === at ? " main" : "")} onClick={() => void copy(String(i), st.copy === "link" ? link + "/mcp" : kind.message(link))}>{copied === String(i) ? "Copied" : st.copy === "link" ? "Copy the link" : "Copy the message"}</button>
               {st.page && <button type="button" class="pill sm" onClick={() => openPage(st.page!.url)}>{st.page.name}</button>}
             </div>}
           </div>

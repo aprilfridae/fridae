@@ -258,6 +258,9 @@ pub fn runs_here(id: &str) -> bool { one(id, |s| s.program.is_some()) == Some(tr
 pub fn lead() -> Option<String> { read(|all| all.lead().map(|s| s.id.clone())) }
 /// Whether it is spoken to directly: then it answers in its projects' chats itself.
 pub fn direct(id: &str) -> bool { one(id, |s| s.direct) == Some(true) }
+/// Whether it is the Bot itself of a project that is given to it. (All are, but a Grok Bot by its webhook: that way was so slow
+/// that one of the user's AIs answers there, and it does what needs a browser.)
+pub fn answers(id: &str) -> bool { one(id, |s| s.direct || s.kind != "grok") == Some(true) }
 /// The page asks again how things stand.
 fn tell_page() { BUS.put("bots", json!({"bots": read(All::json)})); }
 /// The chat of the service whose main bot this is.

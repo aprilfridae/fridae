@@ -1524,6 +1524,11 @@ fn a_project_s_bot_can_be_a_dot() {
     assert!(a.last_reply().ends_with("One chat is on it.") && r.m().bot.state == manager::READY);
     // the browser work of every other project stays with the one that the user has for it
     assert_eq!(lead().as_deref(), Some(S));
+    // one that the user makes on it is the dot too, and none of their AIs in its place
+    let m = manager::add_one(&r.project, "Dottie", "coordinates the chats", Some(&id)).unwrap();
+    let m = manager::of_chat(&m.chat).unwrap();
+    assert!(m.by == id && m.bot_runs() && !manager::lock::locked(&m.chat), "{m:?}");
+    manager::remove_one(&m.seat());
     // and a project that goes takes nothing with it there: the dot only played the part
     delete_bot(&id, "Dot Bot", "", "The user deleted the project.");
     assert!(!read(|all| all.tasks.iter().any(|t| !t.delete.is_empty() && t.service == id)));
