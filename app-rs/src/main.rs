@@ -41,6 +41,7 @@ mod expert_ai;
 mod github;
 mod issues;
 mod worktree_cleanup;
+mod handoff;
 mod headless;
 mod helper_mirror;
 mod fridae_lock;

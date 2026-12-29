@@ -58,7 +58,7 @@ fn the_door_speaks_mcp_for_the_projects_it_manages() {
     assert_eq!(door::answer_for_test(S, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).0, 202);
     let names = || ask("tools/list", json!({}))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     let all = names();
-    assert!(all.len() == 2 + 22 + 14 && all[0] == "fridae_inbox", "{all:?}");
+    assert!(all.len() == 2 + 23 + 14 && all[0] == "fridae_inbox", "{all:?}");
     r.by_bot();
     assert_eq!(names(), all, "always the same list: it may be kept by the other side");
     let mine = crate::app_mcp::project_id(&r.project);

@@ -506,7 +506,7 @@ fn moved_and_stopped_by_the_manager() {
     let r = Rig::new("moved");
     set_for_test(&json!({"project": r.project, "action": "set", "at_once": 1}));
     let (a, b) = (r.start("Goes", &[]), r.start("Next", &[]));
-    chat_moved(&a.chat);
+    chat_moved(&a.chat, None);
     assert_eq!((r.job(&a.id).state.as_str(), r.job(&b.id).state.as_str()), (STOPPED, WORKING), "its place is free");
     set_job(&r.project, &b.id, STOPPED, Some("Not needed after all."));
     chat_ended(&r.job(&b.id).chat, &Outcome::Stopped, "");

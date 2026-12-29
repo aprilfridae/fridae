@@ -2710,6 +2710,26 @@ A project can have one chat that the user tells what they need, and that gets it
   - **A secret** (`request_secret`) is an Allow card of another kind (`Ask.kind` "secret", drawn by `chat/SecretCard.tsx`): the
     page sends what was typed to `POST /api/app-secret`, which writes it to a file before it answers. The manager is refused
     the tool, sees that a job waits for one, and never the value or its path. See `app_mcp/secrets.rs` below.
+- **Jobs on the user's other computers.** `project_manager` start takes `machine`. `Job::far` names the computer, and the job's chat
+  has it in front (`<computer>~<chat>`), as every chat there does. Three sides:
+  - *The Bot's computer* (`manager/away.rs`) sends commands (`job`, `job_send`, `job_answer`, `job_allow`, `job_over`; stopping is the
+    relay's `interrupt`) and looks at how its jobs stand (`follow_all`, a long poll that runs only while there are any).
+  - *The computer that works* (`manager/lent.rs`) keeps whom each such chat works for in `private_dir()/lent-jobs.json` and says how
+    all of them stand (`reports`): the state, the end of the reply, the branch, what is asked. The chat hooks (`chat_started`,
+    `chat_ended` and so on) note it there instead of with a manager here.
+  - *The server* (`RelayHub`) carries both. A desktop pushes `jobs` with its chats; `/api/chat-relay/jobs` gives each computer only
+    what is about its own Bots, since with a card's id its press can be made. Allow cards are left out of what the server writes down.
+  - **State, not events.** Whatever slept, one look tells how things stand. `n` grows with each change and `Far::heard` is what was
+    taken in, so the same end is never told twice. Asked again for a lost answer, `take` returns the chat it already made.
+  - **A computer that cannot be reached** makes its job wait (`Far::asleep`, shown as "waiting"): the saved state stays `working`, no
+    Bot is woken, and nothing that comes after it starts. One that waits to begin there starts by itself (`pump`). Each computer has
+    its own limit of chats at once.
+  - **Both ends and the server need this version.** A computer that never sends `jobs` is told apart (`takes`) before anything starts.
+  - A job's answer from the page goes to the Bot's computer (`/api/manager`, action answer), which passes it on: the page may not reach the
+    one that works.
+  - **A chat that moves takes its job along** (`chat_moved` with where to, `away::follow`), also back to this computer. The tool
+    `chat_handoff` (`handoff.rs`) makes the page's move (`remote/move.ts`) from the server, after an Allow card, once the turn is over.
+    Whatever goes wrong before the other computer has the chat leaves it here, with a line in it that says why.
 - **Work before it.** Each job has its own worktree, made from the main branch, so what an earlier job did is missing from it
   until that is merged. The later job is told which branches to merge first (`work_before`); what the earlier chat left
   uncommitted is committed on its own branch.

@@ -1462,14 +1462,14 @@ fn a_chat_moves_to_another_computer_whole_and_is_put_away_here() {
     }
     assert_eq!(b.name(), "Moving: castle gates");
 
-    moved_away(&old, "").expect("put away");
+    moved_away(&old, "", None).expect("put away");
     assert!(get(&old).is_none(), "closed where it was");
     assert!(crate::chat_db::ChatDb::shared().exists_in_state(&old, "moved"), "kept, not deleted");
     assert!(!chat_exists(&old));
     assert!(history().iter().all(|c| c["id"] != old.as_str()) && deleted().iter().all(|c| c["id"] != old.as_str()), "and in neither list");
     // moved on again once its id is free there: the same id, so it keeps its place in the list
     let out = move_out(&id, "").unwrap();
-    moved_away(&id, "").unwrap();
+    moved_away(&id, "", None).unwrap();
     assert_eq!(move_in(&out, None, "Desktop", "").unwrap(), id, "the same chat, under its own id");
     assert!(get(&id).is_some());
     remove_agent(&id);
@@ -1521,7 +1521,7 @@ fn a_moving_chat_takes_its_pictures_and_attached_files_along() {
     assert!(note.contains(&att.join(&renamed).display().to_string()) && note.contains(&att.join("mv-test-photo.png").display().to_string()), "{note}");
     drop(st);
     remove_agent(&id);
-    moved_away(&a.id, "").ok();
+    moved_away(&a.id, "", None).ok();
     for f in ["mv-test-photo.png", "mv-test-notes.txt", renamed.as_str()] {
         let _ = fs::remove_file(att.join(f));
     }
@@ -4879,7 +4879,7 @@ fn moved_away_roundtrip_and_bus_order_prevent_saved_duplicates() {
 
     let out1 = move_out(&id, "").unwrap();
     let mark = BUS.cursor();
-    moved_away(&id, "").unwrap();
+    moved_away(&id, "", None).unwrap();
     assert!(!chat_exists(&id), "chat must already be moved before agent_removed");
     assert!(history().iter().all(|c| c["id"] != id.as_str()), "history() must not see moved chat");
     let evs = BUS.after(mark, 0.0);
@@ -4889,7 +4889,7 @@ fn moved_away_roundtrip_and_bus_order_prevent_saved_duplicates() {
     let id2 = move_in(&out1, None, "Server", "").unwrap();
     assert_eq!(id2, id);
     let mark2 = BUS.cursor();
-    moved_away(&id2, "").unwrap();
+    moved_away(&id2, "", None).unwrap();
     assert!(!chat_exists(&id2));
     assert!(crate::chat_db::ChatDb::shared().exists_in_state(&id2, "moved"));
     assert!(BUS.after(mark2, 0.0).iter().any(|e| e["kind"] == "agent_removed" && e["agent"] == id2.as_str()));

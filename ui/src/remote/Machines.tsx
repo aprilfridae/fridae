@@ -7,10 +7,10 @@ import { TROUBLE_LINE, isHome, nameOf, troubleOf } from "./route";
 import { copiedOf, moveChat, movingTo, stageOf } from "./move";
 import { chipNote, dropChipNote, sayChip } from "./notice";
 import { openPair } from "./Asks";
+import { MONITOR } from "./Computer";
 import { stroke } from "../ui/icons";
 import "./remote.css";
 
-const MONITOR = stroke(13, 13, 1.3, <><rect x="1.5" y="2" width="10" height="7" rx="1.2" /><path d="M4.5 11.5h4M6.5 9v2.5" /></>, "mc-icon");
 const TICK = <span class="tick">{stroke(10, 10, 1.6, "M1.5 5.5l2.5 2.5 4.5-5.5")}</span>;
 const ARROW = stroke(11, 11, 1.4, "M2 5.5h7M6.5 3l2.5 2.5L6.5 8", "mc-to");
 

@@ -1329,8 +1329,8 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
                     chat["from"] = rc::identity()["name"].clone();
                     json!({"chat": chat})
                 }),
-                "in" => agents::move_in(&body["chat"], body.str("project"), rc::identity().text("name"), &mv).map(|agent| json!({"agent": agent})),
-                "away" => agents::moved_away(&id, &mv).map(|()| json!({})),
+                "in" => agents::move_in(&body["chat"], body.str("project"), rc::identity().text("name"), &mv).map(|agent| json!({"agent": agent, "machine": rc::identity()["id"]})),
+                "away" => agents::moved_away(&id, &mv, body.str("to").zip(body.str("chat"))).map(|()| json!({})),
                 _ => Err("Unknown action.".to_string()),
             };
             match answer {
@@ -1932,6 +1932,7 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/remote/events/stream"
             | "/api/events"
             | "/api/chat-relay/poll"
+            | "/api/chat-relay/jobs"
             | "/mcp"
             | "/api/git"
             | "/api/marketplace"

@@ -15,6 +15,7 @@ pub mod scripts;
 pub mod secret;
 pub mod ask_bot;
 pub(crate) mod pulls;
+mod handoff;
 mod swarm;
 pub(super) use swarm::failure_label as swarm_failure_label;
 
@@ -26,6 +27,7 @@ use super::{Access, Failure, Hints, Labels, Summary, ToolDef, invalid};
 pub fn defs() -> Vec<ToolDef> {
     let mut all = caps::defs();
     all.extend(chats::defs());
+    all.push(handoff::definition());
     all.push(swarm::definition());
     all.push(pulls::definition());
     all.push(manager::definition());
@@ -372,7 +374,7 @@ mod tests {
     fn defs_are_in_order_with_pinned_descriptions() {
         let names: Vec<&str> = defs().iter().map(|d| d.name).collect();
         let expected = vec![
-            "fridae_capabilities", "chat_list", "chat_search", "chat_read", "chat_launch", "chat_send", "chat_wait", "chat_interrupt", "chat_update", "chat_organize", "chat_configure", "chat_queue", "worktree_swarm", "pull_request", "project_manager", "project_scripts", "ask_bot", "ask_user", "request_secret", "project_list",
+            "fridae_capabilities", "chat_list", "chat_search", "chat_read", "chat_launch", "chat_send", "chat_wait", "chat_interrupt", "chat_update", "chat_organize", "chat_configure", "chat_queue", "chat_handoff", "worktree_swarm", "pull_request", "project_manager", "project_scripts", "ask_bot", "ask_user", "request_secret", "project_list",
             "project_read", "project_create", "project_update", "project_delete", "settings_read", "settings_update", "theme_read", "theme_set", "execute_code", "cronjob", "background_jobs",
         ];
         assert_eq!(names, expected);

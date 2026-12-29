@@ -79,7 +79,7 @@ export function flipRowMenu(k: string, at: At): boolean {
 async function handOver(id: string, name: string, bot: Manager, take: boolean) {
   if (busyOps.has("bot:" + id)) return;
   busyOps.add("bot:" + id);
-  const r = await askManager(bot.key, { action: take ? "take_over" : "give_back", chat: bare(id) });
+  const r = await askManager(bot.key, { action: take ? "take_over" : "give_back", chat: take ? bare(id) : bot.jobs.find((j) => j.chat === id)?.id || bare(id) });
   busyOps.delete("bot:" + id);
   const who = bot.name || "the Bot";
   host.sayTop(!r.ok ? r.error || "That did not work." : take ? `${who} looks after “${name}” now. It goes on as it was.` : `“${name}” is yours again. ${who} leaves it alone.`);

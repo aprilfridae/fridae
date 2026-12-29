@@ -9,8 +9,8 @@ import "./cards.css";
 /** What a card asks for that no chat may hold: the server keeps it in a file for the chat that asked. */
 export type Private = { fields: { label: string; lines?: boolean; /** no secret itself, as a user name */ plain?: boolean }[]; url: string };
 
-/** What is typed stays in the fields until it is sent, and is in nothing the page keeps. `chat`: the one that asks. */
-export function SecretCard({ pt, chat, waiting }: { pt: Part; chat: string; waiting: boolean }) {
+/** What is typed stays in the fields until it is sent, and is in nothing the page keeps. `chat`: the one that asks. `by`: another way it goes. */
+export function SecretCard({ pt, chat, by, waiting }: { pt: Part; chat: string; waiting: boolean; by?: (body: Record<string, unknown>) => Promise<any> }) {
   const ask: Private = pt.private, done = pt.said || pt.shut, hid = "s-h-" + pt.card;
   const [busy, setBusy] = useState(false), [err, setErr] = useState(""), [full, setFull] = useState(false);
   const form = useRef<HTMLFormElement>(null);
@@ -19,7 +19,7 @@ export function SecretCard({ pt, chat, waiting }: { pt: Part; chat: string; wait
   const send = async (path: string, body: Record<string, unknown>) => {
     if (busy) return;
     setBusy(true); setErr("");
-    const r = await quiet(path, { agent: chat, card: pt.card, ...body });
+    const r = await (by ? by(body.values ? body : { allow: false }) : quiet(path, { agent: chat, card: pt.card, ...body }));
     if (r?.ok) { form.current?.reset(); return; }
     setBusy(false); setErr(r?.error || "That didn't reach the app. Try again.");
   };

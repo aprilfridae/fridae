@@ -5742,7 +5742,7 @@ impl Agent {
         self.send_claimed(text, ask, false);
     }
 
-    fn stop_requested(&self) -> bool {
+    pub(crate) fn stop_requested(&self) -> bool {
         let st = self.lock();
         st.halted || st.closed || (st.phase == TurnPhase::Running && st.stopped) || shutting()
     }
@@ -9248,6 +9248,9 @@ pub fn hold_for_move(id: &str, on: bool, mv: &str, workspace: bool) -> Result<Op
         };
         if !held.is_empty() {
             agent.send_held(held);
+        } else {
+            // (a turn that ended on the way was nobody's end yet)
+            crate::manager::stayed(&agent.id);
         }
     }
     Ok(source)
@@ -9458,6 +9461,8 @@ fn moved_queue(queued: &Value, same_ai: bool) -> (String, Ask) {
         autopilot: any("autopilot"),
         overnight: any("overnight"),
         attachments: list.iter().flat_map(|q| q.items("attachments")).filter_map(Value::as_str).owned().collect(),
+        // (words of the user's among them make it theirs)
+        from: if list.iter().all(|q| q["from"].is_string()) { list.last().map(|q| sender_of(q)).unwrap_or_default() } else { Sender::You },
         ..Ask::default()
     };
     (texts.join("\n\n"), ask)
@@ -9616,7 +9621,8 @@ fn detach_chat_record<T, E>(open: Option<&Arc<Agent>>, id: &str, save_on_close: 
 }
 
 /// Close a moved chat here and park its saved record in `'moved'` state.
-pub fn moved_away(id: &str, mv: &str) -> Result {
+/// `to`: the computer it is on now and its id there, when that is known.
+pub fn moved_away(id: &str, mv: &str, to: Option<(&str, &str)>) -> Result {
     let id = paths::base_name(id);
     let open = get(&id);
     if let Some(agent) = &open {
@@ -9634,7 +9640,7 @@ pub fn moved_away(id: &str, mv: &str) -> Result {
         let _ = fs::remove_dir_all(carried_dir(&id));
         Ok(())
     })?;
-    crate::manager::chat_moved(&id);
+    crate::manager::chat_moved(&id, to);
     crate::chat_relay::notify();
     Ok(())
 }

@@ -9,12 +9,14 @@ import { at, bare, machineOf, withM } from "../remote/route";
 export type JobState = "waiting" | "working" | "needs" | "done" | "stopped" | "failed";
 const STATES: readonly string[] = ["waiting", "working", "needs", "done", "stopped", "failed"];
 export type Job = { id: string; title: string; chat: string; state: JobState; note: string; after: string[]; at: number;
-  /** the Bot does it itself, and with what; else a chat does */ own?: "browser" | "mail" | "account" };
+  /** the Bot does it itself, and with what; else a chat does */ own?: "browser" | "mail" | "account";
+  /** the computer it is done on, when that is not the Bot's own; `asleep`: that one cannot be reached now */ far?: { name: string; asleep: boolean } };
 /** What a job's chat asks the user, for the Bot's chat to show: an AI's question, a change it may only make with a yes, or a
  *  password or key that no chat may hold (`private`). */
 export type Ask = { job: string; chat: string; kind: "question" | "allow" | "secret"; card: string; private?: Private; /** the job's */ title: string;
   /** when it is the user's (ms, by this computer's clock): the Bot may answer a question first */ due: number;
-  question: string; why: string; options: { label: string; description?: string }[]; other: boolean; name: string; text: string; allow: string };
+  question: string; why: string; options: { label: string; description?: string }[]; other: boolean; name: string; text: string; allow: string;
+  /** its job is on another computer than the Bot: the answer goes by way of the Bot's */ far?: boolean };
 export type Manager = { /** what names it here: its project's path, and more for one that is not the project's first */ key: string; project: string; id: string; /** what the user made it for */ role: string; name: string; on: boolean; chat: string; /** "fridae" for one of the user's AIs, else the service its Bot lives on */ by: string; at_once: number; jobs: Job[]; asks: Ask[]; /** what it is doing, in its own words; "" when it says nothing */ status: string; /** chats can be moved to it and taken back: an older app cannot */ moves: boolean; /** its service takes work */ ready: boolean; /** that service answers in its chat too, and not one of the user's AIs */ there: boolean;
   /** what it is there */ bot?: { name: string; state: "new" | "making" | "ready" | "failed"; error?: string };
   /** what makes the project the same on every computer it is on (its name) */ share: string;
@@ -59,20 +61,29 @@ export function until(at: number, now: number): string {
 export const wayTo = (from: number, at: number, now: number) => at > from ? Math.min(1, Math.max(0, (now - from) / (at - from))) : 0;
 
 const nameOfProject = (path: string) => store.get().projects.find((p) => p.path === path)?.name || bare(path).split(/[\\/]/).filter(Boolean).pop() || "";
+/** A job's chat as this page names it. `m`: the Bot's computer. One on a third computer has that one in front already, and
+ *  may be on the very computer that shows this page; "" when the page has no way to it. */
+function chatHere(m: string, chat: string, far: any): string {
+  if (!chat) return "";
+  if (!far) return withM(m, chat);
+  const on = String(far.machine || ""), id = chat.slice(on.length + 1);
+  return on === store.get().hereId ? id : machineOf(chat) === on ? chat : "";
+}
 const read = (m: string, x: any): Manager => ({
   key: keyOf(withM(m, String(x.project || "")), String(x.id || "")), id: String(x.id || ""), role: String(x.role || ""), name: String(x.name || x.bot?.name || ""), project: withM(m, String(x.project || "")), on: x.on === true, chat: x.chat ? withM(m, x.chat) : "", by: String(x.by || "fridae"),
   at_once: Number(x.at_once) || 3, ready: x.ready === true, there: x.there ?? String(x.by || "fridae") !== "fridae", ...(x.bot ? { bot: x.bot } : null), twin: "",
   // (a computer whose app is older says none of this: a project's name, a Bot's jobs and where it answers say it as well)
   share: String(x.share ?? nameOfProject(withM(m, String(x.project || "")))).trim().toLowerCase(), used: x.used ?? (Array.isArray(x.jobs) && x.jobs.length > 0), made: x.made ?? (x.there === true && x.bot?.state === "ready"),
   jobs: (Array.isArray(x.jobs) ? x.jobs : []).map((j: any) => ({
-    id: String(j.id), title: String(j.title || "Job"), chat: j.chat ? withM(m, j.chat) : "", state: STATES.includes(j.state) ? j.state : "stopped", note: String(j.note || ""),
+    id: String(j.id), title: String(j.title || "Job"), chat: chatHere(m, String(j.chat || ""), j.far), state: STATES.includes(j.state) ? j.state : "stopped", note: String(j.note || ""),
     after: Array.isArray(j.after) ? j.after : [], at: Number(j.at) || 0, ...(j.own ? { own: j.own } : null),
+    ...(j.far ? { far: { name: String(j.far.name || "another computer"), asleep: j.far.asleep === true } } : null),
   })),
   status: String(x.status || ""), moves: typeof x.status === "string",
-  asks: (Array.isArray(x.asks) ? x.asks : []).map((a: any) => ({
-    job: String(a.job), chat: withM(m, String(a.chat)), kind: a.kind === "allow" || (a.kind === "secret" && a.private) ? a.kind as "allow" | "secret" : "question" as const, card: String(a.card), title: String(a.title || "Job"), due: Date.now() + (Number(a.in) || 0) * 1000,
+  asks: (Array.isArray(x.asks) ? x.asks : []).map((a: any) => ((far) => ({
+    ...(far ? { far: true } : null), job: String(a.job), chat: chatHere(m, String(a.chat), far), kind: a.kind === "allow" || (a.kind === "secret" && a.private) ? a.kind as "allow" | "secret" : "question" as const, card: String(a.card), title: String(a.title || "Job"), due: Date.now() + (Number(a.in) || 0) * 1000,
     question: String(a.question || ""), why: String(a.why || ""), options: Array.isArray(a.options) ? a.options : [], other: a.other !== false, name: String(a.name || ""), text: String(a.text || ""), allow: String(a.allow || "Allow"), ...(a.private ? { private: a.private } : null),
-  })),
+  }))((x.jobs || []).find((j: any) => j.id === a.job)?.far)),
 });
 
 /** Without a connected Grok Bot there are no Bots on the page at all: what a project had is then an ordinary chat. */
@@ -126,8 +137,12 @@ function put(m: string, list: any[]) {
 /* a computer that went to sleep, or came back: another one's Bot may be the project's now */
 let online = "";
 store.subscribe(() => {
-  const now = store.get().machines.map((m) => m.id + +!!m.online).join();
-  if (now !== online) { online = now; show(managers.get()); }
+  const now = store.get().machines.map((m) => m.id + +!!m.online).join() + store.get().hereId;
+  if (now === online) return;
+  online = now;
+  show(managers.get());
+  // (whether this page has a way to a job's chat goes by the computers it knows)
+  if (Object.values(managers.get()).some((m) => m.jobs.some((j) => j.far))) loadAllManagers();
 });
 
 export async function loadManagers(m = "") {
@@ -188,8 +203,10 @@ export function jobNow(j: Job, jobs: readonly Job[], chat?: Chat, ask?: Ask): { 
   if (j.state === "working" && j.own) return { state: "working", words: j.note || "Working", since: j.at * 1000 };
   if (j.state === "working") return { state: "working", words: (chat?.busy && chat.doing) || (chat?.busy ? "Working" : j.note || "Handing over its work"), since: chat?.busy ? chat.since || 0 : 0 };
   if (j.state === "waiting") {
+    // (one that had begun says itself what it waits for)
+    if (j.far?.asleep && j.note) return { state: "waiting", words: j.note, since: 0 };
     const first = j.after.map((id) => jobs.find((x) => x.id === id)).filter((x) => x && x.state !== "done") as Job[];
-    return { state: "waiting", words: first.length ? "Starts after " + first.map((x) => x.title).join(" and ") : "Starts when a chat is free", since: 0 };
+    return { state: "waiting", words: first.length ? "Starts after " + first.map((x) => x.title).join(" and ") : j.far?.asleep ? `Starts when ${j.far.name} is back` : "Starts when a chat is free", since: 0 };
   }
   if (j.state === "needs") return { state: "needs", words: j.note || "Needs you", since: 0 };
   if (j.state === "failed") return { state: "failed", words: j.note || "Stopped with an error", since: 0 };
