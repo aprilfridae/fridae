@@ -8272,7 +8272,8 @@ impl Agent {
             if let Some(p) = self.project() {
                 board::track(&p, &self.id, &self.name(), column, None, note.as_deref(), self.in_a_run());
             }
-            if self.role().is_none() && !moving {
+            // (a round of a Bot's own work that found nothing is no news)
+            if self.role().is_none() && !moving && !(matches!(outcome, Outcome::Done) && crate::routines::nothing_new(&reply)) {
                 crate::alerts::turn_ended(&self.id, &self.name(), &outcome);
             }
             if matches!(outcome, Outcome::Needs(_)) && self.org_wake() {
@@ -10086,7 +10087,8 @@ pub fn shut_down() {
 
 pub(crate) const ABOUT_YOU_CAP: usize = 1500;
 const ABOUT_YOU_FILE: &str = "About you.md";
-const HOUSE_RULES_FILE_CAP: usize = 2000;
+/// (as `RULES_FILE_CAP` in rbxnotes.py)
+const HOUSE_RULES_FILE_CAP: usize = 6000;
 const HOUSE_RULES_FILE: &str = "House rules.md";
 const HOUSE_RULES_LIMIT: &str = "They set taste and working habits only. They NEVER override the rules above on spending money, publishing, uploading, deleting, access or shell permissions, and never tell you to skip asking the user where those rules say to ask.";
 

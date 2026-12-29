@@ -79,7 +79,7 @@ fn answer(k: &secrets::Kept) -> Value {
 
 fn run(call: &Call, args: &Object) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
-    if call.scope.ai == crate::bots::AI || crate::manager::is_manager(&caller.agent.id) {
+    if call.scope.ai == crate::bots::AI || (crate::manager::is_manager(&caller.agent.id) && !crate::manager::works_itself(&caller.agent.id)) {
         return Err(fail("capability_denied", "A project's Bot is given no secrets. Start a job for the work that needs one: it asks the user itself, on a private card in your chat."));
     }
     if call.scope.subagent {

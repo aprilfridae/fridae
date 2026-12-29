@@ -20,7 +20,7 @@ use crate::app_mcp::{
 use super::{check_ok, need, opt_bool, opt_choice, opt_int, opt_text, put_opt, text, words};
 
 pub const NAME: &str = "cronjob";
-const ACTIONS: [&str; 9] = ["list", "get", "create", "update", "pause", "resume", "run", "cancel", "remove"];
+const ACTIONS: [&str; 10] = ["list", "get", "create", "update", "pause", "resume", "run", "cancel", "remove", "note"];
 const PRE_CHECK_MODES: [&str; 2] = ["on_change", "on_nonzero"];
 const EFFORTS: [&str; 4] = ["low", "medium", "high", "max"];
 
@@ -28,7 +28,7 @@ pub fn defs() -> Vec<ToolDef> {
     vec![tool_def(
         NAME,
         "Manage scheduled jobs and pipelines",
-        "Universal Hermes-style scheduler and single-agent multi-stage pipeline runner (available on all platforms). Actions: list, get, create, update, pause, resume, run (with optional one-off `prompt`), cancel, remove. Schedules accept plain strings ('30m', 'every 2h', 'in 15m', 'weekdays at 9am', 'every monday 9am', '0 9 * * *', ISO timestamp, 'webhook' for one that another service starts, 'manual') or JSON objects. Pass `stages` to run a multi-step workflow (e.g. review -> fix -> review -> optimize -> release) sequentially under ONE single agent with optional per-stage `verify_cmd` and retries. Its result confirms it.",
+        "Universal Hermes-style scheduler and single-agent multi-stage pipeline runner (available on all platforms). Actions: list, get, create, update, pause, resume, run (with optional one-off `prompt`), cancel, remove, note (`key`, `value`: for its next runs). Schedules accept plain strings ('30m', 'every 2h', 'constantly', 'in 15m', 'weekdays at 9am', 'every monday 9am', '0 9 * * *', ISO timestamp, 'webhook' for one that another service starts, 'manual') or JSON objects. Pass `stages` to run a multi-step workflow (e.g. review -> fix -> review -> optimize -> release) sequentially under ONE single agent with optional per-stage `verify_cmd` and retries. Its result confirms it.",
         schema_cronjob,
         Hints::WRITE,
         cron_access,
@@ -54,6 +54,7 @@ fn labels_cronjob(args: &Object) -> (Labels, Summary) {
         Some("resume") => words("Resume", "Resuming", "Resumed", "a job", "Resumed", "job", "jobs"),
         Some("run") => words("Run", "Running", "Started", "a job", "Started", "job", "jobs"),
         Some("cancel") => words("Cancel", "Cancelling", "Cancelled", "a job", "Cancelled", "job", "jobs"),
+        Some("note") => words("Save", "Saving", "Saved", "a note for its next run", "Saved", "note", "notes"),
         Some("remove") => words("Remove", "Removing", "Removed", "a job", "Removed", "job", "jobs"),
         _ => words("Manage", "Managing", "Updated", "a job", "Updated", "job", "jobs"),
     }
@@ -98,8 +99,10 @@ fn webhook_schema() -> Value {
 fn schema_cronjob() -> Value {
     obj_schema(
         &[
-            ("action", prop_enum(&ACTIONS, "Operation: list, get, create, update, pause, resume, run, cancel, or remove.")),
+            ("action", prop_enum(&ACTIONS, "Operation: list, get, create, update, pause, resume, run, cancel, remove, or note.")),
             ("id", prop_str("Job id or exact name (required for get, update, pause, resume, run, cancel, remove).")),
+            ("key", prop_str_max(80, "note: what it is called, like 'last_seen'. Letters, digits, _ . and -.")),
+            ("value", prop_str_max(16_000, "note: what the next runs are to know. Empty takes the note away.")),
             ("name", prop_str_max(120, "Human-friendly job name (required for create).")),
             ("schedule", json!({"description": "Schedule string ('30m', 'every 2h', 'in 15m', 'weekdays at 9am', 'every monday 9am', 'daily at 21:00', '0 9 * * *', ISO timestamp '2026-12-10T09:00:00', 'webhook', or 'manual') OR structured schedule object."})),
             ("prompt", prop_str("Self-contained prompt for create/update (optional when `stages` or `no_agent: true` + `script` is given). For `run`: optional one-off extra context for this run only.")),
@@ -134,7 +137,7 @@ fn schema_cronjob() -> Value {
 /// What runs a command by itself, with no AI in between.
 const COMMANDS: [&str; 4] = ["script", "pre_check", "pre_check_mode", "no_agent"];
 /// What a Bot seldom needs, for an AI whose list of tools has to stay short (`tool_search` still shows all of it).
-const SELDOM: [&str; 10] = ["webhook", "pre_check", "pre_check_mode", "chat_id", "context_from", "grace_minutes", "catch_up", "monitor_url", "full_auto", "effort"];
+const SELDOM: [&str; 12] = ["key", "value", "webhook", "pre_check", "pre_check_mode", "chat_id", "context_from", "grace_minutes", "catch_up", "monitor_url", "full_auto", "effort"];
 
 fn without(mut listing: Value, names: &[&str]) -> Value {
     if let Some(props) = listing["inputSchema"]["properties"].as_object_mut() { props.retain(|name, _| !names.contains(&name.as_str())); }
@@ -142,6 +145,7 @@ fn without(mut listing: Value, names: &[&str]) -> Value {
 }
 /// Its entry in the short list a manager on Gemini starts with.
 pub fn short(mut listing: Value) -> Value {
+    listing["description"] = json!("The scheduled jobs of your project: list, get, create (`name`, `schedule`, `prompt`), update, pause, resume, run, cancel, remove, note. schedule: '30m', 'every 2h', 'in 15m', 'weekdays at 9am', '0 9 * * *', an ISO time, 'constantly', 'webhook' (another service starts it) or 'manual'. `stages`: several steps by one agent.");
     listing["inputSchema"]["properties"]["stages"] = json!({"type": "array", "items": {"type": "object"}, "description": "Steps for one agent, in order: {name, prompt, verify_cmd?, max_retries?}."});
     without(listing, &SELDOM)
 }
@@ -292,7 +296,7 @@ fn told(hook: &Value, deliveries: usize) -> Value {
 
 fn run_cronjob(call: &Call, args: &Object) -> Outcome {
     let action = opt_choice(args, "action", &ACTIONS)?
-        .ok_or_else(|| invalid("Pass `action` (list, get, create, update, pause, resume, run, cancel, or remove)."))?;
+        .ok_or_else(|| invalid("Pass `action` (list, get, create, update, pause, resume, run, cancel, remove, or note)."))?;
 
     let reach = Reach::of(call, args)?;
     let job = |missing: &str| reach.job(args, missing);
@@ -368,6 +372,15 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
             // (from now on it goes by the clock: nobody outside starts it any more)
             else if by_it(&existing.schedule) && !reach.find(&existing.id)?.schedule.eq(&existing.schedule) { crate::server_hooks::delete_of_routine(&existing.id); }
             Ok(out)
+        }
+        "note" => {
+            // (in a run it is that routine's, so it need not know its id)
+            let existing = match crate::routines::run_by(&call.scope.chat) { Some(r) if trim_opt_str(args, "id")?.is_none() => r, _ => job("Pass `id`: whose note it is.")? };
+            check_writer(call, None)?;
+            let (key, value) = (need(args, "key", "Pass `key`.")?, opt_text(args, "value")?.unwrap_or_default());
+            let body = if value.trim().is_empty() { json!({"action": "notepad_del", "id": existing.id, "key": key}) } else { json!({"action": "notepad_set", "id": existing.id, "key": key, "value": value}) };
+            check_ok(crate::routines::api_post(&body), "Could not save the note.")?;
+            Ok(json!({"ok": true, "id": existing.id, "key": key}))
         }
         "pause" | "resume" => {
             let existing = job("Pass `id` (or exact name).")?;

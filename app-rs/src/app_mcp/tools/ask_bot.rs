@@ -37,6 +37,6 @@ fn run(call: &Call, args: &Object) -> Outcome {
     let elsewhere = crate::routines::heard_by(&caller.agent.id);
     let (turn, woken) = crate::bots::ask_for(elsewhere.as_ref().unwrap_or(&caller.agent.id), title, task, &kind).map_err(invalid)?;
     let when = if woken { "" } else { " This one cannot be woken: it finds the task when it next looks in, which can take hours. If it is urgent, tell the user to ask it to check Fridae." };
-    if elsewhere.is_some() { return Ok(json!({"turn": turn, "sent": true, "next": format!("Its answer goes to the chat that hears of this scheduled job, which carries on with it. End your turn when nothing else is left to do.{when}")})); }
+    if elsewhere.is_some() { return Ok(json!({"turn": turn, "sent": true, "next": format!("Its answer goes to the chat that hears of this scheduled job, which carries on with it. End your turn with just NOTHING NEW when nothing else is left to do.{when}")})); }
     Ok(json!({"turn": turn, "sent": true, "next": format!("Its answer comes to this chat as a message that starts with [Bot]. Go on with what does not need it, or end your turn.{when}")}))
 }
