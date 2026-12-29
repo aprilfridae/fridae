@@ -5,6 +5,8 @@
 //! jobs, `monitor_url` HTTP change-detection, `context_from` chaining, `deliver` routing, and ordered single-agent
 //! multi-stage `stages` pipelines (e.g., review -> fix -> second review -> optimize -> push -> audit/test -> release).
 //!
+//! A job can also be started from outside: schedule "webhook" makes it an address and a key (`connect`), said once.
+//!
 //! The user has no page for these: they tell the project's Bot, which has every job of its project here, whoever made it
 //! (`Reach`). A bot at the door (`crate::bots::door`) has those of the projects it runs, without what runs a command itself.
 
@@ -26,7 +28,7 @@ pub fn defs() -> Vec<ToolDef> {
     vec![tool_def(
         NAME,
         "Manage scheduled jobs and pipelines",
-        "Universal Hermes-style scheduler and single-agent multi-stage pipeline runner (available on all platforms). Actions: list, get, create, update, pause, resume, run (with optional one-off `prompt`), cancel, remove. Schedules accept plain strings ('30m', 'every 2h', 'in 15m', 'weekdays at 9am', 'every monday 9am', '0 9 * * *', ISO timestamp, 'manual') or JSON objects. Pass `stages` to run a multi-step workflow (e.g. review -> fix -> review -> optimize -> release) sequentially under ONE single agent with optional per-stage `verify_cmd` and retries. Its result confirms it.",
+        "Universal Hermes-style scheduler and single-agent multi-stage pipeline runner (available on all platforms). Actions: list, get, create, update, pause, resume, run (with optional one-off `prompt`), cancel, remove. Schedules accept plain strings ('30m', 'every 2h', 'in 15m', 'weekdays at 9am', 'every monday 9am', '0 9 * * *', ISO timestamp, 'webhook' for one that another service starts, 'manual') or JSON objects. Pass `stages` to run a multi-step workflow (e.g. review -> fix -> review -> optimize -> release) sequentially under ONE single agent with optional per-stage `verify_cmd` and retries. Its result confirms it.",
         schema_cronjob,
         Hints::WRITE,
         cron_access,
@@ -78,15 +80,31 @@ fn stages_schema() -> Value {
     })
 }
 
+fn webhook_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "For schedule 'webhook', or to let a webhook start a job that also runs by the clock ({} is enough). The answer of create has the `address` and the `key`, once: give both to the user, or set them up at the service. The sender signs the body with the key (GitHub's `X-Hub-Signature-256`) or sends it as `Authorization: Bearer`. A delivery sent again within 7 days runs once; those that come while the job runs wait their turn.",
+        "properties": {
+            "filters": {"type": "array", "items": {"type": "string"}, "maxItems": 16, "description": "All must fit: 'field = value', 'field != value' or 'field ~ part'; 'a | b' is either. `event` is GitHub's X-GitHub-Event; others are fields of the payload. New or changed pull requests: ['event = pull_request', 'action = opened | reopened | synchronize']. Issues: ['event = issues', 'action = opened']. Comments: ['event = issue_comment', 'action = created']. Failed checks: ['event = check_suite', 'check_suite.conclusion = failure | timed_out']. Pushes: ['event = push', 'ref = refs/heads/main', 'deleted = false']."},
+            "replay_key": {"type": "string", "description": "Field of the payload that names a delivery, for a sender without a delivery header (GitHub has one)."},
+            "coalesce_seconds": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "10 to 3600: deliveries this close together become one run. 0 is off."},
+            "coalesce_key": {"type": "string", "description": "Merge only those with the same value in this field, like 'ref'."},
+            "max_age_minutes": {"type": "integer", "minimum": 0, "maximum": 10080, "description": "One that waited longer is dropped (1440 when left out, 0 for never)."},
+            "new_key": {"type": "boolean", "description": "For update: a new key, when the old one is lost or known to others. The old one stops at once."}
+        }
+    })
+}
+
 fn schema_cronjob() -> Value {
     obj_schema(
         &[
             ("action", prop_enum(&ACTIONS, "Operation: list, get, create, update, pause, resume, run, cancel, or remove.")),
             ("id", prop_str("Job id or exact name (required for get, update, pause, resume, run, cancel, remove).")),
             ("name", prop_str_max(120, "Human-friendly job name (required for create).")),
-            ("schedule", json!({"description": "Schedule string ('30m', 'every 2h', 'in 15m', 'weekdays at 9am', 'every monday 9am', 'daily at 21:00', '0 9 * * *', ISO timestamp '2026-12-10T09:00:00', or 'manual') OR structured schedule object."})),
+            ("schedule", json!({"description": "Schedule string ('30m', 'every 2h', 'in 15m', 'weekdays at 9am', 'every monday 9am', 'daily at 21:00', '0 9 * * *', ISO timestamp '2026-12-10T09:00:00', 'webhook', or 'manual') OR structured schedule object."})),
             ("prompt", prop_str("Self-contained prompt for create/update (optional when `stages` or `no_agent: true` + `script` is given). For `run`: optional one-off extra context for this run only.")),
             ("stages", stages_schema()),
+            ("webhook", webhook_schema()),
             ("chat_id", prop_str("Filter list by owning chat id. Regular chats own jobs they create and receive results by default.")),
             ("project", prop_str("Optional project folder path or project id (defaults to this chat's project on create).")),
             ("skills", prop_str_arr("Optional ordered skill names loaded before the job runs.")),
@@ -116,7 +134,7 @@ fn schema_cronjob() -> Value {
 /// What runs a command by itself, with no AI in between.
 const COMMANDS: [&str; 4] = ["script", "pre_check", "pre_check_mode", "no_agent"];
 /// What a Bot seldom needs, for an AI whose list of tools has to stay short (`tool_search` still shows all of it).
-const SELDOM: [&str; 9] = ["pre_check", "pre_check_mode", "chat_id", "context_from", "grace_minutes", "catch_up", "monitor_url", "full_auto", "effort"];
+const SELDOM: [&str; 10] = ["webhook", "pre_check", "pre_check_mode", "chat_id", "context_from", "grace_minutes", "catch_up", "monitor_url", "full_auto", "effort"];
 
 fn without(mut listing: Value, names: &[&str]) -> Value {
     if let Some(props) = listing["inputSchema"]["properties"].as_object_mut() { props.retain(|name, _| !names.contains(&name.as_str())); }
@@ -133,7 +151,7 @@ pub fn at_the_door(mut listing: Value) -> Value {
     listing["inputSchema"]["properties"]["stages"]["description"] = json!("Steps for one agent, in order, at most 16.");
     listing["inputSchema"]["properties"]["project"] = prop_str("The project's id: the `project` of the message you were sent. Always needed: you have the jobs of the projects you run.");
     listing["inputSchema"]["required"] = json!(["action", "project"]);
-    listing["description"] = json!("The scheduled jobs of a project you run: work a chat in that project does at set times. list, get, create (`name`, `schedule`, `prompt`), update, pause, resume, run, cancel, remove. schedule: 'weekdays at 9am', 'every 2h', 'in 15m', '0 9 * * *', an ISO time or 'manual'. The prompt must stand alone. What came of a run is told in the project's chat.");
+    listing["description"] = json!("The scheduled jobs of a project you run: work a chat in that project does at set times. list, get, create (`name`, `schedule`, `prompt`), update, pause, resume, run, cancel, remove. schedule: 'weekdays at 9am', 'every 2h', 'in 15m', '0 9 * * *', an ISO time, 'webhook' (another service starts it; the answer has its address and key, once) or 'manual'. The prompt must stand alone. What came of a run is told in the project's chat.");
     without(listing, &[&COMMANDS[..], &["chat_id"]].concat())
 }
 
@@ -223,6 +241,55 @@ fn sent(args: &Object) -> Result<Object, Failure> {
     Ok(body)
 }
 
+/// What is asked for a job's webhook: `Some` when it is to have one.
+struct Hooked { rules: Object, new_key: bool }
+
+impl Hooked {
+    /// Checked before anything is changed.
+    fn of(args: &Object) -> Result<Option<Hooked>, Failure> {
+        let by_it = |v: &Value| v.as_str().or_else(|| v.str("kind")).is_some_and(|s| s.trim().eq_ignore_ascii_case("webhook"));
+        let mut rules = match args.get("webhook") {
+            None | Some(Value::Null) if args.get("schedule").is_some_and(by_it) => Map::new(),
+            None | Some(Value::Null) => return Ok(None),
+            Some(v) => v.as_object().cloned().ok_or_else(|| invalid("`webhook` is an object, like {\"filters\": [\"action = opened\"]}."))?,
+        };
+        let new_key = opt_bool(&rules, "new_key")?.unwrap_or(false);
+        rules.remove("new_key");
+        const KNOWN: [&str; 5] = ["filters", "replay_key", "coalesce_seconds", "coalesce_key", "max_age_minutes"];
+        if let Some(odd) = rules.keys().find(|k| !KNOWN.contains(&k.as_str())) { return Err(invalid(format!("Unknown `webhook` field `{odd}`. Use {} or new_key.", KNOWN.join(", ")))); }
+        crate::webhook_routines::set_rules(&rules, &mut Default::default()).map_err(invalid)?;
+        Ok(Some(Hooked { rules, new_key }))
+    }
+
+    /// Gives the job its webhook, or changes the one it has. A key is said once: when it is new.
+    fn connect(self, job: &crate::routines::Routine) -> Result<Value, Failure> {
+        let mut body = self.rules;
+        let there = crate::server_hooks::of_routine(&job.id).into_iter().next();
+        body.set("action", json!(if there.is_some() { "update_inbound" } else { "create_inbound" }));
+        match &there { Some(h) => body.set("id", h["id"].clone()), None => { body.set("name", json!(job.name)); body.set("routine_id", json!(job.id)); } }
+        let mut made = check_ok(crate::server_hooks::handle_post(&Value::Object(body)), "Could not set up the webhook.")?;
+        if there.is_some() && self.new_key { made = check_ok(crate::server_hooks::handle_post(&json!({"action": "rotate_secret", "id": made["hook"]["id"]})), "Could not make a new key.")?; }
+        let mut out = told(&made["hook"], 0);
+        if let Some(key) = made.str("secret") {
+            out["key"] = json!(key);
+            out["note"] = json!("The key is said only now. This address works on the user's own network. A service on the internet needs a public https address of theirs that leads to it, and to nothing but /api/hooks/in/. In GitHub (the repository's Settings, Webhooks, or `gh api repos/OWNER/REPO/hooks`): this address is the payload URL, the key is the secret, and only the events the filters name need a tick.");
+        }
+        Ok(out)
+    }
+}
+
+/// A webhook as an AI is told of it, without its key.
+fn told(hook: &Value, deliveries: usize) -> Value {
+    let path = hook.text("endpoint_path");
+    let mut out = json!({"id": hook["id"], "address": crate::server::address_of(path).unwrap_or_else(|| path.into()), "path": path, "enabled": hook["enabled"]});
+    for key in ["filters", "replay_key", "coalesce_seconds", "coalesce_key", "max_age_minutes"] { out[key] = hook[key].clone(); }
+    if deliveries > 0 {
+        let (last, waiting) = crate::webhook_routines::told(hook.text("id"), deliveries);
+        (out["deliveries"], out["waiting"]) = (json!(last), json!(waiting));
+    }
+    out
+}
+
 fn run_cronjob(call: &Call, args: &Object) -> Outcome {
     let action = opt_choice(args, "action", &ACTIONS)?
         .ok_or_else(|| invalid("Pass `action` (list, get, create, update, pause, resume, run, cancel, or remove)."))?;
@@ -248,11 +315,15 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
         "get" => {
             access::read_caller(call.scope)?;
             let found = job("Pass `id` (or exact name) for `get`.")?;
-            Ok(json!({"ok": true, "job": find_in_snapshot(&crate::routines::api_get(), Some(&found.id))}))
+            let mut out = json!({"ok": true, "job": find_in_snapshot(&crate::routines::api_get(), Some(&found.id))});
+            let hooks: Vec<Value> = crate::server_hooks::of_routine(&found.id).iter().map(|h| told(h, 10)).collect();
+            if !hooks.is_empty() { out["webhooks"] = json!(hooks); }
+            Ok(out)
         }
         "create" => {
             let caller = check_writer(call, None)?;
             need(args, "name", "Pass `name` to create a cronjob.")?;
+            let hooked = Hooked::of(args)?;
             let mut body = sent(args)?;
             reach.sources(&mut body)?;
             let mut unless_said = |key: &str, usual: Value| { body.entry(key).or_insert(usual); };
@@ -265,17 +336,38 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
             if let Some(project) = &reach.project { body.set("project", json!(project)); }
             body.set("chat_id", json!(reach.chat));
             body.set("action", json!("create"));
-            change(Value::Object(body), "Could not create cronjob.")
+            let mut out = change(Value::Object(body), "Could not create cronjob.")?;
+            if let Some(hooked) = hooked {
+                let made = reach.find(out["job"].text("id"))?;
+                match hooked.connect(&made) {
+                    Ok(hook) => out["webhook"] = hook,
+                    // (without its address it would never run)
+                    Err(e) => { crate::routines::api_post(&json!({"action": "delete", "id": made.id})); return Err(e); }
+                }
+            }
+            Ok(out)
         }
         "update" => {
             let existing = job("Pass `id` (or exact name) to update.")?;
             check_writer(call, None)?;
+            let hooked = Hooked::of(args)?;
             let mut body = sent(args)?;
             reach.sources(&mut body)?;
             if reach.project.is_some() { body.remove("project"); }
             body.set("action", json!("update"));
             body.set("id", json!(existing.id));
-            change(Value::Object(body), "Could not update cronjob.")
+            let mut out = change(Value::Object(body), "Could not update cronjob.")?;
+            let by_it = |s: &crate::routines::Schedule| *s == crate::routines::Schedule::Webhook;
+            if let Some(hooked) = hooked {
+                match hooked.connect(&existing) {
+                    Ok(hook) => out["webhook"] = hook,
+                    // (it keeps the times it had: with neither those nor an address it would never run)
+                    Err(e) => { crate::routines::api_post(&json!({"action": "update", "id": existing.id, "schedule": existing.schedule})); return Err(e); }
+                }
+            }
+            // (from now on it goes by the clock: nobody outside starts it any more)
+            else if by_it(&existing.schedule) && !reach.find(&existing.id)?.schedule.eq(&existing.schedule) { crate::server_hooks::delete_of_routine(&existing.id); }
+            Ok(out)
         }
         "pause" | "resume" => {
             let existing = job("Pass `id` (or exact name).")?;
@@ -363,6 +455,50 @@ mod tests {
         let removed = ok(&call(&a, "cronjob", json!({"action": "remove", "id": id})));
         assert_eq!(card.join().unwrap()["title"], "Delete job");
         assert_eq!(removed["removed_id"], id);
+        drop_chat(&a);
+    }
+
+    #[test]
+    fn a_job_a_webhook_starts_gets_an_address_and_says_its_key_once() {
+        let _g = serial();
+        let a = caller(true);
+        let made = ok(&call(&a, "cronjob", json!({"action": "create", "name": "On PR", "schedule": "webhook", "prompt": "Review it.", "webhook": {"filters": ["action = opened"], "coalesce_seconds": 30}})));
+        let (id, hook) = (made["job"]["id"].clone(), made["webhook"].clone());
+        assert!(made["job"]["schedule"]["kind"] == "webhook" && hook.text("address").ends_with(hook.text("path")) && hook.text("path").starts_with("/api/hooks/in/hk_"), "{made}");
+        let key = hook.text("key").to_string();
+        assert_eq!((key.len(), hook["filters"].clone(), hook["coalesce_seconds"].clone(), hook["max_age_minutes"].clone()), (64, json!(["action = opened"]), json!(30), json!(1440)));
+
+        let seen = ok(&call(&a, "cronjob", json!({"action": "get", "id": id})));
+        assert!(seen["webhooks"][0]["id"] == hook["id"] && seen["webhooks"][0]["deliveries"] == json!([]) && !seen.to_string().contains(&key), "{seen}");
+
+        // changed: the same address, and a key only when a new one is asked for
+        let same = ok(&call(&a, "cronjob", json!({"action": "update", "id": id, "webhook": {"filters": []}})));
+        assert!(same["webhook"]["id"] == hook["id"] && same["webhook"]["filters"] == json!([]) && same["webhook"]["coalesce_seconds"] == 30 && same["webhook"]["key"].is_null(), "{same}");
+        let new = ok(&call(&a, "cronjob", json!({"action": "update", "id": id, "webhook": {"new_key": true}})))["webhook"].clone();
+        assert!(new["id"] == hook["id"] && new.text("key").len() == 64 && new.text("key") != key, "{new}");
+
+        // on the clock nobody outside starts it, unless it is asked to have both
+        ok(&call(&a, "cronjob", json!({"action": "update", "id": id, "schedule": "daily at 9am"})));
+        assert!(crate::server_hooks::of_routine(id.as_str().unwrap()).is_empty());
+        let both = ok(&call(&a, "cronjob", json!({"action": "update", "id": id, "webhook": {}})));
+        assert!(both["job"]["schedule"]["kind"] == "daily" && both["webhook"].text("key").len() == 64, "{both}");
+
+        let card = answer_card(&a, true);
+        ok(&call(&a, "cronjob", json!({"action": "remove", "id": id})));
+        card.join().unwrap();
+        assert!(crate::server_hooks::of_routine(id.as_str().unwrap()).is_empty());
+        drop_chat(&a);
+    }
+
+    #[test]
+    fn a_job_whose_webhook_cannot_be_is_not_made() {
+        let _g = serial();
+        let a = caller(true);
+        for bad in [json!({"filters": ["opened"]}), json!({"coalesce_seconds": 3}), json!({"filter": ["a = b"]}), json!("yes")] {
+            let no = err(&call(&a, "cronjob", json!({"action": "create", "name": "Never made", "schedule": "webhook", "prompt": "x", "webhook": bad})));
+            assert_eq!(no.0, "invalid_request", "{bad}: {no:?}");
+        }
+        assert!(crate::routines::find_by_id_or_name("Never made", None).is_none());
         drop_chat(&a);
     }
 }

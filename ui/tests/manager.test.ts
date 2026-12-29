@@ -132,6 +132,8 @@ test("what runs by the clock says when, and a tick only once it went well today"
   assert.deepEqual(line({ last: at(13), next: at(16, 40) }), ["next", "16:40"], "several times a day: the next one counts");
   assert.deepEqual(line({ last: at(9, 0, 13), next: at(9, 0, 17) }), ["next", "Thu"]);
   assert.deepEqual(line({ last: at(9, 0, 13) }), ["off", "paused"]);
+  assert.deepEqual(line({ last: at(9, 0, 13), waits: true }), ["next", "webhook"], "one that a webhook starts has no time and is not paused");
+  assert.deepEqual(line({ last: at(9), waits: true }), ["ran", "9:00"]);
   assert.deepEqual(line({ running: true, next: at(18) }), ["running", "now"]);
   assert.deepEqual([until(now + 160 * 60, now), until(now + 7200, now), until(now + 20, now), until(now + 86400, now), until(now + 3 * 86400, now)], ["2 h 40 min", "2 h", "1 min", "1 day", "3 days"]);
   assert.deepEqual([wayTo(now - 50, now + 50, now), wayTo(now, now, now), wayTo(now - 9, now - 1, now)], [0.5, 0, 1]);

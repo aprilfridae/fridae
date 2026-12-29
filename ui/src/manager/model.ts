@@ -32,8 +32,8 @@ export const managers = cell<Record<string, Manager>>({});
 /** Whether this computer's app has managers at all: an older one gets this page before its own update. */
 export const managersReady = cell<Record<string, boolean>>({});
 
-/** What a Bot has running by the clock. Times in seconds; `next` is null while it is paused. */
-export type Due = { id: string; name: string; project: string; chat: string; next: number | null; last: number | null; made: number; ok: boolean; running: boolean; when: string };
+/** What a Bot has running by the clock, or started by a webhook (`waits`). Times in seconds; `next` is null for that and while it is paused. */
+export type Due = { id: string; name: string; project: string; chat: string; next: number | null; last: number | null; made: number; ok: boolean; running: boolean; when: string; waits?: boolean };
 /** By computer ("" for this one). */
 export const due = cell<Record<string, Due[]>>({});
 /** A Bot's own: those reported to a further Bot's chat are that one's, all others the project's first one's; the next first. */
@@ -49,7 +49,7 @@ export function dueLine(d: Due, now: number): { state: "ran" | "failed" | "runni
   const today = dayOf(now), ran = !!d.last && dayOf(d.last) === today;
   if (d.next && dayOf(d.next) === today) return { state: ran && !d.ok ? "failed" : "next", time: HM(d.next), at: d.next };
   if (ran) return { state: d.ok ? "ran" : "failed", time: HM(d.last!), at: d.last! };
-  if (!d.next) return { state: "off", time: "paused", at: Infinity };
+  if (!d.next) return d.waits ? { state: "next", time: "webhook", at: Infinity } : { state: "off", time: "paused", at: Infinity };
   return { state: "next", time: d.next - now < 6 * 86400 ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(d.next * 1000).getDay()] : new Date(d.next * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" }), at: d.next };
 }
 /** "2 h 40 min", "12 min", "3 days": how long until then. */

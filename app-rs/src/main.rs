@@ -115,6 +115,7 @@ mod usage;
 mod vault_sync;
 #[cfg(test)]
 mod bench_internal;
+mod webhook_routines;
 mod web_ui;
 // Fridae-Setup.exe's entry in Settings → Apps (only Windows has one)
 #[cfg_attr(not(windows), allow(dead_code))]

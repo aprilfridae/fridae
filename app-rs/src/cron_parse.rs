@@ -8,6 +8,7 @@
 //! - 5-field cron expressions: `"0 9 * * *"`, `"*/15 * * * *"`, `"0 2 * * 1-5"`, `"0 9 * * MON-FRI"`
 //! - ISO-8601 one-shot timestamps: `"2026-12-10T09:00:00"`, `"2026-12-10T09:00:00Z"`, `"2026-12-10 14:30"`
 //! - Manual: `"manual"`
+//! - Started from outside: `"webhook"`
 
 use serde::{Deserialize, Serialize};
 
@@ -103,6 +104,7 @@ pub fn parse_schedule_str(raw: &str, now_epoch: f64) -> Result<Schedule> {
         return Ok(Schedule::Manual);
     }
     let low = trimmed.to_ascii_lowercase();
+    if low == "webhook" { return Ok(Schedule::Webhook); }
 
     // Shorthand keywords
     match low.as_str() {
