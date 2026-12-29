@@ -38,6 +38,8 @@ export async function loadMachines() {
   if (!Array.isArray(r?.machines)) return;
   const here = typeof r.this?.name === "string" ? r.this.name : "";
   if (here && here !== store.get().here) store.set({ here });
+  const hereId = typeof r.this?.id === "string" ? r.this.id : "";
+  if (hereId && hereId !== store.get().hereId) store.set({ hereId });
   const was = store.get().machines;
   const list: Machine[] = r.machines.map((x: any) => {
     const old = was.find((w) => w.id === x.id), ours = !!old && (following.has(x.id) || (muxStarted && !muxUnsupported));

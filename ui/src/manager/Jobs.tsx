@@ -9,6 +9,7 @@ import { flipRowMenu } from "../sidebar/ProjectMenu";
 import { Stars, useTook } from "../chat/Twinkle";
 import { AccountMark, BrowserMark, MailMark } from "../ui/BotMark";
 import { remember, remembered } from "../saved";
+import { Computer } from "../remote/Computer";
 import { spell } from "../util";
 import { countJobs, countWords, inOrder, managerByChat, managers, type JobState } from "./model";
 import "./manager.css";
@@ -30,9 +31,10 @@ function Row({ r }: { r: ReturnType<typeof inOrder>[number] }) {
   const known = !!job.chat && !!(chat || saved);
   return (
     <li onContextMenu={(ev) => { if (known && flipRowMenu("c:" + job.chat, { x: ev.clientX, y: ev.clientY })) ev.preventDefault(); }}>
-      <button type="button" class={"mg-job is-" + now.state} disabled={!job.chat} title={`${job.title}. ${SAY[now.state]}: ${now.words}`} onClick={() => host.openChatById(job.chat)}>
+      <button type="button" class={"mg-job is-" + now.state} disabled={!job.chat} title={`${job.title}${job.far ? ` on ${job.far.name}` : ""}. ${SAY[now.state]}: ${now.words}`} onClick={() => host.openChatById(job.chat)}>
         <span class="mg-mark" aria-hidden="true">{mark(now.state)}</span>
         <span class="mg-t"><b>{job.title}</b><small>{now.words}</small></span>
+        {job.far && <Computer name={job.far.name} />}
         {now.since > 0 ? <Took since={now.since} /> : null}
         {job.own && <span class="mg-ai" role="img" aria-label={OWN[job.own][1]} title={OWN[job.own][1]}>{OWN[job.own][0]}</span>}
         {!job.own && (ai || saved) && <span class="mg-ai" title={AI_NAME[ai || saved] || ai || saved}><AiLogo ai={ai || saved} size={14} /></span>}

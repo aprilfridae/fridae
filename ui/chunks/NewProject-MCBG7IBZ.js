@@ -1,0 +1,1 @@
+import{a,b,c}from"./chunk-2GGQWP37.js";import"./chunk-6PT5GMBI.js";import"./chunk-JN4XY7E4.js";import"./chunk-FGDXMUTS.js";import"./chunk-KQY3Y6ER.js";export{a as KIND_NOTE,c as NewProject,b as openCreatedProject};

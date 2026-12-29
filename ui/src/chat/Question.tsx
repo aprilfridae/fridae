@@ -8,8 +8,8 @@ import { quiet, valOf } from "../util";
 
 type Opt = { label: string; description?: string };
 
-/** `chat`: the one that asks. `p`: its pane, where it is shown in that; elsewhere `foot` says who asks. */
-export function Question({ pt, p, chat = p?.id, foot, waiting }: { waiting: boolean; pt: Part; p?: any; chat?: string; foot?: string }) {
+/** `chat`: the one that asks. `p`: its pane, where it is shown in that; elsewhere `foot` says who asks. `by`: another way the answer goes. */
+export function Question({ pt, p, chat = p?.id, foot, by, waiting }: { waiting: boolean; pt: Part; p?: any; chat?: string; foot?: string; by?: (body: Record<string, unknown>) => Promise<any> }) {
   const [busy, setBusy] = useState(false), [err, setErr] = useState(""), [again, setAgain] = useState(false), [text, setText] = useState("");
   const box = useRef<HTMLInputElement>(null);
   useChatStatusTick(p);
@@ -18,7 +18,7 @@ export function Question({ pt, p, chat = p?.id, foot, waiting }: { waiting: bool
   const send = async (body: Record<string, unknown>) => {
     if (busy) return;
     setBusy(true); setErr("");
-    const r = await quiet("/api/chat/answer", { chat, card: pt.qid, ...body });
+    const r = await (by ? by(body) : quiet("/api/chat/answer", { chat, card: pt.qid, ...body }));
     setBusy(false);
     if (!r?.ok) { setErr(r?.error || "Your answer didn't reach the app. Try again."); return; }
     setAgain(false); setText("");

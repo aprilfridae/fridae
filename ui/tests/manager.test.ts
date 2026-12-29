@@ -258,3 +258,21 @@ test("an older app's Bot has no line and cannot take a chat, and a state from a 
   assert.deepEqual([m.status, m.moves], ["", true]);
   managers.set({});
 });
+
+test("a job on another computer: its chat is this page's own, one it reaches, or one it only shows", () => {
+  managers.set({});
+  store.set({ hereId: "phone", machines: [{ id: "mac", name: "Mac", addr: "", port: 0, fp: "", online: true }, { id: "server", name: "Server", addr: "", port: 0, fp: "", online: true }] });
+  const far = (id: string, machine: string, more = {}) => ({ id, title: id, state: "working", chat: machine + "~c-" + id, far: { machine, name: machine, asleep: false }, ...more });
+  onManagerEvent({ project: "server~/p/a", manager: { on: true, by: "fridae", ready: true, bot: { name: "A Bot", state: "ready" }, chat: "c1", jobs: [
+    far("j1", "phone"), far("j2", "mac"), far("j3", "pc", { state: "waiting", note: "Goes on when pc is back", far: { machine: "pc", name: "pc", asleep: true } }), { id: "j4", title: "x", state: "working", chat: "c4" },
+    { id: "j5", title: "y", state: "waiting", chat: "", far: { machine: "pc", name: "pc", asleep: true } },
+  ], asks: [{ job: "j2", chat: "mac~c-j2", kind: "allow", card: "k1", in: 0 }, { job: "j4", chat: "c4", kind: "question", card: "q1", in: 0 }] } });
+  const m = managers.get()["server~/p/a"];
+  assert.deepEqual(m.jobs.map((j) => j.chat), ["c-j1", "mac~c-j2", "", "server~c4", ""]);
+  assert.deepEqual(m.jobs.map((j) => jobNow(j, m.jobs).words), ["Handing over its work", "Handing over its work", "Goes on when pc is back", "Handing over its work", "Starts when pc is back"]);
+  assert.deepEqual(m.asks.map((a) => [a.chat, !!a.far]), [["mac~c-j2", true], ["server~c4", false]], "its answer goes by way of the Bot's computer");
+  assert.equal(countJobs(m, []).waiting, 2, "a computer that sleeps leaves its job waiting, not done and not at work");
+  assert.equal(leadOf(managers.get(), ""), null);
+  managers.set({});
+  store.set({ hereId: "", machines: [] });
+});
