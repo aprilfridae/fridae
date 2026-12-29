@@ -546,13 +546,6 @@ fn a_test_tells_what_the_main_bot_is_called() {
     assert_eq!(api_get()["bots"]["services"][0]["main"], "Jim");
 }
 
-/// A service that nothing can wake (none that can be connected is so yet).
-fn plain_service(name: &str) -> (String, String) {
-    let (id, key) = (format!("s-{}", name.to_lowercase()), new_key().unwrap());
-    change(|all| all.services.push(Service { id: id.clone(), kind: "test".into(), name: name.into(), key_hash: hash(&key), ..Default::default() }));
-    (id, key)
-}
-
 #[test]
 fn grok_bot_is_added_with_a_key_and_works_once_it_has_its_webhook() {
     let _s = serial();
@@ -562,8 +555,9 @@ fn grok_bot_is_added_with_a_key_and_works_once_it_has_its_webhook() {
     let (id, key) = (made["service"].as_str().unwrap(), made["key"].as_str().unwrap());
     assert!(key.len() == 43 && made["bots"]["address"] == "https://bots.example.com" && made["bots"]["services"][0]["ready"] == false, "{made}");
     assert_eq!(api_post(&json!({"add": {"kind": "grok", "name": "grok bot"}}))["ok"], false, "one of a name");
-    assert_eq!(door::admit("POST", "/bot/mcp", &format!("Bearer {key}")).unwrap(), id);
-    for p in [format!("/bot/{key}/mcp"), format!("/bot/{key}"), "/bot/mcp/".into(), "/".into()] { assert_eq!(door::admit("POST", &p, "").unwrap_err().0, 404, "{p}"); }
+    assert_eq!(door::admit("POST", "/bot/mcp", &format!("Bearer {key}")).unwrap(), (id.to_string(), door::Way::Mcp));
+    assert_eq!(door::admit("POST", &format!("/bot/{key}/mcp"), "").unwrap(), (id.to_string(), door::Way::Mcp));
+    for p in ["/bot/mcp/".to_string(), "/".into(), "/bot".into(), format!("/bot/x{key}/mcp")] { assert_eq!(door::admit("POST", &p, "").unwrap_err().0, 404, "{p}"); }
     let set = api_post(&json!({"service": id, "hook": "https://bot.example/h", "hook_key": "abc"}));
     assert_eq!(set["bots"]["services"][0]["ready"], true);
     api_post(&json!({"service": id, "forget": true, "each": true, "address": ""}));
@@ -1367,6 +1361,234 @@ fn grok_bot_merges_a_request_only_after_the_users_yes() {
     manager::forget(&path);
     drop_chat(&lead);
     crate::projects::forget(&path);
+}
+
+// ------------------------------------------------------------------------------------------- bots that live elsewhere
+
+/// A service that nothing can wake, as a new one is: with its key in the address.
+fn plain_service(name: &str) -> (String, String) {
+    let made = api_post(&json!({"add": {"kind": "other", "name": name}}));
+    (made["service"].as_str().unwrap_or_else(|| panic!("{made}")).to_string(), made["key"].as_str().unwrap().to_string())
+}
+/// What the door answers to a request with a body: the status, and the body.
+fn visit_door(port: u16, method: &str, path: &str, body: &str) -> (u16, String) {
+    let all = knock(port, format!("{method} {path} HTTP/1.1\r\nHost: a\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
+    let (head, rest) = all.split_once("\r\n\r\n").unwrap_or((&all, ""));
+    (head.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0), rest.to_string())
+}
+
+#[test]
+fn a_bot_that_is_only_given_a_link_can_do_all_of_it() {
+    let _s = serial();
+    let bot = connected(200);
+    api_post(&json!({"address": "https://bots.example.com/"}));
+    let (id, key) = plain_service("Claude Duet");
+    assert!(api_post(&json!({"add": {"kind": "other", "name": "claude duet"}}))["ok"] == false && !ready(&id));
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    thread::spawn(move || door::serve(&l));
+    // the link says how everything goes, and where
+    let (code, words) = visit_door(port, "GET", &format!("/bot/{key}"), "");
+    assert!(code == 200 && words.contains(&format!("https://bots.example.com/bot/{key}/mcp")) && words.contains("- `fridae_inbox`: The messages that wait for you") && words.contains("`manager_start`"), "{words}");
+    let (code, spec) = visit_door(port, "GET", &format!("/bot/{key}/openapi.json"), "");
+    let spec: Value = serde_json::from_str(&spec).unwrap();
+    assert!(code == 200 && spec["paths"]["/fridae_reply"]["post"]["requestBody"]["content"]["application/json"]["schema"]["required"] == json!(["turn", "text"]));
+    // MCP with the key in the address, and nothing for a wrong one
+    let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    assert!(visit_door(port, "POST", &format!("/bot/{key}/mcp"), list).1.contains("fridae_inbox"));
+    for (m, p) in [("POST", format!("/bot/{}/mcp", "q".repeat(43))), ("GET", "/bot/".into()), ("GET", "/bot/short".into()), ("GET", format!("/{key}")), ("GET", format!("/bot/{}", hash(&key)))] { assert_eq!(visit_door(port, m, &p, "").0, 404, "{p}"); }
+    assert_eq!(visit_door(port, "GET", &format!("/bot/{key}/mcp"), "").0, 405);
+    // it has looked: work can be left for it. It waits in the inbox, and is there once
+    assert_eq!(visit_door(port, "GET", &format!("/bot/{key}/inbox"), ""), (200, r#"{"messages":[]}"#.to_string()));
+    assert!(ready(&id));
+    let r = Rig::new("link");
+    r.by_service(&id);
+    assert!(r.m().by == id && r.m().bot_runs(), "{:?}", r.m());
+    let a = agents::get(&r.chat).unwrap();
+    a.ask("fix the footer", &Ask { full: true, ..Default::default() });
+    until("the turn to end by itself", || !a.is_working() && a.last_reply().contains("This waits for Claude Duet"));
+    assert!(a.last_reply().contains("Check Fridae."), "{}", a.last_reply());
+    let (_, got) = visit_door(port, "GET", &format!("/bot/{key}/inbox"), "");
+    let got: Value = serde_json::from_str(&got).unwrap();
+    let m = &got["messages"][0];
+    assert!(m["message"] == "fix the footer" && m["to"] == r.m().bot.name.as_str() && m["brief"].as_str().unwrap().contains("You run that project"), "{got}");
+    assert_eq!(visit_door(port, "GET", &format!("/bot/{key}/inbox"), "").1, r#"{"messages":[]}"#);
+    // it works with plain calls, and its answer comes to the chat
+    let call = |tool: &str, args: Value| { let (c, t) = visit_door(port, "POST", &format!("/bot/{key}/{tool}"), &args.to_string()); (c, serde_json::from_str::<Value>(&t).unwrap_or(Value::Null)) };
+    let (code, made) = call("manager_start", json!({"project": m["project"], "title": "Footer", "message": "Fix it."}));
+    assert!(code == 200 && made["state"] == "working" && r.m().jobs.len() == 1, "{made}");
+    assert_eq!((call("nothing", json!({})).0, call("manager_start", json!({"project": "p0", "title": "x", "message": "y"})).0), (404, 400));
+    assert_eq!(visit_door(port, "POST", &format!("/bot/{key}/fridae_reply"), "not json").0, 400);
+    // (another service cannot answer for it)
+    assert!(answered(S, m["turn"].as_str().unwrap(), "x", false, "").is_err());
+    assert_eq!(call("fridae_reply", json!({"turn": m["turn"], "text": "One chat is on the footer."})).0, 200);
+    assert!(a.last_reply().ends_with("One chat is on the footer.") && r.m().bot.state == manager::READY);
+    // a new key shuts the old address
+    api_post(&json!({"service": id, "new_key": true}));
+    assert_eq!(visit_door(port, "GET", &format!("/bot/{key}"), "").0, 404);
+    // the projects it had go on with the other one that is connected
+    api_post(&json!({"service": id, "forget": true}));
+    assert!(r.m().by == S && ready(S) && !known(&id));
+    drop(bot);
+}
+
+/// A stand-in for what ChatGPT gives as a callback: it echoes the challenge (or `wrong`), and hands over what it gets.
+fn listener(wrong: bool) -> (String, mpsc::Receiver<(HashMap<String, String>, String)>) {
+    let s = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://hook.test:{}/cb", s.server_addr().to_ip().unwrap().port());
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || while let Ok(mut q) = s.recv() {
+        let heads = q.headers().iter().map(|h| (h.field.as_str().as_str().to_ascii_lowercase(), h.value.to_string())).collect();
+        let mut b = String::new();
+        let _ = q.as_reader().read_to_string(&mut b);
+        let v: Value = serde_json::from_str(&b).unwrap_or(Value::Null);
+        let _ = q.respond(tiny_http::Response::from_string(json!({"challenge": if wrong { json!("no") } else { v["challenge"].clone() }}).to_string()));
+        let _ = tx.send((heads, b));
+    });
+    (url, rx)
+}
+
+#[test]
+fn a_dot_listens_for_messages_and_is_woken() {
+    let _s = serial();
+    let _bot = connected(200);
+    let id = dot("My dot");
+    let rpc = |method: &str, params: Value| door::answer_for_test(&id, json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})).1;
+    assert!(rpc("initialize", json!({}))["result"]["capabilities"]["events"].is_object());
+    assert_eq!(rpc("events/list", json!({}))["result"]["events"][0]["name"], "message.created");
+    let secret = format!("whsec_{}", base64::engine::general_purpose::STANDARD.encode([7u8; 32]));
+    let sub = |url: &str, secret: &str| rpc("events/subscribe", json!({"name": "message.created", "arguments": {}, "delivery": {"mode": "webhook", "url": url, "secret": secret}, "cursor": null}));
+    let (liar, _heard) = listener(true);
+    assert_eq!((sub(&liar, &secret)["error"]["code"].as_i64(), sub(&liar, &secret)["error"]["data"]["reason"].as_str().unwrap().to_string()), (Some(-32015), "challenge_failed".into()));
+    for inside in ["https://127.0.0.1/x", "https://192.168.1.4/x", "https://100.64.0.9/x", "http://example.com/x", "https://localhost/x"] { assert_eq!(sub(inside, &secret)["error"]["data"]["reason"], "invalid_url", "{inside}"); }
+    let (url, heard) = listener(false);
+    assert_eq!(sub(&url, "whsec_c2hvcnQ=")["error"]["code"], -32602);
+    assert!(!ready(&id));
+    let made = sub(&url, &secret)["result"].clone();
+    assert!(made["id"].as_str().unwrap().starts_with("sub_") && made["refreshBefore"].as_str().unwrap().ends_with('Z') && ready(&id), "{made}");
+    assert!(heard.recv_timeout(secs(5)).unwrap().1.contains("verification"));
+    assert_eq!(sub(&url, &secret)["result"]["id"], made["id"], "the same one again is no second one, and is not checked again");
+    assert!(heard.try_recv().is_err());
+    // work for a chat of no project goes to the service the user picked
+    api_post(&json!({"lead": id}));
+    let chat = agents::new_agent(Some("claude"));
+    let (turn, woken) = ask(&chat.id, "Prices", "Look up the prices.").unwrap();
+    let (heads, body) = heard.recv_timeout(secs(5)).unwrap();
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert!(woken && v["data"] == json!({"turn": turn, "title": "Prices"}) && v["name"] == "message.created" && !body.contains("Look up"), "{body}");
+    let sign = base64::engine::general_purpose::STANDARD.encode(crate::remote_common::hmac_sha256(&[7u8; 32], format!("{}.{}.{body}", heads["webhook-id"], heads["webhook-timestamp"]).as_bytes()));
+    assert_eq!((heads["webhook-signature"].as_str(), heads["webhook-id"].as_str(), heads["x-mcp-subscription-id"].as_str()), (format!("v1,{sign}").as_str(), v["eventId"].as_str().unwrap(), made["id"].as_str().unwrap()));
+    // it reads the words here
+    let got = rpc("tools/call", json!({"name": "fridae_inbox", "arguments": {"turn": turn}}));
+    assert_eq!(got["result"]["structuredContent"]["messages"][0]["message"], "Look up the prices.");
+    rpc("events/unsubscribe", json!({"id": made["id"]}));
+    assert_eq!(api_get()["bots"]["services"][1]["wakes"], "looks");
+    assert!(!ready(&id), "a dot that does not listen is not woken by anything");
+    drop_chat(&chat);
+}
+
+fn dot(name: &str) -> String { let made = api_post(&json!({"add": {"kind": "dots", "name": name}})); made["service"].as_str().unwrap_or_else(|| panic!("{made}")).to_string() }
+fn rpc(id: &str, method: &str, params: Value) -> Value { door::answer_for_test(id, json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})).1 }
+fn secret_of(n: u8) -> String { format!("whsec_{}", base64::engine::general_purpose::STANDARD.encode([n; 32])) }
+fn listen(id: &str, url: &str, secret: &str, more: Value) -> Value {
+    let mut p = json!({"name": "message.created", "arguments": {}, "delivery": {"mode": "webhook", "url": url, "secret": secret}, "cursor": null});
+    if let Some(m) = more.as_object() { p.as_object_mut().unwrap().extend(m.clone()); }
+    rpc(id, "events/subscribe", p)
+}
+
+#[test]
+fn a_project_s_bot_can_be_a_dot() {
+    let _s = serial();
+    let _bot = connected(200);
+    let id = dot("ChatGPT dot");
+    let how = rpc(&id, "initialize", json!({}))["result"]["instructions"].as_str().unwrap().to_string();
+    assert!(how.contains("message.created") && how.contains("go by its `brief`") && !how.contains("first create it") && how.contains("Always end with it."), "{how}");
+    assert!(rpc(S, "initialize", json!({}))["result"]["instructions"].as_str().unwrap().contains("first create it"));
+    let (url, heard) = listener(false);
+    listen(&id, &url, &secret_of(7), json!({}));
+    heard.recv_timeout(secs(5)).unwrap();
+    // it runs a project: what the user writes wakes it, and what it answers stands in the chat
+    let r = Rig::new("dot");
+    r.by_service(&id);
+    assert!(r.m().by == id && r.m().bot_runs(), "{:?}", r.m());
+    let a = agents::get(&r.chat).unwrap();
+    a.ask("Fix the footer.", &Ask { full: true, ..Default::default() });
+    let v: Value = serde_json::from_str(&heard.recv_timeout(secs(5)).unwrap().1).unwrap();
+    let got = rpc(&id, "tools/call", json!({"name": "fridae_inbox", "arguments": {"turn": v["data"]["turn"]}}));
+    let m = got["result"]["structuredContent"]["messages"][0].clone();
+    assert!(m["message"] == "Fix the footer." && m["to"] == r.m().bot.name.as_str() && a.is_working(), "{m}");
+    let made = rpc(&id, "tools/call", json!({"name": "manager_start", "arguments": {"project": m["project"], "title": "Footer", "message": "Fix it."}}));
+    assert_eq!(made["result"]["structuredContent"]["state"], "working", "{made}");
+    rpc(&id, "tools/call", json!({"name": "fridae_reply", "arguments": {"turn": m["turn"], "text": "One chat is on it."}}));
+    until("the turn to end", || !a.is_working());
+    assert!(a.last_reply().ends_with("One chat is on it.") && r.m().bot.state == manager::READY);
+    // the browser work of every other project stays with the one that the user has for it
+    assert_eq!(lead().as_deref(), Some(S));
+    // and a project that goes takes nothing with it there: the dot only played the part
+    delete_bot(&id, "Dot Bot", "", "The user deleted the project.");
+    assert!(!read(|all| all.tasks.iter().any(|t| !t.delete.is_empty() && t.service == id)));
+}
+
+#[test]
+fn a_dot_that_misses_a_message_hears_of_it_again() {
+    let _s = serial();
+    let _bot = connected(200);
+    let id = dot("Sleepy");
+    let (url, heard) = listener(false);
+    // for good, when it asks for that, and never for longer than it asked
+    assert_eq!(listen(&id, &url, &secret_of(7), json!({"ttlMs": null}))["result"]["refreshBefore"], Value::Null);
+    let soon = listen(&id, &url, &secret_of(7), json!({"ttlMs": 7_200_000}))["result"]["refreshBefore"].as_str().unwrap().to_string();
+    assert!(soon <= crate::civil::iso(paths::now_secs() as i64 + 7200) && soon > crate::civil::iso(paths::now_secs() as i64 + 7000), "{soon}");
+    // a new secret: both count for a while, and the address is not asked again
+    listen(&id, &url, &secret_of(8), json!({}));
+    assert!(heard.recv_timeout(secs(5)).unwrap().1.contains("verification"));
+    api_post(&json!({"lead": id}));
+    let chat = agents::new_agent(Some("claude"));
+    let (turn, _) = ask(&chat.id, "Prices", "Look up the prices.").unwrap();
+    let (heads, body) = heard.recv_timeout(secs(5)).unwrap();
+    let sign = |n: u8| format!("v1,{}", base64::engine::general_purpose::STANDARD.encode(crate::remote_common::hmac_sha256(&[n; 32], format!("{}.{}.{body}", heads["webhook-id"], heads["webhook-timestamp"]).as_bytes())));
+    assert_eq!(heads["webhook-signature"], format!("{} {}", sign(8), sign(7)));
+    let now = paths::now_secs();
+    remind(now + 60.0);
+    assert!(heard.try_recv().is_err(), "it has some minutes");
+    remind(now + UNREAD + 5.0);
+    let again: Value = serde_json::from_str(&heard.recv_timeout(secs(5)).unwrap().1).unwrap();
+    assert!(again["data"]["turn"] == turn.as_str() && again["eventId"] != serde_json::from_str::<Value>(&body).unwrap()["eventId"]);
+    remind(now + 2.0 * UNREAD + 5.0);
+    assert!(heard.try_recv().is_err(), "once, and no more");
+    drop_chat(&chat);
+}
+
+#[test]
+fn an_event_that_does_not_arrive_is_sent_again_and_a_dead_address_is_given_up() {
+    let _s = serial();
+    let _bot = connected(200);
+    let id = dot("Flaky");
+    // says yes to the challenge, then fails twice, then takes it; after that it is gone
+    let srv = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://hook.test:{}/cb", srv.server_addr().to_ip().unwrap().port());
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || for code in [200, 503, 500, 200, 410, 200] {
+        let Ok(mut q) = srv.recv() else { return };
+        let id = q.headers().iter().find(|h| h.field.equiv("webhook-id")).map(|h| h.value.to_string()).unwrap_or_default();
+        let mut b = String::new();
+        let _ = q.as_reader().read_to_string(&mut b);
+        let v: Value = serde_json::from_str(&b).unwrap_or(Value::Null);
+        let _ = q.respond(tiny_http::Response::from_string(json!({"challenge": v["challenge"]}).to_string()).with_status_code(code));
+        let _ = tx.send(id);
+    });
+    listen(&id, &url, &secret_of(7), json!({}));
+    rx.recv_timeout(secs(5)).unwrap();
+    api_post(&json!({"lead": id}));
+    let chat = agents::new_agent(Some("claude"));
+    assert!(ask(&chat.id, "One", "Do one.").unwrap().1);
+    let ids: Vec<String> = (0..3).map(|_| rx.recv_timeout(secs(5)).unwrap()).collect();
+    assert!(ids.iter().all(|i| *i == ids[0]), "the same event each time: {ids:?}");
+    let e = ask(&chat.id, "Two", "Do two.").unwrap_err();
+    assert!(e.contains("Flaky no longer listens") && !ready(&id), "{e}");
+    rx.recv_timeout(secs(5)).unwrap();
+    assert!(rx.recv_timeout(millis(200)).is_err(), "a dead address is asked once");
+    drop_chat(&chat);
 }
 
 // ----------------------------------------------------------------------------------------- a Bot that is a program here

@@ -18,7 +18,8 @@ impl Rig {
     }
     pub(crate) fn said_to(&self, chat: &str) -> Vec<String> { lock(&SAID).iter().filter(|(c, _, _)| c == chat).map(|(_, t, _)| t.clone()).collect() }
     /// A bot takes its turns, once that is connected.
-    pub(crate) fn by_bot(&self) { change(&self.project, |m| m.there = true); give_to_bot(&self.project, "grok"); }
+    pub(crate) fn by_bot(&self) { self.by_service("grok"); }
+    pub(crate) fn by_service(&self, id: &str) { change(&self.project, |m| m.there = true); give_to_bot(&self.project, id); }
     /// One of the user's AIs answers there, and a bot does what needs a browser or an account.
     pub(crate) fn helped(&self) { give_to_bot(&self.project, "grok"); }
 }
