@@ -206,7 +206,13 @@ pub fn check_args(def: &ToolDef, args: &Object) -> Result<Object> {
 
 /// How an AI's launch reaches the toolbox: endpoint and chat key (Debug is redacted).
 #[derive(Clone)]
-pub struct Wire { pub url: String, pub raw: String, pub deferred: bool }
+pub struct Wire {
+    pub url: String,
+    pub raw: String,
+    pub deferred: bool,
+    /// for a project's manager, which is not told of tools it has not got (`manager::lock`)
+    pub manager: bool,
+}
 
 impl Wire {
     /// The `Authorization` header value.
@@ -233,8 +239,8 @@ impl std::fmt::Debug for Wire {
 }
 
 /// Chat's toolbox wiring for an AI launch; None while the local server is not up.
-pub fn wire_for(chat: &str, ai: &str, subagent: bool) -> Option<Wire> {
-    Some(Wire { url: endpoint()?, raw: keys::global().prepare(chat, ai, subagent).raw, deferred: ai == "gemini" })
+pub fn wire_for(chat: &str, ai: &str, subagent: bool, manager: bool) -> Option<Wire> {
+    Some(Wire { url: endpoint()?, raw: keys::global().prepare(chat, ai, subagent).raw, deferred: ai == "gemini", manager })
 }
 
 /// Every tool a call can name: core tools, deferred tools, and test tools under cfg(test).
@@ -318,6 +324,8 @@ fn lower_first(s: &str) -> String {
 /// Dispatch one tool call: validate args, handle idempotency, run access check + handler, emit `apptool` row.
 pub fn call_tool(scope: &keys::Scope, name: &str, args: Value, cancelled: &AtomicBool, exposure: exposure::Mode) -> Result<Value, (i64, String)> {
     let def = registry().into_iter().find(|d| d.name == name).ok_or_else(|| (-32601, format!("Unknown tool: {name}")))?;
+    // (here, so a call by way of `tool_call` or a script is refused as well; a bot from outside has limits of its own)
+    if scope.ai != crate::bots::AI && crate::manager::lock::refuses(&scope.chat, def.name) { return Ok(fail_result(&crate::manager::lock::refusal(def.name))); }
     if def.name == exposure::TOOL_CALL { return exposure::call(scope, args, cancelled, exposure); }
     let args = match args {
         Value::Null => Map::new(),
@@ -531,17 +539,17 @@ mod tests {
 
     #[test]
     fn wire_debug_is_redacted() {
-        let w = Wire { url: "http://127.0.0.1:1/mcp".into(), raw: "sekrit-key".into(), deferred: false };
+        let w = Wire { url: "http://127.0.0.1:1/mcp".into(), raw: "sekrit-key".into(), deferred: false, manager: false };
         assert_eq!(w.authorization(), "Bearer sekrit-key");
         let shown = format!("{w:?}");
         assert!(!shown.contains("sekrit") && shown.contains("[redacted]"), "{shown}");
         set_endpoint_for_test(None);
-        assert!(wire_for("c-wire", "claude", false).is_none(), "no server, no toolbox");
+        assert!(wire_for("c-wire", "claude", false, false).is_none(), "no server, no toolbox");
         set_endpoint_for_test(Some("http://127.0.0.1:9/mcp".into()));
-        let w = wire_for("c-wire", "gemini", false).unwrap();
+        let w = wire_for("c-wire", "gemini", false, false).unwrap();
         assert_eq!((w.url.as_str(), w.deferred), ("http://127.0.0.1:9/mcp", true), "Gemini takes the deferred tools");
         assert_eq!(keys::global().resolve(&w.raw).unwrap().chat, "c-wire");
-        assert!(!wire_for("c-wire2", "claude", false).unwrap().deferred);
+        assert!(!wire_for("c-wire2", "claude", false, false).unwrap().deferred);
         keys::global().revoke_chat("c-wire");
         keys::global().revoke_chat("c-wire2");
         set_endpoint_for_test(None);

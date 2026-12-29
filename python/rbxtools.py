@@ -26,6 +26,8 @@ ROBLOX_TOOLS = frozenset({
 })
 PROJECT_TOOLS = frozenset({"rbx_codemap", "rbx_board"})
 SHORTS_TOOLS = frozenset({"rbx_promo"})
+# all a project's manager has: it hands work out and does none (app-rs/src/manager/lock.rs)
+MANAGER_TOOLS = frozenset({"rbx_vault", "rbx_board", "rbx_skill", "rbx_codemap"})
 PREFACE = (
     "> How to read this guide from an MCP client: tool names such as `execute_luau`, `screen_capture` or\n"
     "> `open_cloud_invoke` belong to the Roblox Studio MCP server. Where it says to run `rbx.py <command>`, you can\n"
@@ -48,6 +50,9 @@ GUIDE_FILES = {
 _CAPTURED = None
 
 def _general_instructions():
+    if rbxpaths.is_manager():
+        return ("rbxkit: Fridae tools. rbx_vault searches/saves persistent notes and profile; rbx_skill lists/loads skills; "
+                "rbx_codemap maps project code; rbx_board tracks todo/doing/needs/done cards.")
     proj = os.environ.get("RBXKIT_PROJECT", "").strip()
     extra = (" rbx_codemap maps project code before grep/reads; rbx_board tracks todo/doing/needs/done cards."
              if proj or "RBXKIT_PROJECT" not in os.environ else "")
@@ -66,6 +71,8 @@ def project_on():
 
 def listed_tools():
     tools = TOOLS + _extra_tools()
+    if rbxpaths.is_manager():
+        tools = [t for t in tools if t[0] in MANAGER_TOOLS]
     if not roblox_on():
         tools = [t for t in tools if t[0] not in ROBLOX_TOOLS]
     if not shorts_on():
@@ -349,8 +356,8 @@ def guide_text(topic, whole=False, outline=False):
     return text if out is None else out + _guide_extras(topic)
 
 def _role():
-    """What this chat was made to do for another one; empty in a chat the user is talking to."""
-    return (os.environ.get("RBXKIT_AGENT_ROLE") or "").strip()
+    """What this chat was made to do for another one; empty in a chat the user is talking to (a project's manager too)."""
+    return "" if rbxpaths.is_manager() else (os.environ.get("RBXKIT_AGENT_ROLE") or "").strip()
 
 def _guide_cap():
     return GUIDE_CAP if _role() else GUIDE_CAP_CHAT
@@ -1613,13 +1620,15 @@ def handle(msg, began=None, placed=None):
     if method == "initialize":
         return {"protocolVersion": params.get("protocolVersion", "2024-11-05"), "capabilities": {"tools": {}},
                 "serverInfo": {"name": "rbxkit", "version": VERSION},
-                "instructions": INSTRUCTIONS if roblox_on() else _general_instructions()}
+                "instructions": INSTRUCTIONS if roblox_on() and not rbxpaths.is_manager() else _general_instructions()}
     if method == "ping":
         return {}
     if method == "tools/list":
         return {"tools": [{"name": n, "description": d, "inputSchema": s} for n, d, s, _ in listed_tools()]}
     if method == "tools/call":
         name = params.get("name")
+        if rbxpaths.is_manager() and name not in MANAGER_TOOLS:
+            raise KeyError("A project's manager hands work out and does none itself, so it has no %s. Start a job for it." % name)
         if name in ROBLOX_TOOLS and not roblox_on():
             raise KeyError("%s is for Roblox projects. This chat's project is not marked as one (the user can mark it in the project's settings)." % name)
         if name in SHORTS_TOOLS and not shorts_on():

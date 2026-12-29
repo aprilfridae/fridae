@@ -230,7 +230,7 @@ pub(crate) fn in_flight_for_test(sid: &str, id_json: &str) -> bool {
 pub(crate) fn shown(chat: &str, mode: exposure::Mode) -> Vec<crate::app_mcp::ToolDef> {
     use super::tools::{ask_bot, cron, manager, scripts, secret};
     let (standing, manages, bot) = (crate::server_agents::is_standing_chat(chat), crate::manager::is_manager(chat), crate::bots::lead().is_some());
-    listable().into_iter().filter(|d| match d.name {
+    listable().into_iter().filter(|d| !crate::manager::lock::refuses(chat, d.name)).filter(|d| match d.name {
         manager::NAME | scripts::NAME => manages,
         cron::NAME if manages => true,
         ask_bot::NAME => bot,

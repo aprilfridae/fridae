@@ -24,22 +24,29 @@ const SECTION_TWO: &str = "- `chat_launch` makes a new top-level chat, only when
 
 const DEFERRED_PROXY: &str = "Deferred Fridae tools: `fridae_capabilities`, `tool_search` and `tool_call` are declared directly. For any other Fridae tool (`worktree_swarm`, `pull_request`, `chat_*`, `project_*`, `settings_*`, `theme_*`), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
 
-/// The instruction sections, each under 4,000 bytes; `deferred` adds how to reach the tools not listed directly.
-pub fn sections(deferred: bool) -> Vec<&'static str> {
-    let mut all = vec![SECTION_ONE, SECTION_TWO];
+/// The instruction sections, each under 4,000 bytes; `deferred` adds how to reach the tools not listed directly. A
+/// project's `manager` is told nothing of coding or of tools it has not got: `text/manager.txt` says how it works.
+pub fn sections(deferred: bool, manager: bool) -> Vec<String> {
+    let mut all = vec![SECTION_ONE.to_string(), SECTION_TWO.to_string()];
     if deferred {
-        all.push(DEFERRED_PROXY);
+        all.push(DEFERRED_PROXY.to_string());
+    }
+    if manager {
+        let not_its = ["Ordinary coding tasks", "worktree_swarm", "As a subagent", "- `chat_launch` makes", "your git worktree", "`request_secret`"];
+        for s in &mut all {
+            *s = s.replace("`worktree_swarm`, ", "").lines().filter(|l| !not_its.iter().any(|w| l.contains(w))).collect::<Vec<_>>().join("\n").replace("\n\n\n", "\n\n");
+        }
     }
     all
 }
 
 /// The instructions for an AI that takes standing instructions of its own (Claude's `--append-system-prompt-file`, Codex's
 /// developer instructions, OpenCode's session instructions): a blank line, the sections, a newline (T3's form).
-pub fn system_text() -> String {
+pub fn system_text(manager: bool) -> String {
     format!("
 
 {}
-", sections(false).join("
+", sections(false, manager).join("
 
 "))
 }
@@ -47,7 +54,7 @@ pub fn system_text() -> String {
 /// A prompt with the instructions in front, for AIs whose instructions ride on the prompt (ACP), with the
 /// deferred-tools section when the AI takes the deferred tools (Gemini). A prompt that starts with `/` is a slash
 /// command, which must stay at the start: it is left alone.
-pub fn prompt_prefix_for(prompt: &str, deferred: bool) -> String {
+pub fn prompt_prefix_for(prompt: &str, deferred: bool, manager: bool) -> String {
     if prompt.trim_start().starts_with('/') {
         return prompt.to_string();
     }
@@ -57,7 +64,7 @@ pub fn prompt_prefix_for(prompt: &str, deferred: bool) -> String {
 
 <user_request>
 {prompt}
-</user_request>", sections(deferred).join("
+</user_request>", sections(deferred, manager).join("
 
 "))
 }
@@ -68,9 +75,9 @@ mod tests {
 
     #[test]
     fn every_section_is_under_4000_bytes() {
-        assert!(!sections(true).is_empty());
+        assert!(!sections(true, false).is_empty());
         for deferred in [false, true] {
-            for s in sections(deferred) {
+            for s in sections(deferred, false) {
                 assert!(s.len() < 4000, "{} bytes", s.len());
             }
         }
@@ -78,29 +85,40 @@ mod tests {
 
     #[test]
     fn section_one_opens_with_t3s_line() {
-        let one = sections(false)[0];
+        let one = sections(false, false).remove(0);
         assert!(one.starts_with("## Fridae toolbox\n\nOrdinary coding tasks need no Fridae tools."), "{one}");
         assert!(one.contains("As a subagent or child, do the work yourself."));
-        assert!(sections(false)[1].ends_with("Fridae tools may load late. Try the name once before you call it absent."));
-        assert!(system_text().contains("Ordinary coding tasks need no Fridae tools."));
-        assert!(!system_text().contains("T3"));
+        assert!(sections(false, false)[1].ends_with("Fridae tools may load late. Try the name once before you call it absent."));
+        assert!(system_text(false).contains("Ordinary coding tasks need no Fridae tools."));
+        assert!(!system_text(false).contains("T3"));
+    }
+
+    #[test]
+    fn a_manager_is_not_told_of_what_it_has_not_got() {
+        for deferred in [false, true] {
+            let all = sections(deferred, true).join("\n");
+            for not in ["worktree_swarm", "Ordinary coding", "do the work yourself", "git worktree", "request_secret"] { assert!(!all.contains(not), "{not}: {all}"); }
+            for still in ["## Fridae toolbox", "`fridae_capabilities`", "`chat_read` it before", "<fridae_now>", "Allow or Don't card"] { assert!(all.contains(still), "{still}: {all}"); }
+        }
+        assert!(sections(true, true)[2].contains("(`pull_request`, `chat_*`"));
+        assert!(prompt_prefix_for("hi", true, true).ends_with("<user_request>\nhi\n</user_request>"));
     }
 
     #[test]
     fn deferred_adds_the_proxy_section() {
-        assert_eq!(sections(false).len(), 2);
-        let d = sections(true);
+        assert_eq!(sections(false, false).len(), 2);
+        let d = sections(true, false);
         assert_eq!(d.len(), 3);
         assert!(d[2].starts_with("Deferred Fridae tools: `fridae_capabilities`, `tool_search` and `tool_call` are declared directly."), "{}", d[2]);
         assert!(d[2].contains("call `tool_search`"));
-        assert!(!system_text().contains("Deferred Fridae tools"));
-        assert!(prompt_prefix_for("hi", true).contains("Deferred Fridae tools"));
-        assert!(!prompt_prefix_for("hi", false).contains("Deferred Fridae tools"));
+        assert!(!system_text(false).contains("Deferred Fridae tools"));
+        assert!(prompt_prefix_for("hi", true, false).contains("Deferred Fridae tools"));
+        assert!(!prompt_prefix_for("hi", false, false).contains("Deferred Fridae tools"));
     }
 
     #[test]
     fn a_launched_chat_is_not_waited_for_unasked() {
-        let all = sections(true).join("
+        let all = sections(true, false).join("
 ");
         assert!(!all.contains("Follow it with"), "{all}");
         assert!(all.contains("Wait for or read a chat only when the user asks what it said or your task needs its reply"), "{all}");
@@ -109,7 +127,7 @@ mod tests {
 
     #[test]
     fn results_confirm_and_ids_come_first() {
-        let all = sections(false).join("
+        let all = sections(false, false).join("
 ");
         assert!(all.contains("A Fridae tool's result confirms its action"), "{all}");
         assert!(all.contains("never wait for or read a chat just to check that a send or launch worked"), "{all}");
@@ -118,8 +136,8 @@ mod tests {
 
     #[test]
     fn slash_commands_are_left_alone() {
-        assert_eq!(prompt_prefix_for("  /compact now", false), "  /compact now");
-        let p = prompt_prefix_for("rename it", false);
+        assert_eq!(prompt_prefix_for("  /compact now", false, false), "  /compact now");
+        let p = prompt_prefix_for("rename it", false, false);
         assert!(p.starts_with("<fridae_toolbox_instructions>\n## Fridae toolbox\n\n"), "{p}");
         assert!(p.ends_with("</fridae_toolbox_instructions>\n\n<user_request>\nrename it\n</user_request>"), "{p}");
     }

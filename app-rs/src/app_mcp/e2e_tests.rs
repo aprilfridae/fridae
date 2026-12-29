@@ -150,20 +150,20 @@ fn every_ai_gets_a_toolbox_entry() {
     for ai in ["claude", "chatgpt", "opencode", "gemini", "cursor"] {
         let chat = test_chat(ai);
         let raw = keys::global().prepare(&chat.id, ai, false).raw;
-        let wire = super::Wire { url: "http://127.0.0.1:4567/mcp".into(), raw: raw.clone(), deferred: ai == "gemini" };
+        let wire = super::Wire { url: "http://127.0.0.1:4567/mcp".into(), raw: raw.clone(), deferred: ai == "gemini", manager: false };
         let none = json!({});
         let pieces: Vec<String> = match ai {
             "claude" => {
                 let mut servers = json!({});
                 servers[super::SERVER_NAME] = crate::agents::claude_toolbox_entry(&wire);
-                let file = crate::agents::write_mcp_config(&chat.id, &servers);
+                let file = crate::agents::write_mcp_config(&chat.id, &servers, false);
                 let text = std::fs::read_to_string(&file).unwrap();
                 let _ = std::fs::remove_file(&file);
                 assert!(text.contains("${FRIDAE_MCP_KEY}"), "{ai}: the placeholder");
                 vec![text]
             }
             "chatgpt" => {
-                let cmd = crate::codex::command(std::path::Path::new("codex"), &work, &none, None, None, None, Some(&wire), &[]);
+                let cmd = crate::codex::command(std::path::Path::new("codex"), &work, &none, None, None, None, Some(&wire), &[], None);
                 let env: Vec<(String, String)> = cmd.get_envs().filter_map(|(k, v)| Some((k.to_string_lossy().to_string(), v?.to_string_lossy().to_string()))).collect();
                 assert!(env.contains(&("FRIDAE_MCP_KEY".to_string(), raw.clone())), "{ai}: the key travels in the environment");
                 let args = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>().join(" ");
