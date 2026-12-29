@@ -174,7 +174,7 @@ impl Service {
         json!({"id": self.id, "kind": self.kind, "name": self.name, "hook": self.hook, "hook_key": if self.hook_key.is_empty() { "" } else { "saved" }, "key": !self.key_hash.is_empty(),
                "ready": self.ready(), "via": self.via, "on": if self.via.is_empty() { String::new() } else { far::name_of(&self.via) }, "wakes": match self.wakes() { Wakes::Hook => "hook", Wakes::Looks => "looks" },
                "sent": self.sent, "heard": self.heard, "looked": self.looked, "error": self.error, "chat": self.chat, "manages": !self.tasks_only, "main": self.main, "direct": self.direct,
-               "program": self.program.as_ref().map(|p| json!({"id": p.id, "version": p.version, "command": if p.id.is_empty() { p.run.join(" ") } else { String::new() }, "busy": busy(&self.id), "how": p.how, "has": p.env.keys().collect::<Vec<_>>()}))})
+               "program": self.program.as_ref().map(|p| json!({"id": p.id, "version": p.version, "mark": shelf::mark(&p.id), "command": if p.id.is_empty() { p.run.join(" ") } else { String::new() }, "busy": busy(&self.id), "page": cli::page_of(&self.id), "how": p.how, "has": p.env.keys().collect::<Vec<_>>()}))})
     }
 }
 
@@ -504,8 +504,10 @@ fn bring(s: &Service) {
     p.ok = got.is_ok();
     edit(&s.id, |x| { x.error = got.err().unwrap_or_default(); x.program = Some(p); });
 }
-/// For a program that is connected: `check` looks again, `sign` has it sign the user in (`how`), `keys` are its keys by name.
+/// For a program that is connected: `check` looks again, `sign` has it sign the user in (`how`; `away`: they are at another
+/// computer), which `sign: false` gives up, and `keys` are its keys by name.
 fn set_program(id: &str, body: &Value) -> Result {
+    if body["sign"] == false { cli::end_sign_in(id); return Ok(()); }
     if busy(id) { bail!("It is still being set up."); }
     if let Some(keys) = body["keys"].as_object() {
         let allowed: HashSet<String> = one(id, |s| s.program.iter().flat_map(|p| p.how.iter().flat_map(|h| h.keys.clone())).collect()).unwrap_or_default();
@@ -516,10 +518,10 @@ fn set_program(id: &str, body: &Value) -> Result {
         }
     }
     if let Some(way) = body.str("sign").nonempty() {
-        let way = way.to_string();
+        let (way, away) = (way.to_string(), body["away"] == true);
         meanwhile(id, move |s| {
             let Some(p) = &s.program else { return };
-            match cli::sign_in(p, &way) { Ok(()) => bring(s), Err(e) => { edit(&s.id, |x| x.error = e); } }
+            match cli::sign_in(&s.id, p, &way, away, &tell_page) { Ok(()) => bring(s), Err(e) if e.is_empty() => {} Err(e) => { edit(&s.id, |x| x.error = e); } }
         });
     } else if body["check"] == true || body["keys"].is_object() { meanwhile(id, bring); }
     Ok(())
@@ -545,7 +547,7 @@ const TEST: &str = "test-";
 /// The user disconnected a service.
 fn forget(id: &str) {
     let Some(was) = one(id, Clone::clone) else { return };
-    if was.program.is_some() { cli::end_service(id); }
+    if let Some(p) = &was.program { cli::end_sign_in(id); cli::end_service(id); shelf::drop_files(&p.id); }
     else if was.direct {
         grok::sign_out();
         crate::limits::forget("grokbot", crate::limits::OWN);

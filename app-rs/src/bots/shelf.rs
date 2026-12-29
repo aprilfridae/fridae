@@ -39,12 +39,39 @@ fn way(a: &Value) -> Option<Way<'_>> {
     if own.is_object() { Some(Way::Archive(own)) } else if d["npx"].is_object() { Some(Way::Npx(&d["npx"])) } else if d["uvx"].is_object() { Some(Way::Uvx(&d["uvx"])) } else { None }
 }
 
+/// Each program's mark, by its id: a small drawing in one colour, which the page shows in its own text's. (Kept, as they hardly
+/// ever change; the page never fetches anything from elsewhere.)
+static MARKS: Mutex<Option<Object>> = Mutex::new(None);
+const MARKS_FILE: &str = "cli-marks.json";
+const MARKS_FROM: &str = "https://cdn.agentclientprotocol.com/";
+fn marks<R>(f: impl FnOnce(&mut Object) -> R) -> R { f(lock(&MARKS).get_or_insert_with(|| read_json(paths::private_dir().join(MARKS_FILE)).and_then(|v| v.as_object().cloned()).unwrap_or_default())) }
+pub(super) fn mark(id: &str) -> Option<String> { marks(|m| m.get(id).and_then(Value::as_str).map(str::to_string)) }
+/// A drawing and nothing else: it is only ever shown as a picture's outline, so nothing in it could run anyway.
+fn is_mark(s: &str) -> bool { let s = s.trim_start(); s.len() < 32 << 10 && (s.starts_with("<svg") || s.starts_with("<?xml") && s.contains("<svg")) && !s.contains("<script") }
+fn fetch_marks(v: &Value) {
+    if cfg!(test) { return; }
+    let missing: Vec<(String, String)> = v.items("agents").filter(|a| a.text("icon").starts_with(MARKS_FROM)).map(|a| (a.text("id").to_string(), a.text("icon").to_string())).filter(|(id, _)| mark(id).is_none()).collect();
+    if missing.is_empty() { return; }
+    let web = rc::http_client(6).max_redirects(2).build().new_agent();
+    let got: Vec<(String, String)> = thread::scope(|s| {
+        let parts: Vec<_> = missing.chunks(missing.len().div_ceil(8)).map(|part| { let web = web.clone(); s.spawn(move || part.iter().filter_map(|(id, url)| {
+            let mut text = String::new();
+            web.get(url).call().ok()?.into_body().into_reader().take(40 << 10).read_to_string(&mut text).ok()?;
+            is_mark(&text).then(|| (id.clone(), text))
+        }).collect::<Vec<_>>()) }).collect();
+        parts.into_iter().filter_map(|p| p.join().ok()).flatten().collect()
+    });
+    let all = marks(|m| { for (id, svg) in got { m.insert(id, json!(svg)); } m.clone() });
+    let _ = crate::task_queue::write_private_json_700(&paths::private_dir().join(MARKS_FILE), &all);
+}
+
 /// The list for the page. `have`: which of them are connected.
 pub(super) fn offered(have: &[String]) -> Result<Value> {
     let v = list()?;
+    fetch_marks(&v);
     let mut all: Vec<Value> = v.items("agents").filter(|a| !OWN.contains(&a.text("id"))).filter_map(|a| {
         let needs = match way(a)? { Way::Npx(_) if paths::which("npx").is_none() => "Node.js", Way::Uvx(_) if paths::which("uvx").is_none() => "uv", _ => "" };
-        Some(json!({"id": a["id"], "name": a["name"], "about": clamp_chars(a.text("description"), 160), "by": a["authors"][0], "icon": a.text("icon").starts_with("https://cdn.agentclientprotocol.com/").then_some(&a["icon"]), "needs": needs, "have": have.iter().any(|h| h == a.text("id"))}))
+        Some(json!({"id": a["id"], "name": a["name"], "about": clamp_chars(a.text("description"), 160), "by": a["authors"][0], "mark": mark(a.text("id")), "needs": needs, "have": have.iter().any(|h| h == a.text("id"))}))
     }).collect();
     all.sort_by_key(|a| a.text("name").to_lowercase());
     Ok(json!(all))
@@ -53,6 +80,9 @@ pub(super) fn offered(have: &[String]) -> Result<Value> {
 pub(super) fn named(id: &str) -> Result<(String, String)> { let v = list()?; v.items("agents").find(|a| a["id"] == id).map(|a| (clamp_chars(a.text("name"), 40), a.text("version").to_string())).ok_or_else(|| "That program is not on the list any more.".into()) }
 
 fn dir() -> PathBuf { crate::live::app_data_dir(&paths::home_dir(), env::var_os("XDG_DATA_HOME"), "bot-programs") }
+
+/// What was fetched for one goes when the user disconnects it. (Its own settings and sign-in are its own, and stay.)
+pub(super) fn drop_files(id: &str) { if !id.is_empty() && id.is_plain("-_.") && !id.starts_with('.') { let _ = fs::remove_dir_all(dir().join(id)); } }
 
 /// Gets one of them here, and says how it is started.
 pub(super) fn fetch(id: &str) -> Result<Program> {
@@ -179,6 +209,7 @@ mod tests {
         set_for_test(listed(json!({"binary": {"plan9-mips": {"archive": "https://example.com/g", "cmd": "./goose"}}})));
         assert!(offered(&[]).unwrap().as_array().unwrap().is_empty());
         assert_eq!(fetch("goose").unwrap_err(), "There is none for this kind of computer.");
+        assert!(is_mark("<svg xmlns=\"x\"><path d=\"M0 0\"/></svg>") && !is_mark("<html>") && !is_mark("<svg><script>1</script></svg>"));
         assert!(fetch("nobody").is_err());
     }
 }

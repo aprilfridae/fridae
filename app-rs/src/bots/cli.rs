@@ -104,12 +104,14 @@ pub(super) fn look() {
     }
 }
 
-fn start(p: &Program, folder: &Path) -> Result<Arc<Live>> {
+fn start(p: &Program, folder: &Path) -> Result<Arc<Live>> { start_with(p, folder, |_| ()) }
+fn start_with(p: &Program, folder: &Path, more: impl FnOnce(&mut Command)) -> Result<Arc<Live>> {
     let (exe, args) = p.run.split_first().ok_or("It is not installed yet.")?;
     let mut cmd = Command::new(exe);
     cmd.args(args).current_dir(folder);
     paths::child_env(&mut cmd, "cli");
     cmd.envs(&p.env);
+    more(&mut cmd);
     paths::quiet(&mut cmd);
     paths::own_group(&mut cmd);
     Live::start_as(cmd, String::new(), "bot-cli", |_| false).map_err(|e| format!("{exe} could not be started: {e}"))
@@ -136,20 +138,35 @@ fn call(live: &Live, rx: &mpsc::Receiver<Line>, method: &str, params: Value, wai
         let Some(m) = rx.recv_timeout(left).map_err(|_| No::Gone).map(parse)? else { continue };
         if m["method"].is_string() { if !m["id"].is_null() { refuse(live, &m["id"]); } continue; }
         if m["id"] != json!(id) { continue; }
-        return match m.get("error") { Some(e) => Err(No::Said(e["code"].as_i64().unwrap_or(0), e["data"].str("message").nonblank().or(e.str("message")).unwrap_or("").trim().to_string())), None => Ok(m["result"].clone()) };
+        return match m.get("error") { Some(e) => Err(fault(e)), None => Ok(m["result"].clone()) };
     }
     Err(No::Gone)
 }
+/// What an error says. (Several say "Internal error" and put what is wrong beside it.)
+fn fault(e: &Value) -> No {
+    let more = e["data"].as_str().or(e["data"].str("message")).or(e["data"].str("details")).nonblank();
+    No::Said(e["code"].as_i64().unwrap_or(0), more.or(e.str("message")).unwrap_or("").trim().to_string())
+}
 fn refuse(live: &Live, id: &Value) { let _ = live.write(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Fridae does not offer this."}})); }
 
+/// A path as it is typed in a terminal.
+fn in_a_terminal(exe: &str) -> String { if exe.contains(char::is_whitespace) { format!("\"{exe}\"") } else { exe.to_string() } }
+/// Where the user signs in to one, for a chat.
+const WHERE: &str = "You can in Settings, Computers & Tools, under Bots.";
 /// How the user signs in, as the program's first answer has it.
 fn ways(p: &Program, hello: &Value) -> Vec<Way> {
     hello.items("authMethods").take(6).map(|m| {
         let args = m["args"].as_array().or_else(|| m["_meta"]["terminal-auth"]["args"].as_array()).map(|a| a.iter().filter_map(Value::as_str).joined(" ")).unwrap_or_default();
         let terminal = m["type"] == "terminal" || m["_meta"]["terminal-auth"].is_object();
         let exe = m["_meta"]["terminal-auth"].str("command").or(p.run.first().map(String::as_str)).unwrap_or("");
-        let keys = m["vars"].as_array().map(|v| v.iter().filter_map(|x| x.str("name").or(x.as_str())).owned().collect()).or_else(|| m.str("varName").map(|v| vec![v.to_string()])).unwrap_or_default();
-        Way { id: m.text("id").into(), name: clamp_chars(m.text("name"), 80), says: clamp_chars(m.text("description"), 300), command: if terminal { format!("{exe} {args}").trim().to_string() } else { String::new() }, keys }
+        let says = m.text("description");
+        // (some only write it out: "Run `goose configure` ...", "Requires setting the `OPENAI_API_KEY` ...")
+        let quoted = || says.split('`').skip(1).step_by(2);
+        let keys = m["vars"].as_array().map(|v| v.iter().filter_map(|x| x.str("name").or(x.as_str())).owned().collect()).or_else(|| m.str("varName").map(|v| vec![v.to_string()]))
+            .unwrap_or_else(|| quoted().filter(|w| w.len() > 6 && w.contains('_') && w.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')).owned().collect());
+        let own = Path::new(exe).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let command = if terminal { format!("{} {args}", in_a_terminal(exe)).trim().to_string() } else { quoted().find_map(|q| q.strip_prefix(own).filter(|r| !own.is_empty() && r.starts_with(' '))).map(|rest| format!("{}{rest}", in_a_terminal(exe))).unwrap_or_default() };
+        Way { id: m.text("id").into(), name: clamp_chars(m.text("name"), 80), says: clamp_chars(says, 300), command, keys }
     }).collect()
 }
 
@@ -200,29 +217,72 @@ pub(super) fn check(p: &Program, name: &str) -> (Result, Vec<Way>) {
     live.kill();
     out
 }
-/// Has the program sign the user in by itself, which opens a page in their browser. True when it worked.
-pub(super) fn sign_in(p: &Program, way: &str) -> Result {
+/// Sign-ins that go on now, by service: the page that the user says yes on (`url`, once it is known), and what the program says to it.
+static PAGES: Mutex<Option<HashMap<String, Value>>> = Mutex::new(None);
+pub(super) fn page_of(service: &str) -> Option<Value> { lock(&PAGES).as_ref().and_then(|p| p.get(service).cloned()) }
+/// The user gave it up.
+pub(super) fn end_sign_in(service: &str) { if let Some(p) = lock(&PAGES).as_mut() { p.remove(service); } }
+fn is_page(url: &str) -> bool { url.starts_with("https://") && url.len() <= 4096 && url.chars().all(|c| c.is_ascii_graphic()) }
+
+/// Has the program sign the user in by itself. The page for it comes from the program, which most open in a browser: where the user
+/// is at another computer (`away`) that is caught, and shown to them instead. `Err("")`: they gave it up.
+pub(super) fn sign_in(service: &str, p: &Program, way: &str, away: bool, tell: &dyn Fn()) -> Result {
     let folder = paths::work("bot-cli-check");
     fs::create_dir_all(&folder).str_err()?;
-    let live = start(p, &folder)?;
-    let got = (|| {
+    lock(&PAGES).get_or_insert_with(HashMap::new).insert(service.to_string(), json!({"url": "", "says": ""}));
+    struct Over<'a>(&'a str, PathBuf);
+    impl Drop for Over<'_> { fn drop(&mut self) { end_sign_in(self.0); let _ = fs::remove_dir_all(&self.1); } }
+    let over = Over(service, folder.join(format!("pages-{}", paths::random_hex(4))));
+    let opened = over.1.join("opened");
+    let live = start_with(p, &folder, |cmd| if away { catch_pages(cmd, &over.1) })?;
+    let page = |url: &str, says: &str| {
+        let new = is_page(url) && lock(&PAGES).as_mut().and_then(|p| p.get_mut(service)).is_some_and(|p| { let new = p["url"] != url; if new { *p = json!({"url": url, "says": clamp_chars(says, 300)}); } new });
+        if new { tell(); }
+    };
+    let out = (|| {
+        let no = |no: No| match no { No::Said(_, w) if !w.is_empty() => clamp_chars(&w, 300), _ => "It did not finish signing in.".to_string() };
         let rx = live.lines();
-        call(&live, &rx, "initialize", json!({"protocolVersion": acp::PROTOCOL, "clientInfo": {"name": "fridae", "version": paths::VERSION}, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}}), HELLO)?;
-        call(&live, &rx, "authenticate", json!({"methodId": way}), secs(if cfg!(test) { 3 } else { 600 }))
+        call(&live, &rx, "initialize", json!({"protocolVersion": acp::PROTOCOL, "clientInfo": {"name": "fridae", "title": "Fridae", "version": paths::VERSION},
+            "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "elicitation": {"url": {}}}}), HELLO).map_err(no)?;
+        let id = live.next_request();
+        live.write(&rpc_req(id, "authenticate", json!({"methodId": way}))).map_err(|_| no(No::Gone))?;
+        let end = Instant::now() + secs(if cfg!(test) { 5 } else { 600 });
+        while Instant::now() < end {
+            if page_of(service).is_none() { return Err(String::new()); }
+            if let Some(url) = fs::read_to_string(&opened).ok().and_then(|t| t.split_whitespace().find(|w| is_page(w)).map(str::to_string)) { page(&url, "Sign in on the page it opens."); }
+            let m = match rx.recv_timeout(millis(400)) { Ok(line) => match parse(line) { Some(m) => m, None => continue }, Err(mpsc::RecvTimeoutError::Timeout) => continue, Err(_) => return Err(no(No::Gone)) };
+            if m["method"] == "elicitation/create" && m["params"]["mode"] == "url" && is_page(m["params"].text("url")) {
+                page(m["params"].text("url"), m["params"].text("message"));
+                let _ = live.write(&json!({"jsonrpc": "2.0", "id": m["id"], "result": {"action": "accept"}}));
+            } else if m["method"].is_string() { if !m["id"].is_null() { refuse(&live, &m["id"]); } }
+            else if m["id"] == json!(id) { return match m.get("error") { Some(e) => Err(no(fault(e))), None => Ok(()) }; }
+        }
+        Err(no(No::Gone))
     })();
-    let out = got.map(|_| ()).map_err(|no| match no { No::Said(_, w) if !w.is_empty() => clamp_chars(&w, 300), _ => "It did not finish signing in.".into() });
     live.kill();
     out
 }
+/// What opens a page here writes down which one instead.
+#[cfg(unix)]
+fn catch_pages(cmd: &mut Command, dir: &Path) {
+    if fs::create_dir_all(dir).is_err() { return; }
+    for name in ["open", "xdg-open", "browser"] {
+        let file = dir.join(name);
+        if fs::write(&file, "#!/bin/sh\n# Fridae: a sign-in's page opens where the user is, not here\nprintf '%s\\n' \"$@\" >> \"${0%/*}/opened\"\n").is_ok() { paths::set_mode(&file, 0o755); }
+    }
+    let path = cmd.get_envs().find(|(k, _)| *k == "PATH").and_then(|(_, v)| v.map(|v| v.to_os_string())).or_else(|| env::var_os("PATH")).unwrap_or_default();
+    if let Ok(all) = env::join_paths([dir.to_path_buf()].into_iter().chain(env::split_paths(&path))) { cmd.env("PATH", all); }
+    cmd.env("BROWSER", dir.join("browser"));
+}
+#[cfg(not(unix))]
+fn catch_pages(_: &mut Command, _: &Path) {}
 
 fn why(no: &No, name: &str, how: &[Way], live: &Live) -> String {
-    if no.signed_out() {
-        let way = how.iter().find(|w| !w.command.is_empty()).map(|w| format!(" In a terminal on this computer: {}", w.command))
-            .or_else(|| how.iter().find(|w| !w.says.is_empty()).map(|w| format!(" It says: {}", w.says))).unwrap_or_default();
-        return format!("You are not signed in to {name} yet.{way}");
-    }
+    // (the page has the ways in beside this)
+    if no.signed_out() { return format!("You are not signed in to {name} yet.{}", if how.iter().any(|w| w.command.is_empty() && w.keys.is_empty()) || how.is_empty() { "" } else if how.iter().any(|w| w.command.is_empty()) { " It takes a key." } else { " That is done in a terminal." }); }
     match no {
-        No::Said(_, w) if !w.is_empty() => format!("{name} did not take it: {}", clamp_chars(w, 300)),
+        No::Said(_, w) if !w.is_empty() && how.iter().any(|w| !w.command.is_empty()) => format!("{name} is not set up yet. It says: {}", clamp_chars(&crate::compact::mask(w), 300)),
+        No::Said(_, w) if !w.is_empty() => format!("{name} says: {}", clamp_chars(&crate::compact::mask(w), 300)),
         _ => {
             let last = live.err_text(millis(300));
             let last = last.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
@@ -310,7 +370,7 @@ pub(super) fn turn(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool,
             let had = session_of(chat, &s.id);
             let (session, new, _) = match open(&p, &live, &set, had.as_deref()) {
                 Ok(v) => v,
-                Err((no, how)) => { let w = why(&no, &s.name, &how, &live); live.kill(); return Err(w); }
+                Err((no, how)) => { let w = why(&no, &s.name, &how, &live); live.kill(); return Err(if no.signed_out() { format!("{w} {WHERE}") } else { w }); }
             };
             let names = set.servers.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default().into_iter().chain([crate::app_mcp::SERVER_NAME.to_string()]).collect();
             let o = Arc::new(Open { service: s.id.clone(), live, session, key, names });
@@ -374,8 +434,7 @@ fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, h
     if stopping.is_some() || answer["result"]["stopReason"] == "cancelled" { return Ok(Came::Stopped); }
     if let Some(w) = failed {
         let e = &answer["error"];
-        let no = No::Said(e["code"].as_i64().unwrap_or(0), e["data"].str("message").nonblank().or(e.str("message")).unwrap_or("").to_string());
-        return Err(if e.is_object() && no.signed_out() { why(&no, name, &[], &o.live) } else { w });
+        return Err(if e.is_object() { { let no = fault(e); let w = why(&no, name, &[], &o.live); if no.signed_out() { format!("{w} {WHERE}") } else { w } } } else { w });
     }
     Ok(Came::Told(said.join("\n\n")))
 }

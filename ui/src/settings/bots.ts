@@ -1,11 +1,18 @@
 /* The user's bots: the services they live on, each connected once (app-rs/src/bots). This is the page's copy of how that
-   stands, and what each kind needs from the user. For now that is Grok Bot; others are on the branch fridae/more-bots. */
+   stands, and what each kind needs from the user. That is Grok Bot, and any program on this computer that speaks the Agent
+   Client Protocol. */
 import { api } from "../api";
 import { cell } from "../store";
 
+/** One way to sign in to a program: a `command` for a terminal, `keys` to fill in, or a page that it opens by itself. */
+export type Way = { id: string; name: string; says: string; command: string; keys: string[] };
+/** A Bot that is a program on this computer. `command`: one the user named; `mark`: its drawing; `page`: where they sign in, while it waits; `has`: the keys it got */
+export type Program = { id: string; version: string; mark: string | null; command: string; busy: boolean; page: { url: string; says: string } | null; how: Way[]; has: string[] };
+/** One that can be connected. `needs`: what has to be on this computer first */
+export type Offer = { id: string; name: string; about: string; mark: string | null; needs: string; have: boolean };
 /** `via`: it is connected on a paired computer, which is called `on` */
 export type Service = { via?: string; on?: string; id: string; kind: string; name: string; hook: string; hook_key: string; key: boolean; ready: boolean; /** how it hears of a message */ wakes: "hook" | "looks";
-  sent: number; heard: number; looked: number; error: string; chat: string; manages: boolean; /** its main bot's name */ main: string; /** signed in to: it is spoken to directly */ direct?: boolean };
+  sent: number; heard: number; looked: number; error: string; chat: string; manages: boolean; /** its main bot's name */ main: string; /** signed in to: it is spoken to directly */ direct?: boolean; program?: Program | null };
 export type Bots = { /** the page where the user says yes is open */ signing?: boolean; sign_error?: string; address: string; door: string; /** a Bot for every project */ each: boolean; /** the AI new Bots run on, "" for the service they live on */ start?: string; /** the service new Bots live on */ lead: string; services: Service[] };
 /** null until it was asked for, false when this computer's app is older than this page. */
 export const bots = cell<Bots | null | false>(null);
@@ -26,6 +33,8 @@ export const homeOf = (b: Bots | null | false, chat: string): Service | null => 
 
 /** How a service stands, in a line. `now` in seconds. */
 export function serviceSays(s: Service, now: number): { text: string; dot: "" | "ok" | "live" | "warn"; bad?: boolean } {
+  if (s.program) return s.program.page ? { text: "Waiting for you to sign in.", dot: "live" } : s.program.busy ? { text: s.program.version || s.program.command ? "Seeing whether it answers…" : "Getting it…", dot: "live" }
+    : s.error ? { text: s.error, dot: "warn", bad: true } : s.ready ? { text: "Ready. Pick it when you make a Bot.", dot: "ok" } : { text: "Not ready yet.", dot: "" };
   if (s.via && !s.error) return { text: s.ready ? `Connected on ${s.on}, and used from here.` : `${s.on} is no longer paired with this computer.`, dot: s.ready ? "ok" : "warn", bad: !s.ready };
   if (s.error) return { text: s.error, dot: "warn", bad: true };
   if (s.direct) return { text: "Connected. It answers in your projects itself.", dot: "ok" };

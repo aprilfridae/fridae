@@ -11,6 +11,7 @@ import { openManager } from "../manager/ProjectManager";
 import { closeSetup } from "../windows";
 import { openLink } from "../ai";
 import { askBots, bots, connectorMessage, serviceSays, type Bots, type Service } from "./bots";
+import { CliBots } from "./CliBots";
 import "./bot.css";
 
 const AIS = ["claude", "chatgpt", "gemini", "opencode", "cursor"];
@@ -19,7 +20,7 @@ export function BotSettings() {
   const b = bots.use();
   useEffect(() => { void askBots(); }, []);
   if (!b) return <div class="sg-list"><DotRow dot="" name="Grok Bot"><small>{b === null ? "Checking…" : "Update fridae on this computer to connect it."}</small></DotRow></div>;
-  return <><Start b={b} /><All b={b} /></>;
+  return <><Start b={b} /><All b={b} />{b.services.every((s) => s.program !== undefined) && <CliBots b={b} />}<List /></>;
 }
 
 /** Whether projects start with a Bot, and who runs a new one. */
@@ -27,6 +28,7 @@ function Start({ b }: { b: Bots }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), ai: any = useStore("status")?.ai || {};
   const set = async (body: Record<string, unknown>) => { setBusy(true); setError(""); const r = await askBots(body); setBusy(false); if (!r.ok) setError(r.error || "That did not work."); };
   const live = b.services.filter((s) => s.ready), mine = AIS.filter((id) => ai.installed?.[id]);
+  const browses = live.find((s) => !s.program);
   const now = b.start || b.lead || (mine.includes(ai.default) ? ai.default : mine[0]) || "";
   return <div class="gb-all gb-start">
     <div class="gb-may">
@@ -34,10 +36,10 @@ function Start({ b }: { b: Bots }) {
       <Switch id="gb-each" on={b.each} disabled={busy} onChange={(on) => void set({ each: on })} />
     </div>
     {b.start !== undefined && <div class="gb-may">
-      <label for="gb-start"><span>New Bots run on</span><small>{b.start && live.length ? `${live[0].name} still does what needs a browser or your accounts.` : "The Bots you have stay as they are. You can pick another one each time you make a Bot."}</small></label>
+      <label for="gb-start"><span>New Bots run on</span><small>{browses && now !== browses.id ? `${browses.name} still does what needs a browser or your accounts.` : "The Bots you have stay as they are. You can pick another one each time you make a Bot."}</small></label>
       <select class="r-sel" id="gb-start" value={now} disabled={busy} onChange={(e) => void set({ start: e.currentTarget.value })}>
         {live.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-        {!live.length && <option value="" disabled>Grok Bot (sign in below)</option>}
+        {!browses && <option value="" disabled>Grok Bot (sign in below)</option>}
         {mine.map((id) => <option key={id} value={id}>{AI_NAME[id]}</option>)}
       </select>
     </div>}
@@ -47,7 +49,8 @@ function Start({ b }: { b: Bots }) {
 
 function All({ b }: { b: Bots }) {
   const [offers, setOffers] = useState<{ machine: string; name: string }[]>([]);
-  useEffect(() => { if (!b.services.length) void askBots({ offers: true }).then((r) => setOffers(r.offers || [])); }, [b.services.length]);
+  const services = b.services.filter((s) => !s.program);
+  useEffect(() => { if (!services.length) void askBots({ offers: true }).then((r) => setOffers(r.offers || [])); }, [services.length]);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [link, setLink] = useState("");
   /* the keys made on this page, by service: they are shown once, so one can only be copied while the page is open */
   const [keys, setKeys] = useState<Record<string, string>>({});
@@ -69,11 +72,11 @@ function All({ b }: { b: Bots }) {
     setLink(r.link);
     if (tab) { tab.opener = null; tab.location.href = r.link; } else void openLink(r.link);
   };
-  const on = b.services.some((s) => s.direct && s.ready && !s.error);
+  const on = services.some((s) => s.direct && s.ready && !s.error);
   return (
     <div class="gb-all" id="bots-all">
       <p class="gb-lede">{on ? "Each of your projects has a Bot of its own in Grok Bot, and you talk to it here." : "Sign in, and each project gets a Bot of its own in your Grok Bot, which you talk to here. Without it, your projects' Bots run on the AIs you have connected."}</p>
-      {b.services.length > 0 && <div class="sg-list gb-services">{b.services.map((s) => <One key={s.id} s={s} b={b} busy={busy} secret={keys[s.id] || ""} send={send} />)}</div>}
+      {services.length > 0 && <div class="sg-list gb-services">{services.map((s) => <One key={s.id} s={s} b={b} busy={busy} secret={keys[s.id] || ""} send={send} />)}</div>}
       {b.signing ? <div class="gb-add gb-wait" role="status">
         <span>Press "Sign in" on the page that opened. This carries on by itself.</span>
         {link && <button type="button" class="pill sm" onClick={() => void openLink(link)}>Open it again</button>}
@@ -83,7 +86,6 @@ function All({ b }: { b: Bots }) {
         {offers.map((o) => <button key={o.machine} type="button" class="pill sm" disabled={busy} title="It does what needs a browser or your accounts. Your own AIs answer here." onClick={() => void send({ use: o.machine })}>{`Use the one on ${o.name}`}</button>)}
       </div>}
       {(error || b.sign_error) && !b.signing && <div class="notice coffee-inline" role="alert">{error || b.sign_error}</div>}
-      <List />
     </div>
   );
 }
@@ -137,9 +139,9 @@ function List() {
   if (!mine.length) return null;
   const many = !!b && b.services.length > 1;
   return <ul class="gb-list">{mine.map((m) => {
-    const st = m.bot?.state, words = st === "making" ? "Being made" : st === "failed" ? "Could not be made" : countWords(countJobs(m, chats)) || (st === "new" ? "Made when you first write to it" : "Nothing to do");
+    const on = many && b ? b.services.find((s) => s.id === m.by)?.name || "" : "", st = m.bot?.state, words = st === "making" ? "Being made" : st === "failed" ? "Could not be made" : countWords(countJobs(m, chats)) || (st === "new" ? "Made when you first write to it" : "Nothing to do");
     return <li key={m.key}><button type="button" onClick={() => { closeSetup(); void openManager(m.key); }}>
-      <BotFaceOf m={m} size={26} /><b>{m.bot?.name}</b><small class={st === "failed" ? "bad" : ""}>{(many && b ? (b.services.find((s) => s.id === m.by)?.name || "") + " · " : "") + words}</small>
+      <BotFaceOf m={m} size={26} /><b>{m.bot?.name}</b><small class={st === "failed" ? "bad" : ""}>{(on ? on + " · " : "") + words}</small>
     </button></li>;
   })}</ul>;
 }

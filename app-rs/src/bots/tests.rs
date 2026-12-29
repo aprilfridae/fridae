@@ -1387,6 +1387,14 @@ for line in sys.stdin:
     m = json.loads(line); p = m.get("params", {}); me = m.get("id"); how = m.get("method")
     log.write(json.dumps(m) + "\n"); log.flush()
     if how == "initialize": say({"id": me, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "mcpCapabilities": {"http": True}, "sessionCapabilities": {"resume": {}}}, "authMethods": [{"id": "in", "name": "Sign in", "description": "In the browser", "type": "terminal", "args": ["login"]}, {"id": "key", "name": "A key", "type": "env_var", "vars": [{"name": "TOOL_KEY"}]}]}})
+    elif how == "authenticate" and p["methodId"] == "page":
+        say({"id": 901, "method": "elicitation/create", "params": {"mode": "url", "elicitationId": "e", "url": "https://example.com/device?code=AB-CD", "requestId": me, "message": "Enter the code AB-CD there."}})
+        while json.loads(sys.stdin.readline()).get("result", {}).get("action") != "accept": pass
+        open(os.environ["STAND_IN_LOG"] + ".in", "w"); say({"id": me, "result": {}})
+    elif how == "authenticate" and p["methodId"] == "opens":
+        import subprocess, time
+        subprocess.run([os.environ["BROWSER"], "https://example.com/oauth?x=1"]); time.sleep(1.2); say({"id": me, "error": {"code": -32603, "message": "Internal error", "data": "You closed the page."}})
+    elif how == "session/new" and os.path.exists(os.environ["STAND_IN_LOG"] + ".in"): say({"id": me, "result": {"sessionId": "s1"}})
     elif how == "session/new" and "out" in sys.argv and not os.environ.get("TOOL_KEY"): say({"id": me, "error": {"code": -32000, "message": "Authentication required"}})
     elif how == "session/new": say({"id": me, "result": {"sessionId": "s1", "modes": {"currentModeId": "ask", "availableModes": [{"id": "ask"}, {"id": "bypassPermissions"}]}}})
     elif how == "session/resume": say({"id": me, "result": {}} if p["sessionId"] == "s1" else {"id": me, "error": {"code": 1, "message": "no such session"}})
@@ -1491,7 +1499,7 @@ fn a_program_that_is_not_signed_in_says_how_and_takes_a_key() {
     let _s = serial();
     let Some(tool) = StandIn::new("Keyed", "out") else { return };
     let s = tool.service();
-    assert!(s["ready"] == false && s["error"].as_str().unwrap().contains("You are not signed in to Keyed yet. In a terminal on this computer:") && s["error"].as_str().unwrap().ends_with("tool login"), "{s}");
+    assert!(s["ready"] == false && s["error"] == "You are not signed in to Keyed yet. It takes a key." && s["program"]["how"][0]["command"].as_str().unwrap().ends_with("tool login"), "{s}");
     assert_eq!(s["program"]["how"][1]["keys"], json!(["TOOL_KEY"]));
     assert_eq!(api_post(&json!({"service": tool.id, "keys": {"PATH": "/evil"}}))["ok"], false, "only the keys it names itself");
     let out = api_post(&json!({"service": tool.id, "keys": {"TOOL_KEY": "k-secret-1"}}));
@@ -1499,6 +1507,24 @@ fn a_program_that_is_not_signed_in_says_how_and_takes_a_key() {
     let s = tool.service();
     assert!(s["ready"] == true && s["error"] == "" && s["program"]["has"] == json!(["TOOL_KEY"]), "{s}");
     assert!(!api_get().to_string().contains("k-secret-1"), "the key never leaves the store");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_program_signs_the_user_in_on_a_page_that_fridae_shows() {
+    let _s = serial();
+    let Some(tool) = StandIn::new("Paged", "out") else { return };
+    let since = agents::BUS.cursor();
+    // (it is told on the page while it waits, and gone afterwards)
+    assert_eq!(api_post(&json!({"service": tool.id, "sign": "opens", "away": true}))["ok"], true);
+    let pages = |since| agents::BUS.after(since, 0.0).iter().filter(|e| e["kind"] == "bots").filter_map(|e| e["bots"]["services"].as_array()?.iter().find(|s| s["id"] == tool.id.as_str()).map(|s| s["program"]["page"].clone())).filter(|p| p["url"].as_str().is_some_and(|u| !u.is_empty())).collect::<Vec<_>>();
+    assert_eq!(pages(since)[0]["url"], "https://example.com/oauth?x=1", "what it would have opened here");
+    assert_eq!(tool.service()["error"], "You closed the page.", "it says what is wrong, not that something is");
+    let since = agents::BUS.cursor();
+    assert_eq!(api_post(&json!({"service": tool.id, "sign": "page", "away": true}))["ok"], true);
+    assert_eq!(pages(since)[0], json!({"url": "https://example.com/device?code=AB-CD", "says": "Enter the code AB-CD there."}));
+    let s = tool.service();
+    assert!(s["ready"] == true && s["error"] == "" && s["program"]["page"].is_null(), "{s}");
 }
 
 #[test]
