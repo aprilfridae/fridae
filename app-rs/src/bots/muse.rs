@@ -190,6 +190,7 @@ pub fn shut_down() { let t = lock(&TALK).take(); if let Some(t) = t { t.live.shu
 /// The user disconnected it: its keys go too.
 pub(super) fn end() {
     stop_pairing();
+    *lock(&SHOWN) = None;
     let t = lock(&TALK).take();
     if let Some(t) = t { t.live.shut(secs(12)); t.live.kill(); }
     let _ = fs::remove_dir_all(dir());

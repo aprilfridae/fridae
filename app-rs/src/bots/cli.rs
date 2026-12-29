@@ -348,8 +348,17 @@ fn permission(m: &Value, allow: bool) -> Value {
     json!({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": outcome}})
 }
 
-/// One turn of a chat whose Bot this is.
+/// One turn of a chat whose Bot this is. A process that was kept and has died since is not what the user has to hear of: the
+/// message goes to a new one.
 pub(super) fn turn(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
+    let mut heard = false;
+    let kept = lock(&OPEN).as_ref().is_some_and(|all| all.contains_key(chat));
+    match once(s, chat, text, over, &mut |h| { heard |= !matches!(h, Heard::Doing(_)); hear(h) }) {
+        Err(_) if kept && !heard && !over() && !lock(&OPEN).as_ref().is_some_and(|all| all.contains_key(chat)) => once(s, chat, text, over, hear),
+        got => got,
+    }
+}
+fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
     let a = agents::get(chat).ok_or("That chat is not open.")?;
     let p = s.program.clone().filter(|p| !p.run.is_empty()).ok_or_else(|| format!("{} is not installed yet.", s.name))?;
     struct Works(String);
@@ -384,17 +393,21 @@ pub(super) fn turn(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool,
     if over() { return Ok(Came::Stopped); }
     let text = if set.leads { text + crate::manager::lock::REMINDER } else { text };
 
-    let got = run(&o, &s.name, &text, set.leads, over, hear);
+    let mut gone = false;
+    let got = run(&o, &s.name, &text, set.leads, over, hear, &mut gone);
     o.live.touch();
-    if matches!(got, Err(_) | Ok(Came::Stopped)) && o.live.exited() { close(take(|c, _| c == chat)); }
+    // (one that ends has closed its output a moment before the system says that it ended)
+    if gone || matches!(got, Err(_) | Ok(Came::Stopped)) && o.live.exited() { close(take(|c, _| c == chat)); }
     got
 }
 
-fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
-    if !o.live.drain() { return Err(why(&No::Gone, name, &[], &o.live)); }
+/// `gone`: the process is of no use any more.
+fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard), gone: &mut bool) -> Result<Came> {
+    let mut lost = || { *gone = true; why(&No::Gone, name, &[], &o.live) };
+    if !o.live.drain() { return Err(lost()); }
     let rx = o.live.lines();
     let id = o.live.next_request();
-    o.live.write(&rpc_req(id, "session/prompt", json!({"sessionId": o.session, "prompt": [{"type": "text", "text": text}]}))).map_err(|_| why(&No::Gone, name, &[], &o.live))?;
+    o.live.write(&rpc_req(id, "session/prompt", json!({"sessionId": o.session, "prompt": [{"type": "text", "text": text}]}))).map_err(|_| lost())?;
     let mut t = acp::Turn::new(&o.names, None);
     t.who = name.to_string();
     let (mut said, mut failed): (Vec<String>, Option<String>) = (Vec::new(), None);
@@ -419,7 +432,7 @@ fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, h
         let m = match rx.recv_timeout(millis(200)) {
             Ok(line) => { heard = Instant::now(); match parse(line) { Some(m) => m, None => continue } }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => { if stopping.is_some() { return Ok(Came::Stopped); } return Err(why(&No::Gone, name, &[], &o.live)); }
+            Err(mpsc::RecvTimeoutError::Disconnected) => { let w = lost(); return if stopping.is_some() { Ok(Came::Stopped) } else { Err(w) }; }
         };
         match m.str("method") {
             Some("session/request_permission") if !m["id"].is_null() => { let _ = o.live.write(&permission(&m, stopping.is_none() && allows(&m["params"]["toolCall"], &o.names, leads))); }

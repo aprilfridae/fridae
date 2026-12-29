@@ -2860,6 +2860,18 @@ and picked in a chat. ChatGPT dots. Any other bot that can open a link (Claude D
   surely arrive, and once more when the dot has not come to read after three minutes. A dot that does not listen is not ready.
   What it calls is checked where the connection is made (`Outside`), so no answer of a name server leads into the user's own
   network. Tried on 29 December 2026 with a stand-in that plays ChatGPT's side over the internet; not yet with a real dot.
+- **Muse** (`bots/muse.rs`, `muse/`) is reached as a device of the user's own, by Meta's Muse Gadget SDK (`muse/README.md`). A
+  program of its own (`muse/fridae_muse.py`, started by `uv`) keeps the one connection and wakes Muse when it sleeps; Fridae
+  speaks to it in lines of JSON. The user has one Muse, so each Bot is a side chat of it (`Own.threads`), told once whose Bot it
+  is there. Muse gets the door's tools as the device's commands (`door::commands`), and no shell and no files.
+  - Pairing takes an SDK token of the user's and Bluetooth beside their phone, on this computer or a paired one (`pair_here`
+    there, `pair` here), which only opens Bluetooth and hands over what the phone gave. The keys are in `private_dir()/muse`, on
+    one computer only: they change every three hours, and an old one ends the pairing.
+  - A connection that breaks in the middle of an answer is taken up again. Stopping a turn ends the waiting, not Muse's work:
+    the kit has no way to stop it.
+  - `muse/stand_in.py` plays Muse with the real handshake; `tests/test_muse.py` and `FRIDAE_MUSE_PROGRAM` (debug builds, one
+    word a line) use it. Tried so on 29 December 2026, and the pairing with the kit's own stand-in for the phone. **Not yet
+    tried**: a real phone, a real account, and Bluetooth on any system.
 - **Another bot** is given a link that explains everything (`GET /bot/<key>`): MCP, plain HTTP calls and an OpenAPI description.
   It looks in by itself, or is woken by a webhook when it has one.
 - **The webhook** (below) is the old way for Grok Bot, still there for a service that was connected by it and for one on a paired computer.

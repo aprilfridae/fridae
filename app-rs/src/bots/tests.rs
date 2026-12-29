@@ -1712,6 +1712,9 @@ fn a_pairing_that_does_not_come_about_says_why() {
     assert_eq!(api_post(&json!({"muse_pair": {"look": "guess"}}))["now"]["state"], "failed");
     assert_eq!(api_post(&json!({"muse_pair": {"begin": {"mac": "02:00:00:00:00:01", "token": "t"}}}))["ok"], false);
     api_post(&json!({"service": id, "forget": true}));
+    let again = api_post(&json!({"add": {"kind": "muse", "name": "Muse"}}));
+    assert!(again["bots"]["services"].as_array().unwrap().iter().all(|s| s["muse"]["pairing"].is_null()), "one that is added anew begins anew: {again}");
+    api_post(&json!({"service": again["service"], "forget": true}));
 }
 
 // ----------------------------------------------------------------------------------------- a Bot that is a program here
@@ -1816,8 +1819,13 @@ fn a_program_here_is_a_bot_like_any_other() {
     assert_eq!(steps, ["mcp__fridae__project_manager"], "a step is shown once, for what it does");
 
     // its process ends in the middle: that is said, and the next message goes on in the same talk
+    // (its words are lost when that is because of the message; tried once more, it ends the same way)
     let e = say("die").0.err().unwrap();
     assert!(e.contains("Tooly stopped: out of memory"), "{e}");
+    assert!(say("Now there?").0.is_ok());
+    // one that ended by itself in between is not what the user hears of
+    assert!(Command::new("pkill").args(["-f", &tool.dir.join("tool.py").shown()]).status().unwrap().success());
+    assert!(say("And now there?").0.is_ok());
     assert!(say("Still there?").0.is_ok());
     assert_eq!(tool.heard("session/resume").pop().unwrap()["params"]["sessionId"], "s1");
 

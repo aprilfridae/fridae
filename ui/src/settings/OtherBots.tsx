@@ -73,7 +73,7 @@ function One({ s, b, busy, secret, send }: { s: Service; b: Bots; busy: boolean;
 /** The user's Muse: a token of Meta's, and a computer with Bluetooth beside their phone. */
 function MuseOne({ s, busy, send }: { s: Service; busy: boolean; send: To }) {
   const m = s.muse!, p = m.pairing, going = !!p && p.state !== "failed" && p.state !== "paired", machines = useStore("machines").filter((x) => x.online);
-  const [open, setOpen] = useState(false), [token, setToken] = useState(""), [on, setOn] = useState(""), says = serviceSays(s, 0), to: To = (x) => send({ service: s.id, muse: x });
+  const [open, setOpen] = useState(false), [token, setToken] = useState(""), [anew, setAnew] = useState(false), [on, setOn] = useState(""), says = serviceSays(s, 0), to: To = (x) => send({ service: s.id, muse: x });
   const show = open || !s.ready, step = (n: number, done: boolean, body: any) => <li class={done ? "done" : ""}><i aria-label={done ? "Done" : undefined}>{done ? Done : n}</i><div>{body}</div></li>;
   return <DotRow dot={going ? "live" : says.dot} name={<span class="gb-name"><OtherMark kind="muse" />{s.name}{s.main && s.main !== s.name && <i>{s.main}</i>}</span>}>
     <small role="status">{going ? (p!.state === "opening" ? "Opening Bluetooth…" : p!.state === "phone" ? "Your phone is connected. Carry on there." : `Waiting for your phone. Pick ${p!.name} there.`) : says.text}</small>
@@ -82,11 +82,11 @@ function MuseOne({ s, busy, send }: { s: Service; busy: boolean; send: To }) {
       {!s.ready && <ol class="gb-steps">
         {step(1, m.token, <>
           <span>Meta gives you a token for your own devices, for personal use. Make one and paste it here.</span>
-          {!m.token ? <form class="gb-form" onSubmit={async (e) => { e.preventDefault(); const r = await to({ token: token.trim() }); if (r.ok) setToken(""); }}>
+          {!m.token || anew ? <form class="gb-form" onSubmit={async (e) => { e.preventDefault(); const r = await to({ token: token.trim() }); if (r.ok) { setToken(""); setAnew(false); } }}>
             <label class="wide"><input class="field" type="password" aria-label="SDK token" placeholder="mgst_…" autocomplete="off" spellcheck={false} value={token} onInput={(e) => setToken(e.currentTarget.value)} /></label>
             <button type="submit" class="pill sm" disabled={busy || !token.trim()}>Save</button>
             <button type="button" class="pill sm" onClick={() => openPage("https://gadgets.muse.ai/settings/sdk-tokens")}>Get a token</button>
-          </form> : <div class="act"><button type="button" class="pill sm" disabled={busy || going} onClick={() => openPage("https://gadgets.muse.ai/settings/sdk-tokens")}>See your tokens</button></div>}
+          </form> : !going && <div class="act"><button type="button" class="pill sm" disabled={busy} onClick={() => setAnew(true)}>Use another</button></div>}
         </>)}
         {step(2, going && p!.state !== "opening", <>
           <span>Pick the computer beside your phone. It needs Bluetooth, just this once.</span>
@@ -99,7 +99,7 @@ function MuseOne({ s, busy, send }: { s: Service; busy: boolean; send: To }) {
           {p?.state === "failed" && p.why && <p class="gb-note bad" role="alert">{p.why}</p>}
         </>)}
         {step(3, false, <>
-          <span>In the Muse app open Settings, Devices. Under Developer mode switch on Allow community devices. Then press + and pick {going && p!.name ? <b>{p!.name}</b> : "the MuseGadget that shows"}. When it asks for Wi-Fi, pick the one it shows, without a password.</span>
+          <span>In the Muse app open Settings, Devices. Under Developer mode switch on Allow community devices. Then press + and pick {going && p!.name ? <span class="gb-pick">{p!.name}</span> : "the MuseGadget that shows"}. When it asks for Wi-Fi, pick the one it shows, without a password.</span>
         </>)}
       </ol>}
       <div class="act gb-end">
