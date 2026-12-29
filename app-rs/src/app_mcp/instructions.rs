@@ -32,7 +32,7 @@ pub fn sections(deferred: bool, manager: bool) -> Vec<String> {
         all.push(DEFERRED_PROXY.to_string());
     }
     if manager {
-        let not_its = ["Ordinary coding tasks", "worktree_swarm", "As a subagent", "- `chat_launch` makes", "your git worktree"];
+        let not_its = ["Ordinary coding tasks", "worktree_swarm", "As a subagent", "- `chat_launch` makes", "your git worktree", "`request_secret`"];
         for s in &mut all {
             *s = s.replace("`worktree_swarm`, ", "").lines().filter(|l| !not_its.iter().any(|w| l.contains(w))).collect::<Vec<_>>().join("\n").replace("\n\n\n", "\n\n");
         }
@@ -97,7 +97,7 @@ mod tests {
     fn a_manager_is_not_told_of_what_it_has_not_got() {
         for deferred in [false, true] {
             let all = sections(deferred, true).join("\n");
-            for not in ["worktree_swarm", "Ordinary coding", "do the work yourself", "git worktree"] { assert!(!all.contains(not), "{not}: {all}"); }
+            for not in ["worktree_swarm", "Ordinary coding", "do the work yourself", "git worktree", "request_secret"] { assert!(!all.contains(not), "{not}: {all}"); }
             for still in ["## Fridae toolbox", "`fridae_capabilities`", "`chat_read` it before", "<fridae_now>", "Allow or Don't card"] { assert!(all.contains(still), "{still}: {all}"); }
         }
         assert!(sections(true, true)[2].contains("(`pull_request`, `chat_*`"));
