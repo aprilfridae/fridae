@@ -27,6 +27,7 @@ mod chat_db;
 mod chat_import;
 mod chat_index;
 mod chat_relay;
+mod chat_title;
 mod chat_tree;
 mod civil;
 mod claude_helpers;

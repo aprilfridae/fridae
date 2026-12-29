@@ -5145,6 +5145,74 @@ fn settled_chats_go_for_good_after_their_time_and_no_others() {
     let _ = fs::remove_dir_all(&config);
 }
 
+#[test]
+fn restored_open_chats_keep_their_updated_timestamp_instead_of_zero() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let store = crate::chat_db::ChatDb::shared();
+    let make = |name: &str, ts: f64| {
+        let a = new_agent(Some("claude"));
+        a.rename(name);
+        a.add_user_event_for_test("hello");
+        a.save();
+        let id = a.id.clone();
+        remove_agent(&id);
+        let (mut rec, _, _) = store.read_outline(&id).unwrap();
+        rec.updated = ts;
+        store.save_chat(&rec, &[json!({"kind": "user", "text": "hello"})], 0).unwrap();
+        id
+    };
+    let older_id = make("Older open", 1_700_000_100.0);
+    let newer_id = make("Newer open", 1_700_000_900.0);
+
+    let older = open_chat_inner(&older_id, true, true).expect("restore older");
+    let newer = open_chat_inner(&newer_id, true, true).expect("restore newer");
+    assert_eq!(older.last_activity(), 1_700_000_100.0, "restored open chat must not reset updatedAt to 0");
+    assert_eq!(newer.last_activity(), 1_700_000_900.0);
+    assert!(newer.last_activity() > older.last_activity());
+
+    // Also verify reopening a closed chat (restoring = false) preserves its saved timestamp.
+    let reopen_id = make("Reopened", 1_700_000_500.0);
+    let reopened = open_chat(&reopen_id).expect("reopen saved");
+    assert_eq!(reopened.last_activity(), 1_700_000_500.0);
+
+    for id in [&older_id, &newer_id, &reopen_id] { delete_chat(id); store.purge_chat(id); }
+}
+
+#[test]
+fn title_lock_and_auto_title_metadata_survive_reopen() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let store = crate::chat_db::ChatDb::shared();
+
+    // Auto-titled chat stays unlocked and remembers auto_titled + title_turn across restart.
+    let auto_chat = new_agent(Some("claude"));
+    let auto_id = auto_chat.id.clone();
+    auto_chat.add_user_event_for_test("fix the stats overflow glitch");
+    assert!(auto_chat.apply_auto_title("Fix Stats overflow glitch", 2, true));
+    auto_chat.save();
+    remove_agent(&auto_id);
+
+    let restored_auto = open_chat_inner(&auto_id, true, true).expect("restore auto chat");
+    let st_auto = restored_auto.title_state();
+    assert_eq!(restored_auto.name(), "Fix Stats overflow glitch");
+    assert!(st_auto.eligible, "auto-titled chat remains eligible for future updates");
+    assert!(st_auto.auto_titled);
+    assert_eq!(st_auto.title_turn, 2);
+
+    // Manually renamed chat stays locked across restart.
+    assert!(restored_auto.rename("User pinned title"));
+    restored_auto.save();
+    remove_agent(&auto_id);
+
+    let restored_locked = open_chat_inner(&auto_id, true, true).expect("restore locked chat");
+    assert_eq!(restored_locked.name(), "User pinned title");
+    assert!(!restored_locked.title_state().eligible, "manual rename must stay locked after restart");
+    assert!(!restored_locked.apply_auto_title("Should not overwrite", 3, true));
+    assert_eq!(restored_locked.name(), "User pinned title");
+
+    delete_chat(&auto_id);
+    store.purge_chat(&auto_id);
+}
+
 // ------------------------------------------------------------------------------------------ a project's manager
 
 /// One launch of a manager's chat on `ai`, and then one of the same chat once it is an ordinary one again.
