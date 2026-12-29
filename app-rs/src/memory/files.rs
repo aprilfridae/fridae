@@ -40,9 +40,11 @@ fn merged(base: &str, stored: &str, file: &str) -> Vec<String> {
 
 fn agreed(dir: &Path) -> Object { fs::read_to_string(dir.join(AGREED)).ok().and_then(|t| parse_json(&t)).and_then(|v| v.as_object().cloned()).unwrap_or_default() }
 
-/// Brings the two together. `dir`: where it is noted what they agreed on; `stored`: the text that the store has. `put` stores a
-/// text ("" takes it away) and says whether it could. True when anything changed.
-pub fn agree(dir: &Path, stored: &str, k: &Kept, put: impl FnOnce(&Kept, &str) -> bool) -> bool {
+/// Brings the two together. `dir`: where it is noted what they agreed on, for each store (`whose`, "" for this computer's own) by
+/// itself: what one of them has not heard of yet is not what it took away. `stored`: the text that the store has, asked for once
+/// it is this one's turn, or an old copy would make a new rule look like one that was taken away. `put` stores a text ("" takes it
+/// away) and says whether it could. True when anything changed.
+pub fn agree(dir: &Path, whose: &str, stored: impl FnOnce() -> String, k: &Kept, put: impl FnOnce(&Kept, &str, &str) -> bool) -> bool {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = lock(&ONE);
     // (never through a link, and a file that cannot be read says nothing)
@@ -53,13 +55,15 @@ pub fn agree(dir: &Path, stored: &str, k: &Kept, put: impl FnOnce(&Kept, &str) -
         Err(_) => None,
     };
     let mut known = agreed(dir);
-    let base = known.get(&k.id).and_then(Value::as_str).unwrap_or("").to_string();
+    let id = if whose.is_empty() { k.id.clone() } else { format!("{}@{whose}", k.id) };
+    let stored = stored();
+    let base = known.get(&id).and_then(Value::as_str).unwrap_or("").to_string();
     // A file that is not there (another computer's folder, a project on a disk that is not connected) took nothing away.
     let Some(file) = on_disk else { return false };
-    let now = merged(&base, stored, &file);
+    let now = merged(&base, &stored, &file);
     let text = now.join("\n");
-    let (same_store, same_file) = (lines(stored) == now, lines(&file) == now);
-    if !same_store && !put(k, &text) { return false; }
+    let (same_store, same_file) = (lines(&stored) == now, lines(&file) == now);
+    if !same_store && !put(k, &text, &stored) { return false; }
     if !same_file {
         // (one of the AIs may have written in the meantime: then this is looked at again the next time)
         if fs::read_to_string(&k.file).ok().as_deref() != Some(file.as_str()) { return !same_store; }
@@ -67,16 +71,19 @@ pub fn agree(dir: &Path, stored: &str, k: &Kept, put: impl FnOnce(&Kept, &str) -
         if paths::write_atomic_file(&k.file, whole.as_bytes(), false).is_err() { return !same_store; }
     }
     if lines(&base) != now {
-        known.insert(k.id.clone(), json!(text));
+        known.insert(id, json!(text));
+        let _ = fs::create_dir_all(dir);
         let _ = rc::write_private(&dir.join(AGREED), Value::Object(known).to_string().as_bytes());
     }
     !same_store || !same_file
 }
 
 /// With this computer's own store.
-fn agree_here(store: &MemoryStore, k: &Kept) -> bool { agree(store.dir(), &store.get(&k.id).map(|e| e.content).unwrap_or_default(), k, here(store)) }
-fn here(store: &MemoryStore) -> impl Fn(&Kept, &str) -> bool + '_ {
-    |k, text| if text.is_empty() { store.delete(&k.id).is_ok() } else { store.upsert(&k.id, k.kind, &k.title, text, k.project.as_deref(), vec![if k.kind == MemoryKind::Rule { "rules" } else { "profile" }.into()], "user").is_ok() }
+fn agree_here(store: &MemoryStore, k: &Kept) -> bool { agree(store.dir(), "", || text_in(store, k), k, here(store)) }
+fn text_in(store: &MemoryStore, k: &Kept) -> String { store.get(&k.id).map(|e| e.content).unwrap_or_default() }
+fn here(store: &MemoryStore) -> impl Fn(&Kept, &str, &str) -> bool + '_ {
+    // (saved in Settings just now: that is looked at first, the next time)
+    |k, text, was| if text_in(store, k) != was { false } else if text.is_empty() { store.delete(&k.id).is_ok() } else { store.upsert(&k.id, k.kind, &k.title, text, k.project.as_deref(), vec![if k.kind == MemoryKind::Rule { "rules" } else { "profile" }.into()], "user").is_ok() }
 }
 
 /// Before one is read for a chat: looks only when the file or the store is another than at the last look.
@@ -84,23 +91,25 @@ pub fn look(store: &MemoryStore, k: &Kept) {
     type Stamp = (Option<SystemTime>, u64, u64);
     static SEEN: Mutex<Option<HashMap<PathBuf, Stamp>>> = Mutex::new(None);
     let stamp = || -> Stamp { let m = fs::metadata(&k.file).ok(); (m.as_ref().and_then(|m| m.modified().ok()), m.map_or(0, |m| m.len()), store.revision()) };
-    let now = stamp();
-    if now.0.is_none() || lock(&SEEN).get_or_insert_with(HashMap::new).get(&k.file) == Some(&now) { return; }
-    agree_here(store, k);
-    lock(&SEEN).get_or_insert_with(HashMap::new).insert(k.file.clone(), stamp());
+    // (what is noted as seen is how it stood before: a rule that an AI writes while this looks is seen the next time)
+    for _ in 0..3 {
+        let now = stamp();
+        if now.0.is_none() || lock(&SEEN).get_or_insert_with(HashMap::new).get(&k.file) == Some(&now) { return; }
+        if !agree_here(store, k) { lock(&SEEN).get_or_insert_with(HashMap::new).insert(k.file.clone(), now); return; }
+    }
 }
 
 /// On a computer whose memory lives on the server: what was taught here goes there, and what was taught elsewhere comes here.
-/// The server is asked for its own words each time: this computer's copy of them may be an old one.
+/// The server is asked for its own words each time: this computer's copy of them may be an old one. `whose`: which server it is.
 #[cfg_attr(not(feature = "window"), allow(dead_code))]
-pub fn with_the_server(ask: impl Fn(&str) -> Option<Value>, put: impl Fn(&Value) -> Value, dir: &Path, kept: &[Kept]) {
+pub fn with_the_server(ask: impl Fn(&str) -> Option<Value>, put: impl Fn(&Value) -> Value, dir: &Path, whose: &str, kept: &[Kept]) {
     let mut has: HashMap<String, String> = HashMap::new();
     for kind in ["about", "rule"] {
         let Some(v) = ask(&build_memory_query(Some(kind), None, None, false, 200)).filter(|v| v["ok"] == true && v["entries"].is_array()) else { return };
         has.extend(v.items("entries").filter_map(|e| Some((e.str("id")?.to_string(), e.str("content")?.to_string()))));
     }
     for k in kept {
-        agree(dir, has.get(&k.id).map_or("", String::as_str), k, |k, text| {
+        agree(dir, whose, || has.get(&k.id).cloned().unwrap_or_default(), k, |k, text, _| {
             put(&if text.is_empty() { json!({"action": "delete", "id": k.id}) } else { json!({"action": "upsert", "id": k.id, "kind": k.kind.as_str(), "title": k.title, "content": text, "project": k.project}) })["ok"] == true
         });
     }
@@ -163,6 +172,39 @@ mod tests {
     }
 
     #[test]
+    fn many_chats_that_start_at_once_lose_no_rule() {
+        for round in 0..40 {
+            let (store, k) = rig("once");
+            file(&k, "# House rules\n\n- Restrained palettes.\n");
+            let gate = std::sync::Barrier::new(8);
+            thread::scope(|s| for _ in 0..8 { s.spawn(|| { gate.wait(); look(&store, &k); }); });
+            look(&store, &k);
+            let (a, b) = both(&store, &k);
+            assert_eq!((a, b), (vec!["- Restrained palettes.".to_string()], vec!["- Restrained palettes.".to_string()]), "round {round}");
+        }
+    }
+
+    #[test]
+    fn what_was_taught_while_the_server_was_away_gets_there_and_what_it_took_away_goes() {
+        let (store, k) = rig("away-server");
+        let servers = Mutex::new("- One.\n- Two.".to_string());
+        let sync = || with_the_server(|_| Some(json!({"ok": true, "entries": [{"id": RULES, "content": *lock(&servers)}]})), |b| { *lock(&servers) = b.text("content").to_string(); json!({"ok": true}) }, store.dir(), "srv", std::slice::from_ref(&k));
+        file(&k, "- One.\n- Two.\n");
+        sync();
+        look(&store, &k);
+        // it is away: a rule is taught here, and this computer's own store hears of it
+        file(&k, "- One.\n- Two.\n- Taught meanwhile.\n");
+        look(&store, &k);
+        assert_eq!(both(&store, &k).0.len(), 3);
+        // and somebody took one away there
+        *lock(&servers) = "- One.".into();
+        sync();
+        look(&store, &k);
+        let want = vec!["- One.".to_string(), "- Taught meanwhile.".into()];
+        assert_eq!((lock(&servers).lines().map(str::to_string).collect::<Vec<_>>(), both(&store, &k)), (want.clone(), (want.clone(), want)));
+    }
+
+    #[test]
     fn a_file_that_is_not_there_takes_nothing_away() {
         let (store, k) = rig("gone");
         file(&k, "- One.\n");
@@ -176,7 +218,7 @@ mod tests {
     fn what_cannot_be_stored_changes_neither() {
         let (store, k) = rig("refused");
         file(&k, "- One.\n");
-        assert!(!agree(store.dir(), "", &k, |_, _| false));
+        assert!(!agree(store.dir(), "", String::new, &k, |_, _, _| false));
         assert!(store.get(&k.id).is_none() && fs::read_to_string(&k.file).unwrap() == "- One.\n");
         assert!(agree_here(&store, &k), "and it is tried again");
     }
@@ -199,12 +241,12 @@ mod tests {
         file(&k, "- Taught here.\n");
         let sent = std::cell::RefCell::new(Vec::new());
         let server = |entries: Value| move |_: &str| Some(json!({"ok": true, "entries": entries.clone()}));
-        with_the_server(server(json!([{"id": RULES, "content": "- The server's."}])), |b| { sent.borrow_mut().push(b.clone()); json!({"ok": true}) }, store.dir(), std::slice::from_ref(&k));
+        with_the_server(server(json!([{"id": RULES, "content": "- The server's."}])), |b| { sent.borrow_mut().push(b.clone()); json!({"ok": true}) }, store.dir(), "srv", std::slice::from_ref(&k));
         assert_eq!(sent.borrow()[0]["content"], "- The server's.\n- Taught here.");
         assert_eq!(fs::read_to_string(&k.file).unwrap(), "# House rules\n\n- The server's.\n- Taught here.\n");
         // it cannot be asked: nothing is changed on either side
         file(&k, "- Alone.\n");
-        with_the_server(|_| None, |b| { sent.borrow_mut().push(b.clone()); json!({"ok": true}) }, store.dir(), std::slice::from_ref(&k));
+        with_the_server(|_| None, |b| { sent.borrow_mut().push(b.clone()); json!({"ok": true}) }, store.dir(), "srv", std::slice::from_ref(&k));
         assert!(sent.borrow().len() == 1 && fs::read_to_string(&k.file).unwrap() == "- Alone.\n");
     }
 }

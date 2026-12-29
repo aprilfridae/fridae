@@ -2122,8 +2122,21 @@ fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &
     // (it is in the middle of something, with the user or in another of its rounds: this one comes right after)
     if let Some(a) = itself.as_ref().filter(|a| a.busy() || a.queued() > 0) {
         if trigger == "webhook" { bail!("{BUSY} waiting for its Bot, which is at work."); }
-        let _ = a;
-        update_routine_and_notify(&root, id, |r| { r.next_run_at = Some(now + AFTER_THE_BOT); true });
+        if trigger != "manual" {
+            // (one that runs once was switched off as it came due)
+            update_routine_and_notify(&root, id, |r| { r.enabled |= matches!(r.schedule, Schedule::Once { .. }); r.next_run_at = Some(now + AFTER_THE_BOT); true });
+            return Ok(());
+        }
+        // asked for now, often by the Bot itself in the middle of its turn: it comes with what was said to it, paused or not
+        static WAITS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+        if !lock(&WAITS).get_or_insert_with(HashSet::new).insert(id.to_string()) { bail!("{BUSY} waiting for its Bot, which is at work."); }
+        let (a, id) = (a.clone(), id.to_string());
+        thread::spawn(move || {
+            let end = Instant::now() + secs(3600);
+            while (a.busy() || a.queued() > 0) && Instant::now() < end && !agents::shutting() { sleep(millis(if cfg!(test) { 20 } else { 1000 })); }
+            if let Some(w) = lock(&WAITS).as_mut() { w.remove(&id); }
+            if let Err(e) = dispatch_when(&id, "manual", extra_prompt, &|| Ok(())) { eprintln!("[routines] {id} did not run after its Bot: {e}"); }
+        });
         return Ok(());
     }
     let (eff_ai, pinned_model) = itself.as_ref().map_or((eff_ai, pinned_model), |a| (a.ai(), a.model()));
@@ -3493,7 +3506,19 @@ mod tests {
         let now = find_by_id_or_name(&id, None).unwrap();
         assert!(now.runs.is_empty() && now.running_chat_id.is_none() && now.next_run_at.is_some_and(|t| t >= before + AFTER_THE_BOT && t < before + AFTER_THE_BOT + 10.0), "it comes right after");
         assert!(dispatch_routine(&id, "webhook", None).unwrap_err().starts_with(BUSY), "a delivery waits its turn");
+        // one that runs once was switched off as it came due: it is on again, or it would never come
+        update_routine_and_notify(&dir(), &id, |r| { r.schedule = Schedule::Once { at: before as i64 }; r.enabled = false; r.next_run_at = None; true });
+        dispatch_routine(&id, "schedule", None).unwrap();
+        let now = find_by_id_or_name(&id, None).unwrap();
+        assert!(now.enabled && now.next_run_at.is_some(), "{:?}", now.next_run_at);
+        // the Bot itself asks for it in the middle of its turn: it comes after that, with what was said to it, paused or not
+        update_routine_and_notify(&dir(), &id, |r| { r.enabled = false; r.next_run_at = None; true });
+        dispatch_routine(&id, "manual", Some("Look at the new prices too.".into())).unwrap();
+        assert!(dispatch_routine(&id, "manual", None).unwrap_err().starts_with(BUSY), "once is enough");
+        assert!(find_by_id_or_name(&id, None).unwrap().runs.is_empty());
         a.set_running_for_test(false);
+        let end = Instant::now() + secs(10);
+        while !a.log_snapshot().iter().any(|e| e["kind"] == "user" && e.text("text").contains("new prices too")) { assert!(Instant::now() < end, "it never ran: {:?}", a.log_snapshot().iter().map(|e| e["kind"].clone()).collect::<Vec<_>>()); sleep(millis(50)); }
         api_post(&json!({"action": "delete", "id": id}));
         assert!(agents::get(&r.chat).is_some());
     }
