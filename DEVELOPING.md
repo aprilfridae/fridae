@@ -2658,6 +2658,36 @@ A project can have one chat that the user tells what they need, and that gets it
 - **It is a chat, not a kind of agent.** An ordinary chat with standing instructions (`text/manager.txt`) and two more tools,
   `project_manager` and `project_scripts`, which only a manager's chat is shown. It has no panel of its own: the separate always-on agents were
   removed for being a second place for the same thing.
+- **It has no hands** (`manager/lock.rs`), whatever its instructions say: `lock::locked(chat)` is true while one of the user's
+  AIs answers in a manager's chat, and false once it is switched off or a bot from elsewhere answers itself (`bot_runs`).
+  - Fridae's tools: only those in `lock::TOOLS`. A new tool is refused until it is put there, and a test asks. The check is in
+    `call_tool`, so `tool_call` is no way round; `tools/list` and `tool_search` leave the same ones out.
+  - Tool servers: `fridae` and `rbxkit` alone, and of rbxkit's tools `MANAGER_TOOLS` (`RBXKIT_AGENT_ROLE=manager`; every other
+    role means a helper, which may not save the user's notes or skills, and a manager may).
+  - Claude Code: `--tools Read,Glob,Grep,WebSearch,WebFetch`. `--allowedTools` alone takes nothing away.
+  - Codex: read-only sandbox, never asks, `agents.enabled=false`, and `codex::MANAGER_OFF`. It reads files through its shell,
+    so it loses reading and the web too. `code_mode_host` must stay on: every tool is called through it, ours as well. Codex
+    ends at once over a feature it does not know, so it is asked for its list first; the user's own tool servers are asked
+    for too (`codex mcp list --json`) and turned off. Without an answer the kept process is not started and the message goes
+    to a run of its own without the user's settings (`--ignore-user-config`). Its patch tool stays, and the sandbox refuses it.
+  - OpenCode: the last rules of the session deny `shell`, `edit` and `external_directory`. A message is not sent
+    while OpenCode may still have a tool server of before (`sync_mcp_servers`).
+  - Gemini, measured with agy 1.6.4: in the mode "default" it **edits files in the workspace without asking**, so the gate
+    (`acp::decide`) is not enough. A manager runs as an agent of its own that has two tools (`antigravity::manager_files`,
+    `--agent fridae-manager`). When agy does not find that agent it goes on as its usual one and says nothing, so the
+    process also has settings of its own (`--cli_dir_name`) that deny writing and commands.
+  - Cursor: deny rules for `Shell`, `Write` and with that Delete. They are in a file that all chats of an account share, so
+    managers have a config folder of their own beside it (`cursor::manager_folders`), with their conversations. Where these
+    files cannot be written, it is not started.
+  - Whether a chat is a manager is asked **once per launch** and handed on (`manager: bool`): asked again further down, it
+    could be switched on or off in between, and the launch would be half of each.
+  - **A chat that becomes a manager, or is none any more**, starts a new conversation on Gemini and Cursor, handed what was
+    said: agy keeps a conversation with the agent it began with, and Cursor's is in the other folder (`Agent::keep_limits`,
+    `limited` in the saved chat). Codex goes on in the same one and hears its instructions again, until a
+    turn went well (`State::telling`). A process that is kept is
+    never used for the other: the limits are part of its key.
+  - What it is told (`lock::instructions`) leaves out everything about doing work, and each message ends with one line that
+    says what it is: Gemini, Codex and Cursor hear their instructions once and can lose them in a compaction.
 - **Jobs** (`Job`) are kept in `private_dir()/managers.json` (0600), not in the chat. Past "Chats at once" they wait and start
   by themselves (`pump`). One that comes `after` others starts once those are done *and* the manager had a turn that went
   well since (`checked`), so it can send work back before anything is built on it.
@@ -2667,6 +2697,39 @@ A project can have one chat that the user tells what they need, and that gets it
   whose whole last reply it read inside such a turn counts as told too (`saw`), or the user would hear of it twice. A chat
   the user stopped is not reported. A job that stopped 12 times without a word from the user no longer wakes it, and nor
   does anything after 40 reports: AIs could go on all night.
+- **What a job asks shows in the manager's chat.** Its `ask_user` question and its Allow/Don't card (`Manager::asks`) are part of
+  the manager's own data, read from the job's chat and from `app_mcp/card.rs` each time, never from an open pane: a page that
+  loads later, a paired computer and a chat nobody has open all show the same. `asks_changed` tells the page when one comes or
+  goes. `ui/src/manager/Asks.tsx` draws one at a time over the jobs with the chat's own components (`Question`, `AppCard`), and
+  the answer goes to the job's chat by the same addresses, so it counts once wherever it is given.
+  - **An open question is not done**, whatever the chat's `STATUS:` line says (`after_turn`): the job is `needs`, and nothing that
+    comes `after` it starts. The manager can't call it done either (`still_asks`).
+  - **The manager has 30 seconds first** (`BOT_FIRST`, sent as `in`): it reads the question (`project_manager` action card) and
+    answers it (action answer) only with what the user already said. The answer stands under its own name (`by`). Allow cards
+    show at once, and no AI can press one or is shown its id.
+  - **A secret** (`request_secret`) is an Allow card of another kind (`Ask.kind` "secret", drawn by `chat/SecretCard.tsx`): the
+    page sends what was typed to `POST /api/app-secret`, which writes it to a file before it answers. The manager is refused
+    the tool, sees that a job waits for one, and never the value or its path. See `app_mcp/secrets.rs` below.
+- **Jobs on the user's other computers.** `project_manager` start takes `machine`. `Job::far` names the computer, and the job's chat
+  has it in front (`<computer>~<chat>`), as every chat there does. Three sides:
+  - *The Bot's computer* (`manager/away.rs`) sends commands (`job`, `job_send`, `job_answer`, `job_allow`, `job_over`; stopping is the
+    relay's `interrupt`) and looks at how its jobs stand (`follow_all`, a long poll that runs only while there are any).
+  - *The computer that works* (`manager/lent.rs`) keeps whom each such chat works for in `private_dir()/lent-jobs.json` and says how
+    all of them stand (`reports`): the state, the end of the reply, the branch, what is asked. The chat hooks (`chat_started`,
+    `chat_ended` and so on) note it there instead of with a manager here.
+  - *The server* (`RelayHub`) carries both. A desktop pushes `jobs` with its chats; `/api/chat-relay/jobs` gives each computer only
+    what is about its own Bots, since with a card's id its press can be made. Allow cards are left out of what the server writes down.
+  - **State, not events.** Whatever slept, one look tells how things stand. `n` grows with each change and `Far::heard` is what was
+    taken in, so the same end is never told twice. Asked again for a lost answer, `take` returns the chat it already made.
+  - **A computer that cannot be reached** makes its job wait (`Far::asleep`, shown as "waiting"): the saved state stays `working`, no
+    Bot is woken, and nothing that comes after it starts. One that waits to begin there starts by itself (`pump`). Each computer has
+    its own limit of chats at once.
+  - **Both ends and the server need this version.** A computer that never sends `jobs` is told apart (`takes`) before anything starts.
+  - A job's answer from the page goes to the Bot's computer (`/api/manager`, action answer), which passes it on: the page may not reach the
+    one that works.
+  - **A chat that moves takes its job along** (`chat_moved` with where to, `away::follow`), also back to this computer. The tool
+    `chat_handoff` (`handoff.rs`) makes the page's move (`remote/move.ts`) from the server, after an Allow card, once the turn is over.
+    Whatever goes wrong before the other computer has the chat leaves it here, with a line in it that says why.
 - **Work before it.** Each job has its own worktree, made from the main branch, so what an earlier job did is missing from it
   until that is merged. The later job is told which branches to merge first (`work_before`); what the earlier chat left
   uncommitted is committed on its own branch.
@@ -2685,6 +2748,34 @@ A project can have one chat that the user tells what they need, and that gets it
     cuts a long list.
   - A run's own chat is gone when the run ends. So `ask_bot` in one is answered to the chat that hears of the job
     (`routines::heard_by`): that is how work with a browser or an account runs on a schedule.
+  - **A webhook can start one** (`webhook_routines.rs`): schedule `webhook`, or `webhook` beside a schedule by the clock. It is an
+    inbound webhook of `server_hooks.rs` with a `routine_id`, so the address (`POST /api/hooks/in/<id>`) and the check of the
+    sender (HMAC-SHA256 of the body, or the key itself) are those of all webhooks. `cronjob` create answers with the address and
+    the key, once; `update` with `webhook: {"new_key": true}` makes a new one, and `get` lists the last deliveries. The form in
+    Settings › Connections › Advanced can do the same for a routine that is there.
+    - In this order: sender, webhook switched on, filters (all have to fit), seen before (7 days, by the sender's delivery header
+      or the field `replay_key`), routine paused (409, not kept), too many waiting (503). Only what was accepted counts as seen,
+      so a delivery that was refused, left out, dropped or could not start may be sent again. The header is not part of what is
+      signed: where somebody could replay a signed request under another ID, set `replay_key` to a field of the body.
+    - What was accepted waits in `private_dir()/webhook-deliveries.json` (0600), written before the sender hears "ok", and the
+      watcher starts one run at a time for a routine. It is noted as begun right before its command or its AI starts:
+      closed before that, it runs after the next start; closed later, it is not run a second time. A used-up AI holds it back; `max_age_minutes` (a day at first) drops it.
+    - A webhook never gets a paused routine or one that gave up going again; only the user's own "run now" and resume do.
+    - **GitHub is what it is made for.** `X-Hub-Signature-256` over the body as it came (JSON, or the form GitHub sends unless
+      told otherwise), `X-GitHub-Delivery` to know a delivery again, `X-GitHub-Event` as the filters' `event`. Its hello (`ping`)
+      is answered and starts nothing. A run gets the payload `without_ballast`: a pull request's 24 KB are 1.5 KB of facts, and
+      whole it would be cut off before a push's commits. What is still too long after that
+      (`facts`) loses the end of its long texts and the oldest of its long lists, never its title, address or branch. A body
+      may have 4 MB. Filters see all of it. The form's choices (`GITHUB` in `webhookForm.ts`:
+      pull requests, issues, comments, failed checks, pushes to main) are tried in `webhook_routines.rs` against GitHub's own examples
+      (`app-rs/tests/github`). "Redeliver" in GitHub sends the same ID: one that ran does not run again.
+    - What a run does in GitHub under the user's name (a comment, a push) is an event too. A routine that comments and starts on
+      comments needs a filter against its own, or it goes round.
+    - Behind a public name, the server's web page has to know that name (`FRIDAE_WEB_ALLOWED_HOSTS`), or it answers 403.
+    - What came in is framed as `<untrusted_data>` and told apart from instructions (`routines::extra_section`). A script
+      (`no_agent`) is started and given nothing of it.
+    - A webhook goes with its routine, and one whose routine is gone answers 410: it never falls back to starting a task.
+    - A service on the internet needs a public https address, and only `/api/hooks/in/` of the app may be behind it.
   - **The page shows them only on a Bot, and only to read**: a ring around its face that fills up until the next one, "Price check
     in 2 h 40 min" on its card, and a line for each under the Bot that is open (`routines::due`, event `due`, `dueLine` and `DueRow`
     on the page). No page, form or button. What came of a run is a plain line in its chat (`routines::said`), and the tool's rows and
@@ -2825,6 +2916,21 @@ Rust (`app-rs/src/`):
 - `app_mcp/tools/ask.rs`: `ask_user`. One question (at most 300 characters, 2 to 4 options) as a `question` event on
   the chat; the AI is told to end its turn and the answer comes as the user's next message (`POST /api/chat/answer`).
   While a card is open another is refused with `One question at a time: wait for the answer to '<question>'.`
+- `app_mcp/tools/secret.rs`: `request_secret`, a password, key or token from the user on a private card. It holds the call as
+  an Allow card does (30 minutes, 170 seconds on Gemini) and answers with the path of a file, never the value. Refused to
+  project Bots, bots at the door, helpers and `execute_code`. The same card again (its name, fields and site) gives the same
+  file, unless `again`. Cursor cuts a call off at 60 seconds and Gemini at three minutes: the call then says that the card is
+  still open, and the same ask waits for it again (`ASKED`).
+- `app_mcp/secrets.rs`: those files. Each card has a folder with a random name under `chat-secrets/` beside the added accounts
+  (0600 in 0700; the folder above is 0300, so it can't be listed), and `private_dir()/chat-secrets.json` lists them without a
+  value. They go when the chat closes or a day later. They can't lie in `paths::app_secrets()`, which every AI is refused, so
+  the random name is what keeps other AIs out: an AI with a shell has the user's own rights, and this is no wall against one
+  that searches the whole computer. Values and folder names are blanked in everything a chat logs, streams or shows
+  (`keys::redact_value`, `secrets::hide`; a plain word, a region or a short number only in its own chat and its helpers', a
+  field marked `plain` nowhere). Half a value is not known for what it is, so nothing is split inside one: a reply that is
+  still being written waits with what may be the start (`secrets::begun`), and whatever shortens a text for a chat first
+  takes the values out (`secrets::clean`) and moves its cut (`secrets::cuts`). Keep to that in new code that shortens. What an AI's own program keeps of its session is out of reach: the
+  AI is told to read the file only inside the command that needs it.
 
 Python (`python/`):
 

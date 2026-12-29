@@ -66,7 +66,7 @@ fn toolbox_over_http_end_to_end() {
     let (status, _, list) = rpc(&agent, &url, &key, Some(&sid), json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
     assert_eq!(status, 200);
     let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-    assert_eq!(names.len(), 27, "{names:?}");
+    assert_eq!(names.len(), 29, "{names:?}");
     for n in ["fridae_capabilities", "chat_list", "chat_launch", "worktree_swarm", "pull_request", "project_update", "theme_set", "execute_code", "cronjob"] {
         assert!(names.contains(&n), "missing {n}");
     }
@@ -131,7 +131,7 @@ fn bridge_end_to_end() {
     lines.sort_by_key(|l| l["id"].as_i64());
     assert_eq!(lines.len(), 3, "{text}");
     assert_eq!(lines[0]["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(lines[1]["result"]["tools"].as_array().map(Vec::len), Some(27), "{text}");
+    assert_eq!(lines[1]["result"]["tools"].as_array().map(Vec::len), Some(29), "{text}");
     assert_ne!(lines[2]["result"]["isError"], true, "{}", lines[2]);
     assert!(tool_json(&lines[2]).to_string().contains(&caller.id), "chat_list names the caller");
     assert!(!text.contains(&key), "the key never comes back");
@@ -150,20 +150,20 @@ fn every_ai_gets_a_toolbox_entry() {
     for ai in ["claude", "chatgpt", "opencode", "gemini", "cursor"] {
         let chat = test_chat(ai);
         let raw = keys::global().prepare(&chat.id, ai, false).raw;
-        let wire = super::Wire { url: "http://127.0.0.1:4567/mcp".into(), raw: raw.clone(), deferred: ai == "gemini" };
+        let wire = super::Wire { url: "http://127.0.0.1:4567/mcp".into(), raw: raw.clone(), deferred: ai == "gemini", manager: false };
         let none = json!({});
         let pieces: Vec<String> = match ai {
             "claude" => {
                 let mut servers = json!({});
                 servers[super::SERVER_NAME] = crate::agents::claude_toolbox_entry(&wire);
-                let file = crate::agents::write_mcp_config(&chat.id, &servers);
+                let file = crate::agents::write_mcp_config(&chat.id, &servers, false);
                 let text = std::fs::read_to_string(&file).unwrap();
                 let _ = std::fs::remove_file(&file);
                 assert!(text.contains("${FRIDAE_MCP_KEY}"), "{ai}: the placeholder");
                 vec![text]
             }
             "chatgpt" => {
-                let cmd = crate::codex::command(std::path::Path::new("codex"), &work, &none, None, None, None, Some(&wire), &[]);
+                let cmd = crate::codex::command(std::path::Path::new("codex"), &work, &none, None, None, None, Some(&wire), &[], None);
                 let env: Vec<(String, String)> = cmd.get_envs().filter_map(|(k, v)| Some((k.to_string_lossy().to_string(), v?.to_string_lossy().to_string()))).collect();
                 assert!(env.contains(&("FRIDAE_MCP_KEY".to_string(), raw.clone())), "{ai}: the key travels in the environment");
                 let args = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>().join(" ");

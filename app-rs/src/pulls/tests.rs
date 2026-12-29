@@ -684,3 +684,25 @@ fn times_and_steps_read_as_github_means_them() {
     let node = json!({"number": 1, "state": "OPEN", "mergeable": "MERGEABLE", "baseRefName": "main", "updatedAt": format!("{}T{:02}:{:02}:{:02}Z", civil(days), at % 86_400 / 3_600, at % 3_600 / 60, at % 60)});
     assert_eq!((say(&from_github(&node, "a/b", false, CHECKS_APPEAR), "step"), say(&from_github(&node, "a/b", false, CHECKS_APPEAR_LATE), "step")), ("ready".into(), "waiting".into()));
 }
+
+#[test]
+fn a_yes_that_waits_for_checks_is_for_the_commit_the_user_saw() {
+    let (_held, s, path) = on_github();
+    let a = chat(&path, "Lamps");
+    save(&tree(&a).folder(), "lamp.txt", "x\n", "Lamp");
+    let running = || vec![json!({"__typename": "CheckRun", "name": "tests", "status": "QUEUED", "conclusion": null})];
+    let head_of = |v: &Value| v["head"].as_str().unwrap().to_string();
+    let first = head_of(&open(&a.pull_work().unwrap(), "Lamps", "", false).unwrap());
+    *s.checks.lock().unwrap() = running();
+    let how = How { when_ready: true, ..How::default() };
+    assert_eq!(merge_only(&path, &Which::Number(1, None), how, None, &first).unwrap()["auto"], true);
+    // a push past Fridae's own tool
+    save(&tree(&a).folder(), "more.txt", "x\n", "More");
+    let bare = s.bare("tester/my-game");
+    sh_git(&tree(&a).folder(), &["push", "-q", &bare.display().to_string(), &format!("HEAD:refs/heads/{}", tree(&a).branch)]);
+    s.checks.lock().unwrap().clear();
+    watch(&path);
+    let v = look(&path, &Which::Number(1, None), true).unwrap();
+    assert_eq!((say(&v, "state"), v["auto"].clone(), say(&v, "held")), ("open".into(), json!(false), NEWER.to_string()), "{v}");
+    assert!(merge_only(&path, &Which::Number(1, None), how, None, &first).unwrap_err().contains(NEWER));
+}

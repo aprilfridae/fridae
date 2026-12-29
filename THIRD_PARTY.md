@@ -300,3 +300,8 @@ int8 pack from the sherpa-onnx tts-models release. Supertone distributes the
 model under the [OpenRAIL model licence](https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE).
 The MIT notice inside the archive covers software. See the model licence for
 use restrictions. Weights are not included in this repository.
+
+## GitHub webhook examples (tests only)
+
+`app-rs/tests/github/*.json` are example payloads from https://github.com/octokit/webhooks, licensed MIT
+(Copyright (c) 2018 Gregor Martynus, `app-rs/tests/github/LICENSE.md`). They are not part of the app.

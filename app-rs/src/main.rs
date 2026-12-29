@@ -42,6 +42,7 @@ mod expert_ai;
 mod github;
 mod issues;
 mod worktree_cleanup;
+mod handoff;
 mod headless;
 mod helper_mirror;
 mod fridae_lock;
@@ -115,6 +116,7 @@ mod usage;
 mod vault_sync;
 #[cfg(test)]
 mod bench_internal;
+mod webhook_routines;
 mod web_ui;
 // Fridae-Setup.exe's entry in Settings → Apps (only Windows has one)
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -195,6 +197,7 @@ fn app_start() -> Option<String> {
         return testing;
     }
     if let Err(err) = chat_db::ChatDb::shared().release_legacy_chats() { eprintln!("Could not migrate saved chats: {err}"); }
+    app_mcp::secrets::start_up();
     agents::restore_open();
     worktree_cleanup::start_watcher();
     pulls::start_watcher();

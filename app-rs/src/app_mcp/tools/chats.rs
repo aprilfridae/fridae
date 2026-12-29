@@ -341,6 +341,7 @@ fn read(call: &Call, args: &Object) -> Outcome {
     access::read_caller(call.scope)?;
     let id = text(args, "chatId").ok_or_else(|| fail("target_required", "Pass chatId."))?;
     if let Some(res) = relay_remote_chat(call, id, |m, r| crate::chat_relay::read_remote_chat(m, r, args), |o, _| o["chat"].str("title").unwrap_or("Chat").into()) {
+        if let Ok(got) = &res { crate::manager::saw(&call.scope.chat, got); }
         return res;
     }
     let (mut chat, events, closed) = match agents::get(id) {

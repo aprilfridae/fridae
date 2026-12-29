@@ -58,7 +58,7 @@ fn the_door_speaks_mcp_for_the_projects_it_manages() {
     assert_eq!(door::answer_for_test(S, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).0, 202);
     let names = || ask("tools/list", json!({}))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     let all = names();
-    assert!(all.len() == 2 + 22 + 8 && all[0] == "fridae_inbox", "{all:?}");
+    assert!(all.len() == 2 + 23 + 14 && all[0] == "fridae_inbox", "{all:?}");
     r.by_bot();
     assert_eq!(names(), all, "always the same list: it may be kept by the other side");
     let mine = crate::app_mcp::project_id(&r.project);
@@ -401,7 +401,7 @@ fn it_runs_the_app_from_its_own_chat() {
     assert_eq!(at_door("manager_start", json!({"project": crate::app_mcp::project_id(&r.project), "title": "x", "message": "y"}))["result"]["isError"], true);
     post(json!({"manages": true}));
     let all = names();
-    for no in ["execute_code", "background_jobs", "worktree_swarm", "ask_user", "project_scripts", "pull_request", "project_manager", "bots"] {
+    for no in ["execute_code", "background_jobs", "worktree_swarm", "ask_user", "project_scripts", "chat_wait", "project_manager", "bots"] {
         assert!(!all.contains(&no.to_string()));
         assert_eq!(at_door(no, json!({}))["error"]["code"], -32602, "{no}");
     }
@@ -871,6 +871,8 @@ fn a_deleted_projects_bot_is_deleted_where_it_was_made() {
 #[test]
 fn a_goodbye_that_does_not_get_through_is_kept_and_a_living_bot_is_spared() {
     let _s = serial();
+    // (a test that ran before may have left some: its project went with its Bot)
+    change(|all| all.tasks.retain(|t| t.delete.is_empty()));
     let _refuses = connected(500);
     let r = Rig::new("goodbye-later");
     let more = manager::add_one(&r.project, "Scout", "Answers mail", Some(S)).unwrap();
@@ -1240,4 +1242,129 @@ fn nothing_a_bot_says_is_lost_at_the_ends_of_a_turn() {
     manager::set_for_test(&json!({"project": r.project, "action": "set", "by": "fridae"}));
     let m = r.m();
     assert!(!m.there && m.bot.state.is_empty() && m.bot.made && m.json()["ready"] == true, "{m:?}");
+}
+
+#[test]
+fn grok_bot_reads_and_answers_a_jobs_question() {
+    let _s = serial();
+    let r = Rig::new("mcp-asks");
+    let _bot = connected(200);
+    r.by_bot();
+    let j = r.start("Payments", &[]);
+    let a = agents::get(&j.chat).unwrap();
+    a.put_question(json!({"card": "q7", "question": "Stripe or Paddle?", "options": [{"label": "Stripe"}, {"label": "Paddle"}], "other": false, "state": "open"})).unwrap();
+    let order = |name: &str, args: Value| door::order(S, &r.project, name, args, false);
+    assert_eq!(order("manager_card", json!({"job": j.id})).unwrap()["question"], "Stripe or Paddle?");
+    assert!(order("manager_update", json!({"job": j.id, "state": "done"})).is_err());
+    assert!(order("manager_answer", json!({"job": j.id, "card": "q7", "text": "Klarna"})).is_err(), "it takes only its choices");
+    order("manager_answer", json!({"job": j.id, "card": "q7", "choice": "Stripe"})).unwrap();
+    assert_eq!(a.question("q7").unwrap()["answer"], "Stripe");
+    until("the job to be idle", || a.last_user_text_for_test().is_some() && !a.busy());
+    // the same by the block that ends its message, and it is told what it asked to see
+    assert_eq!(grok::as_tool(&json!({"do": "card", "job": "j1"})).unwrap(), ("manager_card", json!({"job": "j1"}), false));
+    assert_eq!(grok::as_tool(&json!({"do": "answer", "job": "j1", "card": "q7", "choice": "Stripe"})).unwrap(), ("manager_answer", json!({"job": "j1", "card": "q7", "choice": "Stripe"}), false));
+    assert!(grok::tells(&json!({"do": "card"})) && !grok::tells(&json!({"do": "answer"})));
+}
+
+#[test]
+fn grok_bot_says_what_it_does_and_picks_who_does_a_job() {
+    let _s = serial();
+    let r = Rig::new("mcp-orders");
+    let _bot = connected(200);
+    r.by_bot();
+    let listed = door::answer_for_test(S, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).1["result"]["tools"].as_array().unwrap().clone();
+    let props = |name: &str| listed.iter().find(|t| t["name"] == name).unwrap()["inputSchema"]["properties"].clone();
+    assert_eq!(props("manager_start")["effort"]["enum"], json!(agents::ALL_EFFORTS));
+    assert!(props("manager_start")["account"].is_object());
+    let pr = props("pull_request");
+    assert_eq!((pr["action"]["enum"].clone(), pr["project"].is_object(), pr["body"].is_null()), (json!(["list", "status", "merge", "close"]), true, true));
+    let order = |o: Value| { let (tool, args, app) = grok::as_tool(&o)?; door::order(S, &r.project, tool, args, app).map_err(|e| e.to_string()) };
+    let j = order(json!({"do": "start", "title": "Login", "message": "Fix it.", "ai": "claude", "effort": "high"})).unwrap()["job"].as_str().unwrap().to_string();
+    assert_eq!(r.job(&j).effort.as_deref(), Some("high"));
+    assert!(order(json!({"do": "start", "title": "x", "message": "y", "effort": "huge"})).unwrap_err().contains("There is no effort huge"));
+    // an account that is not there is said, as with the user's own pick
+    let lost = order(json!({"do": "start", "title": "Shop", "message": "y", "ai": "claude", "account": "claude-99"})).unwrap()["job"].as_str().unwrap().to_string();
+    assert!(r.job(&lost).state == manager::NEEDS && r.job(&lost).note.contains("not set up"), "{:?}", r.job(&lost));
+    let late = order(json!({"do": "start", "title": "After", "message": "Old.", "after": [j]})).unwrap()["job"].as_str().unwrap().to_string();
+    order(json!({"do": "rebrief", "job": late, "message": "New."})).unwrap();
+    assert_eq!(r.job(&late).message, "New.");
+    assert!(order(json!({"do": "rebrief", "job": j, "message": "New."})).is_err(), "that one has begun");
+    order(json!({"do": "status", "text": "Fixing the login"})).unwrap();
+    assert_eq!(r.m().status, "Fixing the login");
+    assert!(order(json!({"do": "status", "message": "Fixing the shop"})).unwrap_err().contains("Pass `text`") && !r.m().status.is_empty(), "a slip does not wipe it");
+    assert!(grok::message(&r.project, "Hi.").contains("Your status line: Fixing the login"));
+    // a chat of the user's comes and goes
+    let own = agents::new_agent(Some("claude"));
+    own.set_project(&r.project);
+    let took = order(json!({"do": "take", "chat": own.id})).unwrap()["job"].as_str().unwrap().to_string();
+    assert_eq!(r.job(&took).chat, own.id);
+    order(json!({"do": "give", "job": took})).unwrap();
+    assert!(r.m().jobs.iter().all(|x| x.id != took) && agents::get(&own.id).is_some());
+    drop_chat(&own);
+}
+
+#[test]
+fn grok_bot_merges_a_request_only_after_the_users_yes() {
+    use crate::github::tests::{project, setup, sh_git};
+    let _s = serial();
+    let (_held, g) = setup(&[], vec![]);
+    let path = project(&g);
+    crate::projects::add_with_git(&path, Some("plain"), false).unwrap();
+    let dir = Path::new(&path);
+    let _bot = connected(200);
+    manager::turn_on(&path).unwrap();
+    manager::set_for_test(&json!({"project": path, "by": S}));
+    let lead = agents::get(&manager::of_project(&path).unwrap().chat).unwrap();
+    // a branch with one commit, proposed by the chat that made it
+    let worker = Agent::detached_for_test("c-bot-pull", Some(&path));
+    let save = |file: &str| { std::fs::write(dir.join(file), "x\n").unwrap(); sh_git(dir, &["add", file]); sh_git(dir, &["commit", "-q", "-m", file]); };
+    sh_git(dir, &["switch", "-q", "-c", "doors"]);
+    save("doors.txt");
+    crate::pulls::open(&worker.pull_work().unwrap(), "Doors open", "", false).unwrap();
+    sh_git(dir, &["switch", "-q", "main"]);
+    let tool = |with: Value| door::order(S, &path, "pull_request", with, true);
+    // looking needs no yes, also from the door with the project's id
+    assert_eq!(tool(json!({"action": "list"})).unwrap()["pulls"][0]["title"], "Doors open");
+    assert_eq!(tool(json!({"action": "status", "number": 1})).unwrap()["state"], "open");
+    post(json!({"manages": true}));
+    let id = crate::app_mcp::project_id(&path);
+    assert_eq!(at_door("pull_request", json!({"action": "list", "project": id}))["result"]["structuredContent"]["pulls"][0]["number"], 1);
+    assert_eq!(cards(&lead).len(), 0);
+    for no in ["open", "update"] { assert!(tool(json!({"action": no, "title": "x"})).unwrap_err().contains("The chat that did the work"), "{no}"); }
+    // no is no
+    let card = answer_card(&lead, false);
+    assert!(tool(json!({"action": "merge", "number": 1})).unwrap_err().contains("declined"));
+    let card = card.join().unwrap();
+    assert_eq!((card["title"].as_str(), card["text"].as_str(), card["allow"].as_str()), (Some("Merge #1"), Some(format!("Merge \"Doors open\" into main of {}.", projects::name_of(&path)).as_str()), Some("Merge it")));
+    let card = answer_card(&lead, false);
+    assert!(tool(json!({"action": "close", "number": 1})).is_err());
+    assert_eq!(card.join().unwrap()["title"], "Close #1");
+    assert!(!dir.join("doors.txt").exists());
+    // a yes is for what they were asked about: what comes on top meanwhile is not merged with it
+    use crate::pulls::{How, Which, look, merge_only};
+    let asked = look(&path, &Which::Number(1, None), true).unwrap()["head"].as_str().unwrap().to_string();
+    sh_git(dir, &["switch", "-q", "doors"]);
+    save("late.txt");
+    crate::pulls::open(&worker.pull_work().unwrap(), "", "", false).unwrap();
+    sh_git(dir, &["switch", "-q", "main"]);
+    assert!(merge_only(&path, &Which::Number(1, None), How { when_ready: true, ..Default::default() }, None, &asked).unwrap_err().contains("New commits came in"));
+    // one that only has a key at the door, while one of the user's AIs answers in the project, has the same
+    manager::set_for_test(&json!({"project": path, "by": "fridae"}));
+    manager::keep_service_for_test(&path, S);
+    assert!(!manager::of_project(&path).unwrap().bot_runs());
+    let home = home(S).unwrap();
+    assert_eq!(at_door("pull_request", json!({"action": "list", "project": id}))["result"]["structuredContent"]["pulls"][0]["number"], 1);
+    assert!(at_door("pull_request", json!({"action": "list", "project": "p000000000000"}))["result"].to_string().contains("a project you run"));
+    assert!(at_door("pull_request", json!({"action": "list"}))["result"].to_string().contains("a project you run"));
+    let card = answer_card(&home, false);
+    assert!(at_door("pull_request", json!({"action": "merge", "number": 1, "project": id})).to_string().contains("declined"));
+    card.join().unwrap();
+    manager::set_for_test(&json!({"project": path, "by": S}));
+    let card = answer_card(&lead, true);
+    assert_eq!(tool(json!({"action": "merge", "number": 1})).unwrap()["state"], "merged");
+    card.join().unwrap();
+    assert!(dir.join("doors.txt").exists() && dir.join("late.txt").exists());
+    manager::forget(&path);
+    drop_chat(&lead);
+    crate::projects::forget(&path);
 }

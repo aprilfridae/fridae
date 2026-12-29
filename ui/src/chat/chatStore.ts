@@ -659,7 +659,7 @@ export function event(p: any, e: any): string | void {
     }
     case "user": { const res = handleUser(p, e, tl); if (res) return res; break; }
     case "appcard": {
-      const pt = add(p, part("appcard", { card: e.card, title: e.title || "", text: e.text || "", allow: e.allow || "Allow", said: "", sent: false, shut: !!p.replay && !e.outside, last: p.last, now: p.now }));
+      const pt = add(p, part("appcard", { card: e.card, title: e.title || "", text: e.text || "", allow: e.allow || "Allow", private: e.private || null, said: "", sent: false, shut: !!p.replay && !e.outside, last: p.last, now: p.now }));
       pt.row = p.turn; (p.asks ||= {})[e.card] = pt;
       if (!pt.shut) { p.now = "Waiting for you"; p.last = "Needs you"; }
       retouchCards(p); break;
@@ -671,7 +671,7 @@ export function event(p: any, e: any): string | void {
     }
     case "question": {
       p.questions ||= {};
-      const was = p.questions[e.card], more = { qid: e.card, question: e.question || "", why: e.why || "", options: Array.isArray(e.options) ? e.options : [], other: e.other !== false, state: e.state || "open", answer: e.answer || "", inChat: !!e.in_chat };
+      const was = p.questions[e.card], more = { qid: e.card, question: e.question || "", why: e.why || "", options: Array.isArray(e.options) ? e.options : [], other: e.other !== false, state: e.state || "open", answer: e.answer || "", by: e.by || "", inChat: !!e.in_chat };
       if (was?.row) { Object.assign(was, more); partChanged(was.row, was); }
       else { const pt = add(p, part("question", more)); pt.row = p.turn; p.questions[e.card] = pt; }
       retouchCards(p); break;

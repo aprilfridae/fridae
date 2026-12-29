@@ -154,7 +154,7 @@ pub fn export(ai: &str, session: &str, account: Option<&str>) -> Option<Native> 
     let files = match ai {
         "claude" => claude_export(&claude_config(account, false)?, session),
         "chatgpt" => codex_export(&codex_config(account, false)?, session),
-        "cursor" => cursor_export(&crate::cursor::config_dir(), session),
+        "cursor" => cursor_export(&crate::cursor::config_with(session), session),
         "opencode" => opencode_export(session),
         _ => None,
     }?;

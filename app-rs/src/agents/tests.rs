@@ -510,7 +510,7 @@ fn claudes_and_opencodes_tool_server_gets_no_budget() {
     }
     // Claude's launch hands the entry on as it is, and OpenCode's server is given `send`'s own
     let servers = test_servers(true);
-    let launch = ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None });
+    let launch = ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None, manager: false });
     assert!(!launch.key().contains("RBXKIT_CALL_BUDGET") && !launch.key().contains("FRIDAE_TOOL_JOBS"));
     assert_eq!((crate::caps::call_budget("claude", true), crate::caps::call_budget("opencode", false)), (None, None));
     // and only agents on an AI that cuts calls off are told what "not finished yet" means
@@ -707,10 +707,10 @@ fn only_a_roblox_project_gets_studio_and_the_roblox_tools() {
     let dir = paths::test_dir("servers-roblox");
     fs::create_dir_all(&dir).unwrap();
     let p = dir.display().to_string();
-    assert_eq!(mcp_servers("c-1", "Chat", Some(&p), None)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "0", "an empty folder is not Roblox");
+    assert_eq!(mcp_servers("c-1", "Chat", Some(&p), None, false)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "0", "an empty folder is not Roblox");
     fs::write(dir.join("default.project.json"), "{}").unwrap();
-    assert_eq!(mcp_servers("c-1", "Chat", Some(&p), None)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "1", "a Rojo project is");
-    assert_eq!(mcp_servers("c-1", "Chat", None, None)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "0");
+    assert_eq!(mcp_servers("c-1", "Chat", Some(&p), None, false)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "1", "a Rojo project is");
+    assert_eq!(mcp_servers("c-1", "Chat", None, None, false)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "0");
 }
 
 #[test]
@@ -965,7 +965,7 @@ fn claude_may_not_read_where_a_sign_in_or_a_key_is_kept() {
     assert_eq!(claude_rule("Read", r"C:\Users\a\AppData\Fridae Studios\github", true, true), "Read(//c/Users/a/AppData/Fridae Studios/github/**)");
     // and they reach Claude Code as deny rules (held in bypass mode too)
     let servers = json!({});
-    let s = ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &denied, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None };
+    let s = ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &denied, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None, manager: false };
     let args: Vec<String> = ClaudeLaunch::new(&s).args.iter().map(|a| a.to_string_lossy().to_string()).collect();
     let at = args.iter().position(|a| a == "--disallowedTools").unwrap();
     assert!(args[at..].contains(&claude_rule("Read", &crate::github::folder().display().to_string(), true, cfg!(windows))));
@@ -1462,14 +1462,14 @@ fn a_chat_moves_to_another_computer_whole_and_is_put_away_here() {
     }
     assert_eq!(b.name(), "Moving: castle gates");
 
-    moved_away(&old, "").expect("put away");
+    moved_away(&old, "", None).expect("put away");
     assert!(get(&old).is_none(), "closed where it was");
     assert!(crate::chat_db::ChatDb::shared().exists_in_state(&old, "moved"), "kept, not deleted");
     assert!(!chat_exists(&old));
     assert!(history().iter().all(|c| c["id"] != old.as_str()) && deleted().iter().all(|c| c["id"] != old.as_str()), "and in neither list");
     // moved on again once its id is free there: the same id, so it keeps its place in the list
     let out = move_out(&id, "").unwrap();
-    moved_away(&id, "").unwrap();
+    moved_away(&id, "", None).unwrap();
     assert_eq!(move_in(&out, None, "Desktop", "").unwrap(), id, "the same chat, under its own id");
     assert!(get(&id).is_some());
     remove_agent(&id);
@@ -1521,7 +1521,7 @@ fn a_moving_chat_takes_its_pictures_and_attached_files_along() {
     assert!(note.contains(&att.join(&renamed).display().to_string()) && note.contains(&att.join("mv-test-photo.png").display().to_string()), "{note}");
     drop(st);
     remove_agent(&id);
-    moved_away(&a.id, "").ok();
+    moved_away(&a.id, "", None).ok();
     for f in ["mv-test-photo.png", "mv-test-notes.txt", renamed.as_str()] {
         let _ = fs::remove_file(att.join(f));
     }
@@ -1709,6 +1709,55 @@ fn chat_on_first(id: &str) -> Arc<Agent> {
     st.account = 1;
     drop(st);
     a
+}
+
+// ---------------------------------------------------------------------- a job of a project's Bot that asks the user
+
+/// A turn's end after `text`, as an AI's own process reports it.
+fn turn_ends_with(a: &Arc<Agent>, text: &str) {
+    a.put("text", json!({"text": text}));
+    a.after_turn("claude", TurnEnd { got_result: true, ..TurnEnd::default() }, "", Some((true, 0)), false);
+}
+fn asks_paddle(a: &Agent) {
+    a.put_question(json!({"card": "q1", "question": "Stripe or Paddle?", "options": [{"label": "Stripe"}, {"label": "Paddle"}], "other": true, "state": "open"})).unwrap();
+}
+
+#[test]
+fn a_job_with_an_open_question_is_not_done_whatever_its_last_line_says() {
+    use crate::manager::{NEEDS, WAITING, tests::Rig};
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = Rig::new("asked-done");
+    let a = r.start("Payments", &[]);
+    let b = r.start("Checkout page", &[&a.id]);
+    let chat = get(&a.chat).unwrap();
+    for last in ["I need to know one thing.\nSTATUS: DONE", "I need to know one thing.", "STATUS: NEEDS YOU: something else"] {
+        if chat.open_question().is_none() { asks_paddle(&chat); }
+        turn_ends_with(&chat, last);
+        assert_eq!((r.job(&a.id).state.as_str(), r.job(&a.id).note.as_str()), (NEEDS, "Stripe or Paddle?"), "{last}");
+        // the Bot looks at it and ends its turn: nothing that comes after may start
+        crate::manager::chat_ended(&r.chat, &crate::alerts::Outcome::Done, "It asks you something.");
+        assert!(r.job(&b.id).state == WAITING && !r.job(&a.id).checked, "{last}");
+    }
+    // answered, "done" is done again
+    chat.set_question("q1", "answered", json!({"answer": "Stripe"}));
+    turn_ends_with(&chat, "Stripe is in.\nSTATUS: DONE");
+    assert_eq!(r.job(&a.id).state, crate::manager::DONE);
+}
+
+#[test]
+fn a_job_that_hit_its_plans_limit_says_so() {
+    use crate::manager::{FAILED, tests::Rig};
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = Rig::new("used-up");
+    let j = r.start("Search page", &[]);
+    let chat = get(&j.chat).unwrap();
+    chat.lock().accounts_for_test = Some(crate::accounts::StandIn::default());
+    let mut t = TurnEnd { got_result: true, ..TurnEnd::default() };
+    chat.record_result_failure("claude", "You've hit your weekly limit \u{b7} resets Friday 9am", &mut t);
+    let stopped = chat.turn_over_at("claude", &t);
+    chat.after_turn("claude", t, "", Some((false, 1)), stopped);
+    assert_eq!(r.job(&j.id).state, FAILED, "it does not look busy");
+    assert!(r.job(&j.id).note.contains("weekly limit"), "{}", r.job(&j.id).note);
 }
 
 /// A turn's end as Claude Code reports its plan's limit: a result that is an error, in the tool's own words.
@@ -2229,7 +2278,7 @@ fn a_chat_in_its_own_worktree_works_in_its_copy_until_it_is_deleted_or_moved() {
     assert_eq!(a.work_folder().as_deref(), Some(here.as_str()), "its AI works in the copy");
     assert_eq!(Writer::of(&a.lock()).folder, Some(PathBuf::from(&here)), "Claude runs there and finds its sessions there");
     assert_eq!(a.project().as_deref(), Some(project.as_str()), "and the chat stays in the project: its board, notes and rules");
-    let prompt = a.build_turn_prompt("claude", "", Some(&project), None, None, None, &mut json!({}), Path::new(&here), false);
+    let prompt = a.build_turn_prompt("claude", "", Some(&project), None, None, None, &mut json!({}), Path::new(&here), false, false);
     assert!(prompt.contains(&format!("Its folder is your working directory: {here}")), "{prompt}");
     assert!(prompt.contains("THIS CHAT HAS ITS OWN GIT WORKTREE") && prompt.contains("`fridae/make-the-shop-cheaper`"));
     assert_eq!(a.tree_api("status")["status"]["branch"], "fridae/make-the-shop-cheaper");
@@ -3098,7 +3147,7 @@ fn with_toolbox<T>(url: &str, f: impl FnOnce() -> T) -> T {
 
 fn toolbox_claude_launch() -> ClaudeLaunch {
     let servers = json!({"rbxkit": {"command": "python", "args": ["mcp.py"]}});
-    ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None })
+    ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None, manager: false })
 }
 
 /// Windows takes at most 32,767 characters on a command line, and a Studio turn's instructions with the overnight
@@ -3121,7 +3170,7 @@ fn claudes_instructions_go_in_a_file_never_on_the_command_line() {
 }
 
 fn wire(raw: &str, deferred: bool) -> crate::app_mcp::Wire {
-    crate::app_mcp::Wire { url: "http://127.0.0.1:4567/mcp".into(), raw: raw.into(), deferred }
+    crate::app_mcp::Wire { url: "http://127.0.0.1:4567/mcp".into(), raw: raw.into(), deferred, manager: false }
 }
 
 #[test]
@@ -4815,6 +4864,7 @@ fn spent_current_account_switches_proactively_and_chat_rename_keeps_gemini_key()
         home: &dir,
         data_dir: None,
         home_env: None,
+        manager: false,
     });
     assert_eq!(make(&s1).key(), make(&s2).key(), "renaming a chat must keep its kept Gemini ACP process alive");
 }
@@ -4829,7 +4879,7 @@ fn moved_away_roundtrip_and_bus_order_prevent_saved_duplicates() {
 
     let out1 = move_out(&id, "").unwrap();
     let mark = BUS.cursor();
-    moved_away(&id, "").unwrap();
+    moved_away(&id, "", None).unwrap();
     assert!(!chat_exists(&id), "chat must already be moved before agent_removed");
     assert!(history().iter().all(|c| c["id"] != id.as_str()), "history() must not see moved chat");
     let evs = BUS.after(mark, 0.0);
@@ -4839,7 +4889,7 @@ fn moved_away_roundtrip_and_bus_order_prevent_saved_duplicates() {
     let id2 = move_in(&out1, None, "Server", "").unwrap();
     assert_eq!(id2, id);
     let mark2 = BUS.cursor();
-    moved_away(&id2, "").unwrap();
+    moved_away(&id2, "", None).unwrap();
     assert!(!chat_exists(&id2));
     assert!(crate::chat_db::ChatDb::shared().exists_in_state(&id2, "moved"));
     assert!(BUS.after(mark2, 0.0).iter().any(|e| e["kind"] == "agent_removed" && e["agent"] == id2.as_str()));
@@ -5161,4 +5211,158 @@ fn title_lock_and_auto_title_metadata_survive_reopen() {
 
     delete_chat(&auto_id);
     store.purge_chat(&auto_id);
+}
+
+// ------------------------------------------------------------------------------------------ a project's manager
+
+/// One launch of a manager's chat on `ai`, and then one of the same chat once it is an ordinary one again.
+fn as_manager_and_after(ai: &str) -> (Arc<Agent>, LaunchForTest, LaunchForTest) {
+    let r = crate::manager::tests::Rig::new(&format!("launch-{ai}"));
+    let a = get(&r.chat).unwrap();
+    a.st.lock().unwrap().ai = Some(ai.into());
+    let its = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Edit the README yourself")).remove(0);
+    // (as its AI would have said: this is the conversation from now on)
+    { let mut st = a.st.lock().unwrap(); st.phase = TurnPhase::Idle; st.session = Some("s-its".into()); }
+    a.put("text", json!({"text": "Handed out."}));
+    a.put("done", json!({}));
+    crate::manager::turn_off(&r.project);
+    let after = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Now you do it")).remove(0);
+    (a, its, after)
+}
+
+#[test]
+fn a_manager_has_no_hands_on_any_ai_and_gets_them_back_when_it_is_none() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let pair = |args: &[String], a: &str, b: &str| args.windows(2).any(|w| w[0] == a && w[1] == b);
+    for ai in ["claude", "chatgpt", "gemini", "cursor"] {
+        let (a, its, after) = as_manager_and_after(ai);
+        let (on, off) = (&its.3, &after.3);
+        match ai {
+            "claude" => {
+                assert!(pair(on, "--tools", "Read,Glob,Grep,WebSearch,WebFetch"), "{on:?}");
+                let allowed = |args: &[String]| -> Vec<String> { args.iter().skip_while(|x| *x != "--allowedTools").skip(1).take_while(|x| !x.starts_with("--")).cloned().collect() };
+                assert_eq!(allowed(on), ["mcp__fridae", "mcp__rbxkit", "Read", "Glob", "Grep", "WebSearch", "WebFetch"]);
+                assert_eq!(env_of(&its, "ENABLE_CLAUDEAI_MCP_SERVERS"), Some(Some("false".into())));
+                assert!(!off.contains(&"--tools".to_string()) && allowed(off).contains(&"Write".to_string()) && env_of(&after, "ENABLE_CLAUDEAI_MCP_SERVERS").is_none());
+            }
+            "chatgpt" => {
+                assert!(pair(on, "--disable", "shell_tool") && pair(on, "-c", "sandbox_mode=\"read-only\"") && !on.iter().any(|x| x.contains("bypass")), "{on:?}");
+                assert!(!off.contains(&"--disable".to_string()) && off.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
+                let told = |l: &LaunchForTest| l.3.iter().any(|x| x.starts_with("developer_instructions=") && x.contains("worktree_swarm"));
+                assert!(!told(&its) && told(&after));
+            }
+            "gemini" => {
+                assert!(pair(on, "--agent", "fridae-manager") && !on.contains(&"--dangerously-skip-permissions".to_string()), "{on:?}");
+                assert!(!off.contains(&"--agent".to_string()) && off.contains(&"--dangerously-skip-permissions".to_string()));
+            }
+            _ => {
+                let folder = |l: &LaunchForTest| env_of(l, "CURSOR_CONFIG_DIR").flatten().unwrap();
+                assert!(folder(&its).ends_with("config-manager") && folder(&after).ends_with("config"));
+            }
+        }
+        if ai != "cursor" { assert_ne!(its.0, after.0, "{ai}: a process that is kept is not used for the other"); }
+        // what it is told, with every message once more
+        if ai != "claude" { assert!(its.4.contains("YOU ARE THIS PROJECT'S MANAGER") && !its.4.contains("FULL AUTO IS ON"), "{ai}"); }
+        assert!(its.4.contains("Edit the README yourself") && its.4.contains("[You are this project's manager:"), "{ai}: {}", its.4);
+        assert!(!after.4.contains("[You are this project's manager:"), "{ai}: {}", after.4);
+        // it goes on where a conversation can change, and else in a new one that is handed the talk
+        let st = a.st.lock().unwrap();
+        assert_eq!(st.limited, ai == "chatgpt", "{ai}: Codex has heard it once a turn went well");
+        if matches!(ai, "gemini" | "cursor") {
+            assert!(st.session.is_none() && after.4.contains("Handed out.") && after.4.contains("FULL AUTO IS ON"), "{ai}: {}", after.4);
+        } else { assert_eq!(st.session.as_deref(), Some("s-its"), "{ai}"); }
+        if ai == "chatgpt" { assert!(after.4.contains("FULL AUTO IS ON"), "told again: {}", after.4); }
+    }
+}
+
+#[test]
+fn codex_is_told_again_until_a_turn_went_well() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let (a, _, _) = as_manager_and_after("chatgpt");
+    let told = |a: &Arc<Agent>| { a.st.lock().unwrap().phase = TurnPhase::Idle; launches(a, "And this")[0].4.contains("FULL AUTO IS ON") };
+    a.turn_over_at("chatgpt", &TurnEnd { result_error: true, result_text: "no network".into(), ..TurnEnd::default() });
+    assert!(told(&a), "the message with its instructions never got there");
+    a.turn_over_at("chatgpt", &TurnEnd { began: true, ..TurnEnd::default() });
+    assert!(!a.st.lock().unwrap().limited && !told(&a));
+}
+
+/// A chat that becomes a manager is handed to a new conversation: what was said last too when that is by a compaction, and
+/// with a summary of what is too long to go whole.
+#[test]
+fn a_change_of_limits_hands_over_all_that_was_said() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = crate::manager::tests::Rig::new("limits-handover");
+    let a = get(&r.chat).unwrap();
+    a.put("user", json!({"text": "Which port?"}));
+    a.put("text", json!({"text": "Port 4100."}));
+    a.st.lock().unwrap().session = Some("s-was".into());
+    assert!(!a.keep_limits("gemini", true, true));
+    let st = a.st.lock().unwrap();
+    assert!(st.session.is_none() && st.limited && !st.no_message_yet);
+    let said = st.handover.clone().unwrap();
+    assert!(said.contains("Which port?") && said.contains("Port 4100."), "{said}");
+}
+
+#[test]
+fn a_long_chat_that_becomes_a_manager_goes_with_what_its_summary_needs() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = crate::manager::tests::Rig::new("limits-long");
+    let a = get(&r.chat).unwrap();
+    a.st.lock().unwrap().ai = Some("gemini".into());
+    for i in 0..60 { a.put("user", json!({"text": format!("Question {i}")})); a.put("text", json!({"text": "word ".repeat(200)})); }
+    { let mut st = a.st.lock().unwrap(); st.session = Some("s-was".into()); st.phase = TurnPhase::Idle; }
+    launches(&a, "Go on");
+    let (due, handed) = { let st = a.st.lock().unwrap(); (st.compact.is_some(), st.handover.is_some()) };
+    assert!(!due && handed, "its summary was asked for before it went");
+}
+
+/// What a launch gives and what it says go by one answer to whether the chat is a manager's, asked once.
+#[test]
+fn one_launch_is_a_managers_as_a_whole_or_not_at_all() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = crate::manager::tests::Rig::new("limits-once");
+    let a = get(&r.chat).unwrap();
+    // (as when it was switched on just after the launch had asked)
+    let (mut servers, _) = a.servers_for(None, Some(&r.project), None, String::new(), false);
+    assert_eq!(servers["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"], "");
+    assert!(!a.build_turn_prompt("claude", "", Some(&r.project), None, None, None, &mut servers, Path::new(&r.project), false, false).contains("You have no shell"));
+    assert_eq!(with_toolbox("http://127.0.0.1:4567/mcp", || a.toolbox_wire("claude", false)).map(|w| w.manager), Some(false));
+}
+
+/// A manager's list of tool servers has a file of its own: one that could not be written leaves none of an ordinary chat's.
+#[test]
+fn a_managers_server_list_is_not_the_file_of_before() {
+    let any = write_mcp_config("c-list", &json!({"github": {}}), false);
+    let its = write_mcp_config("c-list", &json!({"rbxkit": {}}), true);
+    assert_ne!(any, its);
+    assert_eq!(read_json(&its).unwrap()["mcpServers"], json!({"rbxkit": {}}));
+    // (a folder in its place cannot be written over)
+    fs::remove_file(&its).unwrap();
+    fs::create_dir_all(its.join("x")).unwrap();
+    assert!(read_json(write_mcp_config("c-list", &json!({"rbxkit": {}}), true)).is_none());
+    let _ = (fs::remove_dir_all(&its), fs::remove_file(&any));
+}
+
+#[test]
+fn a_managers_conversation_is_known_as_one_after_a_restart() {
+    let mut st = State { limited: true, ..State::default() };
+    assert_eq!(parse_json(&saved_extra(&st)).unwrap()["limited"], true);
+    st.limited = false;
+    assert!(parse_json(&saved_extra(&st)).unwrap().get("limited").is_none());
+}
+
+#[test]
+fn a_managers_command_goes_as_it_is_and_its_servers_are_ours_alone() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = crate::manager::tests::Rig::new("launch-words");
+    let a = get(&r.chat).unwrap();
+    a.st.lock().unwrap().ai = Some("claude".into());
+    let l = launches(&a, "/context");
+    assert_eq!(l[0].4, "/context");
+    let servers = mcp_servers(&a.id, "x", Some(&r.project), None, true);
+    let names: Vec<&String> = servers.as_object().unwrap().keys().collect();
+    assert_eq!(names, ["rbxkit"], "Fridae's own comes with the launch");
+    assert_eq!(servers["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"], "manager");
+    crate::manager::turn_off(&r.project);
+    assert_eq!(mcp_servers(&a.id, "x", Some(&r.project), None, false)["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"], "");
 }

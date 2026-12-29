@@ -4,10 +4,12 @@ import { useState } from "preact/hooks";
 import { host } from "../host";
 import { useStore } from "../store";
 import { AiLogo, AI_NAME } from "../ui/AiLogo";
-import { Chevron, Check, stroke } from "../ui/icons";
+import { Chevron, Check, Dots, stroke } from "../ui/icons";
+import { flipRowMenu } from "../sidebar/ProjectMenu";
 import { Stars, useTook } from "../chat/Twinkle";
 import { AccountMark, BrowserMark, MailMark } from "../ui/BotMark";
 import { remember, remembered } from "../saved";
+import { Computer } from "../remote/Computer";
 import { spell } from "../util";
 import { countJobs, countWords, inOrder, managerByChat, managers, type JobState } from "./model";
 import "./manager.css";
@@ -15,9 +17,10 @@ import "./manager.css";
 const FEW_DONE = 3;
 const CLOCK = stroke(14, 16, 1.5, <><circle cx="8" cy="8" r="5.6" /><path d="M8 5v3.2l2 1.3" /></>);
 const STOP = stroke(14, 16, 1.5, <><circle cx="8" cy="8" r="5.6" /><path d="M5.6 8h4.8" /></>);
+const FAIL = stroke(14, 16, 1.5, <><circle cx="8" cy="8" r="5.6" /><path d="M8 5.2v3.4M8 10.9v.1" /></>);
 const mark = (s: JobState) =>
-  s === "working" ? <Stars variant="mini" size={16} /> : s === "needs" ? <span class="mg-dot" /> : s === "waiting" ? CLOCK : s === "stopped" ? STOP : Check;
-const SAY: Record<JobState, string> = { working: "Working", needs: "Needs you", waiting: "Waiting", stopped: "Stopped", done: "Done" };
+  s === "working" ? <Stars variant="mini" size={16} /> : s === "needs" ? <span class="mg-dot" /> : s === "waiting" ? CLOCK : s === "failed" ? FAIL : s === "stopped" ? STOP : Check;
+const SAY: Record<JobState, string> = { working: "Working", needs: "Needs you", waiting: "Waiting", stopped: "Stopped", failed: "Failed", done: "Done" };
 const Took = ({ since }: { since: number }) => <span class="mg-time">{useTook(true, since, spell)}</span>;
 
 const OWN = { browser: [BrowserMark, "The Bot does this itself, in its browser"], mail: [MailMark, "The Bot does this itself, in your mail"], account: [AccountMark, "The Bot does this itself, in an account you connected to it"] } as const;
@@ -25,15 +28,18 @@ const OWN = { browser: [BrowserMark, "The Bot does this itself, in its browser"]
 function Row({ r }: { r: ReturnType<typeof inOrder>[number] }) {
   const { job, chat, now } = r, ai = chat?.ai || "";
   const saved = useStore((s) => (chat ? "" : (s.saved.chats || []).find((c: any) => c.id === job.chat)?.ai || ""));
+  const known = !!job.chat && !!(chat || saved);
   return (
-    <li>
-      <button type="button" class={"mg-job is-" + now.state} disabled={!job.chat} title={`${job.title}. ${SAY[now.state]}: ${now.words}`} onClick={() => host.openChatById(job.chat)}>
+    <li onContextMenu={(ev) => { if (known && flipRowMenu("c:" + job.chat, { x: ev.clientX, y: ev.clientY })) ev.preventDefault(); }}>
+      <button type="button" class={"mg-job is-" + now.state} disabled={!job.chat} title={`${job.title}${job.far ? ` on ${job.far.name}` : ""}. ${SAY[now.state]}: ${now.words}`} onClick={() => host.openChatById(job.chat)}>
         <span class="mg-mark" aria-hidden="true">{mark(now.state)}</span>
         <span class="mg-t"><b>{job.title}</b><small>{now.words}</small></span>
+        {job.far && <Computer name={job.far.name} />}
         {now.since > 0 ? <Took since={now.since} /> : null}
         {job.own && <span class="mg-ai" role="img" aria-label={OWN[job.own][1]} title={OWN[job.own][1]}>{OWN[job.own][0]}</span>}
         {!job.own && (ai || saved) && <span class="mg-ai" title={AI_NAME[ai || saved] || ai || saved}><AiLogo ai={ai || saved} size={14} /></span>}
       </button>
+      {known && <button type="button" class="icon mg-dots p-more" aria-label={"More for " + job.title} title="More" aria-haspopup="menu" onClick={(ev) => flipRowMenu("c:" + job.chat, ev.currentTarget)}>{Dots}</button>}
     </li>
   );
 }
@@ -42,7 +48,7 @@ export function Jobs({ chat }: { chat: string }) {
   const m = managerByChat(managers.use(), chat), chats = useStore("chats");
   const [open, setOpen] = useState(remembered("manager-jobs") !== "shut"), [all, setAll] = useState(false);
   if (!m || !m.jobs.length) return null;
-  const rows = inOrder(m.jobs, chats), going = rows.filter((r) => r.now.state !== "done"), done = rows.filter((r) => r.now.state === "done");
+  const rows = inOrder(m.jobs, chats, m.asks), going = rows.filter((r) => r.now.state !== "done"), done = rows.filter((r) => r.now.state === "done");
   const n = countJobs(m, chats), words = countWords(n) || "All done";
   const shownDone = all || !going.length ? (all ? done : done.slice(0, FEW_DONE)) : [];
   const flip = () => { setOpen(!open); remember("manager-jobs", open ? "shut" : "open"); };

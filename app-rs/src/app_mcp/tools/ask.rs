@@ -75,7 +75,7 @@ fn ask(call: &Call, args: &Object) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
     let (question, why, options, other) = card_of(args)?;
     let id = format!("q{}", paths::random_hex(4));
-    let card = json!({"card": id, "question": question, "why": why, "options": options, "other": other, "state": "open"});
+    let card = json!({"card": id, "question": question, "why": why, "options": options, "other": other, "state": "open", "asked": paths::now_secs()});
     match caller.agent.put_question(card) {
         Ok(()) => Ok(json!({"asked": true, "id": id, "message": ASKED})),
         Err(open) => Err(invalid(one_at_a_time(open.text("question")))),
@@ -124,22 +124,34 @@ pub fn send_as_you(agent: &Arc<Agent>, text: &str) -> Result {
 /// The page's answer to a card: `{chat, card, choice | text | skip}`. Marks the card answered (or skipped) and sends
 /// the fixed message from the user. A skipped card may be answered later ("Answer now") while the chat is idle.
 pub fn answer(body: &Value) -> Value {
-    let chat = body.text("chat");
+    let Some(agent) = agents::get(body.text("chat")) else { return err_json("That chat is gone.") };
+    match settle(&agent, body, "", |msg| send_as_you(&agent, msg)) { Ok(v) => v, Err(e) => err_json(e) }
+}
+
+/// A project's Bot answers what one of its jobs asked, with what the user said before: `{card, choice | text}`, in its own name.
+/// It can't put a question off: that is the user's.
+pub fn answer_as_bot(agent: &Arc<Agent>, body: &Value, bot: &str, lead: &str) -> Result<Value> {
+    let last = agent.last_ask();
+    let ask = Ask { full: true, autopilot: true, model: last.model, effort: last.effort, from: Sender::Chat(lead.into()), ..Default::default() };
+    settle(agent, &json!({"card": body["card"], "choice": body["choice"], "text": body["text"]}), bot, |msg| agent.start_ask(msg, &ask))
+}
+
+/// `by`: whose answer it is when it is not the user's.
+fn settle(agent: &Arc<Agent>, body: &Value, by: &str, send: impl FnOnce(&str) -> Result) -> Result<Value> {
     let id = body.text("card");
-    let Some(agent) = agents::get(chat) else { return err_json("That chat is gone.") };
-    let Some(card) = agent.question(id) else { return err_json("That question is gone.") };
+    let card = agent.question(id).ok_or("That question is gone.")?;
     let text = clamp_chars(body.text("text").trim(), TYPED_MOST);
     let reply = if body["skip"] == true {
         Reply::Skip
     } else if let Some(label) = body.str("choice").nonblank() {
         if !card.items("options").any(|o| o["label"] == label) {
-            return err_json("That choice is not on the card.");
+            bail!("That choice is not on the card.");
         }
         Reply::Choice(label.to_string(), Some(text.clone()).nonempty())
     } else if !text.is_empty() && card["other"] != false {
         Reply::Text(text.clone())
     } else {
-        return err_json("Pick a choice or type an answer.");
+        bail!("Pick a choice or type an answer.");
     };
     let question = card.text("question").to_string();
     let msg = message(&reply, &question);
@@ -149,17 +161,15 @@ pub fn answer(body: &Value) -> Value {
         Reply::Text(t) => ("answered", json!(t)),
     };
     // the card folds atomically before the message goes, so concurrent clicks cannot double-answer
-    let extra = if shown.is_null() { json!({}) } else { json!({"answer": shown}) };
-    let prev_state = match agent.claim_question(id, new_state, extra, matches!(reply, Reply::Skip)) {
-        Ok(prev) => prev,
-        Err(e) => return err_json(e),
-    };
-    if let Err(e) = send_as_you(&agent, &msg) {
+    let mut extra = if shown.is_null() { json!({}) } else { json!({"answer": shown}) };
+    if !by.is_empty() { extra["by"] = json!(by); }
+    let prev_state = agent.claim_question(id, new_state, extra, matches!(reply, Reply::Skip))?;
+    if let Err(e) = send(&msg) {
         // the decision and the message are one action: the card stays as it was, with the error
         agent.set_question(id, &prev_state, json!({}));
-        return err_json(e);
+        return Err(e);
     }
-    json!({"ok": true, "state": new_state, "message": msg})
+    Ok(json!({"ok": true, "state": new_state, "message": msg}))
 }
 
 #[cfg(test)]

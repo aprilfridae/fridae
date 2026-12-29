@@ -42,7 +42,7 @@ export type State = {
   saved: { chats: any[]; deleted: any[] }; setupOut: string; scale: number; sideW: number;
   theme: { id: string; mode: string }; followUp: FollowUp;
   nav: Nav; chats: Chat[]; steps: Record<string, Steps>; teams: Record<string, Team>;
-  notConnected: string[] | null; machines: Machine[]; here: string;
+  notConnected: string[] | null; machines: Machine[]; here: string; /** this computer's id, as others name it */ hereId: string;
   wizardPreview: boolean;
 };
 
@@ -54,7 +54,7 @@ let state: State = {
   engine: null, saved: { chats: [], deleted: [] }, setupOut: "", scale: 100, sideW: 260,
   theme: { id: "fridae", mode: "dark" }, followUp: readFollowUp(),
   nav: { view: "chat", proj: null, chat: null, home: null }, chats: [], steps: {}, teams: {},
-  notConnected: null, machines: [], here: "", wizardPreview: false,
+  notConnected: null, machines: [], here: "", hereId: "", wizardPreview: false,
 };
 const subs = new Set<() => void>();
 

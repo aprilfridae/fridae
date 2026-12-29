@@ -197,7 +197,8 @@ impl Registry {
         redact_with(&raws, text)
     }
 
-    /// Every string in `v` redacted in place (see `redact`); true when anything changed.
+    /// Every string in `v` redacted in place (see `redact`), also of what the user gave a chat on a private card
+    /// (`super::secrets`); true when anything changed.
     pub fn redact_value(&self, v: &mut Value) -> bool {
         let raws = self.raws();
         !raws.is_empty() && redact_value_with(&raws, v)
@@ -205,7 +206,7 @@ impl Registry {
 
     fn raws(&self) -> Vec<String> {
         let inner = self.lock();
-        inner.live.values().map(|(_, raw)| raw.clone()).chain(inner.retired.iter().cloned()).nonempty().collect()
+        inner.live.values().map(|(_, raw)| raw.clone()).chain(inner.retired.iter().cloned()).chain(super::secrets::raws()).nonempty().collect()
     }
 
     #[cfg(test)]
@@ -239,7 +240,7 @@ fn redact_with(raws: &[String], text: &str) -> Option<String> {
     out
 }
 
-fn redact_value_with(raws: &[String], v: &mut Value) -> bool {
+pub(super) fn redact_value_with(raws: &[String], v: &mut Value) -> bool {
     match v {
         Value::String(s) => match redact_with(raws, s) {
             Some(r) => {

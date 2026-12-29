@@ -16,7 +16,7 @@ import {
   APP_ICONS, APPS, CATS, ConnectedRow, DEFAULT_EVENTS, EMPTY_CRED, FieldList,
   uniqueMcpName,
   type AppCat, type AppSpec, type CredDraft, type HooksReply, type InboundWebhook,
-  type McpIntegration, type OutboundChannel, type SiteCredential,
+  type McpIntegration, type OutboundChannel, type RoutineName, type SiteCredential,
 } from "./integrationsCatalog";
 import { IntegrationsAdvanced } from "./IntegrationsAdvanced";
 import { Banners, FormField, usePending } from "./shared";
@@ -38,6 +38,7 @@ export function IntegrationsTab({ machine }: { machine: string }) {
   const [mcpServers, setMcpServers] = useState<McpIntegration[]>([]);
   const [outbound, setOutbound] = useState<OutboundChannel[]>([]);
   const [inbound, setInbound] = useState<InboundWebhook[]>([]);
+  const [routines, setRoutines] = useState<RoutineName[]>([]);
   const [siteCredentials, setSiteCredentials] = useState<SiteCredential[]>([]);
 
   const [cat, setCat] = useState<AppCat>("all");
@@ -70,19 +71,20 @@ export function IntegrationsTab({ machine }: { machine: string }) {
     return `http://${h}:6080/vnc.html?autoconnect=true&resize=scale`;
   }, [machine, machines]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setErr("");
+  /* `quiet`: by itself, while the user may be reading or typing here. */
+  const load = useCallback(async (quiet?: boolean) => {
+    if (!quiet) { setLoading(true); setErr(""); }
     try {
       const r = (await api(at(machine, "/api/hooks"))) as HooksReply | null;
-      if (!r || r.ok === false) { setErr((r && r.error) || "Could not load connections."); return; }
+      if (!r || r.ok === false) { if (!quiet) setErr((r && r.error) || "Could not load connections."); return; }
       setCapable(r.capable !== false);
       setMcpServers(Array.isArray(r.mcp_servers) ? r.mcp_servers : []);
       setOutbound(Array.isArray(r.outbound) ? r.outbound : []);
       setInbound(Array.isArray(r.inbound) ? r.inbound : []);
+      setRoutines(Array.isArray(r.routines) ? r.routines : []);
       setSiteCredentials(Array.isArray(r.site_credentials) ? r.site_credentials : []);
     } catch {
-      setErr("Could not reach server.");
+      if (!quiet) setErr("Could not reach server.");
     } finally {
       setLoading(false);
     }
@@ -95,6 +97,14 @@ export function IntegrationsTab({ machine }: { machine: string }) {
     setTestFb({});
     void load();
   }, [machine, load]);
+
+  /* A delivery came, or a run began: what this computer's server says of it is shown at once, a burst of them once. */
+  useEffect(() => {
+    let soon = 0;
+    const changed = () => { clearTimeout(soon); soon = window.setTimeout(() => void load(true), 400); };
+    window.addEventListener("server_hooks", changed);
+    return () => { clearTimeout(soon); window.removeEventListener("server_hooks", changed); };
+  }, [load]);
 
   const postHook = async (payload: Record<string, unknown>): Promise<any> =>
     (await quiet(at(machine, "/api/hooks"), payload)) || { ok: false, error: "Could not reach server." };
@@ -464,9 +474,10 @@ export function IntegrationsTab({ machine }: { machine: string }) {
         capable={capable}
         machineProjects={machineProjects}
         inbound={inbound}
+        routines={routines}
         postHook={postHook}
         onNotice={setNotice}
-        onReload={load}
+        onReload={() => load()}
       />
     </div>
   );

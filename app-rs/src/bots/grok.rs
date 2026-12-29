@@ -503,7 +503,7 @@ pub(super) fn orders(text: &str) -> (String, Vec<Value>) {
 }
 
 /// What one order is among the app's tools: the project's own, or (with `true`) one of the app's.
-fn as_tool(o: &Value) -> Result<(&str, Value, bool)> {
+pub(super) fn as_tool(o: &Value) -> Result<(&str, Value, bool)> {
     let mut args = o.clone();
     if let Some(a) = args.as_object_mut() { a.remove("do"); a.remove("as"); }
     let with = |mut args: Value, k: &str, v: &str| { args[k] = json!(v); args };
@@ -515,13 +515,19 @@ fn as_tool(o: &Value) -> Result<(&str, Value, bool)> {
         "stop" => ("manager_update", with(args, "state", manager::STOPPED), false),
         "drop" => ("manager_drop", args, false),
         "read" => ("manager_read", args, false),
+        "card" => ("manager_card", args, false),
+        "answer" => ("manager_answer", args, false),
+        "rebrief" => ("manager_rebrief", args, false),
+        "status" => ("manager_status", args, false),
+        "take" => ("manager_take_over", args, false),
+        "give" => ("manager_give_back", args, false),
         "routine" => ("cronjob", if args["action"].is_string() { args } else { with(args, "action", "create") }, true),
         "tool" => (o.str("name").ok_or("`name` is missing.")?, o["with"].as_object().map(|_| o["with"].clone()).unwrap_or_else(|| json!({})), true),
-        _ => bail!("There is no such order. `do` is start, tell, done, needs, stop, drop, read, routine or tool."),
+        _ => bail!("There is no such order. `do` is start, tell, done, needs, stop, drop, read, card, answer, rebrief, status, take, give, routine or tool."),
     })
 }
 /// Orders whose answer the Bot asked for.
-fn tells(o: &Value) -> bool { matches!(o.text("do"), "read" | "tool") || (o.text("do") == "routine" && matches!(o.text("action"), "list" | "get")) }
+pub(super) fn tells(o: &Value) -> bool { matches!(o.text("do"), "read" | "card" | "tool") || (o.text("do") == "routine" && matches!(o.text("action"), "list" | "get")) }
 
 /// How often a Bot was answered in a row without a word from the user: two programs must not talk all night.
 static ROUNDS: Mutex<Option<HashMap<String, (usize, Instant)>>> = Mutex::new(None);
@@ -573,12 +579,15 @@ pub(super) fn message(seat: &str, text: &str) -> String {
     let open = m.jobs.iter().filter(|j| j.state != manager::DONE).chain(m.jobs.iter().rev().filter(|j| j.state == manager::DONE).take(12));
     // (chats of the project that no job of the Bot's is about: it can give them work too, `start` with "chat")
     let others: Vec<String> = manager::other_chats(seat).into_iter().take(12).map(|(id, name)| format!("{id} \"{}\"", clamp_chars(&name, 60))).collect();
-    let jobs: Vec<String> = open.take(25).map(|j| format!("{} \"{}\" {}{}", j.id, j.title, j.state, if j.note.is_empty() { String::new() } else { format!(" ({})", clamp_chars(&j.note, 120)) })).collect();
-    let runs: Vec<String> = crate::routines::due().iter().filter(|d| projects::same(d.text("project"), manager::folder(seat))).take(15).map(|d| format!("{} \"{}\" {}{}", d.text("id"), d.text("name"), d.text("when"), if d["next"].is_null() { " (paused)" } else { "" })).collect();
+    let jobs: Vec<String> = open.take(25).map(|j| format!("{} \"{}\" {}{}", j.id, j.title, j.on().map_or_else(|| j.state.clone(), |c| format!("{} on {c}", j.state)), if j.note.is_empty() { String::new() } else { format!(" ({})", clamp_chars(&j.note, 120)) })).collect();
+    let runs: Vec<String> = crate::routines::due().iter().filter(|d| projects::same(d.text("project"), manager::folder(seat))).take(15).map(|d| format!("{} \"{}\" {}{}", d.text("id"), d.text("name"), d.text("when"), if d["next"].is_null() && d["waits"] != true { " (paused)" } else { "" })).collect();
     let mut now = String::new();
     if !jobs.is_empty() { now += &format!("\nJobs: {}", jobs.join("; ")); }
     if !others.is_empty() { now += &format!("\nOther open chats: {}", others.join("; ")); }
     if !runs.is_empty() { now += &format!("\nRoutines: {}", runs.join("; ")); }
+    if !m.status.is_empty() { now += &format!("\nYour status line: {}", m.status); }
+    let computers = manager::other_computers(seat);
+    if !computers.is_empty() { now += &format!("\nOther computers: {computers}"); }
     if now.is_empty() { text.into() } else { format!("{text}\n\n[From Fridae, not the user. How things stand:{now}]") }
 }
 /// Work that a chat hands to a Bot.

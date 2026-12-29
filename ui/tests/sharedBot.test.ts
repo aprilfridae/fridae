@@ -5,7 +5,7 @@ import { botOf, managers, onManagerEvent, twinsOf, unique, type Manager } from "
 
 const one = (key: string, chat: string, more: Partial<Manager> = {}): Manager => ({
   key, project: key, id: "", role: "", name: "upkeep Bot", on: true, chat, by: "fridae", at_once: 3,
-  jobs: [], ready: true, there: false, share: "upkeep", used: false, made: false, twin: "", ...more,
+  jobs: [], asks: [], status: "", moves: true, ready: true, there: false, share: "upkeep", used: false, made: false, twin: "", ...more,
 });
 const all = (...ms: Manager[]) => unique(Object.fromEntries(ms.map((m) => [m.key, m])));
 const here = "/a/upkeep", mac = "mac~/b/upkeep";
