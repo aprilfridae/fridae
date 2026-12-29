@@ -56,6 +56,7 @@ const entries: Record<string, Entry[]> = {
     ["set-remote-pair-with", "Pair another computer", "network tools connection laptop other computers tailscale address remote"],
     ["set-remote-host", "This computer", "devices name rename allow connections pairing code"],
     ["set-github", "GitHub", "git repository push"],
+    ["set-bots", "Muse", "meta assistant bot pair phone bluetooth sdk token gadget"],
     ["set-bots", "ChatGPT dots", "dot openai bots duet claude other bot link connect webhook event plugin"],
     ["set-bots", "CLIs as Bots", "bots cli command line agent acp goose qwen kimi copilot muse code grok build add own program key"],
     ["set-bots", "Grok Bot", "bots xai agent browser cloud computer connected accounts gmail webhook mcp manager"],

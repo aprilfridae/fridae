@@ -7,7 +7,7 @@ use crate::remote_client as rc;
 
 const LOOK: Duration = secs(if cfg!(test) { 1 } else { 3 });
 
-fn call(machine: &str, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
+pub(super) fn call(machine: &str, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
     let bytes = body.map(|b| b.to_string().into_bytes()).unwrap_or_default();
     let a = rc::forward_within(rc::book(), machine, method, path, &[("Content-Type".into(), "application/json".into())], &bytes, secs(35));
     if a.status != 200 { bail!("{{it}} is connected on {}, which cannot be reached now.", name_of(machine)); }

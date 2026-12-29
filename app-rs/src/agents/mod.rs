@@ -10095,6 +10095,7 @@ pub fn shut_down() {
     opencode::shut_down();
     crate::bots::road::close();
     crate::bots::cli::shut_down();
+    crate::bots::muse::shut_down();
     crate::signin::shut_down();
     let until = Instant::now() + secs(3);
     while all.iter().any(|a| a.lock().phase == TurnPhase::Running) && Instant::now() < until {

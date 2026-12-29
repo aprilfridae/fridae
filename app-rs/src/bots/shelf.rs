@@ -79,7 +79,28 @@ pub(super) fn offered(have: &[String]) -> Result<Value> {
 /// What one of them is called, and the version the list has.
 pub(super) fn named(id: &str) -> Result<(String, String)> { let v = list()?; v.items("agents").find(|a| a["id"] == id).map(|a| (clamp_chars(a.text("name"), 40), a.text("version").to_string())).ok_or_else(|| "That program is not on the list any more.".into()) }
 
-fn dir() -> PathBuf { crate::live::app_data_dir(&paths::home_dir(), env::var_os("XDG_DATA_HOME"), "bot-programs") }
+pub(super) fn dir() -> PathBuf { crate::live::app_data_dir(&paths::home_dir(), env::var_os("XDG_DATA_HOME"), "bot-programs") }
+
+/// `uv` (astral.sh), which starts a Python program with its libraries: the user's own, or one fetched from its releases and
+/// checked against the sum that GitHub gives.
+pub(super) fn uv() -> Result<PathBuf> {
+    if let Some(p) = paths::which("uv") { return Ok(p); }
+    let exe = if cfg!(windows) { "uv.exe" } else { "uv" };
+    let own = paths::private_dir().join("tools").join(exe);
+    if own.is_file() { return Ok(own); }
+    let of = match (env::consts::OS, env::consts::ARCH) { ("linux", a) => format!("uv-{a}-unknown-linux-gnu"), ("macos", a) => format!("uv-{a}-apple-darwin"), (_, a) => format!("uv-{a}-pc-windows-msvc") };
+    let (name, inside) = if cfg!(windows) { (format!("{of}.zip"), PathBuf::from(exe)) } else { (format!("{of}.tar.gz"), Path::new(&of).join(exe)) };
+    let got = rc::http_client(30).build().new_agent().get("https://api.github.com/repos/astral-sh/uv/releases/latest").header("User-Agent", "fridae").call().map_err(|e| format!("uv, which this needs, could not be fetched: {e}"))?;
+    let release: Value = serde_json::from_reader(got.into_body().into_reader()).str_err()?;
+    let file = release.items("assets").find(|a| a["name"] == name.as_str()).ok_or("uv, which this needs, has no file for this computer.")?;
+    let sum = file.text("digest").strip_prefix("sha256:").filter(|d| d.len() == 64).ok_or("uv's release names no checksum, so it was not fetched.")?;
+    let from = unpacked(&json!({"cmd": inside.shown(), "archive": file["browser_download_url"], "sha256": sum}), &paths::private_dir().join("tools").join("uv-files"))?;
+    fs::copy(&from, &own).str_err()?;
+    #[cfg(unix)]
+    paths::set_mode(&own, 0o700);
+    let _ = fs::remove_dir_all(paths::private_dir().join("tools").join("uv-files"));
+    Ok(own)
+}
 
 /// What was fetched for one goes when the user disconnects it. (Its own settings and sign-in are its own, and stay.)
 pub(super) fn drop_files(id: &str) { if !id.is_empty() && id.is_plain("-_.") && !id.starts_with('.') { let _ = fs::remove_dir_all(dir().join(id)); } }

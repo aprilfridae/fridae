@@ -218,6 +218,33 @@ fn spec(who: &str, key: &str) -> Value {
     json!({"openapi": "3.1.0", "info": {"title": "Fridae", "version": paths::VERSION, "description": how(who)}, "servers": [{"url": at(key)}], "paths": paths})
 }
 
+/// What comes before a tool's name where it is a command of a device (`muse`).
+pub(super) const DEVICE: &str = "fridae.";
+/// The tools as commands of a device: `required` and `optional` take a type and a description for each thing they take. What
+/// messages come and go by is not among them: Muse is spoken to and answers.
+pub(super) fn commands() -> Object {
+    let plain = |v: &Value| {
+        let kind = v["type"].as_str().or_else(|| v["type"].as_array().and_then(|t| t.iter().filter_map(Value::as_str).find(|t| *t != "null"))).filter(|t| ["string", "integer", "number", "boolean", "object", "array"].contains(t)).unwrap_or("string");
+        let one_of = v["enum"].as_array().map(|e| format!(" One of: {}.", e.iter().map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_string)).joined(", "))).unwrap_or_default();
+        json!({"type": kind, "description": format!("{}{one_of}", v.text("description")).trim()})
+    };
+    tools().iter().filter(|t| !["fridae_inbox", "fridae_reply"].contains(&t.text("name"))).map(|t| {
+        let need: Vec<&str> = t["inputSchema"].items("required").filter_map(Value::as_str).collect();
+        let (must, may): (Vec<_>, Vec<_>) = t["inputSchema"]["properties"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), plain(v))).partition(|(k, _)| need.contains(&k.as_str()));
+        (format!("{DEVICE}{}", t.text("name")), json!({"description": t["description"], "required": must.into_iter().collect::<Object>(), "optional": may.into_iter().collect::<Object>(), "timeout_ms": 600_000}))
+    }).collect()
+}
+/// One of the tools for a bot that is not at the door: what it gave, or why it did not.
+pub(super) fn run(who: &str, name: &str, args: &Value) -> Result<Value> {
+    let (_, v) = answer(who, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": if args.is_object() { args.clone() } else { json!({}) }}}).to_string().as_bytes());
+    let r = &v["result"];
+    if r.is_null() { return Err(v["error"]["message"].as_str().unwrap_or("It did not work.").to_string()); }
+    let words = r["content"][0].text("text");
+    if r["isError"] == true { return Err(parse_json(words).and_then(|f| f.str("message").owned()).unwrap_or_else(|| words.to_string())); }
+    let got = if r["structuredContent"].is_null() { parse_json(words).unwrap_or_else(|| json!({"text": words})) } else { r["structuredContent"].clone() };
+    Ok(if got.is_object() { got } else { json!({"result": got}) })
+}
+
 /// A tool as plain HTTP: its result, or `error` in words.
 fn plain(who: &str, name: &str, body: &[u8]) -> Out {
     let args = if body.iter().all(u8::is_ascii_whitespace) { json!({}) } else { match serde_json::from_slice::<Value>(body) { Ok(v @ Value::Object(_)) => v, _ => return Out::Json(400, json!({"error": "Send the arguments as a JSON object."})) } };

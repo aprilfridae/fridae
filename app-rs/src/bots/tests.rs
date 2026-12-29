@@ -550,7 +550,7 @@ fn a_test_tells_what_the_main_bot_is_called() {
 fn grok_bot_is_added_with_a_key_and_works_once_it_has_its_webhook() {
     let _s = serial();
     drop(connected(200));
-    assert_eq!(api_post(&json!({"add": {"kind": "muse", "name": "Muse"}}))["ok"], false, "not yet");
+    assert_eq!(api_post(&json!({"add": {"kind": "nothing", "name": "X"}}))["ok"], false, "nothing of that kind");
     let made = api_post(&json!({"address": "https://bots.example.com/", "each": false, "add": {"kind": "grok", "name": "Grok Bot"}}));
     let (id, key) = (made["service"].as_str().unwrap(), made["key"].as_str().unwrap());
     assert!(key.len() == 43 && made["bots"]["address"] == "https://bots.example.com" && made["bots"]["services"][0]["ready"] == false, "{made}");
@@ -1594,6 +1594,124 @@ fn an_event_that_does_not_arrive_is_sent_again_and_a_dead_address_is_given_up() 
     rx.recv_timeout(secs(5)).unwrap();
     assert!(rx.recv_timeout(millis(200)).is_err(), "a dead address is asked once");
     drop_chat(&chat);
+}
+
+// ------------------------------------------------------------------------------------------------------ the user's Muse
+
+/// Speaks as `muse/fridae_muse.py` does (that one has tests of its own, `tests/test_muse.py`), and writes down what it was told.
+#[cfg(unix)]
+const MUSE: &str = r#"
+import json, sys, os
+log = open(os.environ["MUSEGADGET_STATE_DIR"] + "-log", "a")
+def say(**m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+first = json.loads(sys.stdin.readline())
+log.write(json.dumps(dict(first, what=sys.argv[-1])) + "\n"); log.flush()
+if sys.argv[-1] == "pair":
+    say(ev="open", name="MuseGadget000001", seconds=600); say(ev="phone")
+    say(ev="paired", record={"access_token": "secret-access", "refresh_token": "secret-refresh"}); sys.stdin.read(); sys.exit()
+say(ev="up", muse="Ember")
+held = {}
+for line in sys.stdin:
+    m = json.loads(line); log.write(line); log.flush()
+    n, t = m.get("id"), m.get("text", "")
+    if m["op"] == "result": say(ev="said", id=held["n"], msg="r", text=json.dumps(m)); say(ev="done", id=held["n"], text="It is done.", partial=False)
+    elif m["op"] != "ask": continue
+    elif "use a tool" in t: held["n"] = n; say(ev="tool", id=7, name="fridae.manager_overview", args={"project": t.split("project id ")[1].split(")")[0]} if "project id " in t else {})
+    elif "slow" in t: say(ev="doing", id=n, text="Thinking it over")
+    elif "go away" in t: say(ev="unpaired")
+    elif "half" in t: say(ev="done", id=n, text="Half of it", partial=True, why="Muse has not finished.")
+    else: say(ev="more", id=n, msg="r", text="Hel"); say(ev="more", id=n, msg="r", text="lo."); say(ev="said", id=n, msg="r", text="Hello."); say(ev="done", id=n, text="Hello.", partial=False)
+"#;
+
+#[test]
+#[cfg(unix)]
+fn the_users_muse_is_paired_by_their_phone_and_runs_a_project() {
+    let _s = serial();
+    let Some(py) = paths::which("python3") else { return };
+    let dir = paths::test_dir("bot-muse").join(paths::random_hex(1));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("muse.py"), MUSE).unwrap();
+    *lock(&muse::STAND_IN) = Some(vec![py.shown(), dir.join("muse.py").shown()]);
+    let state = paths::private_dir().join("muse");
+    let log_file = paths::private_dir().join("muse-log");
+    let _ = (fs::remove_dir_all(&state), fs::remove_file(&log_file));
+    let heard = || fs::read_to_string(&log_file).unwrap_or_default().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).collect::<Vec<_>>();
+
+    let id = api_post(&json!({"add": {"kind": "muse", "name": "Muse"}}))["service"].as_str().unwrap().to_string();
+    assert_eq!(api_post(&json!({"add": {"kind": "muse", "name": "Muse"}}))["service"], id.as_str(), "the user has one");
+    let me = || api_get()["bots"]["services"].as_array().unwrap().iter().find(|s| s["id"] == id.as_str()).unwrap().clone();
+    let set = |b: Value| api_post(&json!({"service": id, "muse": b}));
+    assert!(!ready(&id) && set(json!({"pair": ""}))["error"].as_str().unwrap().contains("SDK token first") && set(json!({"token": "abc"}))["error"].as_str().unwrap().contains("not an SDK token"));
+    let token = format!("mgst_{}A", "s".repeat(42));
+    assert_eq!(set(json!({"token": format!(" {token} ")}))["ok"], true);
+    assert_eq!(set(json!({"pair": "no-such-computer"}))["ok"], false);
+    assert_eq!(set(json!({"pair": ""}))["ok"], true);
+    until("it to be paired", || ready(&id) && me()["muse"]["up"] == true);
+    assert!(me()["muse"]["pairing"].is_null() && me()["main"] == "Ember" && lead().as_deref() == Some(id.as_str()), "{}", me());
+    // the other half gets what it needs, and the page none of it
+    let told = heard();
+    assert!(told[0]["what"] == "pair" && told[0]["token"] == token.as_str() && told[1]["what"] == "run" && told[1]["record"]["refresh_token"] == "secret-refresh" && told[1]["commands"]["fridae.manager_start"].is_object(), "{told:?}");
+    assert_eq!(read_json(state.join("identity.json")).unwrap()["mac"], told[0]["mac"]);
+    let page = api_get().to_string();
+    assert!(!page.contains("secret-") && !page.contains(&token) && !fs::read_to_string(paths::private_dir().join(FILE)).unwrap().contains("secret-"));
+
+    // a Bot of its own, in a side chat that is told once what it is there for
+    let r = Rig::new("muse");
+    let m = manager::of_chat(&manager::add_one(&r.project, "Wave", "coordinates the chats", Some(&id)).unwrap().chat).unwrap();
+    assert!(m.bot_runs() && m.by == id);
+    let say = |text: &str| { let mut out = Vec::new(); let got = turn(&m.seat(), &m.chat, text, || false, |h| match h { grok::Heard::Out(crate::antigravity::Out::TextDelta(t)) => out.push(t), grok::Heard::Out(crate::antigravity::Out::Error(t)) => out.push(format!("! {t}")), _ => {} }); (got, out) };
+    let (got, out) = say("Hi.");
+    assert!(matches!(&got, Ok(Came::Told(t)) if t == "Hello.") && out == ["Hel", "lo."], "{:?} {out:?}", got.err());
+    let _ = say("And now?");
+    let asks: Vec<Value> = heard().into_iter().filter(|m| m["op"] == "ask").collect();
+    assert!(asks[0]["text"].as_str().unwrap().contains("the Bot \"Wave\"") && asks[0]["text"].as_str().unwrap().contains("fridae.manager_start") && asks[0]["text"].as_str().unwrap().contains("Hi."), "{}", asks[0]);
+    assert!(!asks[1]["text"].as_str().unwrap().contains("the Bot \"Wave\"") && asks[0]["thread"] == asks[1]["thread"], "{}", asks[1]);
+    // it uses Fridae's tools for its own project, and none of another's
+    assert!(matches!(say(&format!("use a tool (project id {})", manager::seat_id(&m.seat()))).0, Ok(Came::Told(_))));
+    let result = heard().into_iter().rfind(|m| m["op"] == "result").unwrap();
+    assert!(result["ok"] == true && result["payload"]["jobs"].is_array(), "{result}");
+    assert!(say("use a tool (project id p-none)").0.is_ok());
+    assert_eq!(heard().into_iter().rfind(|m| m["op"] == "result").unwrap()["ok"], false);
+    let (got, out) = say("half");
+    assert!(matches!(got, Ok(Came::Told(t)) if t == "Half of it") && out == ["! Muse has not finished."]);
+    // the user stops it: Muse is not waited for, and the next is answered
+    let n = std::cell::Cell::new(0);
+    assert!(matches!(turn(&m.seat(), &m.chat, "slow", || { n.set(n.get() + 1); n.get() > 3 }, |_| {}), Ok(Came::Stopped)));
+    until("it to hear that", || heard().iter().any(|m| m["op"] == "cancel"));
+    assert!(say("Still there?").0.is_ok());
+
+    // a chat hands it work, whose answer comes to that chat
+    let chat = agents::new_agent(Some("claude"));
+    assert!(ask(&chat.id, "Prices", "Look up the prices.").unwrap().1);
+    until("the answer to come", || lock(&SAID).iter().any(|(c, t, _)| *c == chat.id && t.contains("> Hello.")));
+    drop_chat(&chat);
+
+    // Muse forgets Fridae: that is said, and it is not used until it is paired again
+    let _ = say("go away");
+    assert!(!ready(&id) && me()["error"].as_str().unwrap().contains("Pair it again in Settings"), "{}", me());
+    assert!(say("Hello?").0.err().unwrap().contains("not paired"));
+    api_post(&json!({"service": id, "forget": true}));
+    assert!(!known(&id) && !state.exists(), "its keys go with it");
+    manager::remove_one(&m.seat());
+    *lock(&muse::STAND_IN) = None;
+    let _ = fs::remove_file(&log_file);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_pairing_that_does_not_come_about_says_why() {
+    let _s = serial();
+    // (there is no program here: what a computer without Bluetooth, or without the parts, comes to)
+    let id = api_post(&json!({"add": {"kind": "muse", "name": "Muse"}}))["service"].as_str().unwrap().to_string();
+    api_post(&json!({"service": id, "muse": {"token": format!("mgst_{}A", "s".repeat(42))}}));
+    assert_eq!(api_post(&json!({"service": id, "muse": {"pair": ""}}))["ok"], true);
+    let now = || api_get()["bots"]["services"].as_array().unwrap().iter().find(|s| s["id"] == id.as_str()).unwrap()["muse"]["pairing"].clone();
+    until("it to fail", || now()["state"] == "failed");
+    assert!(now()["why"].as_str().unwrap().contains("could not be started") && !ready(&id), "{}", now());
+    // another computer asks this one: it hears how it goes by the id it got, and by no other
+    assert_eq!(api_post(&json!({"muse_pair": {"look": "guess"}}))["now"]["state"], "failed");
+    assert_eq!(api_post(&json!({"muse_pair": {"begin": {"mac": "02:00:00:00:00:01", "token": "t"}}}))["ok"], false);
+    api_post(&json!({"service": id, "forget": true}));
 }
 
 // ----------------------------------------------------------------------------------------- a Bot that is a program here

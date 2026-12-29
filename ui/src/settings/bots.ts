@@ -10,9 +10,11 @@ export type Way = { id: string; name: string; says: string; command: string; key
 export type Program = { id: string; version: string; mark: string | null; command: string; busy: boolean; page: { url: string; says: string } | null; how: Way[]; has: string[] };
 /** One that can be connected. `needs`: what has to be on this computer first */
 export type Offer = { id: string; name: string; about: string; mark: string | null; needs: string; have: boolean };
+/** The user's Muse. `pairing`: Bluetooth that is open for their phone, `on` a computer of theirs ("" for this one) */
+export type MuseOwn = { token: boolean; paired: boolean; up: boolean; pairing: { state: "opening" | "open" | "phone" | "paired" | "failed"; name?: string; until?: number; why?: string; on: string } | null };
 /** `via`: it is connected on a paired computer, which is called `on` */
 export type Service = { via?: string; on?: string; id: string; kind: string; name: string; hook: string; hook_key: string; key: boolean; ready: boolean; /** how it hears of a message */ wakes: "hook" | "event" | "looks"; /** it was here with its link */ tools?: boolean;
-  sent: number; heard: number; looked: number; error: string; chat: string; manages: boolean; /** its main bot's name */ main: string; /** signed in to: it is spoken to directly */ direct?: boolean; program?: Program | null };
+  sent: number; heard: number; looked: number; error: string; chat: string; manages: boolean; /** its main bot's name */ main: string; /** signed in to: it is spoken to directly */ direct?: boolean; program?: Program | null; muse?: MuseOwn | null };
 export type Bots = { /** the page where the user says yes is open */ signing?: boolean; sign_error?: string; address: string; door: string; /** a Bot for every project */ each: boolean; /** the AI new Bots run on, "" for the service they live on */ start?: string; /** the service new Bots live on */ lead: string; services: Service[] };
 /** null until it was asked for, false when this computer's app is older than this page. */
 export const bots = cell<Bots | null | false>(null);
@@ -36,7 +38,9 @@ export function serviceSays(s: Service, now: number): { text: string; dot: "" | 
   if (s.program) return s.program.page ? { text: "Waiting for you to sign in.", dot: "live" } : s.program.busy ? { text: s.program.version || s.program.command ? "Seeing whether it answers…" : "Getting it…", dot: "live" }
     : s.error ? { text: s.error, dot: "warn", bad: true } : s.ready ? { text: "Ready. Pick it when you make a Bot.", dot: "ok" } : { text: "Not ready yet.", dot: "" };
   if (s.via && !s.error) return { text: s.ready ? `Connected on ${s.on}, and used from here.` : `${s.on} is no longer paired with this computer.`, dot: s.ready ? "ok" : "warn", bad: !s.ready };
+  if (s.muse && !s.muse.paired && !s.error) return { text: "Not paired yet. Do the steps below.", dot: "" };
   if (s.error) return { text: s.error, dot: "warn", bad: true };
+  if (s.muse) return { text: s.muse.up ? "Connected. Pick it when you make a Bot." : "Paired. It is woken when you write to it.", dot: "ok" };
   if (s.kind === "dots" || s.kind === "other") {
     if (!s.ready) return { text: s.tools ? (s.kind === "dots" ? "It found fridae. Now it has to listen for messages: send it the message below." : "It found fridae. Ask it to look for messages.") : "Waiting for it to connect. Do the steps below.", dot: "" };
     if (s.wakes !== "looks" && s.sent > s.heard) return now - s.sent < 300 ? { text: "Working on a message.", dot: "live" } : { text: s.heard ? "Connected. It has yet to answer the last message." : "It was told of a message and has not answered yet. Have a look there.", dot: s.heard ? "ok" : "warn" };

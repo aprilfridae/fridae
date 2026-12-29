@@ -75,3 +75,7 @@
 .gb-steps + .gb-note { margin-top: 14px; }
 .gb-all .act.gb-end { margin-top: 16px; }
 @media (max-width: 640px) { .gb-others > .gb-may { flex-wrap: wrap; gap: 12px; } .gb-others > .gb-may .gb-what { flex-basis: 100%; } }
+.gb-steps .gb-form { padding: 8px 0 0; }
+.gb-steps .gb-note { margin-top: 8px; }
+.gb-note.bad { color: var(--bad-ink); }
+.gb-steps b { font-weight: 600; white-space: nowrap; }
