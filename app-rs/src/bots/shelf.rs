@@ -105,6 +105,12 @@ pub(super) fn uv() -> Result<PathBuf> {
 /// What was fetched for one goes when the user disconnects it. (Its own settings and sign-in are its own, and stay.)
 pub(super) fn drop_files(id: &str) { if !id.is_empty() && id.is_plain("-_.") && !id.starts_with('.') { let _ = fs::remove_dir_all(dir().join(id)); } }
 
+/// The other versions of one go, once it is settled that this is the one in use.
+pub(super) fn tidy(p: &Program) {
+    let Some(exe) = p.run.first().map(Path::new).filter(|e| !p.id.is_empty() && e.starts_with(dir().join(&p.id))) else { return };
+    for e in fs::read_dir(dir().join(&p.id)).into_iter().flatten().flatten().filter(|e| !exe.starts_with(e.path())) { let _ = fs::remove_dir_all(e.path()); }
+}
+
 /// Gets one of them here, and says how it is started.
 pub(super) fn fetch(id: &str) -> Result<Program> {
     let v = list()?;
@@ -118,10 +124,7 @@ pub(super) fn fetch(id: &str) -> Result<Program> {
         Way::Archive(v) => {
             if !id.is_plain("-_.") || !version.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c)) || version.starts_with('.') || id.starts_with('.') { bail!("The list has it in a way fridae cannot read."); }
             let here = dir().join(id).join(&version);
-            let exe = unpacked(v, &here)?;
-            // (the versions before it go once this one is there)
-            for e in fs::read_dir(dir().join(id)).into_iter().flatten().flatten().filter(|e| e.path() != here) { let _ = fs::remove_dir_all(e.path()); }
-            Ok(of(v, vec![exe.shown()]))
+            Ok(of(v, vec![unpacked(v, &here)?.shown()]))
         }
     }
 }
@@ -219,6 +222,22 @@ mod tests {
         assert!(out.join("tool").is_file());
         for cmd in ["../evil", "/bin/sh", "a/../../b", ""] { assert!(unpacked(&json!({"cmd": cmd, "archive": "https://example.com/x"}), &d.join("v")).unwrap_err().contains("cannot read"), "{cmd}"); }
         assert!(download("http://example.com/x", &d.join("x")).is_err(), "never without https");
+    }
+
+    #[test]
+    fn an_update_that_does_not_work_leaves_the_version_that_does() {
+        let id = format!("tidy-{}", paths::random_hex(1));
+        let at = |v: &str| dir().join(&id).join(v);
+        for v in ["1.0", "1.1"] { fs::create_dir_all(at(v)).unwrap(); fs::write(at(v).join("tool"), "x").unwrap(); }
+        let of = |run: String| Program { id: id.clone(), run: vec![run], ..Default::default() };
+        // (one that `npx` starts has no files here, and one of the user's own is never touched)
+        tidy(&of("/usr/bin/npx".into()));
+        tidy(&Program { run: vec!["/usr/bin/tool".into()], ..Default::default() });
+        assert!(at("1.0").exists() && at("1.1").exists());
+        tidy(&of(at("1.0").join("tool").shown()));
+        assert!(at("1.0").join("tool").is_file() && !at("1.1").exists());
+        drop_files(&id);
+        assert!(!dir().join(&id).exists());
     }
 
     #[test]

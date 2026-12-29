@@ -734,12 +734,14 @@ pub fn for_bot(project: &str, service: &str) -> Result {
 /// is handed what was said. (What the user had switched off stays off.)
 pub fn service_left(service: &str) {
     let next = bots::lead();
+    // (a Grok Bot by its webhook helps one of the user's AIs, and does not answer itself)
+    let answers = next.as_deref().is_none_or(bots::answers);
     let had = {
         let mut all = lock(&STORE);
         let list = all.get_or_insert_with(load);
         let had: Vec<Manager> = list.iter().filter(|m| m.by == service && !m.off).cloned().collect();
         match &next {
-            Some(n) => list.iter_mut().filter(|m| m.by == service).for_each(|m| m.by.clone_from(n)),
+            Some(n) => list.iter_mut().filter(|m| m.by == service).for_each(|m| { m.by.clone_from(n); m.there &= answers; }),
             None => list.iter_mut().filter(|m| m.by == service).for_each(|m| { (m.by, m.there) = ("fridae".into(), false); m.bot.forget_state(); }),
         }
         save(list);
@@ -748,7 +750,7 @@ pub fn service_left(service: &str) {
     for m in had {
         if let Some(m) = of_project(&m.seat()) { tell(&m.seat(), &m.json()); }
         changed_hands(&m.seat());
-        if next.is_none() && m.there { left_bot(m.chat, m.bot.name); }
+        if (next.is_none() || !answers) && m.there { left_bot(m.chat, m.bot.name); }
     }
 }
 /// The seats whose Bot lives on a service.

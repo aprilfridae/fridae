@@ -282,7 +282,7 @@ pub fn waits(chat: &str) -> bool { read(|all| all.tasks.iter().any(|t| t.chat ==
 /// What stands for its AI where a tool asks who is calling (`keys::Scope::ai`).
 pub const AI: &str = "bot";
 /// Whether a service's bots may run the app: chats, projects and settings.
-pub fn manages(id: &str) -> bool { one(id, |s| !s.tasks_only && (s.direct || !s.key_hash.is_empty())) == Some(true) }
+pub fn manages(id: &str) -> bool { one(id, |s| !s.tasks_only && (s.direct || s.muse.is_some() || !s.key_hash.is_empty())) == Some(true) }
 /// Whether each project gets a Bot.
 pub fn each() -> bool { read(|all| !all.not_each) }
 /// The AI the user wants new Bots to run on, when they named one.
@@ -344,7 +344,8 @@ pub fn api_post(body: &Value) -> Value {
 fn relay(b: &Value) -> Result {
     let turn = b.str("turn").filter(|t| (4..=80).contains(&t.len())).ok_or("Which turn?")?;
     if read(|all| all.tasks.iter().any(|t| t.turn == turn)) { return Ok(()); } // (it asked twice)
-    let service = read(|all| all.services.iter().find(|s| s.via.is_empty() && s.ready()).map(|s| s.id.clone())).ok_or("No Grok Bot is connected here any more.")?;
+    // (a program here has no browser, which is what the work is for)
+    let service = read(|all| all.lead().filter(|s| s.via.is_empty()).or_else(|| all.services.iter().find(|s| s.via.is_empty() && s.ready() && s.program.is_none())).map(|s| s.id.clone())).ok_or("No bot with a browser is connected here any more.")?;
     change(|all| all.tasks.push(Task { turn: turn.into(), service: service.clone(), relay: true, at: paths::now_secs(), ..Default::default() }));
     deliver(&service, turn, b["body"].clone()).map(|_| ()).inspect_err(|_| forget_task(turn))
 }
@@ -528,11 +529,14 @@ fn words_of(line: &str) -> Vec<String> {
 fn bring(s: &Service) {
     let Some(mut p) = s.program.clone() else { return };
     let got = (|| {
-        if p.run.is_empty() { let own = mem::take(&mut p.env); p = shelf::fetch(&p.id)?; p.env.extend(own); }
+        // (its files may be gone too)
+        let lost = |exe: &String| !p.id.is_empty() && Path::new(exe).is_absolute() && !Path::new(exe).exists();
+        if p.run.first().is_none_or(lost) { let own = mem::take(&mut p.env); p = shelf::fetch(&p.id)?; p.env.extend(own); }
         let (good, how) = cli::check(&p, &s.name);
         p.how = how;
         good
     })();
+    if got.is_ok() { shelf::tidy(&p); }
     p.ok = got.is_ok();
     edit(&s.id, |x| { x.error = got.err().unwrap_or_default(); x.program = Some(p); });
 }
@@ -564,11 +568,13 @@ fn newer_programs(now: f64) {
     { let mut l = lock(&LAST); if *l == 0.0 { *l = now; } if now - *l < 86_400.0 { return; } *l = now; }
     for s in read(|all| all.services.iter().filter(|s| s.program.as_ref().is_some_and(|p| p.ok && !p.id.is_empty())).cloned().collect::<Vec<_>>()) {
         let old = s.program.clone().unwrap_or_default();
+        // (looked for again in an hour)
+        if cli::at_work(&s.id) { *lock(&LAST) = now - 82_800.0; continue; }
         if shelf::named(&old.id).is_ok_and(|(_, v)| v != old.version) { meanwhile(&s.id, move |s| if let Ok(mut p) = shelf::fetch(&old.id) {
             p.env.extend(old.env.clone());
             let (good, how) = cli::check(&p, &s.name);
             // (one that does not work leaves the one that does)
-            if good.is_ok() { (p.ok, p.how) = (true, how); edit(&s.id, |x| x.program = Some(p)); }
+            if good.is_ok() { (p.ok, p.how) = (true, how); shelf::tidy(&p); edit(&s.id, |x| x.program = Some(p)); } else { shelf::tidy(&old); }
         }); }
     }
 }
@@ -837,7 +843,9 @@ pub fn turn(project: &str, chat: &str, text: &str, over: impl Fn() -> bool, mut 
         json!({"message": text, "project": manager::seat_id(project), "projectName": projects::name_of(manager::folder(project)),
             "role": "The user wrote this to you, the project's Bot, or Fridae did ([Jobs]). Get it done with the manager_ tools, passing this project, and do yourself what needs a browser, mail or an account. The user reads what you pass to fridae_reply."})
     };
-    let got = deliver(&service, &id, addressed(project, body)).and_then(|woken| {
+    let sent = deliver(&service, &id, addressed(project, body));
+    let lost = sent.is_err();
+    let got = sent.and_then(|woken| {
         let name = name_of(&service);
         if !woken { manager::left(project, &id); return Ok(Came::Left(format!("This waits for {name}, which looks in here by itself. To have it look now, tell it there: \"Check Fridae.\" Its answer comes here."))); }
         let end = Instant::now() + ANSWER;
@@ -856,7 +864,7 @@ pub fn turn(project: &str, chat: &str, text: &str, over: impl Fn() -> bool, mut 
     if let Some(t) = lock(&TURNS).as_mut() { t.remove(chat); }
     match &got {
         // it did not go out, so nobody is to find it later: the user sees that, and may send it again
-        Err(_) if one_task(&id).is_some_and(|t| t.taken == 0.0) => forget_task(&id),
+        Err(_) if lost && one_task(&id).is_some_and(|t| t.taken == 0.0) => forget_task(&id),
         Ok(Came::Stopped) => take_back(chat),
         _ => {}
     }
@@ -868,6 +876,9 @@ fn one_task(turn: &str) -> Option<Task> { read(|all| all.tasks.iter().find(|t| t
 fn runs(project: &str, chat: &str, service: &str) -> bool {
     if project.is_empty() { ready(service) && home_of(chat).as_deref() == Some(service) } else { manager::of_project(project).is_some_and(|m| m.by == service && m.bot_runs()) }
 }
+/// One of the user's AIs answers in a Bot's chat: whoever did so before knows nothing of what is said now, and hears all of it
+/// when they are back.
+pub fn answers_else(chat: &str) { if manager::of_chat(chat).is_some() || home_of(chat).is_some() { cli::end_chat(chat); muse::end_chat(chat); } }
 /// The seat of the Bot that answers in this chat, "" in a service's own; None when one of the user's AIs answers there.
 pub fn runs_chat(chat: &str) -> Option<String> {
     if let Some(m) = manager::of_chat(chat) { return m.bot_runs().then(|| m.seat()); }

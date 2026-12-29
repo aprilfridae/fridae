@@ -6173,6 +6173,7 @@ impl Agent {
         if compacting.is_none() && let Some(project) = crate::bots::runs_chat(&self.id) {
             return self.bot_turn(project, text);
         }
+        crate::bots::answers_else(&self.id);
         #[cfg(test)]
         {
             if self.before_it_goes_for(&kind, model).is_none() {

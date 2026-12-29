@@ -146,7 +146,7 @@ class Vm:
             if thread in self.subs.values():
                 break
             await asyncio.sleep(0.02)
-        ask = text.strip().splitlines()[-1]
+        ask = text.split("\n\n[From Fridae, not the user.")[0].strip().splitlines()[-1]
         await self.emit(thread, "message.user", message_id=n, role="user", text=text)
         await self.emit(thread, "agent.status", activity_code="thinking", activity_text="Thinking it over")
         if ask.startswith("use "):

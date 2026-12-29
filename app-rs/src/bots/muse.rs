@@ -223,10 +223,17 @@ fn side_chat(service: &str, key: &str, what: &str) -> Result<(String, bool)> {
 }
 fn was_told(service: &str, key: &str, what: &str) { edit(service, |s| if let Some(t) = s.muse.as_mut().and_then(|o| o.threads.get_mut(key)) { t.told = hash(what); }); }
 
+/// Somebody else answers in a chat now: when Muse is back there, it is told anew, with what was said meanwhile.
+pub(super) fn end_chat(chat: &str) {
+    if let Some(id) = read(|all| all.services.iter().find(|s| s.muse.as_ref().is_some_and(|o| o.threads.contains_key(chat))).map(|s| s.id.clone())) { edit(&id, |s| if let Some(o) = s.muse.as_mut() { o.threads.remove(chat); }); }
+}
+
 /// One turn of a chat whose Bot this is.
 pub(super) fn turn(s: &Service, project: &str, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
     let what = part(project);
     let text = if project.is_empty() { text.to_string() } else { super::grok::message(project, text) };
+    let before = one(&s.id, |s| s.muse.as_ref().is_some_and(|o| !o.threads.contains_key(chat))) == Some(true);
+    let text = if before { crate::agents::get(chat).map(|a| a.said_so_far(&s.name)).unwrap_or_default() + &text } else { text };
     say(&s.id, chat, &what, &text, over, hear)
 }
 /// Work that one of the user's chats hands over. Its answer goes there when it comes.

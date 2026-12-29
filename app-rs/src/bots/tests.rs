@@ -1522,6 +1522,12 @@ fn a_project_s_bot_can_be_a_dot() {
     rpc(&id, "tools/call", json!({"name": "fridae_reply", "arguments": {"turn": m["turn"], "text": "One chat is on it."}}));
     until("the turn to end", || !a.is_working());
     assert!(a.last_reply().ends_with("One chat is on it.") && r.m().bot.state == manager::READY);
+    // it goes, and a Grok Bot by its webhook is what is left: that helps one of the user's AIs, and does not answer itself
+    let other = dot("Second");
+    r.by_service(&other);
+    forget(&other);
+    assert!(r.m().by == S && !r.m().there, "{:?}", r.m());
+    r.by_service(&id);
     // the browser work of every other project stays with the one that the user has for it
     assert_eq!(lead().as_deref(), Some(S));
     // one that the user makes on it is the dot too, and none of their AIs in its place
@@ -1672,6 +1678,11 @@ fn the_users_muse_is_paired_by_their_phone_and_runs_a_project() {
     assert!(result["ok"] == true && result["payload"]["jobs"].is_array(), "{result}");
     assert!(say("use a tool (project id p-none)").0.is_ok());
     assert_eq!(heard().into_iter().rfind(|m| m["op"] == "result").unwrap()["ok"], false);
+    // and the app's own, which look, and which change something: a routine for its project
+    for (name, args) in [("project_list", json!({})), ("settings_read", json!({})), ("cronjob", json!({"action": "create", "project": manager::seat_id(&m.seat()), "name": "Look", "schedule": "every 1h", "prompt": "Look."})), ("cronjob", json!({"action": "list", "project": manager::seat_id(&m.seat())}))] {
+        let got = door::run(&id, name, &args);
+        assert!(got.is_ok(), "{name}: {got:?}");
+    }
     let (got, out) = say("half");
     assert!(matches!(got, Ok(Came::Told(t)) if t == "Half of it") && out == ["! Muse has not finished."]);
     // the user stops it: Muse is not waited for, and the next is answered
@@ -1745,7 +1756,7 @@ for line in sys.stdin:
     elif how == "session/new" and os.path.exists(os.environ["STAND_IN_LOG"] + ".in"): say({"id": me, "result": {"sessionId": "s1"}})
     elif how == "session/new" and "out" in sys.argv and not os.environ.get("TOOL_KEY"): say({"id": me, "error": {"code": -32000, "message": "Authentication required"}})
     elif how == "session/new": say({"id": me, "result": {"sessionId": "s1", "modes": {"currentModeId": "ask", "availableModes": [{"id": "ask"}, {"id": "bypassPermissions"}]}}})
-    elif how == "session/resume": say({"id": me, "result": {}} if p["sessionId"] == "s1" else {"id": me, "error": {"code": 1, "message": "no such session"}})
+    elif how == "session/resume": say({"id": me, "result": {"modes": {"currentModeId": "ask", "availableModes": [{"id": "ask"}, {"id": "bypassPermissions"}]}}} if p["sessionId"] == "s1" else {"id": me, "error": {"code": 1, "message": "no such session"}})
     elif how == "session/prompt":
         t, s = p["prompt"][0]["text"], p["sessionId"]
         if "die" in t: sys.stderr.write("out of memory\n"); sys.exit(3)
@@ -1833,6 +1844,21 @@ fn a_program_here_is_a_bot_like_any_other() {
     manager::set_works(&m.seat(), true).unwrap();
     assert!(!manager::lock::locked(&m.chat));
     assert!(matches!(say("write it").0, Ok(Came::Told(t)) if t == "allowed y, ours y"));
+    // (in the same talk, which hears what it is there for now, and is put in the mode for it)
+    let last = tool.heard("session/prompt").pop().unwrap()["params"]["prompt"][0]["text"].as_str().unwrap().to_string();
+    assert!(last.contains("What you are here for has changed") && !last.contains("YOU ARE THIS PROJECT'S MANAGER") && last.ends_with("write it"), "{last}");
+    assert_eq!(tool.heard("session/set_mode").pop().unwrap()["params"]["modeId"], "bypassPermissions");
+    let _ = say("And on.");
+    assert!(!tool.heard("session/prompt").pop().unwrap().to_string().contains("has changed"), "once");
+
+    // one of the user's AIs answered here meanwhile: it hears of that when it is back
+    answers_else(&m.chat);
+    let news = tool.heard("session/new").len();
+    assert!(say("Back again.").0.is_ok());
+    assert_eq!(tool.heard("session/new").len(), news + 1);
+
+    // work from another computer needs a browser: never to a program here
+    assert!(relay(&json!({"turn": "abcd1234", "body": {"message": "x"}})).unwrap_err().contains("No bot with a browser"));
 
     // the user stops it
     let n = std::cell::Cell::new(0);

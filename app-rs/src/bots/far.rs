@@ -22,7 +22,7 @@ pub fn offers() -> Vec<Value> {
     let on: Vec<(String, String)> = rc::book().lock().iter().filter(|m| m.online).map(|m| (m.id.clone(), m.name.clone())).collect();
     on.into_iter().map(|(id, name)| thread::spawn(move || {
         let v = call(&id, "GET", "/api/bots", None).ok()?;
-        let has = v["bots"].items("services").any(|s| s["ready"] == true && s.text("via").is_empty());
+        let has = v["bots"].items("services").any(|s| s["ready"] == true && s.text("via").is_empty() && s["program"].is_null());
         (has && v["bots"]["relays"] == true).then(|| json!({"machine": id, "name": name}))
     })).collect::<Vec<_>>().into_iter().filter_map(|t| t.join().ok().flatten()).collect()
 }
