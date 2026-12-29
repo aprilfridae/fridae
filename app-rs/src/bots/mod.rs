@@ -264,7 +264,7 @@ pub fn home_of(chat: &str) -> Option<String> { read(|all| all.services.iter().fi
 pub fn name_in(chat: &str) -> String { manager::of_chat(chat).map(|m| m.bot.name).nonempty().or_else(|| home_of(chat).map(|id| name_of(&id))).unwrap_or_else(|| "Bot".into()) }
 /// What an ordinary chat of a project is told of its Bot, once there is one that can go where a chat cannot.
 pub fn for_chats(chat: &str) -> &'static str {
-    if lead().is_none() || manager::is_manager(chat) || home_of(chat).is_some() { "" } else { include_str!("../text/ask_bot.txt") }
+    if lead().is_none() || (manager::is_manager(chat) && !manager::works_itself(chat)) || home_of(chat).is_some() { "" } else { include_str!("../text/ask_bot.txt") }
 }
 /// A service's own chat in the app, made when there is none (or none any more).
 pub fn home(id: &str) -> Result<Arc<Agent>> {

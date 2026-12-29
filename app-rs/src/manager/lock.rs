@@ -21,8 +21,9 @@ const TOOLS: [&str; 29] = [
     "settings_read", "settings_update", "theme_read", "theme_set",
 ];
 
-/// Whether this chat hands work out and does none: a manager's, with one of the user's AIs answering in it.
-pub fn locked(chat: &str) -> bool { super::of_chat(chat).is_some_and(|m| !m.bot_runs()) }
+/// Whether this chat hands work out and does none: a manager's, with one of the user's AIs answering in it. (One that has a
+/// job of its own does that itself.)
+pub fn locked(chat: &str) -> bool { super::of_chat(chat).is_some_and(|m| !m.bot_runs() && !m.works) }
 
 /// Whether a tool of Fridae's is kept from this chat. Asked where tools are listed, searched for and called: one that is only
 /// not listed could still be called by its name.

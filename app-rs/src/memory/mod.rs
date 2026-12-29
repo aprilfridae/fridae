@@ -5,6 +5,7 @@
 //! store (`memory.db` with FTS5 index, auto-migrated from legacy `entries.json`), BM25 retrieval
 //! (`search`), loss-free startup migration (`migrate`), and silent background CRDT peer sync (`sync`).
 
+pub mod files;
 pub mod migrate;
 pub mod search;
 pub mod sync;
@@ -802,6 +803,7 @@ pub fn read_about_you(home: &Path) -> String {
         {
             if let Some(t) = servers_copy(&REMOTE_ABOUT_CACHE, refresh_about_async) { return t; }
         }
+        files::look(MemoryStore::shared(), &files::Kept::about(home));
         if let Some(entry) = MemoryStore::shared().get("about/you") {
             return entry.content;
         }
@@ -847,6 +849,10 @@ pub fn read_house_rules(home: &Path, project: Option<&str>) -> (Option<String>, 
                 return rules;
             }
         }
+    }
+    if home == PATHS.home {
+        files::look(MemoryStore::shared(), &files::Kept::rules(home));
+        if let Some(p) = project { files::look(MemoryStore::shared(), &files::Kept::rules_of(home, p)); }
     }
     let mem_global = if home == PATHS.home {
         MemoryStore::shared().get("rule/global").map(|e| e.content)
