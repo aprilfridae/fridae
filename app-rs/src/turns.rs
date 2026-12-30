@@ -462,6 +462,11 @@ fn commit_tree(repo: &Path, chat: &str, n: u64, tree: &str, which: &str, parent:
     Ok(commit)
 }
 
+/// Identify the files that were actually tested without touching the project index.
+pub(crate) fn verification_tree(dir: &Path, chat: &str) -> Result<String> {
+    capture_tree(&root(), dir, &format!("verify{chat}")).map(|(_, tree)| tree)
+}
+
 /// Take a snapshot of `project` for chat `chat`'s turn `n` under `root`.
 #[cfg(test)]
 pub fn snapshot(root: &Path, project: &Path, chat: &str, n: u64, parent: Option<&str>) -> Result<Snap, String> {
