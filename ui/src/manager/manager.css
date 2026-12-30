@@ -84,3 +84,17 @@
 .bot-hello { display: grid; justify-items: start; }
 .bot-hello h1 { margin-top: 18px; }
 @media (max-width: 640px) { #pd-manager-part > .pmg-more { flex-wrap: wrap; } #pd-manager-part > .pmg-more .pmg-say { flex: 1 1 60%; } }
+.mg-value { color:var(--dim); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:50%; flex:none; font-variant-numeric:tabular-nums }
+.mg-costs { padding:6px 16px 10px; font-size:12.5px; color:var(--dim); line-height:1.6; max-height:32vh; overflow:auto; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
+.mg-costs summary { cursor:pointer }
+.mg-costs > div { margin-block:8px; padding-top:8px; border-top:1px solid var(--line) }
+.mg-costs b { font-weight:550; color:var(--text) }
+.mg-costs div div div { padding-left:12px }
+@media (max-width:520px) { .mg-job .mg-value { max-width:29% } }
+@media (max-width:520px) {
+  .mg-head:has(.mg-value) { flex-wrap:wrap; height:auto; padding-block:9px; row-gap:4px }
+  .mg-head .mg-value { order:1; max-width:100%; width:100%; white-space:normal }
+  .mg-job:has(.mg-value) { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:3px 9px }
+  .mg-job .mg-value { grid-column:2 / -1; grid-row:2; max-width:none; text-align:left }
+  .mg-job:has(.mg-value) .mg-ai { display:none }
+}
