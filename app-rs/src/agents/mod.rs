@@ -6125,6 +6125,7 @@ impl Agent {
             return cannot_start("The requested workspace is unavailable. Nothing ran in the project folder. Check workspace settings and retry.");
         }
         let mut text = resent.as_ref().map(|(_, body)| body.clone()).unwrap_or_else(|| text.to_string());
+        if fresh { crate::manager::workspace_ready(&self.id); }
         let (spoken, infos): (Vec<_>, Vec<_>) = infos.iter().partition(|i| i.kind == "voice");
         if !spoken.is_empty() && !resend {
             text += "\n\n[Spoken as a voice message: the text above is what was said, as transcribed.]";
@@ -9476,6 +9477,7 @@ pub fn move_out(id: &str, mv: &str) -> Result<Value> {
     }
     let (session, account, waiting) = (st.session.clone(), st.account_name.clone(), st.carry.is_some());
     drop(st);
+    if let Some(checkpoint) = crate::memory_files::outgoing(&agent.id)? { out["jobCheckpoint"] = checkpoint; }
     let native = if waiting { carry::Native::load(&carried_dir(&agent.id)) } else { session.and_then(|s| carry::export(&ai, &s, account.as_deref())) };
     if let Some(n) = native.map(|n| n.json())
         && serde_json::to_string(&out).map_or(0, |t| t.len()) + serde_json::to_string(&n).map_or(0, |t| t.len()) < MOVE_MOST
@@ -9638,7 +9640,7 @@ fn move_note(from: &str, here: &str, project: Option<&str>, replaced: u64, files
         (format!(" The files the user attached came along and are now at: {}.", files.join(", ")), "")
     };
     format!(
-        "[This chat was moved from {from} to {here}.{project}{attached} What ran there did not come along: dev servers, background commands, programs installed there{left}. Before carrying on, look at the project as it is here (for example `git status`), and don't redo work the chat already finished.]\n\n"
+        "[This chat was moved from {from} to {here}.{project}{attached} What ran there did not come along: dev servers, background commands, programs installed there{left}. Before carrying on, read PROJECT.md in the new checkout and any job checkpoint using memory_file. Look at the project as it is here (for example `git status`), and don't redo work the chat already finished.]\n\n"
     )
 }
 
@@ -9677,6 +9679,7 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
         crate::chat_index::note_deleted(given);
     }
     let id = moved_id(given);
+    crate::memory_files::incoming(&id, &chat["jobCheckpoint"])?;
     let renamed = take_in_files(&chat["files"]);
     let mut kept = moved_events(events, here, &was, &ai);
     kept.iter_mut().for_each(|e| point_to_renamed(e, &renamed));

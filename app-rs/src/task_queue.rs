@@ -1071,6 +1071,10 @@ fn save_if_true(f: impl FnOnce(&mut QueueStore) -> bool) -> bool {
     save_if(f, |&ok| ok)
 }
 
+pub(crate) fn job_id_for_notes(chat: &str) -> Option<String> {
+    with_store(|s| s.tasks.iter().find(|t| t.chat_id.as_deref() == Some(chat) && t.state.is_active()).map(|t| format!("{:?}/{}", t.agent_id, t.id)))
+}
+
 pub fn get_task(task_id: &str) -> Option<TaskItem> {
     with_store(|s| s.get(task_id).cloned())
 }
