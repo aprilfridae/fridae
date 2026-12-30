@@ -9,6 +9,8 @@ pub struct Proof {
     pub state: String,
     pub head: String,
     pub branch: String,
+    pub base: String,
+    pub diff: String,
     pub repo: String,
     pub number: u64,
     pub url: String,
@@ -62,7 +64,7 @@ impl Proof {
     }
 }
 
-fn commands(project: &Path, dir: &Path, files: &[String]) -> Vec<String> {
+pub(super) fn commands(project: &Path, dir: &Path, files: &[String]) -> Vec<String> {
     let scripts = crate::project_scripts::list_scripts_for(project, dir).0;
     for name in ["verify", "test"] {
         if let Some(s) = scripts.iter().find(|s| s.name.eq_ignore_ascii_case(name) || s.id == name) {
@@ -128,6 +130,8 @@ fn inspect(chat: &str, project: &str, p: &mut Proof) -> Result {
             files.extend(status.lines().map(|s| s.split_once(' ').map_or(s, |(_, path)| path.trim_start()).to_owned()));
             let pull = crate::pulls::brief(project, &t.branch);
             if !pull.is_null() {
+                p.base = pull.text("base").into();
+                p.diff = git(&["diff", "--shortstat", &format!("{base}...HEAD"), "--"]).unwrap_or_default();
                 p.number = pull.uint("number");
                 p.repo = pull.text("repo").into();
                 p.url = pull.text("url").into();
@@ -252,6 +256,7 @@ pub(super) fn store(chat: &str, p: &Proof, begin: bool) -> bool {
         true
     }) == Some(true);
     if applied { handoff::save(chat, None); }
+    if applied && p.passed() && p.number != 0 { let _ = combined::start(&project, &job.id, "", true); }
     if applied && state != WORKING {
         wake(&project);
         pump(&project);
