@@ -16,7 +16,7 @@ Managers restricted to reading can consult their own project. Jobs and helpers c
 
 On a desktop with a paired always-on server, USER.md lives on the server. After a successful read the private offline copy is read-only and tied to that server and certificate. Reconnect before editing. No preference text is included in the move payload by the file tool.
 
-This change adds file access. Switching the old readers and retiring background learning depends on a verified export on each host.
+The installed app [backs up existing memories](memory-export.md) before enabling local personal notes. If preparation fails, restore access to missing sources and restart. Original documents stay in place.
 
 ## Bot job handoffs
 

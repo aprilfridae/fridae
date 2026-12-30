@@ -227,3 +227,52 @@ class ExportTests(unittest.TestCase):
             result = export.prepare(self.home, self.private, self.work)
         self.assertEqual(result["preferences"], "preserved")
         self.assertEqual((self.private / "USER.md").read_text(), "My own version")
+
+    def test_repeat_prepare_detects_lost_archive_bytes(self):
+        saved = export.prepare(self.home, self.private, self.work)
+        dest = self.memory / "exports" / saved["archive"]
+        entry = next((dest / "entries").glob("*.md"))
+        self.put(entry, "damaged")
+        with self.assertRaises(ValueError):
+            export.prepare(self.home, self.private, self.work)
+        self.assertFalse((self.private / "USER.md").exists())
+
+    def test_install_runs_prepare_before_restoring_chats(self):
+        src = Path(_paths.REPO) / "app-rs/src"
+        start = (src / "main.rs").read_text(encoding="utf-8").split("fn app_start()", 1)[1]
+        self.assertIn("memory_files::prepare_installation()", start)
+        self.assertLess(start.index("memory_files::prepare_installation()"), start.index("agents::new_agent("))
+        self.assertLess(start.index("memory_files::prepare_installation()"), start.index("worktree_cleanup::start_watcher()"))
+
+    def test_cli_rehearsal_uses_only_fake_home_and_reports_no_contents(self):
+        import subprocess
+        import sys
+        home = self.base / "account"
+        installed = home / "Documents/Fridae Studios"
+        self.put(installed / "Knowledge/House rules.md", "# House rules\n\n- Prefer concise replies.")
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
+                   APPDATA=str(home / "AppData/Roaming"), XDG_CONFIG_HOME=str(home / ".config"))
+        cmd = [sys.executable, str(Path(_paths.REPO) / "python/rbx.py"), "memory-export", "--installed"]
+        def invoke(*args):
+            proc = subprocess.run([*cmd, *args], env=env, capture_output=True, check=True, timeout=30)
+            self.assertNotIn(b"concise replies", proc.stdout + proc.stderr)
+            return json.loads(proc.stdout)
+        # A developer checkout shares the account directory, but cannot mark
+        # the installation ready using the checkout's unrelated source files.
+        wrong = subprocess.run([*cmd[:-1], "--prepare"], env=env, capture_output=True, timeout=30)
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertIn(b"--installed", wrong.stdout + wrong.stderr)
+        self.assertFalse(list(home.rglob("markdown-ready.json")))
+        # Exercise the installed CLI entry point with the frozen runtime flag.
+        # Strip any inherited work override so this rehearsal stays in the fake account.
+        env.pop("RBXKIT_WORK", None)
+        cli = Path(_paths.REPO) / "python/cli_main.py"
+        launch = "import runpy, sys; sys.frozen=True; sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')"
+        proc = subprocess.run([sys.executable, "-c", launch, str(cli), "--rbx", "memory-export", "--prepare"],
+                              env=env, capture_output=True, check=True, timeout=30)
+        self.assertNotIn(b"concise replies", proc.stdout + proc.stderr)
+        first = json.loads(proc.stdout)
+        self.assertEqual(first["preferences"], "created")
+        self.assertEqual(invoke("--verify", first["archive"])["pending"], 0)
+        self.assertEqual(invoke("--prepare"), first)
+        self.assertEqual(len(list(home.rglob("USER.md"))), 1)

@@ -322,8 +322,8 @@ def prepare(home, private, work):
         if not re.fullmatch(r"[a-f0-9]{64}", key):
             raise ValueError("Invalid snapshot id")
         dest = memory / "exports" / key
-        if _link(dest) or _digest(_read(dest / "manifest.json")) != key:
-            raise ValueError("Missing snapshot manifest")
+        if verify(dest)["pending"]:
+            raise ValueError("Incomplete snapshot")
         return saved
     dest = snapshot(home, private, work)
     report = verify(dest)
@@ -336,6 +336,8 @@ def prepare(home, private, work):
 
 
 def command(args):
+    if args.prepare and not (rbxpaths.FROZEN or args.installed):
+        raise rbxpaths.KitError("Use --installed to prepare this account from a source checkout.")
     home = Path.home() / "Documents/Fridae Studios" if args.installed else Path(rbxpaths.HOME_DIR)
     work = home / "work" if args.installed else Path(rbxpaths.WORK)
     private = private_dir()

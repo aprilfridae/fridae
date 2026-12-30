@@ -20,6 +20,10 @@ Verify the archive. Work in a fresh private recovery folder. Copy its `memory` s
 
 ## Prepare this installation
 
-Run `memory-export --prepare` once when switching readers, after legacy writers have stopped. For a source checkout targeting installed data include `--installed`. The command performs and verifies a fresh export. Unavailable sources or failed verification prevent a completion marker. A successful run records the archive ID and preference outcome in the private memory folder as `markdown-ready.json`. Repeat calls check the manifest and reuse the result. Use `--verify` for a fresh check of every archived byte.
+On the first installed launch, the desktop app or headless server runs `memory-export --prepare` before restoring chats or cleaning worktrees. Allow up to ten minutes for this one-time snapshot. Development and self-test launches skip it. The command verifies the complete export before creating preferences and recording the archive ID and preference outcome in the private `memory/markdown-ready.json` file.
+
+If sources are unavailable, verification fails or preparation times out, local personal notes stay unavailable for that session. Project and job files remain usable. Check `memory-export --dry-run` and resolve inaccessible sources on this host. Restart to retry. A damaged receipt or manifest needs investigation before retrying. Keep the archive and all originals.
+
+Later starts check the receipt and manifest checksum without running Python. To verify all archived bytes again, run `memory-export --verify ID` or repeat `memory-export --prepare`. A source checkout requires `--installed` for preparation because the installation and checkout share the private directory. Stop legacy writers before running preparation manually.
 
 A missing USER.md can be seeded from explicit global house rules. Existing files stay intact. The result is `review` when sources conflict, contain unsafe content, exceed 4 KiB or 40 lines, or would revive deleted rules. Review those records in the private export. The command never writes project files, infers a profile or treats a previous job’s history as instructions. Local snapshots stay on their original host.
