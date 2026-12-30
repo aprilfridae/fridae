@@ -15,3 +15,4 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 ## Decisions
 
 - 2026-12-29 — Use short, directly read Markdown files. Keep personal data and backups outside Git. Export before switching readers because the old database and Markdown can hold different information.
+- 2026-12-29 — Keep attempt history and cumulative costs together in local and paired job reports so retries retain both records. Verify dispatch limits and stale reports with the manager tests.

@@ -2041,6 +2041,10 @@ fn commit_pre_check_started(root: &Path, id: &str, pc: &PreCheckResult) {
     });
 }
 
+pub(crate) fn job_id_for_notes(chat: &str) -> Option<String> {
+    lock(&STATE).routines.iter().find(|r| r.running_chat_id.as_deref() == Some(chat)).map(|r| format!("{:?}/{}", r.agent_id, r.id))
+}
+
 fn routine_still_owns_chat(routine_id: &str, chat_id: &str) -> bool {
     let st = lock(&STATE);
     st.routines.iter().any(|x| x.id == routine_id && x.running_chat_id.as_deref() == Some(chat_id))

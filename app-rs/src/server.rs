@@ -928,6 +928,8 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/finished-work" => paths::set_finished_work(body),
         "/api/theme-now" => crate::app_mcp::events::report_theme(body),
         "/api/user-theme" => crate::user_theme::handle_post(body),
+        "/api/user-file" => crate::memory_files::preferences(body),
+        "/api/user-file-owner" => crate::memory_files::canonical(body),
         "/api/memory" => crate::memory::api_post(body),
         "/api/memory/sync" => crate::memory::sync::handle_sync_post(crate::memory::MemoryStore::shared(), body),
         "/api/skills" => crate::skills::api_post(body),

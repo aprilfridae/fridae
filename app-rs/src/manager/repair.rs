@@ -78,6 +78,10 @@ pub(super) fn route(chat: &str, old: &verify::Proof, failed: &verify::Proof) -> 
             if let Some(why) = m.costs.hold(j) { return Err(why); }
             let Some(n) = claim(&mut j.proof, &mut j.repairs, old, failed)? else { return Ok(None) };
             m.costs.begin(j);
+            j.state = FAILED.into();
+            j.note = clamp_chars(&failed.result, 300);
+            j.restart();
+            j.at = paths::now_secs();
             j.note = j.proof.as_ref().unwrap().result.clone();
             j.state = WORKING.into();
             (j.checked, j.news, j.told) = (false, false, false);
@@ -141,6 +145,7 @@ mod tests {
         for i in 0..4 {
             git(&["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", &format!("rev{i}")]);
             let head = git(&["rev-parse", "HEAD"]);
+            workspace_ready(&j.chat);
             let sha = head.as_str();
             let proof = revision(sha);
             assert!(verify::store(&j.chat, &proof, true));
@@ -155,7 +160,11 @@ mod tests {
             assert_eq!(r.said_to(&j.chat).len(), 1 + (i + 1).min(3));
             assert_eq!(r.job(&child.id).state, WAITING);
             if i < 3 {
-                assert_eq!(r.job(&j.id).state, WORKING);
+                let current = r.job(&j.id);
+                assert_eq!(current.state, WORKING);
+                assert_eq!(current.attempts.history.len(), i + 1);
+                assert_eq!(current.attempts.history[i]["head"], sha);
+                assert_eq!(current.attempts.history[i]["state"], FAILED);
                 let message = r.said_to(&j.chat).pop().unwrap();
                 assert!(message.contains("Linux") && message.contains("Windows") && message.contains(&proof.url));
                 let saved = serde_json::to_string(&r.m()).unwrap();

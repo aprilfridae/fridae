@@ -656,12 +656,17 @@ fn inspect_candidate(
             .as_ref()
             .is_some_and(|t| path_matches(&t.path, key, &raw_str))
     }) {
-        if snap.in_use || snap.closing {
+        if snap.in_use || snap.closing || crate::manager::keeps_tree(&snap.id) {
             return CandidateAction::Keep(
                 format!("chat {} is still active in this worktree", snap.id),
                 branch,
             );
         }
+    }
+    if saved.iter().any(|(rec, t)| {
+        path_matches(&t.path, key, &raw_str) && crate::manager::keeps_tree(&rec.id)
+    }) {
+        return CandidateAction::Keep("a Bot job still owns this worktree".into(), branch);
     }
     let metadata_base = owner_base(&tree, open, saved, key, &raw_str);
     let bases = proof_bases(metadata_base.as_deref(), &managed.repo_top);

@@ -90,6 +90,41 @@ fn paired_usage_counts_once_even_when_a_worker_repeats_a_report() {
 }
 
 #[test]
+fn a_retried_remote_job_rejects_duplicate_sends_and_late_reports() {
+    let _s = serial();
+    let r = Rig::new("far-attempt");
+    let l = Laptop::new("far-attempt");
+    let j = on(&r, &l, "Package", &[]);
+    let c = raw(&j);
+    chat_started(&c, false);
+    chat_ended(&c, &Outcome::Failed, "build failed");
+    l.tells();
+    let failed = r.job(&j.id);
+    let mut stale = lent::reports().into_iter().find(|v| v["chat"] == c).unwrap();
+    assert_eq!(failed.state, FAILED);
+    message_job(&r.project, &j.id, "Retry the build.").unwrap();
+    let _ = message_job(&r.project, &j.id, "Retry the build.");
+    assert_eq!(r.said_to(&c).len(), 2);
+    chat_started(&c, false);
+    l.tells();
+    let now = r.job(&j.id);
+    assert_eq!(now.state, WORKING);
+    assert_eq!(now.attempts.history.len(), 1);
+    stale["state"] = json!("done");
+    stale["branch"] = json!("old");
+    stale["said"] = json!("stale");
+    away::hear_one(&r.project, &r.chat, &failed, &stale);
+    let later = r.job(&j.id);
+    assert_eq!(later.state, WORKING);
+    assert_ne!(later.far.as_ref().unwrap().branch, "old");
+    assert_ne!(later.far.as_ref().unwrap().said, "stale");
+    stale["state"] = json!(lent::GONE);
+    away::hear_one(&r.project, &r.chat, &failed, &stale);
+    assert_eq!(r.job(&j.id).state, WORKING);
+    drop_chat(&agents::get(&c).unwrap());
+}
+
+#[test]
 fn a_job_on_another_computer_wakes_the_bot_when_it_is_done() {
     let _s = serial();
     let r = Rig::new("far");
@@ -411,7 +446,7 @@ fn a_move_that_did_not_happen_loses_no_end() {
 }
 
 #[test]
-fn a_computer_that_lost_a_job_ends_it_in_the_end() {
+fn a_missing_report_never_proves_that_the_worker_stopped() {
     let _s = serial();
     let r = Rig::new("far-lost");
     let l = Laptop::new("far-11");
@@ -422,7 +457,9 @@ fn a_computer_that_lost_a_job_ends_it_in_the_end() {
     assert_eq!(r.job(&j.id).state, WORKING, "it may only not have said so yet");
     sleep(millis(400));
     l.tells();
-    assert!(r.job(&j.id).state == STOPPED && r.job(&j.id).note.contains("no longer knows"));
+    assert_eq!(r.job(&j.id).state, WORKING);
+    assert_eq!(shown(&r, &j.id)["attempt"]["state"], "unknown");
+    assert!(message_job(&r.project, &j.id, "Try again").is_err());
     drop_chat(&chat);
 }
 
