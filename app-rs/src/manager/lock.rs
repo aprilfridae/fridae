@@ -12,12 +12,12 @@ use crate::prelude::*;
 pub const ROLE: &str = "manager";
 
 /// Fridae's tools a manager has. A new tool is not among them until somebody puts it here.
-const TOOLS: [&str; 29] = [
+const TOOLS: [&str; 30] = [
     tools::manager::NAME, tools::scripts::NAME, tools::cron::NAME, tools::ask_bot::NAME, "ask_user", "pull_request",
     "fridae_capabilities", crate::app_mcp::exposure::TOOL_SEARCH, crate::app_mcp::exposure::TOOL_CALL,
     "chat_list", "chat_search", "chat_read", "chat_send", "chat_interrupt", "chat_update", "chat_organize", "chat_configure",
     "chat_queue", "chat_launch", "chat_handoff",
-    "project_list", "project_read", "project_create", "project_update", "project_delete",
+    "memory_file", "project_list", "project_read", "project_create", "project_update", "project_delete",
     "settings_read", "settings_update", "theme_read", "theme_set",
 ];
 
