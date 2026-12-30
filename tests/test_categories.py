@@ -126,9 +126,9 @@ class SkillFilingTests(CategoryCase):
                                   "text": "Use a spring with damping 0.8.", "category": "UX & UI"})
         self.assertFalse(res.get("isError"), res)
         self.assertTrue(os.path.isfile(os.path.join(self.know, "UI and UX", "Skills", "menu-springs", "SKILL.md")))
-        res = rbxkit_mcp.t_vault({"action": "note", "text": "Footsteps are quieter on grass.", "title": "Footsteps",
-                                  "category": "Game audio"})
-        text = res["content"][0]["text"]
+        import rbxvault
+        text = rbxvault.run("note", {"text": "Footsteps are quieter on grass.", "title": "Footsteps",
+                                     "category": "Game audio"})
         self.assertIn("Game audio", text)
         self.assertIn("new category", text)
         self.assertTrue(os.path.isfile(os.path.join(self.know, "Game audio", "Footsteps.md")))

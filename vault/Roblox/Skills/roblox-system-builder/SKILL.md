@@ -15,7 +15,7 @@ A feature is finished when its decisions are written down, the server owns every
 
 ## Inputs
 
-- The LihFolk vault (1,300+ Roblox notes) is built into rbxkit: search it with the `rbx_vault` tool (`query`), read one section with `read` + `heading`, list a folder with `list`. Where this guide says the vault note `<path>` (rbx_vault), use `rbx_vault` with that note title or folder.
+- When available, read the referenced LihFolk Markdown files directly in the Roblox folder.
 - The feature request and the existing project layout (if any).
 - Whether the project already has a data layer, remote helper and rate limiter (the Saved Inventory build provides all three).
 

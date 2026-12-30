@@ -43,7 +43,7 @@ API snapshot, which the code reads) and 12 guides in `vault/Roblox/Skills/` (`li
 each `source: LihFolk Vault V2`, `Skills/LICENSE-LihFolk.txt`; with their Luau modules, examples,
 scripts and rubrics) are from LihFolk Vault V2 by LihFolk, https://github.com/lihfolk-cy/v2-vault, licensed CC BY 4.0
 (`licenses/lihfolk-vault-LICENSE.md`).
-Changes: each guide's `SKILL.md` is now `<folder>.md` inside Fridae's one vault; guide text that pointed at the Claude Code plugin's folders now points at the `rbx_vault` tool;
+Changes: each guide's `SKILL.md` is now `<folder>.md` inside Fridae's one vault; guide text that pointed at the Claude Code plugin's folders now references local Markdown files, and
 mentions of LihFolk guides left out (because rbxkit already had one on the subject) point at rbxkit's.
 `rbxvault.py` is LihFolk's `_tools/vault.py` search, reading from rbxkit's folders, with rbxkit's section search
 added around it. Trimmed from the copy (2026-11): the generated index and router pages `INDEX.md`, `INDEX_SLIM.md`,

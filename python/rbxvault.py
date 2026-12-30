@@ -1298,7 +1298,7 @@ def cap_text(text, subheads, title, shelf, cap=READ_CAP):
     cut = cut[:cut.rfind("\n")] if "\n" in cut else cut
     note = "\n\n(This section is %s; only its first %d KB is shown." % (size_text(len(raw)), cap // 1000)
     note += (" Read one of its parts by heading instead: " + " · ".join(h for _, h in subheads)
-             + " (rbx_vault action 'read', shelf '%s', title '%s')." % (shelf, title) if subheads else ")")
+             + " (use the section heading in '%s')." % title if subheads else ")")
     return cut.rstrip() + note
 
 def s_size(p, s):

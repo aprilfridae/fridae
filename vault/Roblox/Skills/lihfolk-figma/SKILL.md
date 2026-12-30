@@ -21,7 +21,7 @@ Not this skill:
 
 ## Inputs
 
-- The LihFolk vault (1,300+ Roblox notes) is built into rbxkit: search it with the `rbx_vault` tool (`query`), read one section with `read` + `heading`, list a folder with `list`. Where this guide says the vault note `<path>` (rbx_vault), use `rbx_vault` with that note title or folder.
+- When available, read the referenced LihFolk Markdown files directly in the Roblox folder.
   - `05 UI and UX/Figma to Roblox UI - Pipeline and Handoff.md`
   - `Designing Roblox UI in Figma - Frames, Safe Areas and Tokens.md`
   - `Figma Property Mapping for Roblox UI.md`
