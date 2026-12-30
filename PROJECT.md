@@ -27,3 +27,4 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 - 2026-12-29 — Keep attempt history and cumulative costs together in local and paired job reports so retries retain both records. Verify dispatch limits and stale reports with the manager tests.
 - 2026-12-29 — Remove the personal Knowledge graph and its note picker. Opening Overview and typing @ must never scan personal notes. Keep the project graph, file mentions and explicit chat links.
 - 2026-12-30 — Omit wall-clock time from the tracked UI manifest to avoid rebuild-only merge conflicts. Check it in CI and verify that LAN sync still uses runtime file times to reject older updates.
+- 2026-12-30 — Save the latest user or lead request in private Markdown job notes on headless Linux CLI workers. A transfer can happen before the first reply. Keep manual edits, decisions and verified results, and reject unrelated senders. Check all four providers and paired restarts.
