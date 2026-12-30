@@ -219,7 +219,7 @@ Not taken: T3 Code's name, wordmark, logos, icons, artwork and its own branded t
 out of the MIT licence. Fridae is not affiliated with or endorsed by T3 Tools Inc. The icons in these windows
 are drawn for Fridae.
 
-## The front end's screens (`ui/src`, `ui/app.js`, `ui/graph3d.js`)
+## The front end's screens (`ui/src`, `ui/app.js`)
 
 - **Preact** 11.2.0 by Jason Miller and contributors, https://github.com/preactjs/preact, MIT
   (`licenses/preact-LICENSE.txt`, also `ui/vendor/preact/LICENSE`). `ui/vendor/preact/` is a trimmed copy of the npm
@@ -231,12 +231,6 @@ are drawn for Fridae.
   `ui/src` into `ui/app.js` and `ui/app.css` when the app is built (`ui/build.py`); it is not part of the built app.
 
 Both were checked against the npm registry's sha512 when they were added (2026-11-26).
-
-- **Three.js** 0.187.0 by the three.js authors, https://github.com/mrdoob/three.js, MIT
-  (`licenses/three-LICENSE.txt`, also `ui/vendor/three/LICENSE`). `ui/vendor/three/` holds its built modules
-  `three.module.js` and `three.core.js` and the add-on `addons/OrbitControls.js`, unchanged. They are bundled with
-  Overview's 3D views (`ui/src/graph3d`) into `ui/graph3d.js`, which ships with the app and is loaded the first time
-  a 3D view opens.
 
 - **pele** 1.13.0 by kepano (Obsidian), https://github.com/obsidianmd/pele, MIT
   (`licenses/pele-LICENSE.txt`, also `ui/vendor/pele/LICENSE`). `ui/vendor/pele/pele.js` is the npm package's built
@@ -252,7 +246,6 @@ used under Creative Commons Attribution (CC BY 3.0), their makers' credit lines 
 - Chat: "chat" by NAPISAH, from the Noun Project (icon 7131528)
 - Shorts: "Video" by Pandu Bramantyo, from the Noun Project (icon 8366835), cropped to the symbol and colored to match the theme
 - Changes: "change" by Adrien Coquet, from the Noun Project (icon 1766505)
-- 3D Overview / Knowledge: "Info" by Paul Jessop, from the Noun Project (icon 1929135)
 - Usage: "graph chart" by Saeful Muslim, from the Noun Project (icon 1258526)
 - Settings: "Settings" by Win Ningsih, from the Noun Project (icon 8502052)
 - Agents: "agent" by Singlar, from the Noun Project (icon 6892250)

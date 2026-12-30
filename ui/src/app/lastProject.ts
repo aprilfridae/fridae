@@ -1,5 +1,5 @@
 /* The two projects the user was in last, for the key that goes back and forth between them. "" is chats with no project;
-   pages that belong to no project (Overview, a new project's page) do not count as leaving one. */
+   the new project page does not count as leaving one. */
 import { store } from "../store";
 
 const KEY = "fridae_last_projects";

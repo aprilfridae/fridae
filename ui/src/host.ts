@@ -6,7 +6,6 @@ export type Host = {
   closePops(): void;
   closeProject(): void;
   loadProjects(): Promise<void>;
-  showAll(): void;
   showNewProject(): void;
   setView(view: string): void;
   showProject(path: string, tab?: string): void;
