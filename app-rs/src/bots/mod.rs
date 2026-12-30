@@ -260,6 +260,9 @@ pub fn ready(id: &str) -> bool { one(id, Service::ready) == Some(true) }
 /// The service new Bots live on: the one the user picked, else the first that works.
 pub fn new_on() -> Option<String> { read(|all| all.new_on().map(|s| s.id.clone())) }
 /// Whether it is a program on this computer.
+pub(crate) fn supported_local_cli(id: &str) -> bool {
+    one(id, |s| s.via.is_empty() && s.program.as_ref().is_some_and(cli::Program::supported_cli)) == Some(true)
+}
 pub fn runs_here(id: &str) -> bool { one(id, |s| s.program.is_some()) == Some(true) }
 /// The service that does what needs a browser or the user's accounts.
 pub fn lead() -> Option<String> { read(|all| all.lead().map(|s| s.id.clone())) }
