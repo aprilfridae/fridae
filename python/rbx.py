@@ -15,7 +15,6 @@
   economy   simulate progression numbers or a drop table from a JSON file
   market    look up live Roblox experiences (public data)
   promo     vertical promo videos: probe clips, render, check (needs the promo engine)
-  rag       the knowledge index: its local search service, setup steps and check
   where     print the paths the kit uses
   upkeep    check the user's notes and write a report to <notes>/upkeep/YYYY-MM-DD.md
 """
@@ -238,7 +237,6 @@ def main(argv=None):
         "rbxmarket": "market",
         "rbxresearch": "research",
         "rbxpromo.cli": "promo",
-        "rbxrag.cli": "rag",
         "rbxupkeep": "upkeep",
         "rbxskills": "skills",
         "rbxcodemap": "codemap",
@@ -262,7 +260,6 @@ def main(argv=None):
         "market": "look up live Roblox experiences (public data)",
         "research": "research tools",
         "promo": "vertical shorts & promo videos: probe clips, render, style guides, schedule",
-        "rag": "the knowledge index: its local search service, setup steps and check",
         "upkeep": "check the user's notes and write an upkeep report",
         "skills": "the user's skills, for every AI: catalog, list, load, read, import, pending, decide, index",
         "codemap": "build and query the project code map",

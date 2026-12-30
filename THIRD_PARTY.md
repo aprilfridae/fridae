@@ -123,34 +123,6 @@ kit's commands (a shell, files) are not there; the rest is unchanged, and files 
 (`muse/README.md`). When it is used, `uv` fetches `cryptography`, `websockets` and, for pairing, `bless` (MIT) from PyPI. Using
 Muse this way is under Meta's Gadget SDK Terms (gadgets.muse.ai/sdk-terms): personal use, with the user's own token and account.
 
-## Knowledge index (`rbxrag/`)
-
-Bundled in the app's tools (each keeps its own licence; the licence files ship inside the bundle with each
-package's metadata):
-
-- **FastEmbed** by Qdrant (Apache-2.0, https://github.com/qdrant/fastembed): dense, sparse (bm25) and reranking
-  models run locally.
-- **qdrant-client** (Apache-2.0, https://github.com/qdrant/qdrant-client): talks to the Qdrant service in Heavy.
-  It brings **grpcio** (Apache-2.0), **protobuf** (BSD-3-Clause), **pydantic** (MIT), **httpx** (BSD-3-Clause),
-  **h2** (MIT) and **portalocker** (BSD-3-Clause).
-- **ONNX Runtime** by Microsoft (MIT, https://github.com/microsoft/onnxruntime): runs the models on the CPU. Its
-  third-party notices ship beside it (`onnxruntime/ThirdPartyNotices.txt`).
-- **Tokenizers** by Hugging Face (Apache-2.0, https://github.com/huggingface/tokenizers) and **huggingface_hub**
-  (Apache-2.0) with **hf-xet** (Apache-2.0): counting tokens, and fetching the models at setup.
-- **py-rust-stemmers** by Qdrant (MIT, https://github.com/qdrant/py-rust-stemmers), **mmh3** (MIT),
-  **loguru** (MIT) and **tqdm** (MPL-2.0 and MIT): used by FastEmbed's bm25 and its logging.
-
-Downloaded at setup, only when the user presses that step's button, not bundled:
-
-- **Models** from Hugging Face into the app's own `rag/models` folder: `BAAI/bge-small-en-v1.5` (MIT; FastEmbed
-  fetches Qdrant's quantized ONNX copy, `Qdrant/bge-small-en-v1.5-onnx-Q`) for Light; `Qdrant/bm25` (Apache-2.0) and
-  `BAAI/bge-reranker-base` (MIT) for Heavy.
-- **Qdrant** (Apache-2.0, https://github.com/qdrant/qdrant): the release binary, pinned with its SHA-256, into the
-  app's own `rag/bin` folder (Heavy).
-- **Ollama** (MIT, https://github.com/ollama/ollama): the user's own app in `~/Applications`, installed only when
-  none is there (Heavy). Fridae never stops, updates or removes it. Its `mxbai-embed-large` model (Apache-2.0,
-  by Mixedbread) is pulled through Ollama.
-
 ## Code map (`rbxcodemap.py`)
 
 Every project's code map is built by **Graphify** (https://github.com/Graphify-Labs/graphify, the `graphifyy` package,
