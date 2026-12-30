@@ -246,6 +246,10 @@ fn hear_one(seat: &str, lead: &str, j: &Job, r: &Value) {
         for w in r.items("wrote").filter(|w| w[0].as_u64().is_some_and(|at| at > was)) { m.events_of_words(&id, &title, w[1].as_str().unwrap_or("")); }
         let you = r.uint("you") > was;
         if you || state == WORKING { m.began(&id, you); }
+        if let Some(x) = m.jobs.iter_mut().find(|x| x.id == id) {
+            x.proof = serde_json::from_value(r["verification"].clone()).ok();
+            if state == WORKING && x.proof.is_some() { x.note = clamp_chars(r.text("note"), 300); }
+        }
         if state == WORKING { return false; }
         let (why, closed) = (clamp_chars(r.text("note"), 300), r["closed"] == true);
         let news = r.uint("end") > was && !closed;

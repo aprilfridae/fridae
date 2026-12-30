@@ -231,7 +231,7 @@ pub fn list_scripts(project: &Path) -> (Vec<ProjectScript>, Option<&'static str>
 }
 
 /// Scripts for a worktree run: use the worktree's own config if it has one, with local scripts keyed by the project.
-fn list_scripts_for(project: &Path, worktree_folder: &Path) -> (Vec<ProjectScript>, Option<&'static str>) {
+pub(crate) fn list_scripts_for(project: &Path, worktree_folder: &Path) -> (Vec<ProjectScript>, Option<&'static str>) {
     let repo_dir = if has_config(worktree_folder) { worktree_folder } else { project };
     list_scripts_in(repo_dir, project)
 }

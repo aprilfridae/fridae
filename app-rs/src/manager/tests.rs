@@ -1147,7 +1147,8 @@ fn a_chat_taken_back_is_the_users_and_goes_on() {
     a.set_running_for_test(true);
     assert_eq!(post(&r, json!({"action": "give_back", "chat": j.chat}))["ok"], true);
     assert!(a.is_working() && !a.is_closed() && r.m().jobs.iter().all(|x| x.id != j.id));
-    assert_eq!(r.job(&next.id).state, WORKING, "nothing waits for what the Bot no longer has");
+    assert_eq!(r.job(&next.id).state, STOPPED, "taking back a chat cannot count as passing verification");
+    assert!(r.job(&next.id).chat.is_empty() && r.job(&next.id).note.contains("Payments"));
     assert!(r.m().events[0].text.contains("took the chat \"Payments\" back"), "{:?}", r.m().events);
     // how it ends is no news to the Bot any more
     lock(&SAID).clear();
@@ -1159,6 +1160,7 @@ fn a_chat_taken_back_is_the_users_and_goes_on() {
     assert_eq!(post(&r, json!({"action": "give_back", "chat": j.chat}))["error"], "There is no job with that chat.");
     assert_eq!(post(&r, json!({"action": "give_back"}))["ok"], false);
     // the Bot gives one back itself, by the job
+    let next = r.start("Other work", &[]);
     let lead = agents::get(&r.chat).unwrap();
     lead.set_running_for_test(true);
     let own = own_job(&r.project, "", "Mail", "mail", WORKING, "").unwrap();
@@ -1336,4 +1338,73 @@ fn a_bot_with_a_job_of_its_own_has_every_tool_and_no_word_of_handing_out() {
     lead.set_running_for_test(false);
     a.set_running_for_test(false);
     remove_one(&m.seat());
+}
+
+#[test]
+fn acknowledgement_cannot_substitute_for_passing_checks() {
+    let _s = serial();
+    let r = Rig::new("proof");
+    let first = r.start("First", &[]);
+    let next = r.start("Second", &[&first.id]);
+    change(&r.project, |m| {
+        let j = &mut m.jobs[0];
+        j.state = FAILED.into();
+        j.proof = Some(verify::Proof { state: "failed".into(), ..Default::default() });
+    });
+    assert!(!set_job(&r.project, &first.id, DONE, None));
+    chat_closed(&first.chat);
+    assert_eq!(r.job(&next.id).state, WAITING);
+    assert!(!drop_job(&r.project, &first.id));
+    let saved = serde_json::to_string(&r.m()).unwrap();
+    let mut m: Manager = serde_json::from_str(&saved).unwrap();
+    m.jobs[0].checked = true;
+    m.jobs[0].state = DONE.into();
+    assert!(!m.ready(&m.jobs[1]));
+    m.jobs[0].proof.as_mut().unwrap().state = "passed".into();
+    assert!(m.ready(&m.jobs[1]));
+}
+
+#[test]
+fn failing_project_check_blocks_a_real_worker_until_a_new_pass_and_lead_review() {
+    let _s = serial();
+    let r = Rig::new("real-check");
+    let first = r.start("Implement", &[]);
+    let second = r.start("Integrate", &[&first.id]);
+    let a = agents::get(&first.chat).unwrap();
+    let script = Path::new(&r.project).join("fridae.json");
+    let check = |code: i32| {
+        fs::write(&script, json!({"scripts":[{"name":"Verify","command":format!("exit {code}")}]}).to_string()).unwrap();
+        a.put("changes", json!({"files":[{"path":"main.rs"}]}));
+        chat_ended(&first.chat, &Outcome::Done, "It passed");
+    };
+    check(1);
+    until("failed command", || r.job(&first.id).state == FAILED);
+    assert_eq!(r.job(&second.id).state, WAITING);
+    assert!(r.job(&first.id).note.contains("Verification failed"), "{:?}", r.job(&first.id));
+    chat_started(&first.chat, false);
+    check(0);
+    until("verified", || r.job(&first.id).state == DONE);
+    assert_eq!(r.job(&second.id).state, WAITING);
+    until("lead receives pass", || r.job(&first.id).told);
+    chat_ended(&r.chat, &Outcome::Done, "Reviewed");
+    assert_eq!(r.job(&second.id).state, WORKING);
+}
+
+#[test]
+fn missing_suite_blocks_a_code_change_and_stale_completion_cannot_replace_a_retry() {
+    let _s = serial();
+    let r = Rig::new("missing-check");
+    let first = r.start("Change", &[]);
+    let next = r.start("Later", &[&first.id]);
+    assert!(!set_job(&r.project, &first.id, DONE, None));
+    agents::get(&first.chat).unwrap().put("changes", json!({"files":[{"path":"main.rs"}]}));
+    chat_ended(&first.chat, &Outcome::Done, "Ready");
+    until("missing check", || r.job(&first.id).state == FAILED);
+    let mut stale = r.job(&first.id).proof.unwrap();
+    assert!(stale.result.contains("No test found"));
+    chat_started(&first.chat, false);
+    stale.state = "passed".into();
+    assert!(!verify::store(&first.chat, &stale, false));
+    assert_eq!(r.job(&first.id).state, WORKING);
+    assert_eq!(r.job(&next.id).state, WAITING);
 }
