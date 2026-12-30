@@ -728,13 +728,13 @@ fn a_manager_has_every_schedule_of_its_project_and_no_other() {
 
     // a job it makes belongs to the project and is told in its chat, however it was asked
     let mine = made(&lead, json!({"name": "Weekly look", "schedule": "every monday 9am", "prompt": "Look.", "project": crate::app_mcp::project_id(&r.project)}));
-    assert!(projects::same(mine["project"].as_str().unwrap(), &r.project) && mine["chat_id"] == r.chat.as_str() && mine["ai"] == "claude" && mine["next_run"].as_str().unwrap().ends_with(" 09:00"), "{mine}");
+    assert!(projects::same(mine["project"].as_str().unwrap(), &r.project) && mine["chat_id"] == r.chat.as_str() && mine["ai"] == "claude" && mine["next_run"].is_null() && mine.text("availability").contains("headless Linux"), "{mine}");
     assert_eq!(err(&call(&lead, "cronjob", json!({"action": "create", "name": "x", "prompt": "y", "project": elsewhere.project}))).0, "capability_denied");
 
     // the sidebar has each under its Bot: the paused one without a next time, and nothing of what it is asked to do
     let due = |id: &Value| api_get()["due"].as_array().unwrap().iter().find(|d| d["id"] == *id).cloned().unwrap();
     let d = due(&mine["id"]);
-    assert!(d["name"] == "Weekly look" && d["project"] == r.project.as_str() && d["chat"] == r.chat.as_str() && d["next"].as_f64().unwrap() > paths::now_secs() && d["last"].is_null() && d["ok"] == true && d["running"] == false, "{d}");
+    assert!(d["name"] == "Weekly look" && d["project"] == r.project.as_str() && d["chat"] == r.chat.as_str() && d["next"].is_null() && d["last"].is_null() && d["ok"] == true && d["running"] == false, "{d}");
     assert!(d.get("prompt").is_none() && due(&other["id"])["project"] == elsewhere.project.as_str(), "{d}");
 
     let mix = call(&lead, "cronjob", json!({"action": "create", "name": "x", "prompt": "y", "context_from": [other["id"]]}));
