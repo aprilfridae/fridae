@@ -79,6 +79,7 @@ pub(crate) fn uncertain(chat: &str, reason: &str) -> String {
     )
 }
 
+pub(crate) mod progress;
 #[cfg(target_os = "linux")]
 pub(crate) mod desktop;
 

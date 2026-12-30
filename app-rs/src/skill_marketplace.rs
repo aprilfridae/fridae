@@ -617,7 +617,7 @@ fn infer_hermes_category(segs: &[&str]) -> String {
 }
 
 fn validate_github_segment(seg: &str, label: &str) -> Result<String> {
-    if !crate::vault_sync::github_name_ok(seg) {
+    if !github_name_ok(seg) {
         bail!("Invalid GitHub {label} `{seg}`.");
     }
     Ok(seg.into())
@@ -695,11 +695,34 @@ fn validate_github_https_parts(url: &str, allow_api_and_objects: bool) -> Result
 
 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| rc::http_client(HTTP_TIMEOUT_SECS).max_redirects(0).build().into());
 
+/// Whether this can be an owner or a repository on GitHub.
+fn github_name_ok(s: &str) -> bool {
+    (1..=100).contains(&s.len()) && !s.starts_with('.') && !s.ends_with('.') && !s.contains("..") && s.is_plain("-_.")
+}
+
+type Page = ureq::http::Response<ureq::Body>;
+
+/// The page at `url`. GitHub's redirects are followed by hand: `check` sees every address before `ask` calls it.
+fn follow(url: &str, most: usize, too_many: &str, check: impl Fn(&str) -> Result, ask: impl Fn(&str) -> Result<Page>) -> Result<Page> {
+    let mut current = url.to_string();
+    let mut hops = 0;
+    loop {
+        let page = ask(&current)?;
+        let status = page.status().as_u16();
+        if !matches!(status, 301 | 302 | 303 | 307 | 308) { return Ok(page); }
+        if hops == most { return Err(too_many.into()); }
+        hops += 1;
+        let to = page.headers().get("location").and_then(|v| v.to_str().ok()).ok_or_else(|| format!("Redirect ({status}) missing Location header."))?;
+        check(to)?;
+        current = to.to_string();
+    }
+}
+
 /// Bounded HTTPS GET against strictly validated GitHub hosts, manually checking every redirect hop.
 fn fetch_github_bytes(url: &str, accept: &str, max_bytes: usize, allow_api: bool) -> Result<(u16, Vec<u8>)> {
     validate_github_https_parts(url, allow_api)?;
     let again = |to: &str| validate_github_https_parts(to, true).map(drop);
-    let mut page = crate::vault_sync::follow(url, MAX_REDIRECTS, "Too many HTTP redirects while fetching from GitHub.", again, |at| {
+    let mut page = follow(url, MAX_REDIRECTS, "Too many HTTP redirects while fetching from GitHub.", again, |at| {
         let mut req = AGENT.get(at).header("User-Agent", USER_AGENT).header("Accept", accept);
         if allow_api && at.starts_with("https://api.github.com/") {
             req = req.header("X-GitHub-Api-Version", "2022-11-28");

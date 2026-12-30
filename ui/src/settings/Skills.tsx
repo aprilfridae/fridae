@@ -1,17 +1,15 @@
 import { Fold } from "./Fold";
 /* Settings, Skills: import/tidy actions, overlapping skill/note decision cards, and searchable skills library. */
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { api } from "../api";
-import { Switch } from "../ui/Switch";
+import { useEffect, useLayoutEffect, useMemo, useState } from "preact/hooks";
 import { useStore } from "../store";
-import { ago, listen } from "../util";
+import { ago } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { SearchBar } from "../sidebar/SearchBar";
 import { Pin, ScriptsMark } from "../ui/icons";
 import { shown } from "./state";
-import { loadSkills, SK_APPLIES, SK_OWNER, changed, sk, skAcceptAll, skCheckNotes, skDecide, skFrom, skHeadline, skHome, skImport, skLabels, skOpen, skPinned, skSideInfo, skSortedClose, skSortedShown } from "./skills-data";
+import { SK_APPLIES, SK_OWNER, changed, sk, skAcceptAll, skCheckNotes, skDecide, skFrom, skHeadline, skHome, skImport, skLabels, skOpen, skPinned, skSideInfo, skSortedClose, skSortedShown } from "./skills-data";
 import { remember, remembered } from "../saved";
 
 function Side(p: { tag: string; name: string; who?: string; desc?: string; where?: string; whereTitle?: string; scripts?: boolean; children?: ComponentChildren }) {
@@ -110,72 +108,6 @@ function Decisions() {
       </div>
     </section>
   );
-}
-
-type VaultStatus = {
-  installed: boolean; auto_update: boolean; installed_short: string | null; latest_short: string | null;
-  categories: { name: string; count: number }[]; skill_count: number; update_available: boolean; busy: boolean; error?: string | null;
-};
-
-export function VaultLibrary() {
-  const [st, setSt] = useState<VaultStatus | null>(null);
-  const [error, setError] = useState("");
-  const [action, setAction] = useState(""), [failure, setFailure] = useState("");
-  const [removing, setRemoving] = useState(false);
-  const busy = !!action || !!st?.busy;
-  const revision = useRef<string | undefined>(undefined);
-  const request = async () => {
-    try {
-      const r = await api("/api/vault-sync");
-      if (r && r.ok !== false) { setSt(r); setError(""); }
-      else setError(r?.error || "Could not load Fridae Vault status.");
-    } catch { setError("Could not reach Fridae."); }
-  };
-  useEffect(() => { void request(); }, []);
-  useEffect(() => {
-    if (!st?.busy) return;
-    const id = window.setInterval(() => { void request(); }, 3000);
-    return () => window.clearInterval(id);
-  }, [st?.busy]);
-  useEffect(() => {
-    if (!st) return;
-    const next = st.installed ? (st.installed_short || "") : "";
-    if (revision.current !== undefined && revision.current !== next && !action) void loadSkills(true);
-    revision.current = next;
-  }, [st]);
-  useEffect(() => listen(window, "vault_sync focus", () => { void request(); }), []);
-  const run = async (action: string, enabled?: boolean) => {
-    if (busy) return;
-    setAction(action); setFailure(""); setRemoving(false);
-    try {
-      const r = await api("/api/vault-sync", { action, enabled });
-      if (!r || r.ok === false) setFailure(r?.error || "Could not update Fridae Vault.");
-      else if (["install", "update", "uninstall"].includes(action)) void loadSkills(true);
-    } catch { setFailure("Could not reach Fridae. Try again."); }
-    finally { await request(); setAction(""); }
-  };
-  const update = st?.update_available;
-  return <Group id="set-fridae-vault" title="Library updates">
-    <SettingsRow title="Managed skills" desc={!st ? (error ? "" : "Loading…") : st.installed
-      ? `${st.skill_count} skills across ${st.categories.length} categories · ${st.installed_short} · ${update ? "Update available (" + st.latest_short + ")" : "Up to date"}`
-      : "Download the official skill library. Personal notes and custom skills stay separate."}
-      ctl={!st ? error && <button class="pill sm" onClick={() => request()}>Retry</button> : !st.installed
-        ? <button class="pill main" disabled={busy} onClick={() => run("install")}>{busy ? "Installing…" : "Download skills"}</button>
-        : removing ? <>
-          <button class="pill sm danger" disabled={busy} onClick={() => run("uninstall")}>Remove managed skills</button>
-          <button class="pill sm" onClick={() => setRemoving(false)}>Cancel</button>
-        </> : <>
-          <button class={update ? "pill main" : "pill sm"} disabled={busy} onClick={() => run(update ? "update" : "check")}>
-            {action === "check" ? "Checking…" : action === "update" ? "Updating…" : update ? "Update now" : "Check for updates"}
-          </button>
-          <button class="pill sm" disabled={busy} onClick={() => setRemoving(true)}>{action === "uninstall" ? "Removing…" : "Remove"}</button>
-        </>}>
-      {(failure || error || st?.error) && <p role="alert" class="sr-status rm-error">{failure || error || st?.error}</p>}
-    </SettingsRow>
-    {st?.installed && <SettingsRow title="Keep updated automatically" labelFor="vault-auto"
-      desc="Checks aprilfridae/fridae-vault on launch and every 6 hours, updating managed vault skills silently."
-      ctl={<Switch id="vault-auto" on={st.auto_update} disabled={busy} onChange={on => run("set_auto_update", on)} />} />}
-  </Group>;
 }
 
 export function Skills() {

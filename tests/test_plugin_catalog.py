@@ -23,7 +23,7 @@ class PluginCatalog(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "source"
             shutil.copytree(ROOT, base)
-            for name in ("../other", "vault", "settings", "general", "constructor", "a/b"):
+            for name in ("../other", "roblox", "settings", "general", "constructor", "a/b"):
                 self.cli(base, "new", name, ok=False)
             self.cli(base, "new", "field-notes")
             self.cli(base, "check", ok=False)

@@ -50,7 +50,7 @@ def kb_dir():
     return KB if KB != _KB_AT_START else guides_dir()
 
 def has_guides():
-    return rbxpaths.plugin_enabled("vault", "guides") and os.path.isdir(kb_dir())
+    return os.path.isdir(kb_dir())
 
 def stem(w):
     n = len(w)

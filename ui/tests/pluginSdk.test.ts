@@ -13,7 +13,7 @@ test("the marketplace uses the same SDK registry as the host", () => {
   }
 });
 test("SDK verifies toggle ownership and supports row and command controls", () => {
-  const plugin=plugins.find(p=>p.id==="vault")!;
+  const plugin=plugins.find(p=>p.id==="shorts")!;
   const broken=definePlugin(plugin.manifest,{...plugin,settings:()=>[group("Test",toggle("studioLogs","Wrong owner"))]});
   assert.throws(()=>broken.settings({ready:true,paused:false}), /studioLogs/);
   assert.equal(group("Example",row("Hello"),action("Test","Run",command("run"))).children.length,2);

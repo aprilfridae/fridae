@@ -24,7 +24,7 @@ A clean-room Rust + Preact fork of [T3 Code](https://github.com/pingdotgg/t3code
 
 [Plugin SDK and quickstart](official-plugins/README.md) · [TypeScript controls](official-plugins/sdk/index.ts) · [Rust backend](official-plugins/sdk/backend.rs)
 
-Create a working plugin with `python3 official-plugins/plugin.py new field-notes`. The generator gives you a manifest, a Settings page and a native command handler. Vault, Roblox and Shorts use the same SDK.
+Create a working plugin with `python3 official-plugins/plugin.py new field-notes`. The generator gives you a manifest, a Settings page and a native command handler. Roblox and Shorts use the same SDK.
 
 ## Pull request follow-up
 

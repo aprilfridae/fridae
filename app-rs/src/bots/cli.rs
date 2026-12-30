@@ -493,7 +493,7 @@ fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut
     let submitted = || {
         if let Some(what) = pending { remember(chat, &s.id, Some((&o.session, &what, scope.as_deref()))); }
     };
-    let got = run(&o, &s.name, &text, set.leads, over, hear, &mut gone, delivery, submitted);
+    let got = run(&o, &s.name, &text, set.leads, over, hear, &mut gone, delivery, submitted, guarded.then_some(chat));
     o.live.touch();
     // (one that ends has closed its output a moment before the system says that it ended)
     if gone || matches!(got, Err(_) | Ok(Came::Stopped)) && o.live.exited() {
@@ -503,7 +503,7 @@ fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut
 }
 
 /// `gone`: the process is of no use any more.
-fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard), gone: &mut bool, delivery: &mut Delivery, submitted: impl FnOnce()) -> Result<Came> {
+fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard), gone: &mut bool, delivery: &mut Delivery, submitted: impl FnOnce(), server_chat: Option<&str>) -> Result<Came> {
     let mut lost = || { *gone = true; why(&No::Gone, name, &[], &o.live) };
     if !o.live.drain() { *delivery = Delivery::LostBeforeWrite; return Err(lost()); }
     let rx = o.live.lines();
@@ -526,21 +526,32 @@ fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, h
         hear(Heard::Out(out));
     };
     let (mut heard, mut stopping, mut calls) = (Instant::now(), None::<Instant>, Announced::default());
+    let mut activity = server_chat.map(|chat| (chat, crate::cli_bot::progress::Activity::default()));
     let answer = loop {
         if stopping.is_none() && over() {
             let _ = o.live.write(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": o.session}}));
             stopping = Some(Instant::now());
         }
         if stopping.is_some_and(|t| t.elapsed() > STOPS) { o.live.kill(); return Ok(Came::Stopped); }
-        if heard.elapsed() > SILENT { o.live.kill(); return Err(format!("{name} said nothing for a long time, so it was stopped. Write again and it goes on.")); }
+        if let Some((chat, clock)) = &mut activity {
+            if clock.keep_alive(chat, o.live.pid, t.tool_open(), heard.elapsed(), SILENT) { heard = Instant::now(); }
+            if stopping.is_none() && heard.elapsed() > SILENT {
+                o.live.kill();
+                return Err(format!("{name} stopped after a long wait without new output or tool progress."));
+            }
+        } else if heard.elapsed() > SILENT { o.live.kill(); return Err(format!("{name} said nothing for a long time, so it was stopped. Write again and it goes on.")); }
         let m = match rx.recv_timeout(millis(200)) {
-            Ok(line) => { heard = Instant::now(); match parse(line) { Some(m) => m, None => continue } }
+            Ok(line) => { if activity.is_none() { heard = Instant::now(); } match parse(line) { Some(m) => m, None => continue } }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => { let w = lost(); return if stopping.is_some() { Ok(Came::Stopped) } else { Err(w) }; }
         };
         match m.str("method") {
             Some("session/request_permission") if !m["id"].is_null() => { let _ = o.live.write(&permission(&m, stopping.is_none() && allows(&m["params"]["toolCall"], &o.names, leads))); }
-            Some("session/update") if m["params"]["sessionId"] == o.session.as_str() => if let Some(mut u) = calls.settled(m["params"]["update"].clone()) { known(&mut u, &o.names); pass(t.feed(&u), hear); }
+            Some("session/update") if m["params"]["sessionId"] == o.session.as_str() => {
+                let update = &m["params"]["update"];
+                if activity.as_mut().is_some_and(|(_, clock)| clock.update(update)) { heard = Instant::now(); }
+                if let Some(mut u) = calls.settled(update.clone()) { known(&mut u, &o.names); pass(t.feed(&u), hear); }
+            }
             Some(_) if !m["id"].is_null() => refuse(&o.live, &m["id"]),
             Some(_) => {}
             None if m["id"] == json!(id) => break m,

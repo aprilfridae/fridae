@@ -3,7 +3,7 @@ import { store } from "../store";
 import { PAGES } from "./nav";
 
 const LEGACY: Record<string, string> = {
-  connections: "shorts", studio: "roblox", vaultsync: "vault",
+  connections: "shorts", studio: "roblox",
   experts: "ais", permissions: "ais", images: "ais",
   github: "computers", bots: "computers", voice: "shorts", profile: "memory", learning: "memory",
   knowledge: "memory", chats: "memory", remote: "computers", tools: "computers", guide: "about",

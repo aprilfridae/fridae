@@ -1765,11 +1765,29 @@ for line in sys.stdin:
     elif how == "session/resume": say({"id": me, "result": {"modes": {"currentModeId": "ask", "availableModes": [{"id": "ask"}, {"id": "bypassPermissions"}]}}} if p["sessionId"] == "s1" else {"id": me, "error": {"code": 1, "message": "no such session"}})
     elif how == "session/prompt":
         t, s = p["prompt"][0]["text"], p["sessionId"]
+        if "quiet-fixture" in t:
+            import subprocess, time
+            task = {"sessionUpdate":"tool_call","toolCallId":"build","kind":"execute","title":"compile","status":"in_progress"}
+            up(s, task)
+            if "quiet-fixture-work" in t:
+                subprocess.run([sys.executable, "-c", "import time, os; f=open(os.devnull,'wb',buffering=0); end=time.monotonic()+4.2\nwhile time.monotonic()<end: f.write(b'x'*8192); time.sleep(0.04)"])
+            elif "quiet-fixture-noise" in t:
+                for i in range(44):
+                    print("malformed", flush=True)
+                    up("stale-session", {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":str(i)}})
+                    up(s, dict(task, timestamp=i))
+                    time.sleep(0.1)
+            else: time.sleep(4.2)
+            up(s, {"sessionUpdate":"tool_call_update","toolCallId":"build","status":"completed"})
         if "act then die" in t:
             with open(os.environ["STAND_IN_LOG"] + ".action", "a") as f: f.write("did it\n")
         if "die" in t: sys.stderr.write("out of memory\n"); sys.exit(3)
         if "slow" in t:
-            while json.loads(sys.stdin.readline()).get("method") != "session/cancel": pass
+            while True:
+                cancel = json.loads(sys.stdin.readline())
+                if cancel.get("method") == "session/cancel":
+                    log.write(json.dumps(cancel) + "\n"); log.flush()
+                    break
             say({"id": me, "result": {"stopReason": "cancelled"}}); continue
         if "write it" in t:
             up(s, {"sessionUpdate": "tool_call", "toolCallId": "t1", "kind": "other", "title": "execute", "status": "pending", "rawInput": {}})
@@ -2104,4 +2122,36 @@ fn lite_installed_program_chats_in_its_project_without_automatic_runs() {
     assert!(matches!(reply, Ok(Came::Told(t)) if t == "Hello there."));
     assert_eq!(tool.heard("session/new").last().unwrap()["params"]["cwd"], r.project);
     cli::end_chat(&m.chat);
+    manager::remove_one(&m.seat());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn server_cli_quiet_tools_need_progress_or_a_waiting_answer() {
+    let _s = serial();
+    let r = Rig::new("cli-quiet");
+    let Some(tool) = StandIn::new("Activity", "") else { return };
+    let mut s = one(&tool.id, Clone::clone).unwrap();
+    s.program.as_mut().unwrap().id = "claude-acp".into();
+    let m = manager::add_one(&r.project, "Activity", "coordinates", Some(&tool.id)).unwrap();
+    let a = agents::get(&m.chat).unwrap();
+    let say = |text: &str| cli::turn_on(&s, &m.chat, text, &|| false, &mut |_| {}, true);
+    let work = say("quiet-fixture-work");
+    a.put_question(json!({"card":"waiting","state":"open","question":"Continue?"})).unwrap();
+    let waiting = say("quiet-fixture-question");
+    let turns = std::cell::Cell::new(0);
+    let stop = || { turns.set(turns.get() + 1); turns.get() > 4 };
+    let cancelled = cli::turn_on(&s, &m.chat, "slow", &stop, &mut |_| {}, true).unwrap();
+    assert!(matches!(cancelled, Came::Stopped));
+    assert_eq!(tool.heard("session/cancel").len(), 1, "the open question must not block Stop");
+    let mut clock = crate::cli_bot::progress::Activity::default();
+    assert!(clock.keep_alive(&m.chat, 0, false, secs(3), secs(3)));
+    a.set_question("waiting", "answered", json!({})).unwrap();
+    assert!(!clock.keep_alive(&m.chat, 0, false, secs(3), secs(3)));
+    let noise = say("quiet-fixture-noise");
+    assert!(matches!(work, Ok(Came::Told(_))), "quiet child was stopped: {:?}", work.err());
+    assert!(matches!(waiting, Ok(Came::Told(_))), "answer wait was stopped: {:?}", waiting.err());
+    assert!(noise.err().is_some_and(|e| e.contains("Delivery uncertain")), "noise extended the turn");
+    assert_eq!(tool.heard("session/prompt").len(), 4, "never replay after a timeout");
+    manager::remove_one(&m.seat());
 }

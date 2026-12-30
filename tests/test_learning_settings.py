@@ -1,9 +1,4 @@
-"""The learning loop's settings as the Python tools read them (rbxpaths.setting, rbxpaths.vault_mode).
-
-The settings file is the app's config.json; the vault mode is unset on a new install, and an install that already made
-its shipped copy (Knowledge/.fridae-vault/sorted.json with shipped: true) reads as Fridae's vault. Every test points
-HOME_DIR and CONFIG at a temporary folder: the real home folder is never touched.
-"""
+"""Read legacy config keys only from an isolated test home."""
 import json
 import os
 import shutil
@@ -28,12 +23,6 @@ class LearningSettingsTests(unittest.TestCase):
 
     def put(self, data):
         with open(self.config, "w", encoding="utf-8") as f:
-            json.dump(data, f)
-
-    def sorted_record(self, data):
-        state = os.path.join(self.home, "Knowledge", ".fridae-vault")
-        os.makedirs(state, exist_ok=True)
-        with open(os.path.join(state, "sorted.json"), "w", encoding="utf-8") as f:
             json.dump(data, f)
 
     def test_setting_reads_a_key_or_its_default(self):
