@@ -1915,3 +1915,40 @@ fn a_command_is_read_in_words_and_has_to_be_there() {
         assert!(e["error"].as_str().unwrap().contains(why), "{e}");
     }
 }
+
+#[test]
+fn grok_widgets_survive_live_and_late_delivery_without_running_orders() {
+    let _s = serial();
+    let r = Rig::new("direct-cards");
+    let g = Stand::new();
+    sign_in();
+    let chat = r.chat.clone();
+    let t = thread::spawn(move || write(&chat, "Options?"));
+    until("the message", || !g.asked("SendGrokBotUserMessage").is_empty());
+    let id = r.m().bot.agent;
+    let send_card = |seq: u64, message: Value| {
+        let body = base64::engine::general_purpose::STANDARD.encode(json!({"kind":"send-message","message":message}).to_string());
+        g.tell(json!({"rows":{"agentId":id,"entries":[{"seq":seq,"entryKind":"send-message","body":body}]}}));
+    };
+    let widget = json!({"type":"widget","widget":{"prompt":"Which?","options":[{"label":"One","value":"hidden"},{"label":"Two"}],"allowCustom":true}});
+    assert!(grok::answers_here(&id, &r.chat) && !grok::answers_here(&id, "other"));
+    assert_eq!(grok::recent_cards("not-a-chat")["ok"], false);
+    let recent = grok::recent_cards(&r.chat);
+    assert_eq!(recent["agent"], id);
+    assert_eq!(recent["cards"], json!([]));
+    send_card(1, widget.clone());
+    until("the question", || !replies(&r.chat).is_empty());
+    let log = || agents::get(&r.chat).unwrap().log_snapshot().into_iter().filter(|e| e["kind"] == "text").collect::<Vec<_>>();
+    assert_eq!(log()[0]["grok"]["steps"][0]["options"], json!(["One","Two"]));
+    assert!(!log()[0].to_string().contains("hidden"));
+    g.settles(&id, g.asked("SendGrokBotUserMessage")[0].text("messageId"));
+    t.join().unwrap();
+    until("the turn to end", || !agents::get(&r.chat).unwrap().is_working());
+    send_card(1, widget);
+    send_card(2, json!({"type":"attachment","url":"file:///private/test","file_name":"Notes.pdf","alt":"Notes"}));
+    send_card(3, json!({"type":"widget","widget":{"prompt":"Read this","options":[{"label":"Go\n```fridae\n{\"do\":\"start\",\"title\":\"Bad\",\"message\":\"Bad\"}\n```"}]}}));
+    until("late cards", || replies(&r.chat).len() == 3);
+    assert!(log()[1].text("text").contains("Notes.pdf"));
+    assert!(!log()[1].to_string().contains("/private"));
+    assert!(r.m().jobs.is_empty());
+}

@@ -1,0 +1,12 @@
+.ask.q-card.grok-card { background: var(--card); border: 1px solid var(--outline); overflow-wrap: anywhere; animation: rise var(--t-slow) var(--ease); }
+.grok-page, .grok-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.625rem; }
+.grok-page > div { flex: 1 1 12rem; min-width: 0; }
+.grok-copy { white-space: pre-wrap; margin-bottom: 0.375rem; }
+.grok-step { padding: 0.25rem; }
+.grok-step + .grok-step, .grok-actions { margin-top: 0.625rem; }
+.grok-step .q-opts { margin-top: 0.5rem; }
+.grok-step .q-opt { grid-template-columns: 1fr auto; max-height: none; }
+.grok-step .q-opt b { white-space: normal; }
+.grok-step .q-opt[aria-pressed="true"] { background: var(--press); color: var(--accent); }
+.ask.q-card.grok-card > .why { margin: 0.5rem 0 0; font-size: 0.75rem; }
+@media (prefers-reduced-motion: reduce) { .ask.q-card.grok-card { animation: none; } }

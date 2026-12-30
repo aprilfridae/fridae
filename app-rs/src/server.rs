@@ -964,6 +964,15 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/rag/test" => crate::rag::test_query(body),
         "/api/marketplace" => crate::skill_marketplace::handle_post(body),
         "/api/learning/settings" => paths::set_learning_settings(body),
+        "/api/grok-cards" => match target {
+            Some(a) => {
+                let mut data = crate::bots::grok::recent_cards(&a.id);
+                crate::app_mcp::keys::global().redact_value(&mut data);
+                a.hide_secrets(&mut data);
+                data
+            }
+            None => gone(),
+        },
         "/api/chat/answer" => crate::app_mcp::tools::ask::answer(body),
         "/api/promo-styles" => promo_tab::styles(),
         "/api/first-run" => first_run::finish(),
@@ -978,6 +987,9 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
                 return Some(err_json(why));
             }
             let agent_key = target.as_ref().map(|a| a.id.as_str()).unwrap_or("");
+            if let Some(id) = body.str("grok_agent") && !crate::bots::grok::answers_here(id, agent_key) {
+                return Some(err_json("This question belongs to another Bot."));
+            }
             crate::orchestrator::RECEIPTS.check_or_record(body.str("client_request_id"), agent_key, "send", || {
                 let text = text_of("text").trim().to_string();
                 let ask = build_ask(body);
@@ -1417,7 +1429,8 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
             if is_headless_web() {
                 json!({"ok": false, "headless": true})
             } else {
-                ok_if(web_link(&text_of("url")) && paths::open_that(text_of("url")).is_ok())
+                let url = text_of("url");
+                ok_if((web_link(&url) || grok_agent_link(&url)) && paths::open_that(url).is_ok())
             }
         }
         "/api/rewind" => match (target, body["n"].as_u64()) {
@@ -1496,6 +1509,16 @@ fn may_reveal_in(path: &str, roots: &[PathBuf]) -> bool {
     if !paths::on_local_disk(path) { return false; }
     let Ok(real) = Path::new(path).canonicalize() else { return false };
     roots.iter().filter(|r| !r.as_os_str().is_empty()).filter_map(|r| r.canonicalize().ok()).any(|r| real.starts_with(r))
+}
+
+// Only the fixed Grok conversation action. No arbitrary protocol handlers.
+fn grok_agent_link(url: &str) -> bool {
+    url.strip_prefix("grokbot://app/v1/agent?id=").is_some_and(|id| {
+        id.len() == 36 && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+    })
 }
 
 fn web_link(url: &str) -> bool {
@@ -2168,6 +2191,9 @@ mod tests {
 
     #[test]
     fn only_web_pages_open_in_the_browser() {
+        let bot = "grokbot://app/v1/agent?id=11111111-2222-3333-4444-555555555555";
+        assert!(grok_agent_link(bot) && !web_link(bot));
+        assert!(!grok_agent_link(&format!("{bot}&action=open")) && !grok_agent_link("grokbot://app/v1/agent?id=.."));
         assert!(web_link("https://github.com/aprilfridae/fridae") && web_link("http://localhost:5173/x?y=1"));
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "https://", "https:///x", " https://a.b", "https://a.b c", "/Users/x", "ftp://a.b", "https://a.b\n"] {
             assert!(!web_link(bad), "{bad}");
