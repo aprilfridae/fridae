@@ -1,7 +1,7 @@
 /* Plan limits merged across local and paired computers (pace math after T3 Code, MIT; THIRD_PARTY.md). */
 import { ago, clamp, clockTime, daysAway } from "../util";
 import { caps } from "../ai";
-import { aiRank, inStats, usageId } from "./usage";
+import { aiRank, hasLimitBars, usageId } from "./usage";
 
 export type Win = { id: string; label: string; used: number; resets: number; length: number };
 export type Account = { ai: string; account: string; label: string; checked: number; error: string; windows: Win[] };
@@ -122,7 +122,7 @@ export function mergeLimitAccounts(sources: LimitSource[]): MergedAccount[] {
 
   for (const src of sources) {
     if (!src.status) continue;
-    for (const acc of limitAccounts(src.status).filter((a) => inStats(a.ai))) pushOne(src, acc, false);
+    for (const acc of limitAccounts(src.status).filter((a) => hasLimitBars(a.ai))) pushOne(src, acc, false);
     const si = src.status?.ai?.sign_in || {}, inst = src.status?.ai?.installed;
     for (const [id, info] of Object.entries<any>(si)) {
       if (!info || info.state !== "in") continue;

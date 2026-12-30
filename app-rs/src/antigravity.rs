@@ -712,6 +712,7 @@ pub(crate) fn stream_text_delta(buf: &mut String, flushed: &mut bool, piece: &st
 /// Reads one Antigravity per-message turn's stream-json events.
 #[derive(Default)]
 pub struct Turn {
+    model: Option<String>,
     texts: HashMap<i64, String>,
     shown: HashSet<i64>,
     lead_flushed: HashSet<i64>,
@@ -769,7 +770,10 @@ impl Turn {
         match e.text("event") {
             "init" => {
                 let model = e["init"].str("model").nonempty();
-                if let Some(model) = model { out.push(Out::Model(model.into())); }
+                if let Some(model) = model {
+                    self.model = Some(model.into());
+                    out.push(Out::Model(model.into()));
+                }
             }
             "step_update" => {
                 let index = step["step_index"].as_i64().unwrap_or(-1);
@@ -823,7 +827,7 @@ impl Turn {
             }
             "result" => {
                 let r = &e["result"];
-                out.push(Out::Usage(crate::usage::Turn::from_antigravity(&r["usage"])));
+                out.push(Out::Usage(crate::usage::Turn::from_antigravity(&r["usage"]).with_model(self.model.clone())));
                 let mut left: Vec<(i64, String)> = self.texts.drain().filter(|(_, t)| !t.trim().is_empty()).collect();
                 left.sort_by_key(|(i, _)| *i);
                 for (index, text) in left {

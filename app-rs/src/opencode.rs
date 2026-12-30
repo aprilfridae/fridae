@@ -2336,7 +2336,10 @@ impl Turn {
         if d.str("sessionID") != Some(session) {
             return step;
         }
-        if let Some(model) = reported_model(&d["model"]) { step.outs.push(Out::Model(model)); }
+        if let Some(model) = reported_model(&d["model"]) {
+            self.model = Some(model.clone());
+            step.outs.push(Out::Model(model));
+        }
         match e.text("type") {
             // Some models reason silently. A step starts even when no reasoning text is exposed.
             "session.step.started" | "session.step.first-token" if !self.saw_model_step => {
@@ -2435,7 +2438,7 @@ impl Turn {
 
     /// Emits final usage, context meter, and `Out::Finished` when the turn completed.
     pub fn finish(&mut self) -> Vec<Out> {
-        let mut usage = mem::take(&mut self.usage);
+        let mut usage = mem::take(&mut self.usage).with_model(self.model.clone());
         if self.cost > 0.0 {
             usage.cost = Some(self.cost);
         }

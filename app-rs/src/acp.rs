@@ -287,6 +287,7 @@ fn mode_in(options: &Value) -> Option<&str> { config_value_in(options, "mode") }
 /// Translates one ACP turn's `session/update` notifications into normalized `Out` events.
 #[derive(Default)]
 pub struct Turn {
+    model: Option<String>,
     servers: Vec<String>,
     text: String,
     thought_buf: String,
@@ -440,7 +441,10 @@ impl Turn {
                 if mode_in(&u["configOptions"]).is_some_and(|m| m != "default") {
                     self.mode_lost = true;
                 }
-                if let Some(model) = reported_model(u) { out.push(Out::Model(model.into())); }
+                if let Some(model) = reported_model(u) {
+                    self.model = Some(model.into());
+                    out.push(Out::Model(model.into()));
+                }
             }
             "current_mode_update" if u.str("currentModeId").is_some_and(|m| m != "default") => self.mode_lost = true,
             _ => {}
@@ -470,7 +474,7 @@ impl Turn {
         }
         let r = &answer["result"];
         self.generated(true, &mut out);
-        if r["usage"].is_object() { out.push(Out::Usage(usage::Turn::from_agy_acp(&r["usage"]))); }
+        if r["usage"].is_object() { out.push(Out::Usage(usage::Turn::from_agy_acp(&r["usage"]).with_model(self.model.clone()))); }
         match r.text("stopReason") {
             "end_turn" => {
                 if !(self.said || self.compacted || self.refused || self.generated_pics) && self.seen.is_empty() {

@@ -471,6 +471,7 @@ fn step(e: &Value) -> Option<(&str, &Value)> {
 /// Reads one Cursor per-message turn's stream-json events.
 #[derive(Default)]
 pub struct Turn {
+    model: Option<String>,
     said_something: bool,
     thought_buf: String,
     shown: HashSet<String>,
@@ -485,6 +486,9 @@ impl Turn {
                     out.push(Out::Conversation(id.to_string()));
                 }
                 let model = e.filled("model").unwrap_or("Auto");
+                if !crate::pricing::is_placeholder_model(model) {
+                    self.model = Some(model.to_string());
+                }
                 out.push(Out::Model(if model.eq_ignore_ascii_case("auto") { "Cursor (Auto)".to_string() } else { model.to_string() }));
             }
             "thinking" => {
@@ -500,6 +504,9 @@ impl Turn {
             }
             "assistant" => {
                 if let Some(model) = e["message"].str("model").or_else(|| e.str("model")).nonempty() {
+                    if !crate::pricing::is_placeholder_model(model) {
+                        self.model = Some(model.to_string());
+                    }
                     out.push(Out::Model(model.into()));
                 }
                 for b in e["message"].items("content") {
@@ -571,7 +578,7 @@ impl Turn {
             }
             "result" => {
                 flush_thought(&mut self.thought_buf, &mut out);
-                out.push(Out::Usage(crate::usage::Turn::from_cursor(&e["usage"])));
+                out.push(Out::Usage(crate::usage::Turn::from_cursor(&e["usage"]).with_model(self.model.clone())));
                 let failed = e["is_error"] == true || e.str("subtype").is_some_and(|s| s != "success");
                 if !failed && !self.said_something
                     && let Some(text) = e.str("result").nonblank()

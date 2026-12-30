@@ -37,7 +37,7 @@ struct CachedChatTotals { path: PathBuf, sig: (SystemTime, u64), per_chat: HashM
 const KEEP_SECS: f64 = 62.0 * 24.0 * 3600.0;
 
 /// One turn's usage, as each AI reports it.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct Turn {
     pub input: u64,
     pub output: u64,
@@ -45,12 +45,36 @@ pub struct Turn {
     pub cache_write: u64,
     pub cost: Option<f64>,
     pub session_cost: Option<f64>,
+    pub model: Option<String>,
+}
+
+fn claude_result_model(e: &Value) -> Option<String> {
+    let map = e["modelUsage"].as_object()?;
+    map.iter()
+        .filter(|(k, _)| !crate::pricing::is_placeholder_model(k))
+        .max_by_key(|(_, v)| {
+            u64_at(v, "inputTokens")
+                + u64_at(v, "outputTokens")
+                + u64_at(v, "cacheReadInputTokens")
+                + u64_at(v, "cacheCreationInputTokens")
+        })
+        .map(|(k, _)| k.clone())
 }
 
 impl Turn {
     pub fn total(&self) -> u64 { self.input + self.output + self.cache_read + self.cache_write }
     /// Nothing to log: no counts and no cost.
     pub fn is_empty(&self) -> bool { self.total() == 0 && self.cost.unwrap_or(0.0) == 0.0 }
+
+    /// Attaches a real (non-placeholder) model id if this turn does not already carry one.
+    pub fn with_model(mut self, model: Option<String>) -> Self {
+        if self.model.is_none()
+            && let Some(m) = model.filter(|m| !crate::pricing::is_placeholder_model(m))
+        {
+            self.model = Some(m);
+        }
+        self
+    }
 
     /// From Claude Code's `result` event.
     pub fn from_claude(e: &Value) -> Turn {
@@ -59,6 +83,7 @@ impl Turn {
             input: u64_at(u, "input_tokens"), output: u64_at(u, "output_tokens"),
             cache_read: u64_at(u, "cache_read_input_tokens"), cache_write: u64_at(u, "cache_creation_input_tokens"),
             cost: e["total_cost_usd"].as_f64(), session_cost: e["total_cost_usd"].as_f64(),
+            model: claude_result_model(e),
         }
     }
 
@@ -93,7 +118,22 @@ impl Turn {
     }
 
     pub fn json(&self) -> Value {
-        json!({"input": self.input, "output": self.output, "cache_read": self.cache_read, "cache_write": self.cache_write, "total": self.total(), "cost": self.cost})
+        let mut out = json!({"input": self.input, "output": self.output, "cache_read": self.cache_read, "cache_write": self.cache_write, "total": self.total(), "cost": self.cost});
+        if let Some(m) = self.model.as_deref().filter(|m| !crate::pricing::is_placeholder_model(m)) {
+            out["model"] = json!(m);
+        }
+        out
+    }
+
+    /// JSON for a turn with its effective USD cost resolved via `CostMode::Auto`.
+    pub fn resolved_json(&self, ai: &str) -> Value {
+        let mut out = self.json();
+        let (cost, estimated) = crate::pricing::resolve_turn(ai, self, crate::pricing::CostMode::Auto);
+        out["cost"] = json!(cost);
+        if estimated {
+            out["cost_estimated"] = json!(true);
+        }
+        out
     }
 }
 
@@ -122,6 +162,9 @@ fn file() -> PathBuf { paths::work("usage.jsonl") }
 #[allow(clippy::too_many_arguments)]
 fn line_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option<&str>, turn: &Turn, session: Option<&str>, tag: Option<&str>, t: f64) -> Value {
     let mut line = turn.json();
+    let (cost, estimated) = crate::pricing::resolve_turn(ai, turn, crate::pricing::CostMode::Auto);
+    line["cost"] = json!(cost);
+    if estimated { line["cost_estimated"] = json!(true); }
     if let Some(tag) = tag.nonempty() { line["tag"] = json!(tag); }
     line["t"] = json!(t);
     line["ai"] = json!(ai);
@@ -130,6 +173,25 @@ fn line_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project: Optio
     if let Some(p) = project.nonempty() { line["project"] = json!(p); }
     if let (Some(s), Some(total)) = (session, turn.session_cost) { (line["session"], line["session_cost"]) = (json!(s), json!(total)); }
     line
+}
+
+/// Fills in an offline cost estimate when a logged turn carries a known `model` but has no stored
+/// `cost`. Old turns without a `model` id and turns that already have a `cost` stay as they are.
+fn enrich_cost(mut v: Value) -> Value {
+    if v["cost"].as_f64().is_none()
+        && let Some(model) = v.str("model")
+        && let Some(est) = crate::pricing::estimate_tokens(
+            model,
+            u64_at(&v, "input"),
+            u64_at(&v, "output"),
+            u64_at(&v, "cache_read"),
+            u64_at(&v, "cache_write"),
+        )
+    {
+        v["cost"] = json!(est);
+        v["cost_estimated"] = json!(true);
+    }
+    v
 }
 
 /// Record one turn to the usage log.
@@ -165,7 +227,7 @@ pub fn record_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project:
 pub fn since(since: f64) -> Vec<Value> {
     let _guard = LOCK.lock().unwrap();
     let Ok(f) = fs::File::open(file()) else { return Vec::new() };
-    BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| parse_json(&l)).filter(|v| v.float("t") >= since).collect()
+    BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| parse_json(&l)).filter(|v| v.float("t") >= since).map(enrich_cost).collect()
 }
 
 /// Summed usage for one chat (`/api/chat-usage`), cached by log file `(mtime, len)`.
@@ -184,7 +246,7 @@ pub fn chat_total(chat: &str) -> Value {
         }
         let mut per_chat: HashMap<String, Totals> = HashMap::new();
         if let Ok(f) = fs::File::open(&path) {
-            for v in BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| parse_json(&l)) {
+            for v in BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| parse_json(&l)).map(enrich_cost) {
                 if let Some(c) = v.str("chat").filter(|c| !c.is_empty() && !is_reviewer(&v)) {
                     per_chat.entry(c.to_string()).or_default().add_value(&v);
                 }
@@ -201,7 +263,7 @@ pub fn chat_total(chat: &str) -> Value {
 #[cfg_attr(not(test), allow(dead_code))]
 fn total_of(lines: impl Iterator<Item = Value>, chat: &str) -> Value {
     let mut totals = Totals::default();
-    for v in lines.filter(|v| !chat.is_empty() && v.str("chat") == Some(chat) && !is_reviewer(v)) { totals.add_value(&v); }
+    for v in lines.filter(|v| !chat.is_empty() && v.str("chat") == Some(chat) && !is_reviewer(v)).map(enrich_cost) { totals.add_value(&v); }
     totals.json()
 }
 
@@ -410,5 +472,73 @@ mod tests {
         assert_eq!(summary["learned"]["total"], 4);
         assert_eq!(summary["learned"]["events"].as_array().unwrap().len(), 4);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn stores_model_id_and_estimates_costs_for_every_ai() {
+        // Codex / ChatGPT: estimated from gpt-5.3-codex rates ($1.75 in, $14 out, $0.175 cache read per 1M)
+        let codex = Turn { input: 100_000, output: 10_000, cache_read: 200_000, model: Some("gpt-5.3-codex".into()), ..Default::default() };
+        let l_codex = line("chatgpt", (1, None), "c1", None, &codex, None, 10.0);
+        assert_eq!(l_codex["model"], "gpt-5.3-codex");
+        assert_eq!(l_codex["cost_estimated"], true);
+        assert!((l_codex["cost"].as_f64().unwrap() - (0.175 + 0.14 + 0.035)).abs() < 1e-9);
+
+        // Gemini / Antigravity: estimated from gemini-4-neon-high ($3 in, $15 out, $0.15 cache read per 1M)
+        let gemini = Turn { input: 50_000, output: 10_000, cache_read: 100_000, model: Some("gemini-4-neon-high".into()), ..Default::default() };
+        let l_gemini = line("gemini", (1, None), "c1", None, &gemini, None, 20.0);
+        assert_eq!(l_gemini["model"], "gemini-4-neon-high");
+        assert!((l_gemini["cost"].as_f64().unwrap() - (0.15 + 0.15 + 0.015)).abs() < 1e-9);
+
+        // Cursor: estimated when model is known
+        let cursor = Turn { input: 100_000, output: 20_000, model: Some("grok-4.7-fast".into()), ..Default::default() };
+        let l_cursor = line("cursor", (1, None), "c1", None, &cursor, None, 30.0);
+        assert_eq!(l_cursor["model"], "grok-4.7-fast");
+        assert!((l_cursor["cost"].as_f64().unwrap() - (0.40 + 0.24)).abs() < 1e-9);
+
+        // OpenCode: estimated when provider reports no cost (e.g. OpenCode Go)
+        let oc = Turn { input: 200_000, output: 50_000, model: Some("opencode-go/deepseek-v4.1-flash".into()), ..Default::default() };
+        let l_oc = line("opencode", (1, None), "c1", None, &oc, None, 40.0);
+        assert_eq!(l_oc["model"], "opencode-go/deepseek-v4.1-flash");
+        assert!((l_oc["cost"].as_f64().unwrap() - (0.06 + 0.06)).abs() < 1e-9);
+
+        // Claude: keeps Claude's own reported cost even when model is also present
+        let claude = Turn { input: 100_000, output: 10_000, cost: Some(0.42), model: Some("claude-opus-4-6".into()), ..Default::default() };
+        let l_claude = line("claude", (1, None), "c1", None, &claude, None, 50.0);
+        assert_eq!(l_claude["model"], "claude-opus-4-6");
+        assert_eq!(l_claude["cost"], 0.42);
+        assert!(l_claude.get("cost_estimated").is_none());
+
+        // Unknown model: stores model id, leaves cost null rather than guessing
+        let unknown = Turn { input: 50_000, output: 10_000, model: Some("vendor/custom-unlisted-model".into()), ..Default::default() };
+        let l_unknown = line("cursor", (1, None), "c1", None, &unknown, None, 60.0);
+        assert_eq!(l_unknown["model"], "vendor/custom-unlisted-model");
+        assert!(l_unknown["cost"].is_null());
+        assert!(l_unknown.get("cost_estimated").is_none());
+
+        // Old turns without a model id stay as they are; turns with a known model and null cost get enriched on read
+        let old_without_model = json!({"t": 1.0, "ai": "chatgpt", "chat": "c1", "input": 100_000, "output": 10_000, "cache_read": 0, "cache_write": 0, "total": 110_000, "cost": null});
+        let enriched_old = enrich_cost(old_without_model.clone());
+        assert!(enriched_old["cost"].is_null(), "old turns without model id stay unestimated");
+
+        let future_priced = json!({"t": 2.0, "ai": "chatgpt", "chat": "c1", "model": "gpt-5.4", "input": 100_000, "output": 10_000, "cache_read": 0, "cache_write": 0, "total": 110_000, "cost": null});
+        let enriched_new = enrich_cost(future_priced);
+        assert!((enriched_new["cost"].as_f64().unwrap() - (0.25 + 0.15)).abs() < 1e-9);
+        assert_eq!(enriched_new["cost_estimated"], true);
+    }
+
+    #[test]
+    fn claude_result_extracts_model_from_model_usage() {
+        let e = json!({
+            "type": "result",
+            "total_cost_usd": 0.15,
+            "usage": {"input_tokens": 1000, "output_tokens": 200},
+            "modelUsage": {
+                "claude-haiku-4-5-20251001": {"inputTokens": 50, "outputTokens": 10},
+                "claude-opus-5-6": {"inputTokens": 950, "outputTokens": 190}
+            }
+        });
+        let t = Turn::from_claude(&e);
+        assert_eq!(t.model.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(t.cost, Some(0.15));
     }
 }

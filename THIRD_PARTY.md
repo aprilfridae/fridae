@@ -310,6 +310,14 @@ model under the [OpenRAIL model licence](https://huggingface.co/Supertone/supert
 The MIT notice inside the archive covers software. See the model licence for
 use restrictions. Weights are not included in this repository.
 
+## Offline API pricing and cost modes from ccusage
+
+Fridae's built-in offline model pricing table, model-ID normalization rules, and cost-mode logic
+(`app-rs/src/pricing.rs`) adapt the design and pricing catalog from **ccusage** by ryoppippi and
+contributors, https://github.com/ccusage/ccusage (https://ccusage.com/guide/cost-modes), licensed
+MIT (`licenses/ccusage-LICENSE.txt`, Copyright (c) 2025 ryoppippi). None of ccusage's Rust crates
+are vendored; Fridae maintains its own compact offline table updated with each release.
+
 ## GitHub webhook examples (tests only)
 
 `app-rs/tests/github/*.json` are example payloads from https://github.com/octokit/webhooks, licensed MIT
