@@ -58,6 +58,7 @@ mod media;
 mod bots;
 mod manager;
 mod memory;
+mod memory_files;
 mod multi_send;
 mod notes;
 mod accounts;
