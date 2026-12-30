@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
+    prelude::Fields,
     agents::{self, BUS},
     chat_tree,
     github::{self, Home, Place},
@@ -319,7 +320,9 @@ fn from_github(n: &Value, repo: &str, unread: bool, appear: u64) -> Value {
         "opened": seconds(&n["createdAt"]), "updated": seconds(&n["updatedAt"]),
         "ended": seconds(&n["mergedAt"]).max(seconds(&n["closedAt"])),
         "commits": n["commits"]["totalCount"], "files": n["changedFiles"], "add": n["additions"], "del": n["deletions"],
-        "checks": {"done": c.done, "total": c.total, "failed": c.failed},
+        "checks": {"done": c.done, "total": c.total, "failed": c.failed, "readable": !unread,
+            "green": n["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"].items("nodes")
+                .any(|v| v["conclusion"] == "SUCCESS" || v["state"] == "SUCCESS")},
         "auto": false, "held": "", "chat": "",
     })
 }
@@ -375,6 +378,10 @@ struct Seen {
 
 static SEEN: LazyLock<Mutex<HashMap<String, Arc<Seen>>>> = LazyLock::new(Default::default);
 
+pub(crate) fn observed(project: &str, number: u64, repo: &str) -> Option<Value> {
+    last_seen(project)?.pulls.iter().find(|x| x.uint("number") == number && x["repo"] == repo).cloned()
+}
+
 fn last_seen(project: &str) -> Option<Arc<Seen>> { SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(project).cloned() }
 
 /// What GitHub says of a project's requests now (or said in the last few seconds, unless `fresh`). The notes follow it,
@@ -421,6 +428,8 @@ fn ask(project: &str, place: &Place, fresh: bool) -> Result<Arc<Seen>, String> {
     let method = if v["mergeCommitAllowed"] == true { "merge" } else if v["squashMergeAllowed"] == true { "squash" } else { "rebase" };
     let seen = Arc::new(Seen { at: Instant::now(), method, total, pulls });
     SEEN.lock().unwrap_or_else(|e| e.into_inner()).insert(project.to_string(), seen.clone());
+    drop(_one);
+    for row in &seen.pulls { crate::manager::verify::observed(row); }
     for p in over {
         let place = place.clone();
         let finish = move || { after_merge(&p, Some(&place), None); };
@@ -839,7 +848,7 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 static SOON: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
 /// Look soon: a request was just opened, or waits for its checks.
-fn wake() {
+pub(crate) fn wake() {
     *SOON.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
     SOON.1.notify_all();
 }

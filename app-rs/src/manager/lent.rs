@@ -24,6 +24,8 @@ pub(crate) struct Lent {
     pub job: String,
     pub chat: String,
     pub state: String,
+    pub proof: Option<verify::Proof>,
+    pub repairs: repair::Repairs,
     pub note: String,
     /// when it last changed (ms); it only grows, so whoever reads it knows what they have heard already
     pub n: u64,
@@ -66,6 +68,23 @@ fn find(fits: impl Fn(&Lent) -> bool) -> Option<Lent> { lock(&STORE).get_or_inse
 /// Whether a chat works for a Bot on another computer.
 pub(super) fn is(chat: &str) -> bool { !chat.is_empty() && find(|l| l.chat == chat).is_some() }
 
+pub(super) fn proof(chat: &str) -> Option<verify::Proof> { find(|l| l.chat == chat)?.proof }
+
+pub(super) fn record(chat: &str, p: &verify::Proof, begin: bool) -> bool {
+    let mut changed = false;
+    note(chat, |l| {
+        if l.closed || l.state == STOPPED || (!begin && l.proof.as_ref().is_none_or(|x| x.ticket != p.ticket)) { return; }
+        let (state, why) = verify::outcome(p);
+        l.repairs.reset_if_green(p);
+        l.proof = Some(p.clone());
+        l.state = state.into();
+        l.note = why;
+        if state != WORKING { l.end = next(l.n); }
+        changed = true;
+    });
+    changed
+}
+
 pub(super) fn working(chat: &str) -> bool { find(|l| l.chat == chat && l.state == WORKING).is_some() }
 
 fn next(n: u64) -> u64 { crate::memory::now_ms().max(n + 1) }
@@ -81,7 +100,7 @@ fn note(chat: &str, f: impl FnOnce(&mut Lent)) -> bool {
 }
 
 pub(super) fn began(chat: &str, you: bool) -> bool {
-    note(chat, |l| { l.state = WORKING.into(); l.note.clear(); l.closed = false; if you { l.you = next(l.n); } })
+    note(chat, |l| { l.proof = None; l.state = WORKING.into(); l.note.clear(); l.closed = false; if you { l.you = next(l.n); } })
 }
 /// `tell`: its Bot has to hear of it.
 pub(super) fn over(chat: &str, state: &str, why: String, tell: bool) -> bool { note(chat, |l| { (l.state, l.note) = (state.into(), why); if tell { l.end = next(l.n); } }) }
@@ -108,7 +127,7 @@ pub(super) fn asks_changed(chat: &str) { if is(chat) { crate::chat_relay::jobs_c
 
 /// Work that was cut off while the app was closed.
 pub(super) fn catch_up() {
-    let working: Vec<String> = lock(&STORE).get_or_insert_with(load).iter().filter(|l| l.state == WORKING).map(|l| l.chat.clone()).collect();
+    let working: Vec<String> = lock(&STORE).get_or_insert_with(load).iter().filter(|l| l.state == WORKING && l.proof.as_ref().is_none_or(|p| p.state != "ci")).map(|l| l.chat.clone()).collect();
     for c in working { if !bots::waits(&c) && !agents::get(&c).is_some_and(|a| a.is_working()) { over(&c, STOPPED, "It ended while fridae was closed there.".into(), true); } }
 }
 
@@ -119,7 +138,7 @@ pub(crate) fn reports() -> Vec<Value> {
         let said = if l.state == WORKING { String::new() } else { agents::get(&l.chat).map(|a| a.last_reply()).unwrap_or_default() };
         let branch = agents::tree_of(&l.chat).filter(|t| !t.is_jj()).map(|t| t.branch).unwrap_or_default();
         let mut v = json!({"lead": l.lead, "job": l.job, "chat": l.chat, "state": l.state, "note": l.note, "n": l.n, "you": l.you, "end": l.end, "closed": l.closed, "wrote": l.wrote, "moved": l.moved,
-            "said": tail(&said), "branch": branch, "asks": asks_in(&l.chat).into_iter().map(|(a, _)| a).collect::<Vec<_>>()});
+            "verification": l.proof, "said": tail(&said), "branch": branch, "asks": asks_in(&l.chat).into_iter().map(|(a, _)| a).collect::<Vec<_>>()});
         crate::app_mcp::keys::global().redact_value(&mut v);
         v
     }).collect()
@@ -208,3 +227,16 @@ pub(super) fn all_for_test() -> Vec<Lent> { lock(&STORE).get_or_insert_with(load
 pub(super) fn restart_for_test() { *lock(&STORE) = None; }
 #[cfg(test)]
 pub(super) fn forget_for_test() { with(Vec::clear); }
+
+pub(super) fn reserve_repair(chat: &str, old: &verify::Proof, failed: &verify::Proof) -> Result<Option<(String,usize)>> {
+    let mut reserved = Ok(None);
+    note(chat, |l| {
+        if l.closed || !l.moved.is_empty() || !matches!(l.state.as_str(), WORKING | DONE) { return; }
+        reserved = repair::claim(&mut l.proof, &mut l.repairs, old, failed).map(|n| n.map(|n| {
+            l.note = l.proof.as_ref().unwrap().result.clone();
+            l.state = WORKING.into();
+            (l.lead.clone(), n)
+        }));
+    });
+    reserved
+}

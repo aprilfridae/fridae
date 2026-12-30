@@ -5,6 +5,8 @@
 //! `project_scripts`), not a kind of agent of its own. Kept in `private_dir()/managers.json` (0600).
 
 pub mod lock;
+pub(crate) mod verify;
+mod repair;
 #[cfg(test)]
 pub(crate) mod tests;
 mod away;
@@ -83,6 +85,8 @@ pub struct Job {
     pub rounds: u32,
     /// done, and the manager had its turn since: what comes after it may start
     pub checked: bool,
+    pub proof: Option<verify::Proof>,
+    pub repairs: repair::Repairs,
     /// its chat stopped and the manager has yet to hear of it, in a turn that went well. (Kept here, not in memory: a
     /// restart must not lose it.)
     pub news: bool,
@@ -230,7 +234,7 @@ impl Manager {
     #[cfg(test)]
     fn at_once(&self) -> usize { (if self.at_once == 0 { AT_ONCE } else { self.at_once.min(MOST_AT_ONCE) }) as usize }
     /// How many of its chats work on one computer ("": this one): each has its own limit.
-    fn working(&self, machine: &str) -> usize { self.jobs.iter().filter(|j| j.state == WORKING && j.own.is_empty() && j.machine() == machine).count() }
+    fn working(&self, machine: &str) -> usize { self.jobs.iter().filter(|j| j.state == WORKING && j.proof.as_ref().is_none_or(|p| p.state != "ci") && j.own.is_empty() && j.machine() == machine).count() }
     /// Whether it is given to a bot, and not to one of the user's AIs.
     fn by_bot(&self) -> bool { !self.by.is_empty() && self.by != "fridae" }
     /// Whether somebody answers there: one of the user's AIs, or a bot that is still connected.
@@ -238,16 +242,16 @@ impl Manager {
     /// Whether it takes the chat's turns itself.
     pub fn bot_runs(&self) -> bool { self.there && self.helped() }
 
-    /// Whether everything a job waits for is finished and looked at. (One that was dropped is no longer waited for.)
+    /// Whether everything a job waits for is finished and looked at. A missing prerequisite cannot pass.
     fn ready(&self, j: &Job) -> bool {
-        j.after.iter().all(|id| self.jobs.iter().find(|x| x.id == *id).is_none_or(|x| x.state == DONE && x.checked))
+        j.after.iter().all(|id| self.jobs.iter().find(|x| x.id == *id).is_some_and(|x| x.state == DONE && x.checked && x.proof.as_ref().is_none_or(verify::Proof::passed)))
     }
 
     /// As the page has it.
     pub fn json(&self) -> Value {
         json!({
             "project": self.project, "id": self.id, "role": self.role, "name": self.bot.name, "on": true, "chat": self.chat, "by": if self.by_bot() { &self.by } else { "fridae" }, "at_once": self.at_once(), "share": share_of(folder(&self.project)), "used": self.used, "works": self.works, "made": self.there && !self.bot.agent.is_empty(),
-            "jobs": self.jobs.iter().map(|j| { let (state, note) = j.shown(); json!({"id": j.id, "title": j.title, "chat": j.chat, "state": state, "note": note, "after": j.after, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own),
+            "jobs": self.jobs.iter().map(|j| { let (state, note) = j.shown(); json!({"id": j.id, "title": j.title, "chat": j.chat, "state": state, "note": note, "after": j.after, "verification": j.proof, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own),
                 "far": j.far.as_ref().map(|f| json!({"machine": f.machine, "name": f.name, "asleep": f.asleep}))}) }).collect::<Vec<_>>(),
             "ready": true, "there": self.bot_runs(), "asks": self.asks(), "status": self.status,
             "bot": json!({"name": self.bot.name, "state": if !self.bot_runs() { READY } else if self.bot.state.is_empty() { "new" } else { &self.bot.state }, "error": self.bot.error}),
@@ -272,6 +276,7 @@ impl Manager {
     fn began(&mut self, id: &str, you: bool) {
         if you { (self.wakes, self.heard) = (0, 0); }
         let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) else { return };
+        j.proof = None;
         if j.state == WORKING { j.note.clear(); } else { (j.state, j.at, j.note, j.checked, j.news, j.told) = (WORKING.into(), paths::now_secs(), String::new(), false, false, false); }
         if you { j.rounds = 0; }
     }
@@ -292,9 +297,13 @@ impl Manager {
         self.note(format!("The user wrote to the chat of \"{title}\" (job {id}) themselves, and it has that already: {}", if said.is_empty() { "(only files)".into() } else { format!("\"{said}\"") }));
     }
 
+    fn required(&self, id: &str) -> bool {
+        self.jobs.iter().any(|j| j.state == WAITING && j.after.iter().any(|dep| dep == id))
+    }
+
     fn trim(&mut self) {
         while self.jobs.len() > MOST_JOBS {
-            let Some(i) = self.jobs.iter().position(|j| j.state == DONE).or_else(|| self.jobs.iter().position(|j| j.state == STOPPED || j.state == FAILED)) else { break };
+            let Some(i) = self.jobs.iter().position(|j| matches!(j.state.as_str(), DONE | STOPPED | FAILED) && !self.required(&j.id)) else { break };
             self.jobs.remove(i);
         }
     }
@@ -797,7 +806,7 @@ pub fn named(name: &str) -> bool { read(|all| all.iter().any(|m| m.bot.name.eq_i
 
 /// Jobs that are down as working while their chat is not: it was cut off, or ended while nobody listened.
 fn catch_up(m: &Manager) {
-    let cut: Vec<&str> = m.jobs.iter().filter(|j| j.state == WORKING && j.own.is_empty() && j.far.is_none() && !bots::waits(&j.chat) && !agents::get(&j.chat).is_some_and(|a| a.is_working())).map(|j| j.id.as_str()).collect();
+    let cut: Vec<&str> = m.jobs.iter().filter(|j| j.state == WORKING && j.proof.as_ref().is_none_or(|p| p.state != "ci") && j.own.is_empty() && j.far.is_none() && !bots::waits(&j.chat) && !agents::get(&j.chat).is_some_and(|a| a.is_working())).map(|j| j.id.as_str()).collect();
     change(&m.seat(), |m| {
         // (a report on its way when the app closed never arrived)
         m.events.iter_mut().for_each(|e| e.told = false);
@@ -929,11 +938,20 @@ pub fn adopt(project: &str, chat: &str, by_user: bool) -> Result<Job> {
 }
 
 /// A job's chat is the user's own again: it leaves the list, stays open and goes on with what it is doing. `which`: the job,
-/// or its chat. (What was to come after it no longer waits for it, as when it is dropped.)
+/// or its chat. Waiting dependents keep their prerequisite.
 pub fn release(project: &str, which: &str, by_user: bool) -> Result<Job> {
     let gone = change(project, |m| {
         let i = m.jobs.iter().position(|j| !which.is_empty() && (j.id == which || j.chat == which || j.into == which)).ok_or("There is no job with that chat.")?;
         if m.jobs[i].chat.is_empty() && m.jobs[i].into.is_empty() { return Err("That job has no chat yet. Drop it instead."); }
+        if m.required(&m.jobs[i].id) {
+            if !by_user { return Err("A waiting job needs this result. Stop or reassign that job first."); }
+            // Taking back a chat is always allowed. It cannot implicitly approve its unfinished work.
+            let parent = m.jobs[i].clone();
+            for child in m.jobs.iter_mut().filter(|j| j.state == WAITING && j.after.contains(&parent.id)) {
+                child.state = STOPPED.into();
+                child.note = format!("The user took back {}. Confirm the result before starting a new job.", parent.title);
+            }
+        }
         let j = m.jobs.remove(i);
         if by_user { m.note(format!("The user took the chat \"{}\" back (it was your job {}). It is theirs now: send it nothing unless they ask you to.", j.title, j.id)); }
         Ok((j, m.chat.clone()))
@@ -1089,7 +1107,7 @@ pub fn rebrief(project: &str, id: &str, message: &str) -> bool {
 }
 
 pub fn drop_job(project: &str, id: &str) -> bool {
-    let had = change(project, |m| m.jobs.iter().position(|j| j.id == id).map(|i| (m.jobs.remove(i), m.chat.clone()))).flatten();
+    let had = change(project, |m| m.jobs.iter().position(|j| j.id == id && !m.required(id)).map(|i| (m.jobs.remove(i), m.chat.clone()))).flatten();
     if let Some((j, lead)) = &had { away::let_go(j, lead); pump(project); }
     had.is_some()
 }
@@ -1098,6 +1116,7 @@ pub fn drop_job(project: &str, id: &str) -> bool {
 pub fn set_job(project: &str, id: &str, state: &str, note: Option<&str>) -> bool {
     let done = change(project, |m| {
         let Some(j) = m.jobs.iter_mut().find(|j| j.id == id) else { return false };
+        if state == DONE && ((j.state == WORKING && j.own.is_empty()) || j.proof.as_ref().is_some_and(|p| !p.passed())) { return false; }
         if j.state == WAITING && state != STOPPED { return false; }
         j.state = state.to_string();
         if state == DONE { j.checked = true; }
@@ -1186,6 +1205,8 @@ pub fn chat_ended(chat: &str, outcome: &Outcome, reply: &str) {
         Outcome::Failed => (FAILED, if reply.trim().is_empty() { "It stopped with an error.".to_string() } else { clamp_chars(reply.trim(), 200) }),
         Outcome::Stopped => (STOPPED, "You stopped it.".to_string()),
     };
+    if matches!(outcome, Outcome::Done) && (lent::is(chat) || job_of(chat).is_some())
+        && !bots::waits(chat) && verify::start(chat, &how.1) { return; }
     if lent::is(chat) {
         if matches!(outcome, Outcome::Done) && bots::waits(chat) { lent::rests(chat); } else { lent::over(chat, how.0, how.1, !matches!(outcome, Outcome::Stopped)); }
     } else if let Some((project, job)) = job_of(chat) {
@@ -1219,6 +1240,7 @@ pub fn chat_closed(chat: &str) {
     let Some((project, job)) = job_of(chat) else { return };
     change(&project, |m| {
         let Some(j) = m.jobs.iter_mut().find(|j| j.id == job.id) else { return };
+        if j.proof.as_ref().is_some_and(|p| !p.passed()) { return; }
         match j.state.as_str() {
             WORKING => (j.state, j.note) = (STOPPED.into(), "Its chat was closed.".into()),
             NEEDS | STOPPED | FAILED => (j.state, j.checked) = (DONE.into(), true),
@@ -1233,6 +1255,8 @@ pub fn chat_closed(chat: &str) {
 pub fn stayed(chat: &str) {
     let Some(a) = agents::get(chat).filter(|a| !a.busy() && !bots::waits(chat)) else { return };
     let (state, note) = stands(&a);
+    if state == DONE && (lent::working(chat) || job_of(chat).is_some_and(|(_, j)| j.state == WORKING))
+        && verify::start(chat, &note) { return; }
     if lent::working(chat) { lent::over(chat, state, note, state != STOPPED); return; }
     let Some((project, job)) = job_of(chat).filter(|(_, j)| j.state == WORKING) else { return };
     change(&project, |m| m.ended(&job.id, state, note));
@@ -1561,7 +1585,7 @@ pub fn overview(project: &str) -> Value {
         let (state, note) = j.shown();
         let link = a.as_ref().map(|a| a.name()).or_else(|| (away::is_far(j) && !j.chat.is_empty()).then(|| j.title.clone())).map(|name| crate::app_mcp::chat_link(&j.chat, &name));
         json!({
-            "job": j.id, "title": j.title, "state": state, "note": note, "after": j.after, "own": (!j.own.is_empty()).then_some(&j.own), "chatId": j.chat, "computer": j.far.as_ref().map(|f| &f.name),
+            "job": j.id, "title": j.title, "state": state, "note": note, "after": j.after, "verification": j.proof, "own": (!j.own.is_empty()).then_some(&j.own), "chatId": j.chat, "computer": j.far.as_ref().map(|f| &f.name),
             "link": link, "working": a.as_ref().map_or(away::is_far(j) && state == WORKING, |a| a.is_working()),
             "lastWords": clamp_chars(said.trim(), 400),
         })
