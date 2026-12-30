@@ -633,17 +633,8 @@ _JOIN = re.compile(r"\b(data)[ \t-]+(stores?)\b", re.I)
 TEAM = os.path.join(KIT, "vault", "Fridae", "Team")
 PROMOTE_AT, LINKED_MAX, DIRECT_KEPT, LINK_COVER, LINK_CANDIDATES = 0.2, 2, 3, 0.6, 24
 LINK_FIELDS = ("title", "tags", "tldr", "heads")
-RAG_TIMEOUT, PASSAGE_CHARS, ANSWER_CHARS, CONTEXT_MARK = 3.0, 700, 3200, "Context: "
-_LOOPBACK = None
-_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
-
-def _loopback():
-    global _LOOPBACK
-    if _LOOPBACK is None:
-        import urllib.request
-        _LOOPBACK = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    return _LOOPBACK
-NOTE_ACTIONS, POINTER_AT, POINTERS = ("note", "notes", "forget", "rule_edit", "upkeep"), 0.5, 2
+CONTEXT_MARK = "Context: "
+NOTE_ACTIONS = ("note", "notes", "forget", "rule_edit", "upkeep")
 
 def size_text(n):
     return "%.1f KB" % (n / 1024)
@@ -1575,23 +1566,6 @@ def _results_tail(out, q, shelves, symptoms):
     return "\n".join(out + ["\nNext: rbx_vault action 'read' with the arguments shown, for ONE section at a time."])
 
 
-# ------------------------------------------------------------------ knowledge index (RAG)
-def rag_endpoint():
-    path = (os.environ.get("FRIDAE_RAG_FILE") or "").strip()
-    data = rbxpaths.read_json(path, {}) if path else {}
-    url, token = str(data.get("url") or "").strip().rstrip("/"), str(data.get("token") or "").strip()
-    if not url or not token:
-        return None
-    try:
-        from urllib.parse import urlsplit
-        parts = urlsplit(url)
-        host, _ = parts.hostname, parts.port
-    except ValueError:
-        return None
-    if parts.scheme != "http" or parts.username is not None or parts.password is not None or host not in _LOOPBACK_HOSTS:
-        return None
-    return url, token
-
 def passage(text, budget):
     body = text.split("\n", 1)[1] if "\n" in text else text
     if body.startswith(CONTEXT_MARK):
@@ -1612,72 +1586,6 @@ def passage(text, budget):
         out.append(st)
         used += len(st)
     return out
-
-def _rag_hit_lines(rank, hit, terms, budget=0):
-    shelf, title, path = hit.get("shelf"), hit.get("title"), hit.get("path")
-    if shelf not in KNOWLEDGE or not title or not isinstance(path, str) or not path.endswith(".md"):
-        return None
-    try:
-        text = _reader_text({"shelf": shelf, "path": path})
-    except (OSError, UnicodeDecodeError):
-        return None
-    p = parse_sections(text)
-    i, heading, secs = hit.get("i"), hit.get("heading"), p["sections"]
-    s = secs[i] if isinstance(i, int) and 0 <= i < len(secs) and secs[i]["heading"] == heading else next(
-        (x for x in secs if x["heading"] == heading), None)
-    if s is None:
-        return None
-    d = {"title": title, "label": _team_label(title) if shelf == "team" else (p["label"] or title),
-         "heading": s["heading"], "parents": s["parents"], "size": s_size(p, s), "lesson": _is_lesson(shelf, p["fm"], title),
-         "labels": section_labels(note_labels(shelf, title, path, p["fm"], text, hit.get("project") or ""), s["heading"], s["parents"])}
-    args = {"action": "read", "shelf": "vault", "title": title, **({"heading": s["heading"]} if s["level"] >= 2 else {})} if shelf == "vault" else None
-    lines = (passage(hit["text"], budget) or None) if budget > 0 and isinstance(hit.get("text"), str) and hit["text"].strip() else None
-    linked = hit.get("linked_from") if isinstance(hit.get("linked_from"), str) else None
-    replaced = hit.get("replaced_by") if isinstance(hit.get("replaced_by"), str) else None
-    return _section_lines(rank, shelf, d, p, s, terms, args, lines, linked, replaced or supersession(text)[1] or None)
-
-def _rag_hits(end, q, shelves, k, filters=None):
-    import urllib.request
-    url, token = end
-    req_body = {"q": q, "shelves": list(shelves), "k": k, "project": project_dir() or "", **({"filters": filters} if filters else {})}
-    req = urllib.request.Request(url + "/query", data=json.dumps(req_body).encode(),
-                                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
-    with _loopback().open(req, timeout=RAG_TIMEOUT) as r:
-        hits = json.load(r).get("hits") if r.status == 200 else None
-    return hits if isinstance(hits, list) and hits else None
-
-def _close_quietly(e):
-    if hasattr(e, "close"):
-        with contextlib.suppress(Exception):
-            e.close()
-
-def rag_search(q, shelves, k, filters=None):
-    end = rag_endpoint()
-    if not end:
-        return None
-    try:
-        hits = _rag_hits(end, q, shelves, k, filters)
-        if hits is None:
-            return None
-        terms, out, rank, left = query_terms(q), ['Results for "%s" (%s):' % (q, ", ".join(shelves))], 0, ANSWER_CHARS
-        for hit in hits[:k]:
-            budget = min(PASSAGE_CHARS, left)
-            lines = _rag_hit_lines(rank + 1, hit, terms, budget if budget > 80 else 0) if isinstance(hit, dict) else None
-            if lines:
-                rank += 1
-                out += lines
-                if budget > 80 and isinstance(hit.get("text"), str):
-                    left -= min(budget, sum(len(x) - 3 for x in lines[1:-1]))
-        if not rank:
-            return None
-        symptoms = symptom_matches(q) if "vault" in shelves and has_guides() else []
-        return _results_tail(out, q, shelves, symptoms).replace(
-            "\nNext: rbx_vault action 'read' with the arguments shown, for ONE section at a time.",
-            "\nThe lines under each result are its matching passage.\nNext: rbx_vault action 'read' with the "
-            "arguments shown, only if you need more, for ONE section at a time.")
-    except Exception as e:
-        _close_quietly(e)
-        return None
 
 
 def _list(folder):
@@ -1755,8 +1663,6 @@ def run(action, a):
     if shelf == "all" and not project_dir():
         shelves.remove("game")
     text = _search_answer(q, shelf, shelves, k, normalize_filters(a, project_dir()))
-    if shelf in ("all", "guides"):
-        text += skill_pointers(q)
     return text.rstrip() + "\n\n" + missing_text() if "vault" in shelves and not has_guides() else text
 
 def skills_answer(q, k, kind=""):
@@ -1764,19 +1670,7 @@ def skills_answer(q, k, kind=""):
     hits = rbxskills.search(q, kind, k, project_dir())
     return "\n".join(rbxskills.pointer(h) for h in hits) if hits else 'No skill matches "%s". Try other words, or rbx_skill action \'list\' for every skill.' % q
 
-def skill_pointers(q):
-    try:
-        import rbxskills
-        hits = [h for h in rbxskills.keyword_search(q, "", POINTERS, project_dir()) if h["score"] >= POINTER_AT]
-    except Exception:
-        return ""
-    return ("\n\nSkills that may apply (a skill is instructions for this kind of work; load it before you start):\n"
-            + "\n".join(rbxskills.pointer(h) for h in hits)) if hits else ""
-
 def _search_answer(q, shelf, shelves, k, filters):
-    text = rag_search(q, shelves, k, filters)
-    if text is not None:
-        return text
     idx = load_index() if "vault" in shelves and has_guides() else None
     if shelf == "vault" and not filters and has_guides() and not any(sh == "vault" for sh, _ in superseded_for(idx, None, None, vault=True)):
         def vault_search():

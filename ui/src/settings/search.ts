@@ -30,7 +30,6 @@ const entries: Record<string, Entry[]> = {
     ["set-about-you", "About you", "profile information facts"],
     ["st-cleanup", "Skill recovery", "archived restore unused"],
     ["set-history", "Memory and skill changes", "memory history changes rules undo notes"],
-    ["set-rag", "Search index", "rag indexing knowledge embeddings"],
     ["set-compact", "Chat compaction", "compact idle context"],
     ["set-saved", "Saved chats", "chat history retention restore sessions"],
     ["set-archived", "Archived chats", "archive restore"],
