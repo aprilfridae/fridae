@@ -2118,6 +2118,11 @@ fn commit_pre_check_started(root: &Path, id: &str, pc: &PreCheckResult) {
     });
 }
 
+pub(crate) fn bot_run(chat: &str) -> bool {
+    let run = lock(&STATE).routines.iter().find(|r| r.running_chat_id.as_deref() == Some(chat)).cloned();
+    run.is_some_and(|r| r.agent_id.is_some() || r.hears().is_some_and(|lead| crate::manager::is_manager(&lead)))
+}
+
 pub(crate) fn job_id_for_notes(chat: &str) -> Option<String> {
     lock(&STATE).routines.iter().find(|r| r.running_chat_id.as_deref() == Some(chat)).map(|r| format!("{:?}/{}", r.agent_id, r.id))
 }
