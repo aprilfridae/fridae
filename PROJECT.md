@@ -23,6 +23,7 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 - 2026-12-29 — Remove vector search and per-turn suggestions. Leave downloaded caches and original notes alone so a rollback never depends on recreating them.
 - 2026-12-29 — Retire automatic learning and skill upkeep. Keep explicit skill creation, undo, archive restore and job verification independent so a normal turn cannot trigger a memory review.
 - 2026-12-30 — Remove the Librarian subprocess and its batch lookup command with the last reviewer gone. Keep chat search, compaction and explicit skill tools separate.
+- 2026-12-30 — Remove the Python note-ranking engine, shelf dispatcher and disk indexes from the code. Manual skill matching scores only catalog metadata. Keep named guide reads and archive tools independent of old indexes.
 - 2026-12-30 — Test crash recovery with children that signal readiness and compare their live identities. Verify with the headless process tests so differences in command spelling cannot mask ledger failures.
 - 2026-12-30 — Pass the current process ID into the orphan filter so tests can cover a matching ID without depending on which ID the runner assigned.
 - 2026-12-29 — Tell chats where to read scoped Markdown at task start and handoff. Keep profiles, personal rules and legacy job notes out of prompts. Pass only selected upstream results so independent jobs cannot inherit earlier private notes.

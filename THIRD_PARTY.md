@@ -45,9 +45,8 @@ scripts and rubrics) are from LihFolk Vault V2 by LihFolk, https://github.com/li
 (`licenses/lihfolk-vault-LICENSE.md`).
 Changes: each guide's `SKILL.md` is now `<folder>.md` inside Fridae's one vault; guide text that pointed at the Claude Code plugin's folders now references local Markdown files, and
 mentions of LihFolk guides left out (because rbxkit already had one on the subject) point at rbxkit's.
-`rbxvault.py` is LihFolk's `_tools/vault.py` search, reading from rbxkit's folders, with rbxkit's section search
-added around it. Trimmed from the copy (2026-11): the generated index and router pages `INDEX.md`, `INDEX_SLIM.md`,
-`ROUTER.md`, the visual home page `000 Home.md` and the Obsidian `_templates/` (the search replaces them); the LihFolk
+The Markdown helpers and manual skill matching in `rbxvault.py` and `rbxskills.py` adapt parts of LihFolk’s `_tools/vault.py`. Trimmed from the copy (2026-11): the generated index and router pages `INDEX.md`, `INDEX_SLIM.md`,
+`ROUTER.md`, the visual home page `000 Home.md` and the Obsidian `_templates/`; the LihFolk
 plugin's own `Skill - …` notes and `AI Skills Start Here` (they describe that plugin's skills), `Open Questions - Whole
 Vault`, and the Concept Sheets note (its images were already left out). Links to removed notes became plain text. The
 original is at the link above, and everything removed is in this repository's git history.

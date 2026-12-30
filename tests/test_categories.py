@@ -126,8 +126,8 @@ class SkillFilingTests(CategoryCase):
                                   "text": "Use a spring with damping 0.8.", "category": "UX & UI"})
         self.assertFalse(res.get("isError"), res)
         self.assertTrue(os.path.isfile(os.path.join(self.know, "UI and UX", "Skills", "menu-springs", "SKILL.md")))
-        import rbxvault
-        text = rbxvault.run("note", {"text": "Footsteps are quieter on grass.", "title": "Footsteps",
+        import rbxnotes
+        text = rbxnotes.run("note", {"text": "Footsteps are quieter on grass.", "title": "Footsteps",
                                      "category": "Game audio"})
         self.assertIn("Game audio", text)
         self.assertIn("new category", text)
@@ -177,8 +177,7 @@ class GameNotesTests(CategoryCase):
     def setUp(self):
         super().setUp()
         import rbxnotes
-        import rbxvault
-        self.notes, self.vault = rbxnotes, rbxvault
+        self.notes = rbxnotes
         # The one-time move has been made (before it, a game's notes stay in its project).
         os.makedirs(os.path.join(self.know, ".fridae-vault"))
         with open(os.path.join(self.know, ".fridae-vault", "sorted.json"), "w", encoding="utf-8") as f:
@@ -192,26 +191,21 @@ class GameNotesTests(CategoryCase):
 
     def run_in(self, project, action, **a):
         with mock.patch.dict(os.environ, {"RBXKIT_PROJECT": project}):
-            return self.vault.run(action, dict(a, action=action))
+            return self.notes.run(action, dict(a, action=action))
 
     def test_a_game_lesson_lands_in_its_folder_and_only_its_chats_see_it(self):
         self.run_in(self.obby, "note", text="Lava rises every 45 seconds in the boss arena.", title="Boss lava")
         folder = os.path.join(self.know, "Roblox", "Games", "Obby Rush")
         self.assertTrue(os.path.isfile(os.path.join(folder, "Boss lava.md")))
         self.assertFalse(os.path.exists(os.path.join(self.obby, ".fridae", "notes")), "not in the game's folder")
-        self.assertIn("[game] Boss lava", self.run_in(self.obby, "search", query="boss arena lava rises", shelf="game"))
-        other = self.run_in(self.castle, "search", query="boss arena lava rises", k=8)
-        self.assertNotIn("Boss lava", other, "another game's chat never sees it")
-        with mock.patch.dict(os.environ, {"RBXKIT_PROJECT": ""}):
-            self.assertNotIn("Boss lava", self.vault.run("search", {"action": "search", "query": "boss arena lava rises",
-                                                                    "shelf": "yours"}))
+        self.assertNotIn("Boss lava", self.run_in(self.castle, "notes", scope="game"))
+        self.assertNotIn("Boss lava", self.run_in("", "notes", scope="all"))
 
     def test_house_rules_are_the_games_own(self):
         self.run_in(self.obby, "note", text="Checkpoints glow green.", rule=True, scope="game")
         rules = os.path.join(self.know, "Roblox", "Games", "Obby Rush", "House rules.md")
         self.assertIn("Checkpoints glow green.", open(rules, encoding="utf-8").read())
-        self.assertIn("Checkpoints", self.run_in(self.obby, "search", query="checkpoints glow", shelf="game"))
-        self.assertNotIn("Checkpoints glow", self.run_in(self.castle, "search", query="checkpoints glow", k=8))
+        self.assertFalse(os.path.exists(os.path.join(self.notes.game_notes(self.castle), "House rules.md")))
         self.assertFalse(os.path.exists(os.path.join(self.know, "House rules.md")), "not every game's")
 
     def test_other_projects_keep_their_own_notes_folder(self):
