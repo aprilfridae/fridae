@@ -7,6 +7,7 @@
 pub mod lock;
 pub(crate) mod verify;
 mod repair;
+pub(crate) mod source;
 #[cfg(test)]
 pub(crate) mod tests;
 mod away;
@@ -65,6 +66,7 @@ pub const STOPPED: &str = "stopped";
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Job {
+    pub issue: Option<source::Source>,
     pub id: String,
     pub title: String,
     /// its chat, once it has one
@@ -251,7 +253,7 @@ impl Manager {
     pub fn json(&self) -> Value {
         json!({
             "project": self.project, "id": self.id, "role": self.role, "name": self.bot.name, "on": true, "chat": self.chat, "by": if self.by_bot() { &self.by } else { "fridae" }, "at_once": self.at_once(), "share": share_of(folder(&self.project)), "used": self.used, "works": self.works, "made": self.there && !self.bot.agent.is_empty(),
-            "jobs": self.jobs.iter().map(|j| { let (state, note) = j.shown(); json!({"id": j.id, "title": j.title, "chat": j.chat, "state": state, "note": note, "after": j.after, "verification": j.proof, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own),
+            "jobs": self.jobs.iter().map(|j| { let (state, note) = j.shown(); json!({"id": j.id, "title": j.title, "issue": j.issue, "chat": j.chat, "state": state, "note": note, "after": j.after, "verification": j.proof, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own),
                 "far": j.far.as_ref().map(|f| json!({"machine": f.machine, "name": f.name, "asleep": f.asleep}))}) }).collect::<Vec<_>>(),
             "ready": true, "there": self.bot_runs(), "asks": self.asks(), "status": self.status,
             "bot": json!({"name": self.bot.name, "state": if !self.bot_runs() { READY } else if self.bot.state.is_empty() { "new" } else { &self.bot.state }, "error": self.bot.error}),
@@ -851,7 +853,9 @@ fn takes_work(project: &str, chat: &str) -> Result<Option<String>> {
 }
 
 /// Add a job. It starts now when a chat is free and nothing it comes after is open; else by itself, later.
-pub fn start(project: &str, s: Start) -> Result<Job> {
+pub fn start(project: &str, s: Start) -> Result<Job> { start_from(project, s, None) }
+
+fn start_from(project:&str, s:Start, issue:Option<source::Source>) -> Result<Job> {
     let mut into = s.chat.trim().to_string();
     let mut machine = s.machine.trim().to_string();
     // (a chat on another computer says itself which)
@@ -878,7 +882,7 @@ pub fn start(project: &str, s: Start) -> Result<Job> {
         if let Some(no) = s.after.iter().find(|a| !m.jobs.iter().any(|j| j.id == **a)) { return Err(format!("There is no job {no} to come after.")); }
         if m.jobs.iter().filter(|j| j.state == WAITING || j.state == WORKING).count() >= MOST_JOBS { return Err("Too many jobs are open. Finish or drop some first.".to_string()); }
         m.used = true;
-        m.jobs.push(Job { id: id.clone(), title, state: WAITING.into(), after: s.after, at: paths::now_secs(), message: s.message, into, ai: s.ai, model: s.model, effort: s.effort, account: s.account, far: far.clone(), ..Default::default() });
+        m.jobs.push(Job { issue, id: id.clone(), title, state: WAITING.into(), after: s.after, at: paths::now_secs(), message: s.message, into, ai: s.ai, model: s.model, effort: s.effort, account: s.account, far: far.clone(), ..Default::default() });
         Ok(())
     });
     made.ok_or("This project has no manager.")??;
@@ -1582,12 +1586,13 @@ pub fn overview(project: &str) -> Value {
     let job = |j: &Job| {
         let a = agents::get(&j.chat);
         let said = last_words(j);
+        let (branch, pull) = source::work(project, j);
         let (state, note) = j.shown();
         let link = a.as_ref().map(|a| a.name()).or_else(|| (away::is_far(j) && !j.chat.is_empty()).then(|| j.title.clone())).map(|name| crate::app_mcp::chat_link(&j.chat, &name));
         json!({
-            "job": j.id, "title": j.title, "state": state, "note": note, "after": j.after, "verification": j.proof, "own": (!j.own.is_empty()).then_some(&j.own), "chatId": j.chat, "computer": j.far.as_ref().map(|f| &f.name),
+            "job": j.id, "issue": j.issue, "title": j.title, "state": state, "note": note, "after": j.after, "verification": j.proof, "own": (!j.own.is_empty()).then_some(&j.own), "chatId": j.chat, "computer": j.far.as_ref().map(|f| &f.name),
             "link": link, "working": a.as_ref().map_or(away::is_far(j) && state == WORKING, |a| a.is_working()),
-            "lastWords": clamp_chars(said.trim(), 400),
+            "branch": branch, "pull": pull, "lastWords": clamp_chars(said.trim(), 400),
         })
     };
     let others: Vec<Value> = other_chats(project).into_iter().take(20).map(|(id, title)| json!({"working": agents::get(&id).is_some_and(|a| a.is_working()), "chatId": id, "title": title})).collect();
