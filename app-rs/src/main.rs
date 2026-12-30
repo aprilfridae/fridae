@@ -54,6 +54,7 @@ mod limits;
 mod live;
 mod media;
 mod bots;
+mod cli_bot;
 mod manager;
 mod memory;
 mod memory_files;
