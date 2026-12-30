@@ -81,6 +81,17 @@ class ExportTests(unittest.TestCase):
             if file.is_file():
                 self.assertNotIn(b"not-in-export", file.read_bytes())
 
+    def test_legacy_studio_lessons_survive_alongside_current_notes(self):
+        old = self.work / "studio-lessons.md"
+        new = self.home / "Knowledge/studio-lessons.md"
+        self.put(old, "earlier\r\n")
+        self.put(new, "current")
+        folder = self.snapshot()
+        export.verify(folder)
+        self.assertEqual((folder / "work/studio-lessons.md").read_bytes(), b"earlier\r\n")
+        self.assertEqual((folder / "Knowledge/studio-lessons.md").read_bytes(), b"current")
+        self.assertEqual(old.read_bytes(), b"earlier\r\n")
+
     def test_repeat_tamper_and_new_revision(self):
         first = self.snapshot()
         self.assertEqual(first, self.snapshot())
@@ -110,6 +121,38 @@ class ExportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.snapshot()
         self.assertFalse(list((self.memory / "exports").glob("*/manifest.json")))
+
+    def test_unmanaged_repository_links_are_recorded_but_never_scanned(self):
+        link = self.work / "trees/external"
+        link.parent.mkdir(parents=True)
+        outside = self.base / "unmanaged"
+        self.put(outside / "branch/PROJECT.md", "outside")
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest("links unavailable")
+        folder = self.snapshot()
+        report = export.verify(folder)
+        self.assertEqual(report["pending"], [])
+        self.assertEqual(report["unmanaged_worktree_links"], [str(link)])
+        self.assertFalse(list(folder.rglob("PROJECT.md")))
+
+        # A registered project or saved chat behind the link must block migration.
+        branch = link / "branch"
+        self.put(self.home / "config.json", json.dumps({"projects": [{"path": str(branch)}]}))
+        folder = self.snapshot()
+        self.assertIn(str(link), export.verify(folder)["pending"])
+        self.assertFalse(list(folder.rglob("PROJECT.md")))
+        self.put(self.home / "config.json", '{"projects":[]}')
+        chats = self.work / "chats"
+        chats.mkdir()
+        with sqlite3.connect(chats / "chats.db") as db:
+            db.execute("CREATE TABLE chats(tree_json)")
+            db.execute("INSERT INTO chats VALUES (?)", (json.dumps({"path": str(branch)}),))
+        db.close()
+        self.assertIn(str(link), export.verify(self.snapshot())["pending"])
+        with self.assertRaises(ValueError):
+            export.prepare(self.home, self.private, self.work)
 
     def test_legacy_only_with_nested_checkout(self):
         self.db.close()

@@ -9,9 +9,10 @@ The snapshot is under the current user's private Fridae Studios directory in `me
 ## Contents and verification
 
 - `memory/memory.db` is a SQLite online backup including committed WAL changes and tombstones. The old JSON, reconciliation and sync files are kept separately. Live records appear as numbered Markdown files in `entries`. Their IDs, source, project and other metadata are in the manifest. The database takes precedence for this view. A JSON-only installation uses its legacy entries.
-- `Knowledge` and `notes` preserve documents, pending decisions, supersession, provenance and learning history. Each `projects/<hash>` retains both legacy and current documents when present, project notes and lessons. The manifest maps these folders back to their original roots, including worktrees. Conflicting sources stay separate.
+- `Knowledge` and `notes` preserve documents, pending decisions, supersession, provenance and learning history. The older `work/studio-lessons.md` stays separate from newer notes. Each `projects/<hash>` retains both legacy and current documents when present, project notes and lessons. The manifest maps these folders back to their original roots, including worktrees. Conflicting sources stay separate.
 - `agents.json` and `routines.json` contain identity, notepad and reflection fields only. Settings, credentials, transcripts, service tokens and search indexes are outside the export scope. The original scheduler files remain authoritative.
 - Missing projects or linked sources are listed in `pending`. Resolve them on their owning machine before retiring old readers. A dry run counts paths only. An actual export checks the database, writes into a private staging directory and checks file digests against a SHA-256 manifest. Identical snapshots reuse the same directory. Verification failure must block cutover. Checksums detect accidental changes and do not establish authorship.
+- The exporter never enters linked repository folders directly under `work/trees`. It records them in `unmanaged_worktree_links` unless a saved project or chat relies on them. A referenced link blocks preparation as a pending source.
 - The SQLite snapshot is transactional. Markdown and job files are read individually. Stop old writers before the final snapshot and take a new export if any source changed during the first pass.
 
 ## Recovery rehearsal

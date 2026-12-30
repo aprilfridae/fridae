@@ -9,6 +9,7 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 ## Memory transition
 
 1. Export and independently verify private snapshots on each host, preserving originals.
+   Test legacy Studio lessons alongside newer notes and check that project registration leaves GAME.md intact.
 2. Move project context, preferences, job checkpoints and handoffs to scoped Markdown reads and writes.
 3. Retire background learning, ranked memory, vector infrastructure, automatic suggestions and the knowledge map. Preserve explicit tools, chat history, compaction and the independent Bot integration.
 
@@ -18,6 +19,7 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 - 2026-12-29 — Use short, directly read Markdown files. Keep personal data and backups outside Git. Export before switching readers because the old database and Markdown can hold different information.
 - 2026-12-29 — Resolve notes from the active chat and carry a job checkpoint on handoff. Bind offline preferences to the paired server. Create USER.md only after verified export and only for unambiguous explicit global rules, so a conflict or old profile cannot silently become a preference.
 - 2026-12-30 — Verify a private snapshot on the first installed start before restoring chats or cleaning worktrees. A source checkout must explicitly target the installation because both share one private directory.
+- 2026-12-30 — Preserve GAME.md on project visits and back up legacy Studio lessons separately. Record unrelated repository links without following them so they cannot block migration. Links used by projects or chats still block it.
 - 2026-12-29 — Remove vector search and per-turn suggestions. Leave downloaded caches and original notes alone so a rollback never depends on recreating them.
 - 2026-12-29 — Retire automatic learning and skill upkeep. Keep explicit skill creation, undo, archive restore and job verification independent so a normal turn cannot trigger a memory review.
 - 2026-12-30 — Test crash recovery with children that signal readiness and compare their live identities. Verify with the headless process tests so differences in command spelling cannot mask ledger failures.

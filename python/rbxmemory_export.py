@@ -93,6 +93,13 @@ def _sources(home, private, work, report):
 
     for name in ("Knowledge", "notes"):
         collect(home / name, name)
+    # Older Studio builds kept this single file outside the notes library.
+    lessons = work / "studio-lessons.md"
+    if present(lessons):
+        if lessons.is_file():
+            files["work/studio-lessons.md"] = lessons
+        else:
+            report["pending"].append(str(lessons))
     for name in ("entries.json", "agreed.json", "migration.json", "sync_state.json", "memory.db"):
         path = private / "memory" / name
         if _link(path):
@@ -103,7 +110,22 @@ def _sources(home, private, work, report):
         if present(path):
             files[key + ".json"] = path
 
+    # Like chat_tree::under_root, never walk through a repository link.
+    # It is an exception only if no saved project or chat relies on it.
+    trees = work / "trees"
+    repos = sorted(trees.iterdir()) if present(trees) else []
+    links = {repo for repo in repos if _link(repo)}
+
+    def behind_link(root):
+        for link in links:
+            if root.is_relative_to(link):
+                report["pending"].append(str(link))
+                return True
+        return False
+
     def project(root):
+        if behind_link(root):
+            return
         if not root.is_absolute() or not present(root) or not root.is_dir():
             report["pending"].append(str(root))
             return
@@ -126,13 +148,11 @@ def _sources(home, private, work, report):
     if present(config):
         for item in json.loads(_read(config)).get("projects", []):
             project(Path(item["path"]))
-    trees = work / "trees"
-    if present(trees):
-        for repo in sorted(trees.iterdir()):
-            if present(repo) and repo.is_dir():
-                for tree in sorted(repo.iterdir()):
-                    if present(tree) and tree.is_dir():
-                        project(tree)
+    for repo in repos:
+        if repo not in links and present(repo) and repo.is_dir():
+            for tree in sorted(repo.iterdir()):
+                if present(tree) and tree.is_dir():
+                    project(tree)
     # A chat may have opened a subdirectory of a repository as its project.
     chats = work / "chats/chats.db"
     if present(chats):
@@ -140,13 +160,17 @@ def _sources(home, private, work, report):
             if any(c[1] == "tree_json" for c in db.execute("PRAGMA table_info(chats)")):
                 for (raw,) in db.execute("SELECT DISTINCT tree_json FROM chats WHERE tree_json IS NOT NULL"):
                     tree = json.loads(raw)
-                    if not tree or not tree.get("sub"):
+                    if not tree or not tree.get("path"):
                         continue
                     top = Path(tree["path"])
+                    if behind_link(top) or not tree.get("sub"):
+                        continue
                     sub = Path(tree["sub"])
                     if (str(top) in report["projects"].values() and not sub.anchor and ".." not in sub.parts
                             and (top / sub).resolve().is_relative_to(top.resolve())):
                         project(top / sub)
+    if links:
+        report["unmanaged_worktree_links"] = sorted(set(map(str, links)) - set(report["pending"]))
     return files
 
 
