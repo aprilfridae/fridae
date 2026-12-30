@@ -18,6 +18,8 @@ pub(super) const TAIL: usize = 1500;
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub(crate) struct Lent {
+    pub bill: cost::Bill,
+    pub allowance: cost::Allowance,
     pub start: attempts::StartPoint,
     pub run: u64,
     pub retried: u64,
@@ -32,6 +34,7 @@ pub(crate) struct Lent {
     pub note: String,
     /// when it last changed (ms); it only grows, so whoever reads it knows what they have heard already
     pub n: u64,
+    pub decisions: Vec<Decision>,
     /// the same for the last turn on the user's own message
     pub you: u64,
     /// and for the last end that its Bot has to hear of. (Not one that the user brought about: they know.)
@@ -109,12 +112,17 @@ fn note(chat: &str, f: impl FnOnce(&mut Lent)) -> bool {
     true
 }
 
+pub(super) fn charge(chat: &str, t: &cost::Total) -> bool {
+    note(chat, |l| l.bill.charge(t))
+}
+
 pub(super) fn workspace_ready(chat: &str, start: attempts::StartPoint) {
     note(chat, |l| if l.start.head.is_empty() && l.state == WORKING { l.start = start; });
 }
 
 pub(super) fn began(chat: &str, you: bool) -> bool {
     note(chat, |l| {
+        if l.state != WORKING || l.bill.starts == 0 { l.bill.begin(); }
         if l.run == 0 || l.state != WORKING { l.run = next(l.n); l.start = attempts::StartPoint::default(); }
         l.proof = None; l.state = WORKING.into(); l.note.clear(); l.closed = false; if you { l.you = next(l.n); } })
 }
@@ -154,7 +162,8 @@ pub(crate) fn reports() -> Vec<Value> {
         let said = if l.state == WORKING { String::new() } else { agents::get(&l.chat).map(|a| a.last_reply()).unwrap_or_default() };
         let branch = agents::tree_of(&l.chat).filter(|t| !t.is_jj()).map(|t| t.branch).unwrap_or_default();
         let mut v = json!({"lead": l.lead, "job": l.job, "chat": l.chat, "state": l.state, "note": l.note, "n": l.n, "you": l.you, "end": l.end, "closed": l.closed, "wrote": l.wrote, "moved": l.moved,
-            "run": l.run, "start": l.start, "verification": l.proof, "said": tail(&said), "branch": branch, "asks": asks_in(&l.chat).into_iter().map(|(a, _)| a).collect::<Vec<_>>()});
+            "decisions": l.decisions,
+            "cost": l.bill, "run": l.run, "start": l.start, "verification": l.proof, "said": tail(&said), "branch": branch, "asks": asks_in(&l.chat).into_iter().map(|(a, _)| a).collect::<Vec<_>>()});
         crate::app_mcp::keys::global().redact_value(&mut v);
         v
     }).collect()
@@ -242,7 +251,7 @@ fn take(p: &Value, lead: &str, from: &str) -> Result<Value, Refused> {
         a
     };
     let (state, note) = if message.is_some() { (WORKING, String::new()) } else { stands(&a) };
-    let l = Lent { lead: lead.into(), job: job.into(), chat: a.id.clone(), state: state.into(), note, n: next(0), ..Default::default() };
+    let l = Lent { allowance:serde_json::from_value(p["allowance"].clone()).unwrap_or_default(), lead: lead.into(), job: job.into(), chat: a.id.clone(), state: state.into(), note, n: next(0), ..Default::default() };
     with(|all| { all.retain(|x| x.chat != l.chat); all.push(l.clone()); });
     if let Some(m) = message {
         let had = if into.is_empty() { Ask::default() } else { a.last_ask() };
@@ -260,11 +269,17 @@ pub(super) fn restart_for_test() { *lock(&STORE) = None; }
 #[cfg(test)]
 pub(super) fn forget_for_test() { with(Vec::clear); }
 
+pub(super) fn decision(chat: &str, entry: Decision) {
+    note(chat, |l| remember_decision(&mut l.decisions, entry));
+}
+
 pub(super) fn reserve_repair(chat: &str, old: &verify::Proof, failed: &verify::Proof) -> Result<Option<(String,usize)>> {
     let mut reserved = Ok(None);
     note(chat, |l| {
         if l.closed || !l.moved.is_empty() || !matches!(l.state.as_str(), WORKING | DONE) { return; }
+        if let Some(why) = l.allowance.hold(&l.bill) { reserved = Err(why); return; }
         reserved = repair::claim(&mut l.proof, &mut l.repairs, old, failed).map(|n| n.map(|n| {
+            l.bill.begin();
             l.run = next(l.n);
             l.start = attempts::StartPoint::default();
             l.note = l.proof.as_ref().unwrap().result.clone();

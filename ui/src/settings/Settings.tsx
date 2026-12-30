@@ -67,8 +67,7 @@ const LazyComputersToolsPage = lazyPage(async () => {
 });
 
 const LazyMemoryPage = lazyPage(async () => {
-  const [{ Learning }, { SkillsCleanup }, { History }, { Chats }] = await Promise.all([
-    import("./Learning"),
+  const [{ SkillsCleanup }, { History }, { Chats }] = await Promise.all([
     import("./SkillsCleanup"),
     import("./History"),
     import("./Chats"),
@@ -80,12 +79,11 @@ const LazyMemoryPage = lazyPage(async () => {
         <SettingsRow id="set-markdown" title="Markdown files"
           desc="Use /remember to save a note and /recall to read it. Project decisions go in PROJECT.md and private preferences go in USER.md."
           more="Jobs keep separate progress notes. For older notes, open Files and notes in General on the computer where they were saved." />
-        <Fold title="Learning"><Learning /></Fold>
       </Group>
       <Group id="st-adv-memory" title="History and storage">
         <Fold title="Memory and skill changes"><History /></Fold>
         <Fold title="Saved chats and compaction"><Chats /></Fold>
-        <Fold title="Skills cleanup" id="st-cleanup"><SkillsCleanup /></Fold>
+        <Fold title="Skill recovery" id="st-cleanup"><SkillsCleanup /></Fold>
       </Group>
     </>;
   };

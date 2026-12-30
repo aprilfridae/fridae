@@ -7,21 +7,6 @@ pub fn all_dir(home: &Path) -> PathBuf {
     categories::all_notes(home)
 }
 
-// File-only compatibility for the older prompt and reviewer callers during migration.
-pub fn read_about_you(home: &Path) -> String {
-    let path = all_dir(home).join("About you.md");
-    if !fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
-        return String::new();
-    }
-    let raw = fs::read_to_string(path).unwrap_or_default();
-    if raw.trim().is_empty() { String::new() } else { raw.trim_end_matches(['\r', '\n']).to_string() }
-}
-
-pub fn read_house_rules(home: &Path, project: Option<&str>) -> (Option<String>, Option<String>) {
-    let rules = |dir: PathBuf| fs::read_to_string(dir.join("House rules.md")).ok();
-    (rules(all_dir(home)), project.and_then(|p| rules(projects::notes_dir(home, p))))
-}
-
 /// The folder a scope opens: only the notes folder for everything or a known project's own, never a path from the
 /// request. `own`: a project's notes folder (`projects::notes_dir`).
 pub fn folder_for(scope: &str, project: &str, home: &Path, known: impl Fn(&str) -> bool, own: impl Fn(&str) -> PathBuf) -> Option<PathBuf> {

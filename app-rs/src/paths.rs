@@ -919,7 +919,7 @@ pub const GUARDED: &[&str] = &[
     "projects", "plugin_token", "expert_ai", "lead_picks_ai",
     crate::opencode::PICK_KEY,
     crate::opencode::PICK_SIGNED_KEY, accounts::SETTING, "remote_listen",
-    "learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge", "finished_work",
+    "finished_work",
 ];
 
 /// A guarded setting's human-readable name (Setup wording).
@@ -936,11 +936,6 @@ pub fn setting_name(key: &str) -> &'static str {
         "lead_picks_ai" => "Lead may pick the AI",
         "second_accounts" => "Second accounts",
         "remote_listen" => "Let my other computers connect",
-        "learning" => "Learn from my chats",
-        "learning_save" => "Save what Fridae learns",
-        "learning_models" => "Reviewer models",
-        "skills_cleanup" => "Clean up unused skills",
-        "skills_merge" => "Merge overlapping skills",
         "finished_work" => "Finished work",
         "opencode_model" | "opencode_model_signed_in" => "OpenCode's model",
         _ => "a setting",
@@ -1142,10 +1137,7 @@ fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
         "use_env_keys" | "gemini_use_api" | "gemini_images" | "lead_picks_ai" | "opencode_model_signed_in" | "remote_listen" => v.as_bool().map(Value::from),
         "gemini_key" | "plugin_token" => v.as_str().map(Value::from),
         "opencode_model" => v.as_str().filter(|m| crate::expert_ai::model_id_ok(m)).map(Value::from),
-        "learning" | "skills_cleanup" | "skills_merge" => v.as_str().filter(|m| matches!(*m, "on" | "off")).map(Value::from),
-        "learning_save" => v.as_str().filter(|m| matches!(*m, "now" | "ask")).map(Value::from),
         "finished_work" => v.as_str().filter(|m| matches!(*m, "pull" | "direct")).map(Value::from),
-        "learning_models" => v.as_object().filter(|m| m.iter().all(|(ai, model)| matches!(ai.as_str(), "claude" | "gemini" | "cursor" | "opencode" | "chatgpt") && model.as_str().is_some_and(|m| m.is_empty() || crate::expert_ai::model_id_ok(m)))).map(|_| v.clone()),
         "expert_ai" => v.as_object().map(|_| v.clone()),
         "second_accounts" => accounts::checked_setting(v),
         _ => None,
@@ -1230,7 +1222,7 @@ fn describe_change(key: &str, file: Option<&Value>, kept: Option<&Value>) -> Str
             }
             format!("{name}: {}", parts.join("; "))
         }
-        "opencode_model" | "learning" | "learning_save" | "skills_cleanup" | "skills_merge" | "finished_work" => {
+        "opencode_model" | "finished_work" => {
             let show = |v: Option<&Value>| v.and_then(Value::as_str).map(shown_name).unwrap_or_else(|| "not set".into());
             format!("{name}: the file said {}, put back to {}", show(file), show(kept))
         }
@@ -2325,53 +2317,6 @@ pub fn set_finished_work(body: &Value) -> Value {
     };
     update_config(|cfg| cfg.insert("finished_work".into(), v));
     json!({"ok": true, "finished_work": finished_work()})
-}
-
-// ------------------------------------------------------------ learning loop
-cfg_str_cmp!(learning_on, learning_on_of, "learning", false, "off", "Whether the learning reviewer runs after chats.");
-cfg_str_cmp!(learning_ask_first, learning_ask_first_of, "learning_save", true, "ask", "\"Ask me first\": reviewer findings wait for approval before saving.");
-
-pub fn learning_model(ai: &str) -> Option<String> {
-    setting_with("learning_models", |v| learning_model_of(v.unwrap_or(&Value::Null), ai))
-}
-
-fn learning_model_of(v: &Value, ai: &str) -> Option<String> {
-    v.get(ai).and_then(Value::as_str).trimmed().owned()
-}
-
-cfg_str_cmp!(skills_cleanup_on, skills_cleanup_on_of, "skills_cleanup", false, "off", "Whether idle cleanup marks and archives AI-created skills.");
-cfg_str_cmp!(skills_merge_on, skills_merge_on_of, "skills_merge", true, "on", "Whether overlapping AI-created skills may be merged.");
-
-const LEARNING_KEYS: [&str; 5] = ["learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge"];
-
-pub fn learning_settings() -> Value {
-    json!({
-        "learning": if learning_on() { "on" } else { "off" },
-        "learning_save": if learning_ask_first() { "ask" } else { "now" },
-        "learning_models": setting("learning_models").as_object().cloned().unwrap_or_default(),
-        "skills_cleanup": if skills_cleanup_on() { "on" } else { "off" },
-        "skills_merge": if skills_merge_on() { "on" } else { "off" },
-    })
-}
-
-pub fn set_learning_settings(body: &Value) -> Value {
-    let mut set = Map::new();
-    for k in LEARNING_KEYS {
-        if let Some(v) = body.get(k) {
-            match checked(k, v).0 {
-                Some(c) => {
-                    set.insert(k.to_string(), c);
-                }
-                None => return err_json(format!("{} can't be set to that.", setting_name(k))),
-            }
-        }
-    }
-    if !set.is_empty() {
-        update_config(|cfg| cfg.extend(set));
-    }
-    let mut out = learning_settings();
-    out["ok"] = json!(true);
-    out
 }
 
 pub const BACKGROUND_KEY: &str = "background_mode";
@@ -3540,32 +3485,10 @@ mod tests {
     }
 
     #[test]
-    fn learning_settings_default() {
-        let n = Value::Null;
-        assert!(learning_on_of(&n));
-        assert!(!learning_ask_first_of(&n));
-        assert!(skills_cleanup_on_of(&n));
-        assert!(!skills_merge_on_of(&n));
-        assert_eq!(learning_model_of(&n, "claude"), None);
-        // and as set
-        assert!(!learning_on_of(&json!("off")));
-        assert!(learning_ask_first_of(&json!("ask")));
-        assert!(!learning_ask_first_of(&json!("now")));
-        assert!(!skills_cleanup_on_of(&json!("off")));
-        assert!(skills_merge_on_of(&json!("on")));
-        assert_eq!(learning_model_of(&json!({"claude": "sonnet"}), "claude").as_deref(), Some("sonnet"));
-        assert_eq!(learning_model_of(&json!({"claude": ""}), "claude"), None);
-        // every key is guarded, named, and only takes the values it offers
-        for k in ["learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge"] {
-            assert!(GUARDED.contains(&k), "{k}");
-            assert_ne!(setting_name(k), "a setting", "{k}");
+    fn retired_learning_switches_are_not_settings() {
+        for key in ["learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge"] {
+            assert!(!GUARDED.contains(&key));
         }
-        assert_eq!(checked("learning", &json!("on")).0, Some(json!("on")));
-        assert!(checked("learning", &json!("maybe")).0.is_none());
-        assert!(checked("learning_save", &json!("later")).0.is_none());
-        assert_eq!(checked("learning_models", &json!({"claude": "sonnet"})).0, Some(json!({"claude": "sonnet"})));
-        assert!(checked("learning_models", &json!({"claude": 3})).0.is_none());
-        assert!(checked("skills_merge", &json!(true)).0.is_none(), "on or off, as the spec says");
     }
 
     #[test]

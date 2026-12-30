@@ -166,7 +166,8 @@ pub fn build_manifest(dir: &Path) -> Value {
     }
     let hash = paths::hex(&combined.finalize());
 
-    // Prefer built_at and version from dir/manifest.json when its hash matches our scanned files.
+    // Tracked manifests omit built_at. Use file times for LAN downgrade protection,
+    // preserving explicit timestamps from older builds and synced copies when hashes match.
     let disk_manifest = read_json(dir.join("manifest.json"))
         .filter(|v| v.str("hash") == Some(hash.as_str()));
     let built_at = disk_manifest.as_ref().and_then(|v| v["built_at"].as_u64()).unwrap_or(max_mtime);
@@ -726,6 +727,22 @@ mod tests {
         m["built_at"] = json!(built_at);
         fs::write(dir.join("manifest.json"), m.to_string()).unwrap();
         m
+    }
+
+    #[test]
+    fn unstamped_manifest_uses_file_times_for_lan_downgrade_checks() {
+        let kit = paths::test_dir("ui-sync-unstamped");
+        let mut manifest = make_ui(&kit, b"current", b"chunk", 1000);
+        manifest.as_object_mut().unwrap().remove("built_at");
+        fs::write(kit.join("manifest.json"), manifest.to_string()).unwrap();
+
+        let (hash, built) = bundled_hash_and_time(&kit);
+        assert_eq!(hash, manifest.text("hash"));
+        assert!(built > 1 && built >= mtime_secs(&kit.join("app.js")));
+        let older = make_ui(&kit.join("remote"), b"older", b"chunk", built - 1);
+        let result = apply_manifest(&kit.join("live"), &kit, "server", &older, |_| panic!("should not fetch"));
+        assert_eq!(result.unwrap(), SyncOutcome::SkippedOlder);
+        fs::remove_dir_all(kit).unwrap();
     }
 
     #[test]

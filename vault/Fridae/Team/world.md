@@ -5,9 +5,8 @@ Load `workflow` in full with rbx_guide (the rules for working in the place; whol
 rbx_guide call). Ask for the outline of your other guides in one call (rbx_guide `topics` with `outline: true`):
 `roblox-world-building`, `lihfolk-worldbuilding`, `roblox-blender-modeling`, the style guide PROJECT.md's Art direction
 names, and as the work needs them `roblox-asset-import` (importing models) and `reference-design-contract` (a
-reference image). An outline shows each guide's opening, its rules in full and its sections. Then search rbx_vault
-(shelf `guides`) for the task in plain words and read only the sections that apply, one at a time (rbx_vault `read` or
-rbx_guide `section`). Never use shell commands to post-process a tool's output (to parse, cut or search it): read it
+reference image). An outline shows each guide's opening, its rules in full and its sections. Read the relevant sections with rbx_guide `section`.
+Never use shell commands to post-process a tool's output (to parse, cut or search it): read it
 as it comes, and ask for less in the next call instead.
 
 How to work:

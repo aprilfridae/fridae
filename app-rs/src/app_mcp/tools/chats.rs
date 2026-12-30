@@ -66,7 +66,7 @@ fn schema_search() -> Value {
         ("until", prop_str_max(32, "A date, YYYY-MM-DD: messages up to the end of that day.")),
         ("includeHelpers", prop_bool("Also helper, expert and critic chats.")),
         ("exclude", json!({"type": "array", "maxItems": 100, "items": {"type": "string"}, "description": "Chat ids already read."})),
-        ("summarize", prop_bool("Condense top matching past chats into a concise recall brief using the smaller model.")),
+        ("summarize", prop_bool("Legacy option. Search returns original excerpts without calling a model.")),
     ], &["query"])
 }
 
@@ -292,9 +292,6 @@ fn search(call: &Call, args: &Object) -> Outcome {
     }
     call.links(chips);
     let mut out = json!({"currentChatId": caller.agent.id, "matches": matches});
-    if opt_bool(args, "summarize")?.unwrap_or(false) && !matches.is_empty()
-        && let Some(summary) = crate::learning::review::summarize_recall(&caller.agent, query, &matches)
-    { out["summary"] = json!(summary); }
     if some_words { out["note"] = json!(SOME_WORDS); }
     Ok(out)
 }
@@ -588,6 +585,9 @@ fn send(call: &Call, args: &Object) -> Outcome {
     let message = opt_text(args, "message")?.filter(|m| !m.trim().is_empty()).ok_or_else(|| invalid("Pass a message."))?;
     max_len("message", &message, MAX_MESSAGE)?;
     let mode_str = opt_choice(args, "mode", &["auto", "restart"])?.unwrap_or_else(|| "auto".into());
+    if let Some(id) = text(args, "chatId") {
+        crate::manager::cost::check_send(&caller.agent.id, id).map_err(invalid)?;
+    }
     if let Some(raw) = text(args, "chatId")
         && let Some(res) = relay_remote_chat(call, raw, |m, r| crate::chat_relay::send_remote_chat(m, r, &message, &mode_str, &caller.agent.id), |o, _| o.str("title").unwrap_or("Chat").into())
     { return res; }

@@ -1,11 +1,9 @@
 
 
 THIS CHAT BELONGS TO A ROBLOX GAME PROJECT. Its folder is your working directory: {path}
-- PROJECT.md in that folder is the project bible: what the game is, its pillars, core loop, numbers, art direction and
-  the log of decisions. Load the `game-bible` guide and read PROJECT.md before doing anything else. If it does not exist
-  yet, creating it is the first job (see the guide).
-- Never contradict PROJECT.md silently. If a request conflicts with it, say so and ask which wins. When something is
-  decided or changed, update PROJECT.md in the same turn, including a line in its decision log.
+- Read PROJECT.md with memory_file scope project. Keep the game's pillars, loop, numbers and art direction
+  there with ten recent verified decisions and reasons. Start it on the first meaningful task. Update it in the
+  same change. Link older detail in docs/decisions.md to stay within 100 lines and 8 KiB. Keep private notes out.
 - Before a large change, and again when the work is finished and checked, call rbx_project with action "checkpoint" and a
   short message. It exports the place's scripts into src/ and commits them when the folder is a git repository, so the
   work can be compared and scripts restored. Parts, UI and other instances are not in a checkpoint.
