@@ -588,6 +588,9 @@ fn send(call: &Call, args: &Object) -> Outcome {
     let message = opt_text(args, "message")?.filter(|m| !m.trim().is_empty()).ok_or_else(|| invalid("Pass a message."))?;
     max_len("message", &message, MAX_MESSAGE)?;
     let mode_str = opt_choice(args, "mode", &["auto", "restart"])?.unwrap_or_else(|| "auto".into());
+    if let Some(id) = text(args, "chatId") {
+        crate::manager::cost::check_send(&caller.agent.id, id).map_err(invalid)?;
+    }
     if let Some(raw) = text(args, "chatId")
         && let Some(res) = relay_remote_chat(call, raw, |m, r| crate::chat_relay::send_remote_chat(m, r, &message, &mode_str, &caller.agent.id), |o, _| o.str("title").unwrap_or("Chat").into())
     { return res; }
