@@ -6,6 +6,7 @@
 
 pub mod lock;
 pub(crate) mod verify;
+mod repair;
 #[cfg(test)]
 pub(crate) mod tests;
 mod away;
@@ -85,6 +86,7 @@ pub struct Job {
     /// done, and the manager had its turn since: what comes after it may start
     pub checked: bool,
     pub proof: Option<verify::Proof>,
+    pub repairs: repair::Repairs,
     /// its chat stopped and the manager has yet to hear of it, in a turn that went well. (Kept here, not in memory: a
     /// restart must not lose it.)
     pub news: bool,
