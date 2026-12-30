@@ -14,7 +14,6 @@ import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxkit_mcp
 import rbxpaths
 import rbxproject
-import rbxvault
 from rbxpaths import KitError
 
 
@@ -170,15 +169,6 @@ class Confinement(Tmp):
             self.skipTest("no symlinks here")
         self.assertEqual(rbxskills._ignore(d, ["notes.txt"]), ["notes.txt"])
 
-    def test_vault_list_sibling_prefix(self):
-        kb = os.path.join(self.tmp, "Roblox")
-        os.makedirs(kb)
-        os.makedirs(kb + "-secret")
-        with mock.patch.object(rbxvault, "KB", kb):
-            with self.assertRaises(KitError):
-                rbxvault._list("../Roblox-secret")
-
-
 class Projects(Tmp):
     def test_inside_rejects_sibling_prefix_and_links(self):
         src = os.path.join(self.tmp, "src")
@@ -214,15 +204,6 @@ class Projects(Tmp):
             f.write("a")
         rbxproject.git(["add", "-A", "--", "."], self.tmp)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "ran")))
-
-
-class Vault(Tmp):
-    def test_a_query_that_looks_like_an_option_is_a_query(self):
-        seen = []
-        with mock.patch.object(rbxvault, "search", side_effect=lambda q, k, idx: seen.append((q, k)) or ([], [])), \
-                mock.patch.object(sys, "argv", ["vault", "-k", "2", "--", "--json"]):
-            rbxvault.main({"docs": []})
-        self.assertEqual(seen, [("--json", 2)])
 
 
 class SmallCrashes(Tmp):

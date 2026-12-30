@@ -614,8 +614,7 @@ class SkillsShelfTests(unittest.TestCase):
 
     def setUp(self):
         import rbxkit_mcp
-        import rbxvault
-        self.mcp, self.vault = rbxkit_mcp, rbxvault
+        self.mcp = rbxkit_mcp
         self.user = tempfile.mkdtemp(prefix="user skills shelf é ")
         self.addCleanup(shutil.rmtree, self.user, True)
         for p in (mock.patch.object(rbxskills, "user_dir", lambda: self.user),
@@ -641,16 +640,6 @@ class SkillsShelfTests(unittest.TestCase):
         self.assertNotIn("spawn-tuning", [h["id"] for h in rbxskills.search("enemies spawn too fast", kind="plain")])
         self.assertNotIn("tax-notes", [h["id"] for h in rbxskills.search("file my receipts", kind="game")])
         self.assertIn("tax-notes", [h["id"] for h in rbxskills.search("file my receipts", kind="plain")])
-
-    def test_skills_are_not_in_ordinary_searches(self):
-        self.assertNotIn("skills", self.vault.KNOWLEDGE)
-        self.assertIn("skills", self.vault.SHELVES)
-        text = self.vault.run("search", {"query": "enemies spawn too fast", "shelf": "guides"})
-        self.assertNotIn("spawn-tuning", text)
-
-    def test_vault_search_on_the_skills_shelf_lists_skills(self):
-        text = self.vault.run("search", {"query": "shop menu feels flat", "shelf": "skills"})
-        self.assertIn("- menu-polish:", text)
 
     def test_rbx_skill_search_answers_lines(self):
         res = self.mcp.t_skill({"action": "search", "query": "shop menu feels flat"})
@@ -1335,19 +1324,6 @@ class FrontMatterWritingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class OverviewWordingTests(unittest.TestCase):
-    def test_the_overview_count_is_called_what_it_counts(self):
-        """The count of open decisions holds note decisions too: the Overview's line (ui/src/overview/Overview.tsx)
-        must not call them all skill decisions."""
-        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "src", "overview",
-                               "Overview.tsx"), encoding="utf-8") as f:
-            ui = f.read()
-        line = ui[ui.index('id="ap-sk"'):]
-        line = line[:line.index("</span>")]
-        self.assertIn('" decisions wait"', line)
-        self.assertNotIn("skill decision", line)
 
 
 class NoteDecideTests(unittest.TestCase):

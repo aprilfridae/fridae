@@ -83,7 +83,7 @@ export function List() {
        differs (padding, visibility): don't track it there. On return the pill
        snaps fresh onto the active chat instead of springing from the stale
        modal-layout spot, which left it stranded between rows. */
-    open: !(inModal || nav.view === "promos" || nav.view === "all"),
+    open: !(inModal || nav.view === "promos"),
     freshKey: scope + "\0" + query,
     track: isEasing,
     onRow: (row) => { pill.current?.classList.toggle("is-xp", !!row && row.classList.contains("sx")); },

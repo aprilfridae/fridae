@@ -1,5 +1,4 @@
-//! Code maps are built only by explicit tool or CLI requests. Overview may read an
-//! existing snapshot. File mentions use a separate bounded directory listing.
+//! Manual code-map paths and the independent file listing for mentions.
 
 use crate::prelude::*;
 
@@ -38,26 +37,6 @@ pub fn dir(project: &str) -> PathBuf {
 fn mappable(project: &str) -> bool {
     let p = project.trim();
     !p.is_empty() && paths::on_local_disk(p) && Path::new(p).is_dir()
-}
-
-fn read(path: &Path) -> Value {
-    fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
-}
-
-/// Show the last snapshot, even when the project is too large to map again.
-pub fn view(project: &str) -> Value {
-    if !mappable(project) {
-        return json!({"none": true, "files": [], "links": []});
-    }
-    let d = dir(project);
-    let state = read(&d.join("state.json"));
-    let files = read(&d.join("files.json"));
-    json!({
-        "state": state, "building": false,
-        "files": files.get("files").cloned().unwrap_or(json!([])),
-        "links": files.get("links").cloned().unwrap_or(json!([])),
-        "total_files": files["total_files"],
-    })
 }
 
 /// Folders a file list never goes into: version control, installed packages, build output, caches and editors' own.
@@ -159,35 +138,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn view_of_a_map_and_of_no_project() {
-        assert_eq!(view("")["none"], true);
-        assert_eq!(view("/no/such/folder/anywhere")["none"], true);
-        let project = paths::test_dir("codemap-project");
-        std::fs::create_dir_all(&project).unwrap();
-        let p = project.display().to_string();
-        let d = dir(&p);
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("state.json"), json!({"ok": true, "built": crate::remote_common::unix_now()}).to_string()).unwrap();
-        std::fs::write(d.join("files.json"), json!({"files": [{"id": "a.luau", "label": "a.luau"}], "links": [["a.luau", "b.luau", 2, "uses"]], "total_files": 2}).to_string()).unwrap();
-        let v = view(&p);
-        assert_eq!(v["state"]["ok"], true);
-        assert_eq!(v["files"][0]["id"], "a.luau");
-        assert_eq!(v["links"][0][3], "uses");
-        assert_eq!(v["total_files"], 2);
-        assert_eq!(v["building"], false, "a fresh map is not built again");
-        std::fs::write(d.join("state.json"), json!({"ok": true, "built": 1}).to_string()).unwrap();
-        assert_eq!(view(&p)["building"], false);
-        assert_eq!(view(&p)["state"]["built"], 1);
-    }
-
-    #[test]
-    fn overview_never_starts_a_build_for_an_unmapped_project() {
-        let project = paths::test_dir("codemap-absent").join(paths::random_hex(1));
-        std::fs::create_dir_all(&project).unwrap();
-        let p = project.shown();
-        assert_eq!(view(&p)["files"], json!([]));
-        assert_eq!(view(&p)["building"], false);
-        assert!(!dir(&p).exists());
-    }
 }

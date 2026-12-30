@@ -15,8 +15,8 @@
 
 :where(html.desk) {
   /* ---------- one column, one margin ---------- */
-  .scroll, .dock, .main > .dock, #promos, #newproj, .ov-about-wrap { padding-inline: var(--margin); }
-  .col, .composer, .xp-bar, .aigap, .ov-about-inner, #newproj > .r-col { max-width: var(--measure); }
+  .scroll, .dock, .main > .dock, #promos, #newproj { padding-inline: var(--margin); }
+  .col, .composer, .xp-bar, .aigap, #newproj > .r-col { max-width: var(--measure); }
   .np-make { max-width: none; }
   .hello { max-width: none; padding-top: 0; }
   .hello .start { max-width: none; }
@@ -27,15 +27,11 @@
   /* what scrolls under the message box fades out */
   .main > .dock::before { content: ""; position: absolute; z-index: -1; inset: 50% 0 0; pointer-events: none; background: linear-gradient(to top, var(--bg) 40%, transparent); }
 
-  /* What fridae knows has a header like every page: glass, and its line */
-  body.all .stage:has(.ov-about-wrap) > .top::before { display: block; }
-  body.all .stage:has(.ov-about-wrap) > .top::after { content: ""; position: absolute; left: 0; right: 0; top: 47px; border-top: 1px solid var(--fold-line); pointer-events: none; }
-
   /* a group's heading starts where its rows' text starts and reads like the sidebar's, with more room round a group than in it */
-  :is(#sd, #ud, #ov-about-view) .st-sec-head { padding: 0 calc(var(--row-inset, 16px) + 1px); }
+  :is(#sd, #ud) .st-sec-head { padding: 0 calc(var(--row-inset, 16px) + 1px); }
   #sd .sf-fold-in .st-sec-head { padding-inline: 0; }
-  :is(#sd, #ud, #ov-about-view) .st-sec-head h2 { font-size: 13px; letter-spacing: 0; text-transform: none; color: var(--dim); }
-  :is(#sd, #ud, #ov-about-view) .st-sec > :is(.sub, .act, .st-note) { padding-inline: calc(var(--row-inset, 16px) + 1px); }
+  :is(#sd, #ud) .st-sec-head h2 { font-size: 13px; letter-spacing: 0; text-transform: none; color: var(--dim); }
+  :is(#sd, #ud) .st-sec > :is(.sub, .act, .st-note) { padding-inline: calc(var(--row-inset, 16px) + 1px); }
   .us-main .us-page { gap: 28px; }
 
   /* ---------- sidebar: the name, then navigation ---------- */

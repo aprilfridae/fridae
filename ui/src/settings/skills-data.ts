@@ -1,4 +1,4 @@
-/* Skills & notes state and actions for Settings › Skills and Overview. */
+/* Skills & notes state and actions for Settings › Skills. */
 import { api } from "../api";
 import { cell } from "../store";
 import { post } from "../util";

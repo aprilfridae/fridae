@@ -2630,9 +2630,8 @@ pub fn register_chat_agent(chat_id: &str, server_agent_id: &str) {
     }
 }
 
-/// Lookup custom MCP servers attached to the persistent server agent owning `chat_id`.
-pub fn extra_mcp_servers_for_chat(chat_id: &str) -> Object {
-    if chat_id.is_empty() { return Map::new(); }
+pub(crate) fn chat_agent(chat_id: &str) -> Option<String> {
+    if chat_id.is_empty() { return None; }
     // Drop the cache lock before scanning `server_agents::list()` and populating via `register_chat_agent`;
     // chaining `.or_else(...)` directly onto `.lock()` keeps the MutexGuard alive and self-deadlocks on cache miss.
     let cached = {
@@ -2641,7 +2640,7 @@ pub fn extra_mcp_servers_for_chat(chat_id: &str) -> Object {
             .get(chat_id)
             .cloned()
     };
-    let agent_id = match cached {
+    match cached {
         Some(id) => Some(id),
         None => {
             let found = crate::server_agents::list()
@@ -2651,7 +2650,13 @@ pub fn extra_mcp_servers_for_chat(chat_id: &str) -> Object {
             if let Some(ref aid) = found { register_chat_agent(chat_id, aid); }
             found
         }
-    };
+    }
+}
+
+/// Lookup custom MCP servers attached to the persistent server agent owning `chat_id`.
+pub fn extra_mcp_servers_for_chat(chat_id: &str) -> Object {
+    if chat_id.is_empty() { return Map::new(); }
+    let agent_id = chat_agent(chat_id);
     // Regular chats still receive globally-enabled MCP integrations (`agent_ids.is_empty()`).
     extra_mcp_servers_for_agent(agent_id.as_deref().unwrap_or(""))
 }

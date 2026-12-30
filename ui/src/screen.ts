@@ -1,9 +1,9 @@
 import { still } from "./util";
 /* Screen transition stagger (data-slide="prep" -> "on") with sequential --i row numbering. */
-const ORDER: Record<string, number> = { chat: 0, newproj: 0, overview: 2, usage: 3, setup: 4, promos: 5 };
+const ORDER: Record<string, number> = { chat: 0, newproj: 0, usage: 3, setup: 4, promos: 5 };
 export function where(): string {
   const b = document.body.classList;
-  return b.contains("setup") ? "setup" : b.contains("usage") ? "usage" : b.contains("all") ? "overview" : b.contains("promos") ? "promos" : b.contains("newproj") ? "newproj" : "chat";
+  return b.contains("setup") ? "setup" : b.contains("usage") ? "usage" : b.contains("promos") ? "promos" : b.contains("newproj") ? "newproj" : "chat";
 }
 
 let ready = false, inside = false, done = 0, pendingRaf = 0;
@@ -15,7 +15,7 @@ const STAGGER = 12;
 
 function activeList(screen: string): HTMLElement | null {
   const sel = screen === "setup" ? "#sd .st-nav-in" : screen === "usage" ? "#ud .st-nav-in"
-    : screen === "overview" || screen === "promos" ? ".pr-side .st-nav-in" : ".side-list";
+    : screen === "promos" ? ".pr-side .st-nav-in" : ".side-list";
   return document.querySelector<HTMLElement>(sel);
 }
 

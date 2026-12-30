@@ -1620,6 +1620,9 @@ fn starts_long_tool(outs: &[Out]) -> bool {
 
 #[derive(Default)]
 struct TurnEnd {
+    // A partial write can reach the provider even if no acknowledgement comes back.
+    submitted: bool,
+    guarded: bool,
     got_result: bool,
     limit_reset: Option<f64>,
     held_back: bool,
@@ -1630,6 +1633,14 @@ struct TurnEnd {
     ended: bool,
     background_left: bool,
     unfit: bool,
+}
+
+impl TurnEnd {
+    fn may_fallback(&self) -> bool {
+        !self.began && !(self.guarded && (self.submitted || self.result_error))
+    }
+
+    fn protected_write(&self) -> bool { self.guarded && self.submitted }
 }
 
 /// Tells the notes Claude writes for the user between its steps from its reasoning: both come as `thinking` blocks.
@@ -2930,7 +2941,9 @@ impl Kept for ClaudeLaunch {
                 crate::procs::record("claude", live.pid);
             }
         };
-        a.consume_lines(&mut lines, "claude", last, on_first, Some(LiveTurn { tp, message: &message, first, marks: &live.marks_turns }))
+        let mut t = a.consume_lines(&mut lines, "claude", last, on_first, Some(LiveTurn { tp, message: &message, first, marks: &live.marks_turns }));
+        t.submitted = true;
+        t
     }
 }
 
@@ -3252,6 +3265,7 @@ impl crate::acp::Host for AcpHost<'_> {
         self.tp.tool_open.set(tool_open);
         *lock(&self.last) = (Instant::now(), long_tool, tool_open);
     }
+    fn submitting(&mut self) { self.t.submitted = true; }
     fn began(&mut self) { self.t.began = true; }
     fn end(&mut self) { self.tp.end(); }
     fn stopped(&mut self) -> bool { self.a.lock().stopped }
@@ -4792,7 +4806,9 @@ impl Agent {
             }
         }
         let sender = sender_of(&data);
-        let by_user = (kind == "user" && sender == Sender::You).then(|| data.text("text").to_string());
+        let server = cfg!(target_os = "linux") && crate::remote_host::headless();
+        let request = (kind == "user" && (sender == Sender::You || server && matches!(sender, Sender::Chat(_))))
+            .then(|| data.text("text").to_string());
         let mut ev = match data {
             Value::Object(m) => m,
             _ => Map::new(),
@@ -4845,7 +4861,10 @@ impl Agent {
         }
         // (nothing of this chat is held here: the managers are held while they look at chats)
         if matches!(kind, "question" | "appcard" | "appcard_done") { crate::manager::asks_changed(&self.id); }
-        if let Some(text) = by_user { crate::manager::user_wrote(&self.id, &text); }
+        if let Some(text) = request {
+            if server { crate::manager::handoff::request(server, &self.ai(), &self.id, &sender, &text); }
+            if sender == Sender::You { crate::manager::user_wrote(&self.id, &text); }
+        }
         let save_sync = || {
             self.save();
             if first_user {
@@ -6897,7 +6916,9 @@ impl Agent {
             self.wait_retired();
         }
         live.set_in_turn(true);
+        let guarded = crate::cli_bot::native(&self.id, kind);
         let mut t = launch.turn(Run { a: self, live: &live, tp: &tp, text, last: &last, first });
+        t.guarded = guarded;
         let wakes = launch.wakes().filter(|_| {
             let st = self.lock();
             t.background_left && !t.ended && !t.result_error && st.unread_steers.is_empty() && !is_helper(&st) && !st.closed && !shutting() && !tp.killed.get() && !tp.discard.get()
@@ -6978,7 +6999,7 @@ impl Agent {
                 self.turn_over_with(true);
                 return self.ended_early(COMPACT_LOST, false);
             }
-            if !t.began {
+            if t.may_fallback() {
                 match launch.fall_back(self, text) {
                     Some((cmd, input)) => { self.spawn_turn(cmd, kind, &input); }
                     None => {
@@ -7098,10 +7119,14 @@ impl Agent {
         }
         let last = self.spawn_stall_watcher(&tp);
         let pid = child.id();
-        let t = match child.stdout.take() {
+        let guarded = crate::cli_bot::native(&self.id, kind);
+        let mut t = match child.stdout.take() {
             Some(out) => self.consume(out, kind, &last, || crate::procs::record(kind, pid)),
             None => TurnEnd::default(),
         };
+        // A one-shot process receives the prompt on stdin before read() starts.
+        t.guarded = guarded;
+        t.submitted = true;
         if kind == "chatgpt" {
             let (session, codex_dir) = {
                 let st = self.lock();
@@ -7584,6 +7609,8 @@ impl Agent {
     fn read_opencode(self: &Arc<Self>, spec: opencode::Spec, profile: Option<PathBuf>) {
         let mut t = TurnEnd::default();
         let ended = opencode::run_for(&spec, profile.as_deref(), |out| self.take(out, &mut t));
+        t.guarded = ended.protected_write;
+        t.submitted = ended.protected_write;
         self.check_settings();
         if !t.result_error && !ended.killed && account_limit_of("opencode", &ended.err) {
             self.record_result_failure("opencode", &ended.err, &mut t);
@@ -8166,6 +8193,7 @@ impl Agent {
 
     /// Finalize a turn: errors/rollover, compaction row, board/alerts, held messages, autopilot carry-on.
     fn after_turn(self: &Arc<Self>, kind: &str, t: TurnEnd, err: &str, exit: Option<(bool, i32)>, stopped: bool) {
+        let protected = t.protected_write();
         let TurnEnd { got_result, result_error, result_text, result_said, limit_reset, held_back, .. } = t;
         #[cfg(test)]
         self.accounts_here();
@@ -8177,7 +8205,7 @@ impl Agent {
         }
         self.drop_jobs(Some(&crate::jobs::file(&self.id)), false);
         let held = mem::take(&mut self.lock().roll_hold);
-        if !stopped && result_error && account_limit_of(kind, &result_text) && self.roll_over(kind, &result_text, limit_reset, held) {
+        if !protected && !stopped && result_error && account_limit_of(kind, &result_text) && self.roll_over(kind, &result_text, limit_reset, held) {
             crate::limits::wake_watch();
             return;
         }
@@ -8193,6 +8221,7 @@ impl Agent {
             self.put_failure(kind, &result_text);
         }
         let compaction = self.lock().compact_turn.is_some();
+        let uncertain = protected && !stopped && !got_result && !compaction;
         let exit_failed = !exit.map(|(ok, _)| ok).unwrap_or(true);
         let generic = (!got_result && exit_failed) || (result_error && !result_said);
         let lost_carry = !got_result && !stopped && carry_lost(&mut self.lock());
@@ -8203,7 +8232,9 @@ impl Agent {
                 paths::stall_message()
             }
         };
-        if compaction && (stopped || err == STALLED || err == POLLED) {
+        if uncertain {
+            self.put_error(crate::cli_bot::uncertain(&self.id, "No final response arrived."));
+        } else if compaction && (stopped || err == STALLED || err == POLLED) {
         } else if err == STALLED && !stopped {
             self.put_error(stall_reason());
         } else if err == POLLED && !stopped {
@@ -8233,14 +8264,16 @@ impl Agent {
             };
             self.put_error(if tail.is_empty() { plain } else { tail });
         }
-        if !stopped
+        if !stopped && !uncertain
             && (!got_result || result_error)
             && let Some(note) = key_note(kind, &format!("{err}\n{result_text}"), &paths::env_keys_present(kind), paths::env_keys_on())
         {
             self.put_error(note);
         }
         keep_lives();
-        let failure = if err == STALLED {
+        let failure = if uncertain {
+            Some(self.last_error())
+        } else if err == STALLED {
             Some(stall_reason())
         } else if err == POLLED {
             Some(paths::polled_message())
@@ -8300,7 +8333,9 @@ impl Agent {
             // (a project's manager rests while its chats work: they wake it, and carrying on would only ask how they are)
             if manages { st.autopilot_left = 0; }
             let mut ls = LoopState { autopilot_left: st.autopilot_left, fails: st.overnight_fails, done: st.overnight_done, night };
-            let step = next_step(loop_mode(stopped, !held.is_empty(), night), got_result && !result_error, &said, &mut ls);
+            // Overnight continuation is another automatic attempt, even without an account change.
+            let halt = stopped || (protected && (!got_result || result_error));
+            let step = next_step(loop_mode(halt, !held.is_empty(), night), got_result && !result_error, &said, &mut ls);
             st.autopilot_left = ls.autopilot_left;
             st.overnight_fails = ls.fails;
             st.overnight_done = ls.done;
@@ -8330,7 +8365,7 @@ impl Agent {
                 ("todo", Some("Stopped before it finished.".to_string()), Outcome::Stopped)
             } else if let Some(q) = asked.filter(|_| got_result && !result_error) {
                 ("needs", Some(q.clone()), Outcome::Needs(q))
-            } else if said.starts_with("STATUS: NEEDS YOU") {
+            } else if !uncertain && said.starts_with("STATUS: NEEDS YOU") {
                 let why = last_line.splitn(2, ':').nth(1).and_then(|r| r.splitn(2, ':').nth(1)).unwrap_or("").trim().to_string();
                 ("needs", Some(why.clone()), Outcome::Needs(why))
             } else if !got_result || result_error {

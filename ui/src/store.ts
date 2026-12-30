@@ -20,7 +20,6 @@ export type Chat = {
   /** when the turn it works on began, 0 while it is free */ since?: number;
   /** what it is doing now, in plain words; "" while it is free */ doing?: string;
 };
-export type Steps = { n: number; recent: { label: string; t: number }[] };
 export type Member = { id: string; name?: string; role?: string; status?: string; ai?: string; model?: string };
 export type Team = { run: string | null; members: Member[] };
 export type Ai = [string, string, string, string];
@@ -41,7 +40,7 @@ export type State = {
   gh: any; ghNote: string; ghBusy: boolean; engine: EngineRow | null;
   saved: { chats: any[]; deleted: any[] }; setupOut: string; scale: number; sideW: number;
   theme: { id: string; mode: string }; followUp: FollowUp;
-  nav: Nav; chats: Chat[]; steps: Record<string, Steps>; teams: Record<string, Team>;
+  nav: Nav; chats: Chat[]; teams: Record<string, Team>;
   notConnected: string[] | null; machines: Machine[]; here: string; /** this computer's id, as others name it */ hereId: string;
   wizardPreview: boolean;
 };
@@ -53,7 +52,7 @@ let state: State = {
   usageOpen: false, usage: null, gh: null, ghNote: "", ghBusy: false,
   engine: null, saved: { chats: [], deleted: [] }, setupOut: "", scale: 100, sideW: 260,
   theme: { id: "fridae", mode: "dark" }, followUp: readFollowUp(),
-  nav: { view: "chat", proj: null, chat: null, home: null }, chats: [], steps: {}, teams: {},
+  nav: { view: "chat", proj: null, chat: null, home: null }, chats: [], teams: {},
   notConnected: null, machines: [], here: "", hereId: "", wizardPreview: false,
 };
 const subs = new Set<() => void>();

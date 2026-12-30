@@ -15,7 +15,6 @@ on:
       - "ui/index.html"
       - "ui/app.js"
       - "ui/app.css"
-      - "ui/graph3d.js"
       - "ui/themes.js"
       - "ui/chunks/**"
 

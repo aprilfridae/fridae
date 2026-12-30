@@ -82,14 +82,13 @@ Where things live:
   and the `useStore(selector)` hook a component reads it with. The old page writes into it where it already receives
   data: `reviewToStore()` after `loadReview`, `statusToStore()` in `refresh()` (the app's status, with its limits
   and settings; a new object only when it changed), `ghToStore()`, `savedToStore()`, the promo engine's row, text
-  size and the theme; and for the sidebar and Overview `sideToStore()` (`nav`: the page, project and chat in front;
+  size and the theme; and for the sidebar `sideToStore()` (`nav`: the page, project and chat in front;
   `chats`: every open chat as plain values, an unchanged one being the same object as before; `projects`),
-  `teamsToStore()` (each Lead's team), `stepsToStore()` (the steps each chat has taken, only while Overview is in
-  front) and what is not connected. `cell(value)` is the same thing for one screen's own data.
+  `teamsToStore()` (each Lead’s team) and what is not connected. `cell(value)` holds screen-local data.
 - `ui/src/host.ts` - what the new screens ask of the old page (`refresh`, `say`, `setTheme`, and where a press in the
-  sidebar or the graph goes: `showProject`, `openChat`, `openChatById`, `openInReview`, `setView`, ...): the old page
+  sidebar goes: `showProject`, `openChat`, `openChatById`, `openInReview`, `setView`, ...): the old page
   hands these over once with `fridae.setHost({...})`, and a screen reaches the old page no other way.
-- `ui/src/screen.ts` - changing screens (Chat, Overview, Settings, Usage, Promos) is one motion for all, "rise into
+- `ui/src/screen.ts` - changing screens (Chat, Settings, Usage, Promos) is one motion for all, "rise into
   place" (picked from seven mocked ways, 2026-11-30): `goScreen(change)` makes the change, then sets `data-slide` on
   the page for 760 ms. The new page rises 10px as it fades in, and the new list arrives row by row, top to bottom,
   each row 28 ms after the one above (`number()` gives each row of `ROWS` its `--i`, again a frame later for a list
@@ -124,9 +123,9 @@ Where things live:
     `model.ts` (what to show, worked out from the store) and `review.css`.
   - `settings/`: `Settings.tsx` (the window: the list of pages, the header; no search of its own, Command+K finds a setting), `nav.tsx` and
     `state.ts` (the pages, which one shows, what a page does when it comes into view), one file per page (`General`,
-    `Appearance`, `Connections`, `Experts`, `Permissions`, `Images`, `Skills`, `Knowledge` with `Rag` and
-    `Submissions`, `Chats`, `Guide` with `guide-data.ts`, `About`), `skills-data.ts` (what Skills and Knowledge know
-    and every press on them) and `Cards.tsx` (the decision and clash cards).
+    `Appearance`, `Connections`, `Images`, `Skills`, `Memory`, `Guide`, `About`).
+    The Memory page in `Settings.tsx` uses `History.tsx`, `Chats.tsx`
+    and `SkillsCleanup.tsx` for previous changes, compaction and skill recovery.
   - `usage/`: `UsageWindow.tsx` (the list of AIs in the sidebar's place, and the page: every AI together, or one AI),
     `Charts.tsx` (a limit as a ring, the last 14 days as columns, in the theme's accent), `Bars.tsx` (an account's
     limits as bars), `limits.ts` (the limits worked out from `status.limits`, in any of its three shapes) and
@@ -137,7 +136,7 @@ Where things live:
     (the rows as plain values, worked out from the store), `fold.ts` (whose experts are shown, which projects are
     open and which boxes folded, kept on this computer), `order.ts` (the order the user dragged each box's projects
     into, and the boxes themselves), `drag.ts` (dragging a project, or a box by its heading; Alt+↑/↓) and `ease.ts` (a list easing open and shut), `ProjectMenu.tsx` (the right-click menu of every row: project, chat, expert, No project), `Rename.tsx` (a project's or a chat's name, typed where it stands), `DeleteProject.tsx` (the one question before a project is deleted, from its menu and its panel), `DeleteChat.tsx` (a chat or expert, here or on another computer, to Deleted), `Foot.tsx` (the
-    update button, the control center: one switch of the app's places, Chat, Overview, Settings, Usage and, while a
+    update button, the control center: one switch of the app's places, Chat, Settings, Usage and, while a
     game is in front, Promos at the end, which grows in and shrinks away; the one in front lit; there is no other
     switch of places, none in the top bar, which only says where you are; then the dot), `Grip.tsx` and `width.ts` (the width: the handle, and
     Settings' three widths), `team.ts` (a team's words) and `sidebar.css`.
@@ -146,31 +145,11 @@ Where things live:
     page of what is picked: a promo (video, caption, check, Download), one being made (its chat's state), or New promo
     (one box for the brief with its clips attached at its top). `lib.ts` keeps the library, the promo chats and the
     form; `engine.ts` the promo engine's state; `promos.css` the list and the page.
-  - `overview/`: `Overview.tsx` (the top line, the "?" key, the graph's place), `graph.ts` (the chats' graph in 3D:
-    what to show, its colours and names, what a press opens), `mode.tsx` (which map is in front, Chats or Knowledge,
-    kept in localStorage), `OvNav.tsx` (the sidebar's list while Overview is in front: the two maps, then the
-    Knowledge map's categories, each flying the map to it), `Knowledge.tsx` (the Knowledge map: the search box and the note beside it) and
-    `kmap.ts` (its drawing), `load3d.ts` (fetches `ui/graph3d.js` the first time a 3D view is in front) and
-    `overview.css`.
-  - `graph3d/`: Overview's 3D views, bundled apart into `ui/graph3d.js` with Three.js (`ui/vendor/three`).
-    `space.ts` (one view: the points and lines, each one geometry, the camera and its controls, the names over it,
-    drawn only while something changes), `layout.ts` (the 3D force layout, an octree for the pushes, cooling to
-    rest) and `look.ts` (the groups' colours and the glow). It keeps no state of the app's: `overview/` hands it
-    what to draw. Kept fast for a vault of 1,400 notes and 24,000 links: only the lines with any light are drawn
-    (packed on `looked()`), each nebula wisp's size is worked out at most three times a second and once at rest
-    (a quick select, not a sort), the dark sky's twinkle is 25 frames a second on a timer (not every screen
-    refresh, while anything that asks for a frame, the wheel too, is drawn at once), and a sharp screen draws
-    without MSAA. The wheel zooms in `space.ts` (Three.js's own zoom is off): each turn moves where the camera is
-    going and each frame glides most of the rest of the way. The Knowledge map keeps where its notes came to rest
-    (`localStorage` `fridae.kmap.rest`, by path), so it opens already settled; only new notes find their place.
-    A frame drawn only for the twinkle leaves the names where they are (they are laid out again at most every
-    quarter second then).
   - The README's screenshots (`docs/screenshots/`) are of `tests/remote-page/mock.py` run with `MOCK_DEMO=1`
     (made-up projects, chats, plan limits and two weeks of usage from `tests/remote-page/demo.py`) and `MOCK_KNOWLEDGE=vault`, at 1440x900 and
     twice the pixels, so nothing of anyone's real work is shown. The moving ones (`.webp`) are recorded by
-    `tests/remote-page/clips/`: a headless full Chrome (`--headless=new --use-angle=metal`, since the headless shell
-    can't draw the 3D maps) driven over its debugging port, with a drawn cursor that glides to what it clicks
-    (`cdp.mjs`). Each scene script (`chat.mjs`, `map.mjs`, `settings.mjs`, `palette.mjs`) records the page's frames
+    `tests/remote-page/clips/` using headless Chrome and a drawn cursor
+    (`cdp.mjs`). Each scene script (`chat.mjs`, `settings.mjs`, `palette.mjs`) records the page's frames
     with their times and marks when each click starts; `film.py DIR OUT.webp SCENE --start S --quality 72` puts the
     frames in a rounded window on a dark backdrop and moves a camera along the bezier keyframes `scenes.py` gives
     for that scene, starting and ending on the whole window so the loop has no seam. No text is added. `stills.mjs`
@@ -192,13 +171,10 @@ Where things live:
     for the AI chip), `Machines.tsx` (the chip left of the AI chip), `Pair.tsx` (pairing, a group in Settings › Other computers since 2026-11-30: it was a dialog over the chat; the chip's "Pair a computer…" now opens that page) and `remote.css`.
     Checked by `tests/remote-page/run.sh`.
   The sidebar is drawn again often while agents work, so its rows are keyed and each is a `memo` of plain values: a
-  step touches the one row it changes. The graph asks for a frame only while Overview is in front, the window can be
-  seen and something moves or pulses (`fridae.overview.stats()` counts them); with less motion asked for, none.
+  step touches the one row it changes.
   The old page keeps what must run before anything is drawn: the themes and `applyTheme` in the page's head, text
   size and the sidebar's width.
-- `ui/app.js`, `ui/app.css` - the bundle `index.html` loads (`server.rs` serves both), and `ui/graph3d.js`, the 3D
-  views and Three.js, which app.js imports the first time Overview's graph or Knowledge map is in front. Built
-  files, but committed: the Mac build bundles nothing and ships them as they are.
+- `ui/app.js`, `ui/app.css` and `ui/chunks/` are committed build outputs served by `server.rs`.
 - `ui/vendor/preact/` - Preact (its built modules are in `dist/` folders, which `.gitignore` lets through here
   only), and `tools/esbuild.exe` - the bundler. No Node, no npm, nothing downloaded.
 
@@ -207,7 +183,7 @@ which makes byte-for-byte the same bundle): put it first on PATH and `ui/build.p
 `PATH="$PWD/engine/renderer/node_modules/@esbuild/darwin-arm64/bin:$PATH" .venv/bin/python ui/build.py`.
 
 To change a screen: edit its files under `ui/src`, run `python ui/build.py` (or `python ui/build.py --watch` while
-working), reload the window, and commit `ui/app.js` and `ui/app.css` (and `ui/graph3d.js`, for a change to `ui/src/graph3d`) with
+working), reload the window, and commit `ui/app.js` and `ui/app.css` with
 the change. The legacy inline script has moved from `ui/index.html` into `ui/src/app/`; `tsc -p ui/tsconfig.json --noEmit`
 type-checks the UI (run in CI alongside `ui/build.py` and `git diff --exit-code`). `build_app.py` bundles again
 before its page check and stops if the bundling fails; that check loads the page with `app.js` in a headless browser
@@ -228,7 +204,7 @@ The files of an open page can be replaced at any time. A desktop copy takes the 
 `ui_updated`, and the page loads itself again. Fridae itself is not restarted.
 
 - **A file whose name stays is asked for by its content** (`app.js?v=<start of its SHA-256>`; `name_by_content` in
-  `ui/build.py`, also for `app.css`, `themes.js` and `graph3d.js`). WebKit, so the Mac app, takes a script it still has in memory
+  `ui/build.py`, also for `app.css` and `themes.js`). WebKit, so the Mac app, takes a script it still has in memory
   without asking the server, in a page that was just loaded again too, whatever `no-cache` says. It ran the old code beside the
   new styles, the chunks that code asked for were gone, and presses did nothing until the app was restarted (seen in
   Playwright's WebKit, 2026-12-26; Chromium asks). Never load such a file by its bare name.
@@ -249,11 +225,11 @@ empty elements for it (`#top` and `#chat-main`), mounts `chat-top` and `chat` in
 `fridae.chat` (`index.tsx`).
 
 - **Who keeps what.** A chat's state (`pane(id)`: its name, AI, project, `busy`, `now`, `last`, the experts it
-  started) is still made and listed by `index.html`, because the sidebar and the Overview read it. Its conversation
+  started) is still made and listed by `index.html`, because the sidebar reads it. Its conversation
   is `p.tl`, kept by `chatStore.ts`. The chat reads the page's state through `H` (`host.ts`: getters over the page's
   own `current`, `curProj`, `view`, `status`, `rvAll`, and the functions it already had), handed over once with
   `fridae.chat.init({...})`. Nothing is kept twice. `store.ts` was not changed for the chat.
-- **Events.** `poll()` and `onEvent` are still in `index.html` (they also feed Review, Promos, the Overview and the
+- **Events.** `poll()` and `onEvent` are still in `index.html` (they also feed Review, Promos and the
   sidebar). An agent's event goes to `fridae.chat.event(p, e)` first, which sets the chat's state and adds to its
   conversation; what the rest of the page does about it follows in `onEvent`. `poll()` starts once `app.js` has
   loaded. `fridae.chat.line(p, text, button, press)` puts one line into a chat's turn (a promo that is ready, a
@@ -559,12 +535,9 @@ from the kit at run time. The `studio` guide is the skill `vault/Fridae/Skills/s
 - `ui/index.html`: the run's menu at the top of a chat (`paintRunBar`, `RB`), Studio in the run-mode menu, experts by name, the undo picker.
 
 **The page's shape** (`ui/index.html`, one file, no framework, but for the screens that have moved to `ui/src`: see
-Front end below). The sidebar lists Overview, the games
+Front end below). The sidebar lists the games
 (`GET /api/projects`), No project (only while chats without a game exist) and New project; `curProj` is the game in
-front (`""` for No project, `null` on the Overview and New project pages) and `view` is `chat`, `review`,
-`promos`, `all` or `newproj`. The place is kept in `localStorage` under `place`; on start Overview opens when a
-game has a run going or something waiting for the user (`needsOf`: blocking review items and needs cards, the one
-count the sidebar, Review and Needs you share). Chats are grouped by `agent.project`, not by AI. The game
+front (`""` for No project, `null` on New project). Startup restores the saved project and tab, falling back to chat for retired views. The game
 in front shows its open chats under it (`sideChats`), and under a chat the experts it started (`expertsOf`: those its
 log names in `helper_started`, the saved chats with it as `parent` from `/api/history`, and the open ones; newest
 first). An arrow beside the chat shows or hides them, kept per chat in `localStorage` under `experts-shown`. Only
@@ -583,13 +556,7 @@ one line (`xpLink`), placed where the parent's log has the `helper_started` even
 its dot, words and mark are changed in place (`sideRow`), so a press is never lost to a repaint; after an event the
 sidebar is painted at most once a frame (`paintSideSoon`). A card in a helper's chat that asks to allow a program is
 live only while the helper is stopped on it (`approvalCard`). Restored agents carry `role`, `parent`, `team` and
-`expert` in `agent_new`. Overview (`view` `all`) is the graph over the whole page, with one line of totals over its top edge
-(`paintAll`); what needs the user is in Review. The graph (`og`,
-`overviewWanted`, `overviewSync`, `overviewStep`, `overviewDraw`) draws games, their open and saved chats, experts
-tied to their Lead and a working chat's last steps (`overviewNote`, called from `poll` beside `onEvent`). It asks
-for a frame only while something changes: the layout cools (`og.heat`) and goes to sleep, after which nothing is
-drawn until the pointer, a resize, or the 900 ms look at what there is to show (`overviewTick`, only while the page
-is in front) wakes it; a working chat pulses at thirty frames a second, and not at all with reduced motion. The message box
+`expert` in `agent_new`. The message box
 holds three menus (`POPS`: what to add, the AI and model picker `paintPicker`, the mode menu `paintSwitch`);
 `aiNotice(ai)` is the one place to say something about an AI in the picker and in Setup, Connections. The clean-up's
 spec is `docs/superpowers/specs/2026-11-23-ui-cleanup-design.md`.
@@ -753,7 +720,7 @@ stdin, with an id of the app's own. The old way, a process per turn with `--resu
   and the next message starts a process that resumes. A message the user sends meanwhile goes on the same process.
   Until 2026-12-02 every such process was closed at the turn's end, which also ended the background task itself:
   an agent that said it would report back never could.
-- **Mode, model, effort, allowed programs, house rules, project, tool servers** are start arguments. Every message
+- **Mode, model, effort, allowed programs, project, tool servers** are start arguments. Every message
   builds them as a per-turn process would get them (`ClaudeLaunch`); a kept process started with anything else is
   closed and a new one started with `--resume`. Nothing can go stale inside a kept process.
 - **Stop** (`TurnProc::stop_live`). Before Claude Code has started on the message, an interrupt ends nothing and the
@@ -2229,8 +2196,7 @@ on Claude's default). Every writer is sent the text with keys masked (`mask`). G
 servers, nothing allowed beyond what Ask me allows, the text through its input, read by the AI's own parser
 (`printed_reply`), never carried on by any chat. OpenCode: `opencode::write_only` on the chat's model. What a writer
 that saw the conversation itself wrote is masked like the text (`mask`). The OpenCode plan's models no longer write
-hand-over summaries; they still answer the swarm Librarian and skill advice (`compact::tries`, `opencode_once`,
-`skill_advice`).
+hand-over summaries.
 The `--safe-mode` text command: `claude -p --safe-mode --model <m> --tools "" --no-session-persistence
 --strict-mcp-config --disable-slash-commands --setting-sources "" --output-format json`, the text through its
 input, in the writers' folder. `--safe-mode` keeps CLAUDE.md, skills, plugins, hooks and the user's other
@@ -2258,8 +2224,8 @@ back** (`tidy`): square brackets become round ones and a line that repeats one o
 dropped, so a summary cannot close the frame or pose as the user's next message; then it is cut to its room.
 The step and one line in the Guide say who writes it.
 
-**The session that only writes** (`opencode::write_only`, on Fridae's own server, never the user's OpenCode; a chat
-on OpenCode's summary, the Librarian and skill advice):
+**The session that only writes** (`opencode::write_only`, on Fridae's own server, never the user's OpenCode; used for
+summary writing):
 one rule, "deny everything" (a denied tool is not offered, so the model has no tools); no tool servers, no
 environment for commands, no standing instructions; in the writers' folder (`compact::folder`:
 `<app data>/Fridae/writers`, outside OpenCode's store, in `paths::app_protected()`); the rules are read
@@ -2335,7 +2301,7 @@ order of its calls follow t3code's OpenCode 2.x provider (ideas, not code; see T
   with the model and the chat's folder; the chat's tool servers are added for that folder
   (`PUT /api/experimental/mcp/<name>?location[directory]=...`, every turn: OpenCode drops a folder's servers when it
   goes idle); the app's whole prompt is put on the session (`PUT /api/experimental/session/<id>/instructions/entries/fridae`,
-  every turn, so house rules added mid-chat reach it at once); then the event stream is opened (`GET /api/event`)
+  every turn, including instructions for reading Markdown files); then the event stream is opened (`GET /api/event`)
   and `POST /api/session/<id>/prompt` sends the message. Events (`opencode::Turn`, tests use real captured lines):
   `session.text.ended`, `session.tool.input.started` (the tool's name) and `session.tool.called` (its input),
   `session.tool.success` (pictures), `session.step.ended` and `session.step.failed` (that step's tokens and cost, so
@@ -2903,120 +2869,43 @@ until the next blink. They are on the page all day, so they must cost next to no
 they follow the pointer, hop or are glad), nothing written that did not change, and less looking round once the pointer has
 been still for twenty seconds (`quiet`). Six of them on a page where nothing happened took a quarter of a core before that.
 
-## The learning loop
+## Markdown notes and explicit skills
 
-Spec: `docs/superpowers/specs/2026-12-02-learning-loop-design.md`. What Fridae learns from the user's chats, checked
-before it is kept, recorded so it can be undone. The user-facing summary is README's "Fridae learns with you".
+Start with [the file scopes and chat commands](docs/memory-files.md). The agent receives instructions to read
+the relevant files. `/remember` asks it to save a specific change with the revision it read. `/recall` asks for
+a read and a source. Chat history search and compaction are separate.
 
-**Settings** (guarded in `paths::GUARDED`, so no AI can change them): `learning` ("on" | "off"),
-`learning_save` ("now" | "ask"), `learning_models` (`{ai: model}`, empty = that AI's smaller model), `skills_cleanup`,
-`skills_merge` ("on" | "off") and `vault_mode`.
-
-### Modules
-
-Rust (`app-rs/src/`):
-
-- `learning/mod.rs`: when a review is due. Per chat it counts the user's own messages (`from == "you"`) and tool
-  steps since the last review (or since the chat's AI saved something itself); at 10 messages or 25 steps,
-  `Agent::after_turn` starts the reviewer on a thread of its own. Helpers, experts and critics are never reviewed.
-  `/learn` (`POST /api/learning/run`) makes a review due now; `/learn <folder or URL>` sends the chat's AI
-  `text/learn_source.txt` instead.
-- `learning/review.rs`: the reviewer. The chat's own AI, on its smaller model (or `learning_models`), reads the
-  reviewed span with no tools, in a prompt of at most 24,000 characters, and answers with at most 5 JSON items (note,
-  rule, profile line, skill patch). Timeout 120 s. The kept items go to `rbx learn apply` (or `propose` with "Ask me
-  first") and a `learned` event goes on the chat for the Learned chip.
-- `learning/validate.rs`: the app's checks 1 to 4. An item is kept only when its `because` quotes the user's own words
-  from the reviewed messages, it is within the caps, the safety scan finds nothing, and (a skill patch) the skill was
-  loaded in this chat, may be edited, and its `old` text occurs exactly once. A failure drops that item only. Checks
-  5 and 6 (duplicates, near-copies, names, categories) run in Python, in `rbx learn apply`.
-- `learning/scan.rs`: the safety scan (secrets, prompt injection, commands that send data out). It must agree with
-  Python's `rbxlearn.scan`: both run `tests/data/scan_cases.json`.
-- `chat_index.rs`: ranked past-chat search for the `chat_search` tool (`app_mcp/tools/chats.rs`) and ⌘K › Search every
-  chat. One document per message, tool step or tool output (first 2,000 characters), plus the title counted twice.
-  BM25 (k1 1.2, b 0.75); a chat scores its best document plus 0.3 of its second best; ties go to the newer chat. Each
-  chat's words are cached in `work/chat-index/<id>.json`, keyed on the chat file's modified time and length, loaded
-  by `warm()` at launch on its own thread, and checked again 5 s after a save (`note_saved`). `chats/deleted/` is
-  never read.
-- `skill_usage.rs`: skill usage and the cleanup. Owns `Knowledge/.fridae-learning/skills.json` (Python never writes
-  it). `bump` (from `agents::note_loaded`) counts a load, written debounced. Only skills the reviewer or an AI made
-  (their first `create` line in the ledger), and not pinned ones, are tidied: stale at 14 days unused, archived at 30
-  (`rbx learn archive` moves the folder to `<Category>/Skills/.archive/<name>/`). The check runs every 10 minutes; a
-  cleanup happens after 2 h with no turn running, at most every 7 days, and the first check only sets the clock.
-- `vault_mode.rs`: switching between Fridae's vault and the user's own. To own: every shipped file still matching its
-  recorded sha256 (`shipped.json`, `base.json`) moves into `Knowledge/.fridae-vault/removed-<date>/`, then that one
-  folder goes to the Trash (`projects::to_trash`); a changed file stays as the user's. To Fridae's: `rbx skills sort`
-  copies the shipped notes in again without writing over anything.
-- `app_mcp/tools/ask.rs`: `ask_user`. One question (at most 300 characters, 2 to 4 options) as a `question` event on
-  the chat; the AI is told to end its turn and the answer comes as the user's next message (`POST /api/chat/answer`).
-  While a card is open another is refused with `One question at a time: wait for the answer to '<question>'.`
-- `app_mcp/tools/secret.rs`: `request_secret`, a password, key or token from the user on a private card. It holds the call as
-  an Allow card does (30 minutes, 170 seconds on Gemini) and answers with the path of a file, never the value. Refused to
-  project Bots, bots at the door, helpers and `execute_code`. The same card again (its name, fields and site) gives the same
-  file, unless `again`. Cursor cuts a call off at 60 seconds and Gemini at three minutes: the call then says that the card is
-  still open, and the same ask waits for it again (`ASKED`).
-- `app_mcp/secrets.rs`: those files. Each card has a folder with a random name under `chat-secrets/` beside the added accounts
-  (0600 in 0700; the folder above is 0300, so it can't be listed), and `private_dir()/chat-secrets.json` lists them without a
-  value. They go when the chat closes or a day later. They can't lie in `paths::app_secrets()`, which every AI is refused, so
-  the random name is what keeps other AIs out: an AI with a shell has the user's own rights, and this is no wall against one
-  that searches the whole computer. Values and folder names are blanked in everything a chat logs, streams or shows
-  (`keys::redact_value`, `secrets::hide`; a plain word, a region or a short number only in its own chat and its helpers', a
-  field marked `plain` nowhere). Half a value is not known for what it is, so nothing is split inside one: a reply that is
-  still being written waits with what may be the start (`secrets::begun`), and whatever shortens a text for a chat first
-  takes the values out (`secrets::clean`) and moves its cut (`secrets::cuts`). Keep to that in new code that shortens. What an AI's own program keeps of its session is out of reach: the
-  AI is told to read the file only inside the command that needs it.
-
-Python (`python/`):
-
-- `rbxlearn.py` (`rbx learn …`): the change ledger, undo, the safety scan, About you and the pending queue. Every
-  write to notes, house rules, About you and skills (an AI’s `rbx_skill` call, the reviewer, the cleanup
-  or the user in Settings) is one ledger line. Subcommands: `history`, `undo`, `archive`, `restore`, `scan`, `profile`,
-  `apply`, `propose`, `pending`, `decide`. Undo puts the earlier body back (or moves a made file to `.trash`) only
-  while the file still holds what the change left.
-
-UI (`ui/src/`):
-
-- `chat/Learned.tsx`: the Learned chip under a reply, opening to the items with Undo / Redo.
-- `chat/PastChats.tsx`: the "Searched past chats for …" row of a `chat_search` call: the chats found, the best with
-  the messages around it, and Open chat at this message.
-- `chat/Question.tsx`: the `ask_user` card (compact: `min(100%, 560px)`, a container query below 420px, folds to one
-  36px line once answered). Only one card shows per chat (`chatStore` `frontCard`).
-- `settings/AboutYou.tsx`: Settings › Knowledge › About you, with the 1,500-character gauge.
-- `settings/History.tsx`: Change history (last 50, Show older changes, Open and Undo, "Fridae flagged this").
-- `settings/Learning.tsx`: on/off, Save right away / Ask me first, the pending items with Save and Skip, reviewer
-  model per AI.
-- `settings/SkillsCleanup.tsx`: counts, unused and put-away skills, with Open, Keep and Restore.
-- `settings/VaultChoice.tsx`: Which vault, Fridae's or my own.
-
-### Files under `Knowledge/.fridae-learning/`
-
-| File | Written by | What it holds |
-|---|---|---|
-| `ledger.jsonl` | `rbxlearn` only | One line per change: `{id, at, by, chat, kind, action, path, before, after, why, flag}`; `before`/`after` are sha256 of the body (null: no file). An undo is a line with `undoes`. Read by the app for Change history, the Usage Learning tile (`usage::learning_summary_in`) and `skill_usage` (`made_by`). |
-| `blobs/<sha256>` | `rbxlearn` | The bodies the ledger names, content-addressed. Kept 90 days after the last ledger line naming them. |
-| `pending/<id>.json` | `rbx learn propose` | With "Ask me first": items waiting for the user's Save or Skip. Expire after 30 days (an `expire` ledger line). |
-| `skills.json` | `skill_usage.rs` only | Per skill: `{made_by, made_at, uses, last_used, state, pinned, archived_to}`. |
-| `.lock` | `rbxlearn` | One ledger writer at a time. |
-
-`Knowledge/About you.md` (1,500 characters, 200 a line) sits beside it and is written through `rbx learn profile`.
+- `app_mcp/tools/memory_file.rs` checks the caller. `memory_files.rs` binds the project to its checkout, private
+  preferences to eligible personal chats and job notes to the current job. It checks links, length and revision
+  before replacing a file. Private notes and [backup archives](docs/memory-export.md) stay outside Git.
+- `manager/handoff.rs` records a bounded job checkpoint. After a handoff, verify the checkout, HEAD
+  and current checks. The job verifier still decides completion.
+- `learning/mod.rs` handles an explicit `/learn <source>` request and receipts for skills created by that chat.
+  `learning/scan.rs` screens proposed text. Ordinary turns and completed jobs skip model-based memory reviews.
+- `rbxlearn.py` keeps the change ledger and undo support. Preserve `Knowledge/.fridae-learning/` for recovery.
+  Manual skill edits, archive restore, previous receipts and historical usage still work. Skill recovery in
+  Settings does not schedule a background cleanup.
 
 ### Build and test
 
-From the repo root (`.venv` is the project's virtualenv; on the owner's Mac it is `~/fridae studios/.venv`):
+Run the Rust checks from `app-rs/` and the other checks from the repository root.
 
 ```sh
 # Rust (from app-rs/)
 cargo test --quiet
 cargo clippy --quiet -- -A clippy::all -D clippy::disallowed_methods
 cargo check --quiet --no-default-features
-cargo test learning          # one module at a time: also chat_index, skill_usage, vault_mode, tools::ask
+cargo test memory_files
+cargo test handoff
 
-# Python (repo root)
-.venv/bin/python -m unittest discover tests
-.venv/bin/python -m unittest tests.test_learn_ledger tests.test_learn_apply tests.test_about_you \
-  tests.test_learning_settings tests.test_skill_patch tests.test_skill_cleanup tests.test_vault_mode
+# Python from the repository root
+python3 -m unittest discover -s tests
+python3 -m unittest discover -s tests -p test_memory_export.py
 
-# UI
-cd ui && R="$(cd .. && pwd)"; PATH="$R/engine/renderer/node_modules/@esbuild/darwin-arm64/bin:$PATH" "$R/.venv/bin/python" build.py
+# UI with the versions pinned in .github/workflows/checks.yml
+tsc -p ui/tsconfig.json --noEmit
+node ui/tests/run.mjs
+python3 ui/build.py
 
 # Mac app (does not install it), then the packaged tool server's proof
 PATH="<esbuild bin>:$PATH" .venv/bin/python packaging/build_mac.py
@@ -3066,42 +2955,15 @@ it the skill front matter (`name`, `description`, `examples`, `applies`, and `ow
 `rbxskills.meta`) with a `description`, a title and descriptive section headings.
 Put long material in `references/*.md` beside it. Name it in `routing.txt` and in the expert files that need it.
 
-**The Knowledge map** (Overview's Knowledge switch; `knowledge_graph.rs`). `GET /api/knowledge-graph` is every note
-on the shelves the Librarian reads, `{notes: [{id, title, group, category, section, sectionKind, kind, shelf, path}],
-links: [[a, b], ...], categories: [...]}`, read from the folders' layout (the top folder is the category, `group`
-too; the one below the section without its number, `Skills`, or a game's name under `Roblox/Games`; `sectionKind`
-section | skills | game | top; `kind` note | skill, a skill being one point, its SKILL.md titled by its folder):
-`<home>/Knowledge` first (a note at the same place as one in `vault/` counted once, the user's copy winning), the
-app's `vault/` (only Fridae's own once Knowledge is made), the old `<home>/notes` until the move, and each plain
-project's `.fridae/notes` (a category named for it). A skill's SKILL.md opens like a note. Links resolve by
-file name whatever the case, without `|alias` or `#heading`; a link to no note is dropped and each pair kept once.
-The answer is kept until a note's path, size or time of change differs. `GET /api/knowledge-note?path=` and
-`POST /api/knowledge-open {path}` (open it in the program that opens Markdown) take only a `.md` file whose real
-path is inside one of those folders: never a path with `..`, never through a link that leads out.
-
 ## The code map
 
-Every project on this computer has a map of its code, which every chat asks before it searches or opens files
-(`rbx_codemap`), and which Overview > Chats draws around the project. It is built by Graphify (THIRD_PARTY.md) from the
-code alone: no AI, no tokens, about two seconds for a game of 40 scripts.
+Use `rbx_codemap` to query project code on demand. Graphify reads the code locally.
 
 - **Where it lives** (`codemap.rs`): `<app data>/codemap/<FNV-1a of the project's path>/`, never in the project; agents' file tools may not write it (`paths::app_protected`). `shadow/` is the copy of
   the project's code and notes Graphify reads (the art, promo, store_art, work, node_modules, Packages, build and dot
   folders left out; 3,000 files and 512 KB a file at most), `out/` is Graphify's own (`graph.json`, `GRAPH_REPORT.md`,
-  its cache and manifest), `files.json` the slim map Overview draws (the 140 best-connected files, the remotes and the
-  ties between them, `[a, b, weight, "uses" | "remote"]`), `state.json` when it was built and how big it is, or why it
-  failed.
-- **When it is built**: as a chat starts (`mcp_servers_with`, which also hands the tools the folder as
-  `FRIDAE_CODEMAP`), after each turn (`turn_over_at` / `turn_over`; not again within 20 s), and when Overview asks for
-  one that is missing or over ten minutes old (`GET /api/codemap?path=` -> `{state, building, files, links,
-  total_files}`, or `{none: true}` for a folder not on this computer). One build runs at a time across the app; a
-  project asked for while its build runs gets one more build after it. Each is `rbx codemap build --project P --out D`
-  with `PYTHONHASHSEED=0` (the same groups from the same code), in its own process group, recorded with `procs`,
-  ended after five minutes (`state.json` then says `timed_out`, and Overview tries that folder again only after six
-  hours). A poll while a project's build waits or runs asks for nothing more. Builds into one map folder take turns
-  (`build.lock`, `rbxcodemap._Lock`): a chat's tool building a missing map while the app builds it waits, then only
-  brings it up to date. Graphify updates only the files whose copy changed (`sync.json` keeps each file's size
-  and time; `CLEANER` in `rbxcodemap.py` makes every copy again when the Luau pass changes).
+  its cache and manifest). `state.json` records build status.
+- **When it is built** — Only an explicit tool or CLI request starts Graphify. Builds share a per-folder lock.
 - **Graphify, quietly** (`rbxcodemap.run_graphify`): its own command line run in the tools' process, with
   `GRAPHIFY_OUT` set before it is first imported, `GRAPHIFY_BACKEND=none`, no AI keys in the environment, its query
   log, tips, update notes and skill refresher off (`GRAPHIFY_NO_AUTO_REFRESH`), one worker. Never its `install`, never
@@ -3130,14 +2992,6 @@ code alone: no AI, no tokens, about two seconds for a game of 40 scripts.
   `report` run Graphify's own commands on `graph.json` through `rbx codemap ask` (a separate process, so nothing it
   prints reaches the protocol channel); a map not built yet is built first. Both instruction texts say to ask it before
   searching or opening files.
-- **Overview** (`overview/graph.ts`): each project's files and remotes as small dim points (`code`), tied where one
-  uses another, each separate cluster hanging from the project by its best-connected file; 80 files at most a
-  project. A code point pushes the others lightly (`MASS`) but is pulled to the middle like any node, and a project
-  and its code lean together (`groupK`), so each project's code stays a small cloud of its own. A project is never
-  made heavier for its code: when only some projects had maps, a heavier mapped project pushed the rest away harder
-  than they pushed back, was held in by only its own light pull, and ended far off at the edge. A file's name shows on hover; the project's own
-  hover names its chats, not its files. Maps are fetched for every project at once when Overview opens, again a minute
-  later (every 4 s while one is building).
 - **Not measured yet**: whether the map saves tokens. Graphify's own benchmark is about answers found (82% against
   71% on a 1M-line repository), not tokens. Tests: `python -m unittest tests.test_codemap`, `cargo test codemap`.
 
@@ -3173,48 +3027,11 @@ shelf and the vault shelf leave `Roblox/Games/` out. Whether a project is a Robl
 kind the user set, else how its folder looks), the same in Python (`is_roblox`). Any other project keeps
 `<project>/.fridae/notes`.
 
-**The move** (`rbxsort.py`, `rbx skills sort --backup <app data folder>`, run by `skills::sort_at_start` on its own
-thread when the app starts, before the skill index is warmed): the old `<home>/skills/<skill>`, `<home>/notes` and
-each Roblox game's `.fridae/notes` are copied to `<app data folder>/backups/knowledge-move-<stamp>/` first (never in
-Documents), then moved into their categories (House rules merged into Knowledge's, the trash and upkeep reports into
-hidden folders, the library's decisions rewritten to the new paths, a README.txt left in each game's old folder).
-Nothing is ever written over: a clash keeps both (`<name>-2`, `<title> 2`) and is reported. Once, the app's shipped
-notes of every category but Fridae (not `_tools`, `_data`; Roblox's `LICENSE.md` as `CREDITS.md`) and its skills that
-are not `owner: app` are copied in where nothing is yet (a user's skill of the same name supersedes it) and recorded
-in `shipped.json`, so the folders match the map; those copies are never overwritten. House rules are merged by
-adding every line Knowledge's lacks under "## From the old notes folder" (`rbxsort.merged_rules`).
-
-Robustness: one move at a time (an exclusive `flock` on `<app data>/knowledge-move.lock`; a second app copy gets
-`{ran: false, busy: true}`), with the library's and the notes' own `.lock` files held throughout (touched every 2 s).
-Those lock files hold `<pid> <random token> boot=<seconds> start=<process start>` (`rbxpaths.take_lock` / `wait_lock`;
-`boot_time`, `proc_start`); a lock is removed only by the holder whose token is in it (`free_lock`). One is stale at
-once when its process has stopped, the computer has restarted since (another `boot`) or its pid now belongs to another
-process (another `start`); one whose own process still runs is never taken over however old it looks (a laptop that
-slept); one whose process cannot be told apart (an older lock without `start`) goes once it has not been touched for 5
-minutes (`LOCK_UNREFRESHED`), and one without a pid ages out. Every change is
-written to `<app data>/knowledge-move.journal` before it is made (old contents of rewritten or removed files in
-`knowledge-move.aside/`, put back by copy-then-rename); a move cut short is put back from it at the next start
-(`rbxsort.recover`), then made again. Backups are never deleted by `recover` or after a failure: a successful move
-writes `done.json` into its backup, and only those are pruned (`prune_backups`: beyond the newest 3 and older than 30
-days). One item that fails (a skill, a note, a game's file, a shipped file) is put back on the spot and left where it
-was, reported in `left` and recorded in `sorted.json` (`{path: {reason, at}}`); it is tried again at every start, with
-a backup of just the items being retried. `GET /api/skills` returns them as `left` (`categories::left`) and Setup's
-Skills area lists them with their paths. Copies go to a hidden `.fridae-move-part-<name>` and are renamed into place; a
-move to another volume is copy, check file by file, rename into place, then the source renamed aside to
-`.fridae-move-gone-<name>` and deleted. Once the copy is checked and journaled it is the truth: putting a move back
-returns the copy to the source, and a "gone" original is used only when the copy is not there. Something at the source
-again when a move is put back (writers use the old folders until the move is made) is compared with the copy
-(`_listing`): the copy goes only when they are the same, otherwise it is kept beside it under a free name ("House rules
-2.md", "skill-2") and reported in `clashes` as `kind: "put back"`. A linked skill (a link
-whose target has a `SKILL.md`) is moved as the link itself (`_Journal.relink`: the same target linked at the new
-place, then the old link removed, never followed; the journal's `link` op puts it back as a link), though the library's index still skips links as before. What the move leaves on
-purpose (dot-folders such as `.obsidian/`, folders and links without a skill) is never counted as waiting, and an old
-folder is removed only when nothing of the user's is in it (a link counts). `sort_at_start` gives it up to 6 hours,
-not the usual CLI limit. Until `sorted.json` exists, `rbxskills.user_dir`, `rbxnotes.home_notes`,
-`categories::all_notes`, `rbxnotes.game_notes` and `categories::project_notes` read the old `<home>/skills`,
-`<home>/notes` and each game's `.fridae/notes` while they are there. Its answer's `message` ("Sorted 56
-skills and 15 notes into 9 categories.") is logged and kept in the setting `knowledge_sorted` until Setup's Skills
-area has shown it once (`GET /api/skills` `sorted`, `POST {action: "sorted_seen"}`).
+**Older installations.** A previous release moved notes and skills into Knowledge. Its
+`sorted.json` marker still determines which legacy folders archive tools read. Where no move
+took place, check `<home>/skills`, `<home>/notes` and the project's `.fridae/notes`.
+Startup no longer sorts personal notes or warms a search index. Preserve these folders and
+any previous backups during the [Markdown transition](docs/memory-files.md).
 
 ## Skills for every AI
 
@@ -3228,11 +3045,15 @@ compatibility and denies its own `skill` tool).
 1. the app's own skills (`owner: app`; nothing can take their names, replace or merge them) and the skills it ships
    (the other guides): `vault/<Category>/Skills/<skill>/SKILL.md`, every category's (`rbxskills.kit_roots`);
 2. the user's library: Knowledge's category folders, `<home>/Knowledge/<Category>/Skills/<skill>` (the old flat
-   `<home>/skills/<skill>` is moved there once, `rbxsort`); the vault's skills sit in the same folders, told apart by
+   `<home>/skills/<skill>` is also supported on older installations); the vault's skills sit in the same folders, told apart by
    the vault's base record;
 3. the project's `.agents/skills`, then `.claude/skills` (for that project only).
 
 Use `rbx_skill` to search by keyword, list skills, load a named skill or read a file inside its folder.
+An explicit search scores skill names, descriptions and examples in memory. It never
+searches personal notes or creates a disk index. Named guide reads parse the selected file
+directly. The archived `knowledge-sections-index.json` and `lihfolk-vault-index.json` caches
+are left untouched.
 A load expands `${CLAUDE_SKILL_DIR}` and, for imported plugins, `${CLAUDE_PLUGIN_ROOT}` using
 `.fridae-source.json`. Built-in guides start with the Studio preface. Other skills show their name,
 origin, base directory and files. The `rbx_guide` tool also loads named guides.
@@ -3798,15 +3619,15 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
   `START HERE.txt`).
 - `blender/` - the Blender tools.
 - `python/rbxkit_mcp.py` - the MCP server agents connect to; the server itself is `python/rbxtools.py`, a module, so Python can reuse its compiled copy.
-- `python/rbxcodemap.py` - the code map's builder (Graphify, the Luau pass and the Roblox links); `app-rs/src/codemap.rs` keeps the maps up to date.
+- `python/rbxcodemap.py` - the code map's builder (Graphify, the Luau pass and the Roblox links); `app-rs/src/codemap.rs` provides their paths and lists files for mentions.
 - `studio/` - Luau that runs in Roblox Studio.
 - `vault/` - Fridae's own knowledge (Obsidian-readable), one folder per category: `Roblox/` (the Roblox notes in
   numbered sections, and `Roblox/Skills/`: Fridae's game guides, the roblox-skills subjects and LihFolk's guides),
   `UI and UX/Skills/`, `Coding workflow/Skills/`, `Fridae/Skills/` (the app's own guides), `Fridae/Team/` (the
   Studio roster and expert notes) and `Fridae/Data/` (the code's own data: the Roblox API snapshot and
   `categories.json`). The build bundles all of it (`build_datas.vault_datas`), the Roblox notes included, but not
-  `Roblox/_tools/`: the one-time move copies them into `<home>/Knowledge/Roblox`, and until it has run the vault
-  shelf reads the app's own copy (`rbxvault.guides_dir`). `/Knowledge/` is git-ignored when running from source (where the home folder is the checkout).
+  `Roblox/_tools/`: `rbxvault.guides_dir` prefers bundled guides and falls back to
+  `<home>/Knowledge/Roblox`. `/Knowledge/` is git-ignored when running from source (where the home folder is the checkout).
 - `agents/` - the Claude Code tester agent (also the `tester` guide).
 - `rbxpromo/`, `promo/` - the promo maker: the Python side, and the Remotion project the engine renders with.
 - `engine/` - the promo engine when running from source (not in git).
