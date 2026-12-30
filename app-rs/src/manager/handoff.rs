@@ -40,20 +40,23 @@ fn block(
     };
     for (label, text, cap) in fields {
         let prefix = format!("- {label}: ");
-        let value =
-            if text.is_empty() && matches!(*label, "Last passed" | "Decision" | "PR" | "Files") {
-                prev.lines()
-                    .find_map(|l| l.strip_prefix(&prefix))
-                    .unwrap_or_default()
-                    .to_owned()
-            } else {
-                let mut v = json!(text);
-                crate::app_mcp::keys::global().redact_value(&mut v);
-                crate::compact::mask(v.as_str().unwrap_or_default())
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            };
+        let value = if text.is_empty()
+            && matches!(
+                *label,
+                "Last passed" | "Decision" | "PR" | "Files" | "Request"
+            ) {
+            prev.lines()
+                .find_map(|l| l.strip_prefix(&prefix))
+                .unwrap_or_default()
+                .to_owned()
+        } else {
+            let mut v = json!(text);
+            crate::app_mcp::keys::global().redact_value(&mut v);
+            crate::compact::mask(v.as_str().unwrap_or_default())
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         if value.is_empty()
             || value.contains(START)
             || value.contains(END)
@@ -84,9 +87,31 @@ pub(crate) fn before_move(chat: &str) {
     }
 }
 
+/// Capture the displayed, redacted request before a worker can be interrupted.
+/// Never search the transcript: a chat can change hands between jobs.
+pub(crate) fn request(server: bool, ai: &str, chat: &str, sender: &Sender, text: &str) {
+    if !server
+        || !matches!(ai, "claude" | "chatgpt" | "gemini" | "opencode")
+        || text.trim().is_empty()
+        || matches!(sender, Sender::App)
+    {
+        return;
+    }
+    checkpoint(chat, Some(""), Some((sender, text)));
+}
+
 pub(super) fn save(chat: &str, reply: Option<&str>) {
+    checkpoint(chat, reply, None);
+}
+
+fn checkpoint(chat: &str, reply: Option<&str>, request: Option<(&Sender, &str)>) {
     let Some(a) = agents::get(chat) else { return };
     let (id, goal, state, note, proof) = if let Some((seat, j)) = job_of(chat) {
+        if let Some((Sender::Chat(from), _)) = request
+            && !of_project(&seat).is_some_and(|m| m.chat == *from)
+        {
+            return;
+        }
         (
             format!("{seat}/{}", j.id),
             if j.message.is_empty() {
@@ -99,6 +124,11 @@ pub(super) fn save(chat: &str, reply: Option<&str>) {
             j.proof,
         )
     } else if let Some(j) = lent::for_notes(chat) {
+        if let Some((Sender::Chat(from), _)) = request
+            && *from != j.lead
+        {
+            return;
+        }
         (
             format!("{}/{}", j.lead, j.job),
             a.name(),
@@ -119,19 +149,22 @@ pub(super) fn save(chat: &str, reply: Option<&str>) {
             .trim()
             .to_string()
     };
-    let files = a
-        .log_snapshot()
-        .iter()
-        .rev()
-        .find(|e| e["kind"] == "changes")
-        .map(|e| {
-            e.items("files")
-                .take(10)
-                .map(|f| f.text("path"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .unwrap_or_default();
+    let files = if request.is_some() {
+        String::new()
+    } else {
+        a.log_snapshot()
+            .iter()
+            .rev()
+            .find(|e| e["kind"] == "changes")
+            .map(|e| {
+                e.items("files")
+                    .take(10)
+                    .map(|f| f.text("path"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default()
+    };
     let p = proof.unwrap_or_default();
     // Long opaque strings are redacted by the note safety filter. Use a Git abbreviation.
     let head = if p.head.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -146,6 +179,8 @@ pub(super) fn save(chat: &str, reply: Option<&str>) {
         format!("{} {} {} {exit}", p.state, head, p.command)
     };
     let mut next = fact("Next:");
+    let pending = state == WORKING && p.state.is_empty();
+    let keep_next = pending && next.is_empty();
     if state == DONE {
         next = "Review result against the current revision".into()
     } else if p.state == "ci" {
@@ -165,7 +200,7 @@ pub(super) fn save(chat: &str, reply: Option<&str>) {
     } else {
         note
     };
-    let fields = [
+    let mut fields = [
         (
             "Last passed",
             if p.state == "passed" {
@@ -174,6 +209,11 @@ pub(super) fn save(chat: &str, reply: Option<&str>) {
                 String::new()
             },
             100,
+        ),
+        (
+            "Request",
+            request.map_or_else(String::new, |(_, text)| text.to_owned()),
+            300,
         ),
         ("Progress", format!("{state} {progress}"), 220),
         ("Tests", tests, 240),
@@ -195,6 +235,28 @@ pub(super) fn save(chat: &str, reply: Option<&str>) {
     ];
     // A note is optional. A concurrent edit or unsafe file must never change a job outcome.
     let _ = crate::memory_files::checkpoint(chat, &id, |old, bytes, lines| {
+        // Starting a follow-up clears the live proof. Keep the prior plan available
+        // to the resuming worker, without presenting a past test as current.
+        if pending {
+            let (_, prev, _) = split(old)?;
+            if request.is_some() || prev.lines().any(|l| l.starts_with("- Request: ")) {
+                for (label, value, _) in &mut fields {
+                    let prefix = format!("- {label}: ");
+                    let Some(last) = prev.lines().find_map(|l| l.strip_prefix(&prefix)) else {
+                        continue;
+                    };
+                    match *label {
+                        "Next" if keep_next => *value = last.into(),
+                        "Blocker" if value.is_empty() => *value = last.into(),
+                        "Tests" if last != "No current verification" => {
+                            let prior = last.strip_prefix("Previous only: ").unwrap_or(last);
+                            *value = format!("Previous only: {prior}");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         block(old, bytes, lines, &fields)
     });
 }
@@ -296,6 +358,20 @@ mod tests {
             "{good}"
         );
         chat_started(&j.chat, false);
+        request(
+            true,
+            "claude",
+            &j.chat,
+            &Sender::You,
+            "Check the new revision",
+        );
+        let moved = outgoing(&j.chat).unwrap().unwrap();
+        let pending = moved.text("text");
+        assert!(
+            pending.contains("Tests: Previous only: passed") && pending.contains("cargo test"),
+            "{pending}"
+        );
+        assert_eq!(pending.matches("Previous only:").count(), 1);
         chat_ended(&j.chat, &Outcome::Failed, "New error");
         assert!(!verify::store(&j.chat, &proof, false));
         let now = notes(&j.chat);
@@ -305,5 +381,79 @@ mod tests {
         );
         assert_eq!(now.matches("## Job handoff").count(), 1);
         assert!(now.len() <= 2048 && now.lines().count() <= 20);
+    }
+
+    #[test]
+    fn server_job_keeps_the_latest_request_before_reply_and_across_transfer() {
+        let _s = serial();
+        let r = tests_rig("request-checkpoint");
+        for ai in ["claude", "chatgpt", "gemini", "opencode"] {
+            let j = r.start(ai, &[]);
+            chat_started(&j.chat, false);
+            request(
+                true,
+                ai,
+                &j.chat,
+                &Sender::Chat(r.chat.clone()),
+                "Check packaging",
+            );
+            assert!(notes(&j.chat).contains("Request: Check packaging"));
+            chat_ended(
+                &j.chat,
+                &Outcome::Failed,
+                "Decision: Keep packaging stable\nBlocker: offline\nNext: Run packaging tests",
+            );
+            chat_started(&j.chat, true);
+            request(true, ai, &j.chat, &Sender::You, "Verify only Linux");
+            let pending = notes(&j.chat);
+            assert!(
+                pending.contains("offline") && pending.contains("Run packaging tests"),
+                "{pending}"
+            );
+            request(true, ai, &j.chat, &Sender::App, "Continue");
+            request(
+                true,
+                ai,
+                &j.chat,
+                &Sender::Chat("other".into()),
+                "Unrelated",
+            );
+            let moved = outgoing(&j.chat).unwrap().unwrap();
+            let body = moved.text("text");
+            assert!(
+                body.contains("Request: Verify only Linux")
+                    && body.contains("Keep packaging stable")
+                    && body.contains("offline")
+                    && body.contains("Run packaging tests"),
+                "{body}"
+            );
+            assert_eq!(body.matches("Request:").count(), 1);
+            assert!(!body.contains("Check packaging"));
+            chat_ended(&j.chat, &Outcome::Done, "Done");
+            assert!(notes(&j.chat).contains("Verify only Linux"));
+        }
+    }
+
+    #[test]
+    fn requests_stay_scoped_and_redacted() {
+        let _s = serial();
+        let r = tests_rig("request-boundary");
+        let j = r.start("Package", &[]);
+        for (server, ai) in [(false, "claude"), (true, "grok"), (true, "cloud")] {
+            request(server, ai, &j.chat, &Sender::You, "Private text");
+            assert!(!notes(&j.chat).contains("Private text"));
+        }
+        request(
+            true,
+            "claude",
+            &j.chat,
+            &Sender::You,
+            "Check key=sk-1234567890abcdef",
+        );
+        let body = notes(&j.chat);
+        assert!(
+            body.contains("Request: Check") && !body.contains("1234567890abcdef"),
+            "{body}"
+        );
     }
 }
