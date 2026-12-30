@@ -68,6 +68,9 @@ fn with<R>(f: impl FnOnce(&mut Vec<Lent>) -> R) -> R {
     out
 }
 fn find(fits: impl Fn(&Lent) -> bool) -> Option<Lent> { lock(&STORE).get_or_insert_with(load).iter().find(|l| fits(l)).cloned() }
+/// Scope a borrowed job to its remote owner.
+pub(super) fn notes_id(chat: &str) -> Option<String> { find(|l| l.chat == chat && l.state != GONE).map(|l| format!("{}/{}", l.lead, l.job)) }
+
 /// Whether a chat works for a Bot on another computer.
 pub(super) fn is(chat: &str) -> bool { !chat.is_empty() && find(|l| l.chat == chat).is_some() }
 

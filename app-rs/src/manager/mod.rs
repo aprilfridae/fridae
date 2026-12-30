@@ -412,6 +412,10 @@ pub fn asks_changed(chat: &str) {
     lent::asks_changed(chat);
 }
 
+pub(crate) fn job_id_for_notes(chat: &str) -> Option<String> {
+    job_of(chat).map(|(seat, j)| format!("{seat}/{}", j.id)).or_else(|| lent::notes_id(chat))
+}
+
 /// The manager whose job a chat works on.
 pub fn leader_of(chat: &str) -> Option<String> { job_of(chat).map(|(seat, _)| seat) }
 
