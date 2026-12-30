@@ -250,11 +250,99 @@ def snapshot(home, private, work, dry_run=False):
             shutil.rmtree(stage)
 
 
+def _create_private(path, data):
+    # Publish only a complete file. Do not replace a racing editor's version.
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".memory-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.link(name, path)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        os.unlink(name)
+
+
+def _preferences(dest, report, private):
+    from rbxlearn import scan
+
+    user = private / "USER.md"
+    if _link(user) or (user.exists() and not user.is_file()):
+        raise ValueError("Invalid USER.md")
+    if user.exists():
+        return "preserved"
+
+    # Only the dedicated global rule document is eligible. No inferred profiles,
+    # project notes, job transcripts or AI-generated summaries enter USER.md.
+    candidates = []
+    for key, row in report["entries"].items():
+        if row.get("id") == "rule/global" and row.get("kind") == "rule" and not row.get("project"):
+            candidates.append(_read(dest / key).decode("utf-8-sig").strip())
+    for key in ("Knowledge/House rules.md", "notes/House rules.md"):
+        if key in report["sha256"]:
+            text = _read(dest / key).decode("utf-8-sig").strip()
+            candidates.append(re.sub(r"^# House rules(?:\r?\n|$)", "", text).strip())
+    if not any(candidates):
+        return "empty"
+
+    # A tombstone in the canonical store wins over a lingering older file.
+    if "memory/memory.db" in report["sha256"]:
+        with _database(dest / "memory/memory.db", immutable=True) as db:
+            if db.execute("SELECT 1 FROM memory_entries WHERE id = 'rule/global' AND deleted").fetchone():
+                return "review"
+    elif "memory/entries.json" in report["sha256"]:
+        old = json.loads(_read(dest / "memory/entries.json"))
+        rows = old if isinstance(old, list) else old["entries"]
+        if any(row.get("id") == "rule/global" and row.get("deleted") for row in rows):
+            return "review"
+
+    versions = {s.replace("\r\n", "\n") for s in candidates}
+    if len(versions) != 1:
+        return "review"
+    content = "# Preferences\n\n" + versions.pop() + "\n"
+    encoded = content.encode()
+    if len(encoded) > 4096 or len(content.splitlines()) > 40 or "\0" in content or scan(content):
+        return "review"
+    return "created" if _create_private(user, encoded) else "preserved"
+
+
+def prepare(home, private, work):
+    """One verified cutover per installation. Never mutate an existing project or legacy file."""
+    memory = private / "memory"
+    marker = memory / "markdown-ready.json"
+    if any(_link(p) for p in (private, memory, marker, memory / "exports")):
+        raise ValueError("Linked migration path")
+    if marker.exists():
+        saved = json.loads(_read(marker))
+        key = saved["archive"]
+        if not re.fullmatch(r"[a-f0-9]{64}", key):
+            raise ValueError("Invalid snapshot id")
+        dest = memory / "exports" / key
+        if _link(dest) or _digest(_read(dest / "manifest.json")) != key:
+            raise ValueError("Missing snapshot manifest")
+        return saved
+    dest = snapshot(home, private, work)
+    report = verify(dest)
+    if report["pending"]:
+        raise ValueError("Some memory sources are unavailable")
+    result = {"archive": dest.name, "preferences": _preferences(dest, report, private)}
+    if not _create_private(marker, _json(result)):
+        return prepare(home, private, work)
+    return result
+
+
 def command(args):
     home = Path.home() / "Documents/Fridae Studios" if args.installed else Path(rbxpaths.HOME_DIR)
     work = home / "work" if args.installed else Path(rbxpaths.WORK)
     private = private_dir()
     try:
+        if args.prepare:
+            print(json.dumps(prepare(home, private, work)))
+            return
         if args.verify:
             if not re.fullmatch(r"[a-f0-9]{64}", args.verify):
                 raise ValueError("Invalid archive ID")
@@ -276,6 +364,7 @@ def register(sub):
     p = sub.add_parser("memory-export", help="Back up memory on this computer without changing originals")
     p.add_argument("--installed", action="store_true", help="use the installed app's data from a source checkout")
     group = p.add_mutually_exclusive_group()
+    group.add_argument("--prepare", action="store_true", help="verify a snapshot and seed missing USER.md once")
     group.add_argument("--dry-run", action="store_true")
     group.add_argument("--verify", metavar="ARCHIVE_ID")
     p.set_defaults(fn=command)
