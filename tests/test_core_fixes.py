@@ -1,4 +1,4 @@
-"""Focused unit tests for core Python security, atomicity, concurrency, and RAG/vault fixes."""
+"""Focused unit tests for core Python security, atomicity, concurrency, and vault fixes."""
 import errno
 import hashlib
 import http.client
@@ -453,92 +453,10 @@ class LearnSkillsNotesFixesTests(unittest.TestCase):
         self.assertIn("link", out["why"].lower())
 
 
-class RagAndVaultFixesTests(unittest.TestCase):
+class VaultFixesTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="core_rag_")
+        self.tmp = tempfile.mkdtemp(prefix="core_vault_")
         self.addCleanup(shutil.rmtree, self.tmp, True)
-
-    def test_serve_shelves_validation_last_sync_and_concurrent_new_project(self):
-        from rbxrag import serve
-
-        sync_started = threading.Event()
-        release_sync = threading.Event()
-        sync_calls = []
-
-        class FakeEngine:
-            def __init__(self):
-                self._lock = threading.Lock()
-                self.synced_projects = set()
-                self.emb = mock.Mock(model="fake")
-                self.return_none = False
-
-            def is_project_synced(self, p):
-                with self._lock:
-                    return p in self.synced_projects
-
-            def sync(self, project=None, progress=None, full=False, quick=False, max_embed=None, blocking=True):
-                sync_calls.append((project, quick))
-                if self.return_none:
-                    return None
-                if project == "projA":
-                    sync_started.set()
-                    release_sync.wait(5)
-                if project:
-                    with self._lock:
-                        self.synced_projects.add(project)
-                return {"chunks": 5, "files": 1, "embedded": 0, "removed": 0}
-
-            def query(self, q, shelves, k, project, filters=None):
-                return [{"project": project, "synced": self.is_project_synced(project) if project else True}]
-
-        clock = [100.0]
-        eng = FakeEngine()
-        svc = serve.Service("light", lambda: eng, clock=lambda: clock[0], throttle=10.0, idle_unload=0)
-        svc.start()
-        deadline = time.monotonic() + 5
-        while not svc.ready and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.assertTrue(svc.ready)
-        self.assertEqual(svc._last_sync, 100.0)
-
-        # When sync returns None, _last_sync must NOT advance
-        clock[0] = 200.0
-        eng.return_none = True
-        svc.query("hi", ["yours"], 3, None)
-        self.assertEqual(svc._last_sync, 100.0)
-        eng.return_none = False
-
-        # Concurrent query for a NEW project waits for the active refresh and then syncs its own project
-        clock[0] = 200.0
-        res_b = []
-        t_a = threading.Thread(target=lambda: svc.query("hi", ["game"], 3, "projA"))
-        t_a.start()
-        self.assertTrue(sync_started.wait(5))
-        t_b = threading.Thread(target=lambda: res_b.append(svc.query("hi", ["game"], 3, "projB")))
-        t_b.start()
-        time.sleep(0.05)
-        release_sync.set()
-        t_a.join(5)
-        t_b.join(5)
-        self.assertTrue(res_b and res_b[0][0]["synced"], "projB must be synced before its query runs")
-
-        # HTTP 400 when shelves is not a list
-        srv = serve.make_server(svc, "secret-token", port=0)
-        port = srv.server_address[1]
-        t_srv = threading.Thread(target=srv.serve_forever, daemon=True)
-        t_srv.start()
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-            conn.request("POST", "/query", json.dumps({"q": "hello", "shelves": "vault"}),
-                         {"Authorization": "Bearer secret-token", "Content-Type": "application/json"})
-            resp = conn.getresponse()
-            body = json.loads(resp.read().decode("utf-8"))
-            self.assertEqual(resp.status, 400)
-            self.assertIn("list", body["error"])
-            conn.close()
-        finally:
-            srv.shutdown()
-            srv.server_close()
 
     def test_rbxvault_dynamic_kb_dir_and_single_list_def(self):
         import inspect
