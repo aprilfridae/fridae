@@ -17,3 +17,9 @@ Managers restricted to reading can consult their own project. Jobs and helpers c
 On a desktop with a paired always-on server, USER.md lives on the server. After a successful read the private offline copy is read-only and tied to that server and certificate. Reconnect before editing. No preference text is included in the move payload by the file tool.
 
 This change adds file access. Switching the old readers and retiring background learning depends on a verified export on each host.
+
+## Chat commands
+
+`/remember` asks the current AI to read the relevant Markdown file, edit just the requested note and save with that revision. Use a project decision for shared facts, a personal chat for a private preference and the running job for its progress. The AI must report a failed save without falling back to another scope. `/recall` reads the relevant file and names it in the answer. Ask separately for a chat history search.
+
+Fresh and resumed chats receive file instructions. No profile, house rules, notepad or reflection text is inserted. A read-only manager can request a project update from a local worker. A routine can still explicitly query scheduler fields with `cronjob get`. Only a named dependency's latest result goes into a downstream run. Existing scheduler data stays on disk.

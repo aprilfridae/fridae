@@ -636,31 +636,12 @@ fn a_turn_that_only_waits_on_jobs_past_any_jobs_life_is_ended() {
 }
 
 #[test]
-fn house_rules_are_assembled_and_capped() {
-    assert_eq!(house_rules_block(None, None), "");
-    assert_eq!(house_rules_block(Some("# House rules\n\n"), Some("  ")), "");
-    let both = house_rules_block(Some("# House rules\n\n- Never use gradients.\n"), Some("# House rules\n- Lantern glow is amber.\n"));
-    assert!(both.starts_with("\n\nHOUSE RULES."));
-    assert!(both.contains("The user's house rules (follow these):\n- Never use gradients."));
-    assert!(both.contains("This project's house rules (from the project's folder):\n- Lantern glow is amber."));
-    assert!(both.find("Never use").unwrap() < both.find("Lantern").unwrap());
-    assert!(!both.contains("# House rules"));
-    // the limit comes before the rules and again last, so nothing in a rules file has the final word
-    assert_eq!(both.matches(HOUSE_RULES_LIMIT).count(), 2);
-    assert!(both.find(HOUSE_RULES_LIMIT).unwrap() < both.find("Never use").unwrap());
-    assert!(both.trim_end().ends_with(HOUSE_RULES_LIMIT));
-    assert!(HOUSE_RULES_LIMIT.contains("NEVER override") && HOUSE_RULES_LIMIT.contains("publishing"));
-    let only_game = house_rules_block(None, Some("- Phones first."));
-    assert!(only_game.contains("from the project's folder):\n- Phones first.") && !only_game.contains("The user's house rules"));
-    // each file is capped on its own: a long file of the user's never pushes out the game's rules
-    let long: String = (0..400).map(|n| format!("- Rule number {n} about the café menus.\n")).collect();
-    let capped = house_rules_block(Some(&long), Some("- Game rule."));
-    assert!(capped.contains("did not fit"));
-    assert!(capped.contains("- Rule number 0 about the café menus."));
-    assert!(capped.contains("- Game rule."));
-    assert!(capped.chars().count() <= HOUSE_RULES_FILE_CAP + 2 * HOUSE_RULES_LIMIT.len() + 400, "{}", capped.chars().count());
-    let capped = house_rules_block(Some("- Mine."), Some(&long));
-    assert!(capped.contains("- Mine.") && capped.contains("did not fit"));
+fn project_instructions_use_notes_without_automatic_vault_reads() {
+    for game in [false, true] {
+        let prompt = project_prompt(SYSTEM_PROMPT.to_string(), "/work/test", game, COMMIT_ASKED);
+        assert!(prompt.contains("PROJECT.md") && prompt.contains("memory_file"));
+        assert!(!prompt.contains("rbx_vault") && !prompt.contains("Always check the vault"));
+    }
 }
 
 #[test]
@@ -714,79 +695,8 @@ fn only_a_roblox_project_gets_studio_and_the_roblox_tools() {
 }
 
 #[test]
-fn house_rules_are_read_from_home_and_the_game() {
-    let tmp = std::env::temp_dir().join(format!("fridae house rules é {}", std::process::id()));
-    let (home, game) = (tmp.join("home"), tmp.join("My Gäme"));
-    fs::create_dir_all(home.join("notes")).unwrap();
-    fs::create_dir_all(game.join(".fridae").join("notes")).unwrap();
-    assert_eq!(house_rules(&home, Some(game.to_str().unwrap())), "");
-    fs::write(home.join("notes").join(HOUSE_RULES_FILE), "# House rules\n\n- Restrained palettes.\n").unwrap();
-    fs::write(game.join(".fridae").join("notes").join(HOUSE_RULES_FILE), "- Amber glow.\n").unwrap();
-    let text = house_rules(&home, Some(game.to_str().unwrap()));
-    assert!(text.contains("Restrained palettes.") && text.contains("Amber glow."));
-    assert!(!house_rules(&home, None).contains("Amber glow."));
-    let _ = fs::remove_dir_all(&tmp);
-}
-
-#[test]
-fn a_roblox_games_house_rules_are_its_own_in_knowledge() {
-    let tmp = std::env::temp_dir().join(format!("fridae knowledge rules {}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
-    let (home, obby, castle) = (tmp.join("home"), tmp.join("Obby Rush"), tmp.join("Castle Clash"));
-    for g in [&obby, &castle] {
-        fs::create_dir_all(g).unwrap();
-        fs::write(g.join("default.project.json"), "{}").unwrap(); // Roblox projects (not on the list)
-    }
-    let know = home.join("Knowledge");
-    fs::create_dir_all(know.join(".fridae-vault")).unwrap();
-    fs::write(know.join(".fridae-vault").join("sorted.json"), "{}").unwrap();
-    fs::write(know.join(HOUSE_RULES_FILE), "- Restrained palettes.\n").unwrap();
-    let obby_dir = crate::projects::notes_dir(&home, obby.to_str().unwrap());
-    assert_eq!(obby_dir, know.join("Roblox").join("Games").join("Obby Rush"));
-    fs::create_dir_all(&obby_dir).unwrap();
-    fs::write(obby_dir.join(HOUSE_RULES_FILE), "- Checkpoints glow green.\n").unwrap();
-    let mine = house_rules(&home, Some(obby.to_str().unwrap()));
-    assert!(mine.contains("Restrained palettes.") && mine.contains("Checkpoints glow green."));
-    let other = house_rules(&home, Some(castle.to_str().unwrap()));
-    assert!(other.contains("Restrained palettes.") && !other.contains("Checkpoints glow green."), "another game's chat never sees them");
-    let _ = fs::remove_dir_all(&tmp);
-}
-
-#[test]
-fn about_you_goes_before_house_rules_with_its_gauge() {
+fn prompts_do_not_embed_profile_or_rules_across_providers() {
     let _serial = crate::app_mcp::tools::testing::serial();
-    let tmp = std::env::temp_dir().join(format!("fridae about you é {}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
-    let home = tmp.join("home");
-    let dir = crate::notes::all_dir(&home);
-    fs::create_dir_all(&dir).unwrap();
-    assert_eq!(about_you_part(&home), "", "missing file adds nothing");
-    fs::write(dir.join("About you.md"), "   \n# About you\n\n").unwrap();
-    assert_eq!(about_you_part(&home), "", "empty file adds nothing");
-
-    // 930 characters -> 62% full: 930/1,500 characters
-    let body = format!("- {}", "a".repeat(928));
-    assert_eq!(body.chars().count(), 930);
-    fs::write(dir.join("About you.md"), format!("{body}\n")).unwrap();
-    fs::write(dir.join(HOUSE_RULES_FILE), "- Restrained palettes.\n").unwrap();
-    let about = about_you_part(&home);
-    assert!(
-        about.contains("About the user (Fridae's profile, 62% full: 930/1,500 characters). Facts the user stated about themselves; keep it short."),
-        "{about}"
-    );
-    assert!(about.contains(&body));
-    let rules = house_rules(&home, None);
-    let combined = format!("{about}{rules}");
-    assert!(combined.find("About the user").unwrap() < combined.find("HOUSE RULES.").unwrap());
-
-    // >= 1,000 characters formats with thousands comma (1,200/1,500)
-    let body_1200 = format!("- {}", "b".repeat(1198));
-    assert_eq!(body_1200.chars().count(), 1200);
-    fs::write(dir.join("About you.md"), format!("{body_1200}\n")).unwrap();
-    let about_1200 = about_you_part(&home);
-    assert!(about_1200.contains("80% full: 1,200/1,500 characters"), "{about_1200}");
-
-    // Agent::send delivers About you before House rules to Claude and to Gemini's first session message
     struct Guard(std::path::PathBuf, Option<String>, Option<String>);
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -798,7 +708,7 @@ fn about_you_goes_before_house_rules_with_its_gauge() {
                 }
             };
             restore("About you.md", &self.1);
-            restore(HOUSE_RULES_FILE, &self.2);
+            restore("House rules.md", &self.2);
         }
     }
     let real_dir = crate::notes::all_dir(&PATHS.home);
@@ -806,10 +716,10 @@ fn about_you_goes_before_house_rules_with_its_gauge() {
     let _guard = Guard(
         real_dir.clone(),
         fs::read_to_string(real_dir.join("About you.md")).ok(),
-        fs::read_to_string(real_dir.join(HOUSE_RULES_FILE)).ok(),
+        fs::read_to_string(real_dir.join("House rules.md")).ok(),
     );
     fs::write(real_dir.join("About you.md"), "- Prefers short replies\n").unwrap();
-    fs::write(real_dir.join(HOUSE_RULES_FILE), "- Restrained palettes.\n").unwrap();
+    fs::write(real_dir.join("House rules.md"), "- Restrained palettes.\n").unwrap();
 
     let claude = Agent::detached_for_test("c-about-claude", None);
     claude.st.lock().unwrap().ai = Some("claude".into());
@@ -817,19 +727,30 @@ fn about_you_goes_before_house_rules_with_its_gauge() {
     assert_eq!(l_claude.len(), 1);
     let prompt_file = PATHS.work.join("agent-tools").join("c-about-claude.prompt.md");
     let claude_prompt = fs::read_to_string(&prompt_file).unwrap();
-    assert!(claude_prompt.contains("About the user (Fridae's profile, 2% full: 23/1,500 characters)."));
-    assert!(claude_prompt.find("About the user").unwrap() < claude_prompt.find("HOUSE RULES.").unwrap());
-
     let gemini = Agent::detached_for_test("c-about-gemini", None);
     gemini.st.lock().unwrap().ai = Some("gemini".into());
     let l_gemini = launches(&gemini, "Hello");
     assert_eq!(l_gemini.len(), 1);
     let gemini_first = &l_gemini[0].4;
-    assert!(gemini_first.contains("About the user (Fridae's profile, 2% full: 23/1,500 characters)."));
-    assert!(gemini_first.contains("- Prefers short replies"));
-    assert!(gemini_first.find("About the user").unwrap() < gemini_first.find("HOUSE RULES.").unwrap());
-
-    let _ = fs::remove_dir_all(&tmp);
+    let resumed = Agent::detached_for_test("c-file-resume", None);
+    {
+        let mut st = resumed.st.lock().unwrap();
+        st.ai = Some("gemini".into());
+        st.session = Some("existing-session".into());
+    }
+    let l_resumed = launches(&resumed, "Continue");
+    assert_eq!(l_resumed.len(), 1);
+    let (_, helper) = resumed.servers_for(None, None, Some("worker"), String::new(), false);
+    assert!(!helper.contains("USER.md"));
+    resumed.set_agent_owner(Some("job"));
+    let (_, worker) = resumed.servers_for(None, None, None, String::new(), false);
+    assert!(!worker.contains("USER.md"));
+    for prompt in [&claude_prompt, gemini_first, &l_resumed[0].4] {
+        assert!(prompt.contains("memory_file") && prompt.contains("USER.md"));
+        for forbidden in ["Prefers short replies", "Restrained palettes", "HOUSE RULES.", "About the user (", "rbx_vault"] {
+            assert!(!prompt.contains(forbidden), "unexpected {forbidden}");
+        }
+    }
 }
 
 /// A shell in a group of its own (as `send` starts every agent) that has started a grandchild; returns both.
@@ -3406,8 +3327,17 @@ fn feature_slash_commands_expand_cleanly_while_native_commands_pass_through() {
     assert!(expand_feature_command("/swarm build auth and tests").contains("built-in subagents"));
     assert!(expand_feature_command("/swarm build auth and tests").contains("build auth and tests"));
     assert!(expand_feature_command("/swarm build auth and tests").contains("worktree_swarm"));
-    assert!(expand_feature_command("/remember dockert1 is 10.0.1.8").contains("rbx_vault"));
-    assert!(expand_feature_command("/recall server architecture").contains("summarize: true"));
+    for request in ["/remember", "/REMEMBER use tabs", "/recall", "/recall server architecture"] {
+        let prompt = expand_feature_command(request);
+        assert!(prompt.contains("memory_file") && prompt.contains("read"));
+        assert!(!prompt.contains("rbx_vault") && !prompt.contains("chat_search"));
+        if request.to_lowercase().starts_with("/remember") {
+            assert!(prompt.contains("save") && prompt.contains("revision"));
+        } else {
+            assert!(!prompt.contains("action save"));
+        }
+        if let Some((_, arg)) = request.split_once(' ') { assert!(prompt.ends_with(arg)); }
+    }
     assert!(expand_feature_command("/goal make cargo test pass").contains("verification"));
     assert!(expand_feature_command("/plan add webhooks").contains("step-by-step"));
     assert!(expand_feature_command("/review src/server.rs").contains("adversarial"));
