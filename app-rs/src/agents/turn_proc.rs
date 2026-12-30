@@ -162,11 +162,25 @@ impl TurnProc {
 }
 
 pub(super) fn watch_stall(me: Arc<Agent>, tp: Arc<TurnProc>, last: Arc<Mutex<(Instant, bool, bool)>>) {
+    let guarded = crate::cli_bot::native(&me.id, &me.ai());
+    watch_stall_on(me, tp, last, guarded);
+}
+
+pub(super) fn watch_stall_on(me: Arc<Agent>, tp: Arc<TurnProc>, last: Arc<Mutex<(Instant, bool, bool)>>, guarded: bool) {
+    let mut children = crate::cli_bot::progress::Children::default();
     let step = secs(if cfg!(test) { 1 } else { 5 });
     while !tp.done.get() {
         tp.wait_slice(step, || tp.done.get());
         if tp.done.get() {
             break;
+        }
+        if guarded && crate::cli_bot::progress::waiting(&me.id) {
+            let now = Instant::now();
+            lock(&last).0 = now;
+            let mut st = me.lock();
+            if st.job_polls.is_some() { st.job_polls = Some(now); }
+            if st.claude_requested.is_some() { st.claude_requested = Some(now); }
+            continue;
         }
         if paths::polled_too_long(me.lock().job_polls) {
             return tp.trip_guard(&tp.overpolled, || false);
@@ -179,6 +193,10 @@ pub(super) fn watch_stall(me: Arc<Agent>, tp: Arc<TurnProc>, last: Arc<Mutex<(In
         }
         let (quiet, tool_open) = (l.0.elapsed(), l.2);
         drop(l);
+        if guarded && tool_open && quiet >= paths::STALL_WORKING / 2 && children.active(tp.pid) {
+            lock(&last).0 = Instant::now();
+            continue;
+        }
         // Claude can acknowledge the prompt and repeat "requesting" indefinitely.
         // Only the first request counts. Content or a tool ends this deadline.
         let connecting = || {
@@ -189,7 +207,12 @@ pub(super) fn watch_stall(me: Arc<Agent>, tp: Arc<TurnProc>, last: Arc<Mutex<(In
             return tp.trip_guard(&tp.stalled, || !connecting());
         }
         if paths::stalled(quiet, false, tool_open) {
-            return tp.trip_guard(&tp.stalled, || false);
+            tp.trip_guard(&tp.stalled, || {
+                if !guarded { return false; }
+                let (at, long, open) = *lock(&last);
+                !paths::stalled(at.elapsed(), long, open)
+            });
+            if tp.stalled.get() { return; }
         }
     }
 }

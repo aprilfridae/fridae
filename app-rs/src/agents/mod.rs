@@ -1614,6 +1614,21 @@ fn claude_starts_long_tool(e: &Value) -> bool {
     e["type"] == "assistant" && e["message"].items("content").any(|b| b["type"] == "tool_use" && b.str("name").is_some_and(paths::waits_long))
 }
 
+// One-shot CLI streams can interleave text and multiple tools. A completion
+// often has no rendered output, and closes only the matching call.
+fn fallback_tool_state(open: &mut HashMap<String, bool>, kind: &str, e: &Value, tool: bool, long: bool) -> (bool, bool) {
+    let step = &e["step_update"];
+    let change = match kind {
+        "gemini" if step["step_type"] == "tool" => Some((step["step_index"].to_string(), step["state"] == "DONE")),
+        "chatgpt" if tool || e["type"] == "item.completed" => Some((e["item"].text("id").to_owned(), e["type"] == "item.completed")),
+        _ => None,
+    };
+    if let Some((id, done)) = change {
+        if done { open.remove(&id); } else { open.entry(id).or_insert(long); }
+    }
+    (open.values().any(|v| *v), !open.is_empty())
+}
+
 fn starts_long_tool(outs: &[Out]) -> bool {
     outs.iter().any(|o| matches!(o, Out::Tool(n) | Out::ToolArgs(n, _) if paths::waits_long(n)))
 }
@@ -2559,7 +2574,7 @@ fn run_acp_turn(
         let _ = file.parent().map(fs::create_dir_all);
         let _ = fs::write(file, "");
     }
-    let mut host = AcpHost { a, tp, last, t: TurnEnd::default(), renote: first.then_some((live.owner, live.pid)) };
+    let mut host = AcpHost { a, tp, last, t: TurnEnd { guarded: crate::cli_bot::native(&a.id, "gemini"), ..Default::default() }, renote: first.then_some((live.owner, live.pid)) };
     let fresh = resume.filter(|_| !prompt.is_empty()).map(|_| fresh_start(a, "Gemini", prompt, body));
     let end = crate::acp::turn(live, spec, resume, text, fresh.as_deref(), &mut host);
     a.drop_jobs(jobs, true);
@@ -3022,7 +3037,7 @@ impl Kept for CodexLaunch {
         let resume = a.lock().session.clone();
         let fresh = resume.as_deref().map(|_| fresh_start(a, "ChatGPT", &self.prompt, &self.body));
         let spec = self.spec();
-        let mut host = AcpHost { a, tp, last, t: TurnEnd::default(), renote: first.then_some((live.owner, live.pid)) };
+        let mut host = AcpHost { a, tp, last, t: TurnEnd { guarded: crate::cli_bot::native(&a.id, "chatgpt"), ..Default::default() }, renote: first.then_some((live.owner, live.pid)) };
         let end = crate::codex_live::turn(live, &spec, resume.as_deref(), text, fresh.as_deref(), &self.images, &mut host);
         if !end.rejected_steers.is_empty() {
             {
@@ -3252,6 +3267,7 @@ struct AcpHost<'a> {
 }
 
 impl crate::acp::Host for AcpHost<'_> {
+    fn guarded(&self) -> bool { self.t.guarded }
     fn out(&mut self, out: Out) { self.a.take(out, &mut self.t); }
     fn heard(&mut self) {
         if let Some((owner, pid)) = self.renote.take() {
@@ -7160,6 +7176,8 @@ impl Agent {
         let mut first = true;
         let asked = self.lock().session.clone();
         let mut cut_said = false;
+        let mut activity = crate::cli_bot::native(&self.id, kind).then(crate::cli_bot::progress::Activity::default);
+        let mut fallback_tools = HashMap::new();
         let mut claude_open = HashSet::new();
         let mut claude_model: Option<String> = None;
         let mut notes = Notes::default();
@@ -7180,7 +7198,14 @@ impl Agent {
             let Ok(e) = serde_json::from_slice::<Value>(&raw) else { continue };
             if let Some(parser) = other.as_mut() {
                 let outs = parser.feed(&e);
-                *lock(&last) = (Instant::now(), starts_long_tool(&outs), outs.iter().any(|o| matches!(o, Out::Tool(_) | Out::ToolArgs(..))));
+                if activity.as_mut().is_none_or(|clock| clock.native(kind, &e)) {
+                    let tool = outs.iter().any(|o| matches!(o, Out::Tool(_) | Out::ToolArgs(..)));
+                    let long = starts_long_tool(&outs);
+                    let (long, open) = if activity.is_some() {
+                        fallback_tool_state(&mut fallback_tools, kind, &e, tool, long)
+                    } else { (long, tool) };
+                    *lock(&last) = (Instant::now(), long, open);
+                }
                 for out in outs {
                     self.take(out, &mut t);
                 }
@@ -7214,7 +7239,7 @@ impl Agent {
                     l.tp.notify();
                 }
                 if matches!(ek, "command_lifecycle" | "control_response" | "control_request") || e["isReplay"] == true {
-                    *lock(&last) = (Instant::now(), false, !claude_open.is_empty());
+                    if activity.is_none() { *lock(&last) = (Instant::now(), false, !claude_open.is_empty()); }
                     continue;
                 }
                 let own = !begun && !l.message.is_empty() && e["origin"]["kind"] == "task-notification";
@@ -7231,7 +7256,9 @@ impl Agent {
             if let Some(l) = &live {
                 l.tp.tool_open.set(!claude_open.is_empty());
             }
-            *lock(&last) = (Instant::now(), claude_starts_long_tool(&e), !claude_open.is_empty());
+            if activity.as_mut().is_none_or(|clock| clock.native(kind, &e)) {
+                *lock(&last) = (Instant::now(), claude_starts_long_tool(&e), !claude_open.is_empty());
+            }
             if let Some(s) = e.str("session_id").nonempty() {
                 got_session(&mut self.lock(), s.to_string());
             }
