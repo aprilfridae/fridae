@@ -138,3 +138,68 @@ class ExportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.snapshot()
         self.assertFalse(list(self.project.iterdir()))
+
+    def test_prepare_seeds_only_matching_explicit_global_rules_after_backup(self):
+        self.db.executemany("INSERT INTO memory_entries VALUES (?,?,?,?,?,?)", [
+            ("rule/global", "Rules", "- Short replies", "rule", None, 0),
+            ("rule/local", "Rules", "Local", "rule", "project", 0),
+            ("profile", "Profile", "inferred", "about", None, 0)])
+        self.db.commit()
+        self.put(self.home / "Knowledge/House rules.md", "# House rules\n\n- Short replies\n")
+        self.put(self.project / "PROJECT.md", "untouched")
+        report = export.prepare(self.home, self.private, self.work)
+        archive = self.memory / "exports" / report["archive"]
+        self.assertEqual(export.verify(archive)["live"], 4)
+        self.assertEqual((self.private / "USER.md").read_text(), "# Preferences\n\n- Short replies\n")
+        self.assertEqual((self.project / "PROJECT.md").read_text(), "untouched")
+        self.assertTrue((self.memory / "memory.db").is_file())
+        if os.name == "posix":
+            self.assertEqual((self.private / "USER.md").stat().st_mode & 0o077, 0)
+        self.put(self.private / "USER.md", "my edit")
+        self.assertEqual(export.prepare(self.home, self.private, self.work), report)
+        self.assertEqual((self.private / "USER.md").read_text(), "my edit")
+
+    def test_existing_file_wins_and_no_project_is_modified(self):
+        self.put(self.home / "Knowledge/House rules.md", "- Prefer plain text")
+        self.put(self.private / "USER.md", "keep this")
+        export.prepare(self.home, self.private, self.work)
+        self.assertEqual((self.private / "USER.md").read_text(), "keep this")
+        self.assertFalse((self.project / "PROJECT.md").exists())
+
+    def test_ambiguous_rules_remain_in_the_archive_only(self):
+        self.db.execute("INSERT INTO memory_entries VALUES (?,?,?,?,?,?)",
+                        ("rule/global", "Rules", "- Long replies", "rule", None, 0))
+        self.db.commit()
+        self.put(self.home / "Knowledge/House rules.md", "- Short replies")
+        report = export.prepare(self.home, self.private, self.work)
+        self.assertEqual(report["preferences"], "review")
+        self.assertFalse((self.private / "USER.md").exists())
+
+    def test_backup_failure_never_marks_migration_complete(self):
+        from unittest.mock import patch
+        self.put(self.home / "Knowledge/House rules.md", "- Short replies")
+        with patch.object(export, "verify", side_effect=ValueError("corrupt")), self.assertRaises(ValueError):
+            export.prepare(self.home, self.private, self.work)
+        self.assertFalse((self.private / "USER.md").exists())
+        self.assertFalse((self.memory / "markdown-ready.json").exists())
+
+    def test_oversize_rules_are_not_truncated(self):
+        self.put(self.home / "Knowledge/House rules.md", "- Long line\n" * 42)
+        report = export.prepare(self.home, self.private, self.work)
+        self.assertEqual(report["preferences"], "review")
+        self.assertFalse((self.private / "USER.md").exists())
+
+    def test_tombstoned_rule_does_not_return_from_an_old_file(self):
+        self.db.execute("INSERT INTO memory_entries VALUES (?,?,?,?,?,?)",
+                        ("rule/global", "Rules", "- No longer current", "rule", None, 1))
+        self.db.commit()
+        self.put(self.home / "Knowledge/House rules.md", "- No longer current")
+        self.assertEqual(export.prepare(self.home, self.private, self.work)["preferences"], "review")
+        self.assertFalse((self.private / "USER.md").exists())
+
+    def test_no_cutover_while_a_source_is_missing(self):
+        self.put(self.home / "config.json", json.dumps({"projects": [{"path": str(self.base / "offline")}]}))
+        with self.assertRaises(ValueError):
+            export.prepare(self.home, self.private, self.work)
+        self.assertFalse((self.memory / "markdown-ready.json").exists())
+        self.assertTrue((self.memory / "memory.db").is_file())

@@ -17,3 +17,9 @@ The snapshot is under the current user's private Fridae Studios directory in `me
 ## Recovery rehearsal
 
 Verify the archive. Work in a fresh private recovery folder. Copy its `memory` subfolder and open the recovered SQLite file read-only. Compare live and deleted counts with the manifest. Check source documents byte for byte via their manifest hashes. Use the mapping to restore the right checkout. For jobs, match the stable ID and recover only the missing notepad or reflections. Never replace the whole scheduler JSON with a projection. Keep newer work and resolve differing versions manually. Shut down writers before any live recovery. Keep SQLite database, WAL and SHM files from different snapshots separate.
+
+## Prepare this installation
+
+Run `memory-export --prepare` once when switching readers, after legacy writers have stopped. For a source checkout targeting installed data include `--installed`. The command performs and verifies a fresh export. Unavailable sources or failed verification prevent a completion marker. A successful run records the archive ID and preference outcome in the private memory folder as `markdown-ready.json`. Repeat calls check the manifest and reuse the result. Use `--verify` for a fresh check of every archived byte.
+
+A missing USER.md can be seeded from explicit global house rules. Existing files stay intact. The result is `review` when sources conflict, contain unsafe content, exceed 4 KiB or 40 lines, or would revive deleted rules. Review those records in the private export. The command never writes project files, infers a profile or treats a previous job’s history as instructions. Local snapshots stay on their original host.
