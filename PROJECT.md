@@ -15,3 +15,4 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 ## Decisions
 
 - 2026-12-29 — Use short, directly read Markdown files. Keep personal data and backups outside Git. Export before switching readers because the old database and Markdown can hold different information.
+- 2026-12-30 — Omit wall-clock time from the tracked UI manifest to avoid rebuild-only merge conflicts. Check it in CI and verify that LAN sync still uses runtime file times to reject older updates.
