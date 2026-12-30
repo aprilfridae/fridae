@@ -58,7 +58,7 @@ fn the_door_speaks_mcp_for_the_projects_it_manages() {
     assert_eq!(door::answer_for_test(S, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).0, 202);
     let names = || ask("tools/list", json!({}))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     let all = names();
-    assert!(all.len() == 2 + 23 + 15 && all[0] == "fridae_inbox", "{all:?}");
+    assert!(all.len() == 2 + 23 + 16 && all.iter().any(|x| x == "manager_combine") && all[0] == "fridae_inbox", "{all:?}");
     r.by_bot();
     assert_eq!(names(), all, "always the same list: it may be kept by the other side");
     let mine = crate::app_mcp::project_id(&r.project);
@@ -68,7 +68,7 @@ fn the_door_speaks_mcp_for_the_projects_it_manages() {
     assert_eq!(r.said_to(&r.job(&id).chat), ["Fix the footer."]);
     assert_eq!(call("manager_send", json!({"job": id, "message": "Also the logo."}))["isError"], false);
     assert!(!call("manager_overview", json!({})).to_string().contains("Private"));
-    for tool in ["manager_read", "manager_send", "manager_drop"] { assert_eq!(call(tool, json!({"job": theirs.id, "message": "x"}))["isError"], true, "another project's job"); }
+    for tool in ["manager_read", "manager_send", "manager_drop", "manager_combine"] { assert_eq!(call(tool, json!({"job": theirs.id, "message": "x"}))["isError"], true, "another project's job"); }
     for p in [crate::app_mcp::project_id(&other.project), other.project.clone(), "".into()] { assert_eq!(call("manager_overview", json!({"project": p}))["isError"], true, "another project"); }
     assert_eq!(call("manager_tell", json!({"text": "The footer is in."}))["isError"], false);
     assert_eq!(agents::get(&r.chat).unwrap().last_reply(), "The footer is in.");
