@@ -65,7 +65,7 @@ impl<'a> Context<'a> {
         }
         // Keep the pre-SDK keys used by existing profiles and Python workers.
         match (self.id, key) {
-            ("vault", "guides" | "skills") | ("roblox", "studioPlay" | "studioLogs") => {
+            ("roblox", "studioPlay" | "studioLogs") => {
                 self.state["options"][key] = json!(on)
             }
             _ => self.state["preferences"][self.id][key] = json!(on),
@@ -78,7 +78,7 @@ impl<'a> Context<'a> {
             return false;
         }
         match (self.id, key) {
-            ("vault", "guides" | "skills") | ("roblox", "studioPlay" | "studioLogs") => {
+            ("roblox", "studioPlay" | "studioLogs") => {
                 self.state["options"][key] == true
             }
             _ => self.state["preferences"][self.id][key] == true,

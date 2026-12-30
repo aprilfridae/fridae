@@ -82,9 +82,9 @@ fn download() -> Result<Value> {
 fn initial(existing: bool) -> Value {
     let catalog = bundled();
     let mut s = json!({"schema":1,"installs":{},"active":{},"method":"auto","paused":false,"catalog":catalog,
-        "options":{"guides":true,"skills":true,"studioPlay":true,"studioLogs":true,"auto":true}});
+        "options":{"studioPlay":true,"studioLogs":true,"auto":true}});
     if existing {
-        for id in ["vault", "shorts", "roblox"] {
+        for id in ["shorts", "roblox"] {
             change(&mut s, &json!({"action":"install","id":id})).unwrap();
         }
     }
@@ -103,7 +103,7 @@ fn registry_changed(old: &Value, approved: &Value) -> bool {
     };
     let current = approved["packages"].as_object().unwrap();
     old["schema"] == 1
-        && ["vault", "roblox", "shorts"]
+        && ["roblox", "shorts"]
             .iter()
             .all(|id| before.contains_key(*id))
         && (before.len() != current.len() || before.keys().any(|id| !current.contains_key(id)))
@@ -112,84 +112,81 @@ fn registry_changed(old: &Value, approved: &Value) -> bool {
             .all(|(id, p)| current.get(id).is_none_or(|next| next == p))
 }
 
+fn decode_state(bytes: &[u8]) -> Result<Value> {
+    let mut s: Value = serde_json::from_slice(bytes)
+        .map_err(|_| "Plugin state is damaged. The file was kept.")?;
+    if s["schema"] != 1
+        || !s["installs"].is_object()
+        || !s["active"].is_object()
+        || !s["paused"].is_boolean()
+        || !s["options"].is_object()
+        || ["preferences", "data"]
+            .iter()
+            .any(|k| !s[*k].is_null() && !s[*k].is_object())
+    {
+        bail!("Unknown plugin state. The file was kept.");
+    }
+    // A host upgrade can replace a previously pinned bundle. Only the
+    // saved installation choices survive, never descriptors from disk.
+    if verify(&s["catalog"]).is_err() {
+        let approved = bundled();
+        let older = approved["packages"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .any(|(id, p)| {
+                s["catalog"]["packages"][id]["version"]
+                    .as_u64()
+                    .is_some_and(|n| Some(n) < p["version"].as_u64())
+            });
+        // Local authors often add or retire a development plugin between
+        // builds. Use only this binary's definitions. Never adopt a
+        // changed descriptor for an existing ID from the saved file.
+        if !older && !registry_changed(&s["catalog"], &approved) {
+            bail!("Plugin catalog failed verification. The file was kept.");
+        }
+        // A removed module cannot execute. Its preferences and saved
+        // data remain available if the user installs it again later.
+        s["installs"]
+            .as_object_mut()
+            .unwrap()
+            .retain(|id, _| approved["packages"][id].is_object());
+        s["catalog"] = approved;
+        s["active"] = json!({});
+        let ids = s["installs"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        for id in ids {
+            s["active"][&id] = s["catalog"]["packages"][&id].clone();
+        }
+    }
+    for (id, state) in s["installs"].as_object().unwrap() {
+        if !matches!(state.as_str(), Some("on" | "off"))
+            || s["active"][id] != s["catalog"]["packages"][id]
+            || !s["active"][id].is_object()
+            || ["preferences", "data"]
+                .iter()
+                .any(|k| !s[*k][id].is_null() && !s[*k][id].is_object())
+        {
+            bail!("Invalid installed package. The file was kept.");
+        }
+    }
+    Ok(s)
+}
+
 fn load() -> Result<Value> {
     match fs::read(file()) {
-        Ok(bytes) => {
-            let mut s: Value = serde_json::from_slice(&bytes)
-                .map_err(|_| "Plugin state is damaged. The file was kept.")?;
-            if s["schema"] != 1
-                || !s["installs"].is_object()
-                || !s["active"].is_object()
-                || !s["paused"].is_boolean()
-                || !s["options"].is_object()
-                || ["preferences", "data"]
-                    .iter()
-                    .any(|k| !s[*k].is_null() && !s[*k].is_object())
-            {
-                bail!("Unknown plugin state. The file was kept.");
-            }
-            // A host upgrade can replace a previously pinned bundle. Only the
-            // saved installation choices survive, never descriptors from disk.
-            if verify(&s["catalog"]).is_err() {
-                let approved = bundled();
-                let older = approved["packages"]
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .any(|(id, p)| {
-                        s["catalog"]["packages"][id]["version"]
-                            .as_u64()
-                            .is_some_and(|n| Some(n) < p["version"].as_u64())
-                    });
-                // Local authors often add or retire a development plugin between
-                // builds. Use only this binary's definitions. Never adopt a
-                // changed descriptor for an existing ID from the saved file.
-                if !older && !registry_changed(&s["catalog"], &approved) {
-                    bail!("Plugin catalog failed verification. The file was kept.");
-                }
-                // A removed module cannot execute. Its preferences and saved
-                // data remain available if the user installs it again later.
-                s["installs"]
-                    .as_object_mut()
-                    .unwrap()
-                    .retain(|id, _| approved["packages"][id].is_object());
-                s["catalog"] = approved;
-                s["active"] = json!({});
-                let ids = s["installs"]
-                    .as_object()
-                    .unwrap()
-                    .keys()
-                    .cloned()
-                    .collect::<Vec<_>>();
-                for id in ids {
-                    s["active"][&id] = s["catalog"]["packages"][&id].clone();
-                }
-            }
-            for (id, state) in s["installs"].as_object().unwrap() {
-                if !matches!(state.as_str(), Some("on" | "off"))
-                    || s["active"][id] != s["catalog"]["packages"][id]
-                    || !s["active"][id].is_object()
-                    || ["preferences", "data"]
-                        .iter()
-                        .any(|k| !s[*k][id].is_null() && !s[*k][id].is_object())
-                {
-                    bail!("Invalid installed package. The file was kept.");
-                }
-            }
-            Ok(s)
-        }
+        Ok(bytes) => decode_state(&bytes),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let existing = cfg!(test)
                 || !projects::saved_paths().is_empty()
                 || paths::shorts_panel_on()
                 || crate::shorts_publish::schedules_file().is_file()
                 || crate::shorts_publish::connections_file().is_file()
-                || paths::work("promo-cards").is_dir()
-                || crate::vault_sync::status()["installed"] == true
-                || paths::PATHS
-                    .home
-                    .join("Knowledge/.fridae-vault/shipped.json")
-                    .exists();
+                || paths::work("promo-cards").is_dir();
             let s = initial(existing);
             save(&s)?;
             Ok(s)
@@ -228,6 +225,13 @@ pub fn method() -> String {
 fn describe(s: &Value) -> Value {
     let mut v = json!({"ok":true,"sdk":1,"preferences":s["preferences"],"installs":s["installs"],"options":s["options"],"method":s["method"],"paused":s["paused"],
         "packages":s["catalog"]["packages"],"revision":s.uint("revision")});
+    // Keep retired packages' data on disk without advertising their controls to clients.
+    if let Some(prefs) = v["preferences"].as_object_mut() {
+        prefs.retain(|id, _| s["catalog"]["packages"][id].is_object());
+    }
+    if let Some(opts) = v["options"].as_object_mut() {
+        opts.retain(|key, _| matches!(key.as_str(), "auto" | "studioPlay" | "studioLogs"));
+    }
     v["feed"] = json!(s.flag("checked"));
     v
 }
@@ -254,7 +258,6 @@ fn change(s: &mut Value, b: &Value) -> Reply {
         }
         "option" => {
             let owner = match id {
-                "guides" | "skills" => "vault",
                 "studioPlay" | "studioLogs" => "roblox",
                 _ => bail!("Unknown setting."),
             };
@@ -342,19 +345,6 @@ fn apply(b: &Value) -> Result<Value> {
     BUS.put("official_plugins", result.clone());
     // Command responses belong to the caller, never the global event stream.
     result["result"] = reply;
-    // First install retrieves only the managed public library. Never replace
-    // personal notes or overwrite custom skills. Offline installs can retry.
-    if b["id"] == "vault"
-        && b["action"] == "install"
-        && crate::vault_sync::status()["installed"] != true
-    {
-        thread::spawn(|| {
-            if job("vault", "vault-sync") {
-                let _ = crate::vault_sync::handle(&json!({"action":"install"}));
-                BUS.put("vault_sync", crate::vault_sync::status());
-            }
-        });
-    }
     Ok(result)
 }
 pub fn handle(b: &Value) -> Value {
@@ -374,9 +364,6 @@ pub fn blocked(path: &str, body: &Value) -> Option<&'static str> {
     }
     if path == "/api/plugin" && !enabled("roblox") {
         return Some("Enable Roblox in Settings → Plugins.");
-    }
-    if path == "/api/vault-sync" && !enabled("vault") {
-        return Some("Enable Fridae Vault in Settings → Plugins.");
     }
     if matches!(path, "/api/new" | "/api/project") {
         let kind = body.text("kind");
@@ -436,8 +423,25 @@ mod tests {
         assert!(registry_changed(&base, &extra));
         assert!(registry_changed(&extra, &base));
         assert!(!registry_changed(&base, &base));
-        extra["packages"]["vault"]["jobs"] = json!(["another-job"]);
+        extra["packages"]["roblox"]["jobs"] = json!(["another-job"]);
         assert!(!registry_changed(&extra, &base));
+    }
+
+    #[test]
+    fn upgrade_retires_removed_packages_without_resetting_other_plugins() {
+        let mut old = initial(true);
+        old["installs"]["roblox"] = json!("off");
+        old["catalog"]["packages"]["retired"] = json!({"version": 1});
+        old["installs"]["retired"] = json!("on");
+        old["active"]["retired"] = json!({"version": 1});
+        old["preferences"] = json!({"retired":{"sync":true}});
+        old["data"] = json!({"retired":{"value":"preserved"}});
+        let state = decode_state(old.to_string().as_bytes()).unwrap();
+        assert_eq!(state["installs"]["roblox"], "off");
+        assert_eq!(state["installs"]["shorts"], "on");
+        assert!(state["active"]["retired"].is_null());
+        assert_eq!(state["data"]["retired"]["value"], "preserved");
+        assert!(!describe(&state).to_string().contains("retired"));
     }
 
     #[test]
@@ -455,25 +459,26 @@ mod sdk_tests {
     #[test]
     fn sdk_scopes_commands_and_keeps_private_state_out_of_status() {
         let mut s = initial(false);
-        let set = json!({"action":"invoke","id":"vault","command":"configure","input":{"key":"guides","value":false}});
+        let set = json!({"action":"invoke","id":"roblox","command":"configure","input":{"key":"studioPlay","value":false}});
         assert!(change(&mut s, &set).is_err());
-        for id in ["vault", "roblox", "shorts"] {
+        for id in ["roblox", "shorts"] {
             change(&mut s, &json!({"action":"install","id":id})).unwrap();
         }
         change(&mut s, &set).unwrap();
-        assert_eq!(s["options"]["guides"], false);
+        assert_eq!(s["options"]["studioPlay"], false);
         let mut wrong = set.clone();
-        wrong["id"] = json!("roblox");
+        wrong["id"] = json!("shorts");
         assert!(change(&mut s, &wrong).is_err());
+        wrong["id"] = json!("roblox");
         wrong["input"]["key"] = json!("studioLogs");
         change(&mut s, &wrong).unwrap();
         assert_eq!(s["options"]["studioLogs"], false);
-        change(&mut s, &json!({"action":"disable","id":"vault"})).unwrap();
+        change(&mut s, &json!({"action":"disable","id":"roblox"})).unwrap();
         assert!(change(&mut s, &set).is_err());
         assert!(
             change(
                 &mut s,
-                &json!({"action":"option","id":"guides","value":true})
+                &json!({"action":"option","id":"studioPlay","value":true})
             )
             .is_err()
         );
@@ -491,7 +496,7 @@ mod sdk_tests {
             )
             .is_err()
         );
-        s["data"] = json!({"vault":{"test":"private fixture"}});
+        s["data"] = json!({"roblox":{"test":"private fixture"}});
         assert!(!describe(&s).to_string().contains("private fixture"));
     }
 }

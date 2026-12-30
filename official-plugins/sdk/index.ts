@@ -9,7 +9,7 @@ export type Intent =
   | {kind:"navigate"; page:"memory"|"skills"; target:string};
 export interface State { ready:boolean; paused:boolean; }
 const required = {
-  library:"vault-sync", studio:"studio", panel:"library",
+  studio:"studio", panel:"library",
   accounts:"publish", renderer:"render"
 };
 export type Panel = keyof typeof required;

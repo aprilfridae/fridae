@@ -5,7 +5,6 @@ import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Switch } from "../ui/Switch";
 import { Fold } from "./Fold";
-import { VaultLibrary } from "./Skills";
 import { ShortsPanel } from "./General";
 import { PublishingConnections } from "./PublishingConnections";
 import { Studio, Engine } from "./Tools";
@@ -14,7 +13,7 @@ import { invoke } from "./pluginActions";
 import { showPage } from "./state";
 
 const panels: Record<Panel, () => any> = {
-  library: VaultLibrary, studio: Studio, panel: ShortsPanel,
+  studio: Studio, panel: ShortsPanel,
   accounts: PublishingConnections, renderer: Engine,
 };
 
@@ -30,7 +29,7 @@ function ControlView({plugin, control}: {plugin:Plugin; control:Control}) {
   if (control.kind === "row") return <SettingsRow title={title} desc={desc}/>;
   if (control.kind === "toggle") {
     const key = control.key, id = "pref-" + key;
-    const legacy = plugin.id === "roblox" || plugin.id === "vault";
+    const legacy = plugin.id === "roblox";
     return <SettingsRow title={title} desc={desc} labelFor={id}
       ctl={<Switch id={id} label={title} disabled={busy || !host.ready}
         on={local?.[key] ?? (legacy && !!values[key])}

@@ -10,7 +10,7 @@ APP_ONLY = {"built-in-browser", "chrome-browser", "computer-use", "docs", "googl
 ORIGIN_LABEL = {
     "app": "built into Fridae", "shipped": "shipped with Fridae", "user": "your library",
     "project": "this project", "claude": "Claude Code", "claude-plugin": "a Claude Code plugin",
-    "vault": "the Fridae vault", "synced": "synced from Claude",
+    "vault": "the local skill library", "synced": "synced from Claude",
     "synced-plugin": "a plugin synced from Claude", "other": "another AI tool",
 }
 CLAUDE_NATIVE = {"project", "claude", "claude-plugin"}
@@ -33,7 +33,7 @@ SKIP_DIRS, TEXT_EXT = ("__pycache__", "node_modules"), (".md", ".lua", ".txt")
 _DEVICE_NAMES = {"con", "prn", "aux", "nul"} | {"com%d" % i for i in range(1, 10)} | {"lpt%d" % i for i in range(1, 10)}
 INSTALLED_FILE, OLD_COPY_MIN, NOTE_OPEN_MAX = ".fridae-installed.json", 0.9, 20
 _WINDOWS_RUNNABLE = (".exe", ".com", ".bat", ".cmd", ".ps1", ".vbs", ".msi", ".scr", ".sh")
-VAULT_SKILL = "This skill comes with Fridae's vault; save a note instead, or save your own copy with rbx_skill save."
+VAULT_SKILL = "This skill is read-only. Save your own copy with rbx_skill save."
 READ_FIRST = "Load or read the skill first, so the patch matches its text."
 OTHER_TOOL = "This skill belongs to another tool's folder, which Fridae never rewrites; save your own copy with rbx_skill save."
 STALE = "One of them changed since the suggestion; check them again."
@@ -384,10 +384,6 @@ def library(project=None):
     u_entries = [_entry(d, "user", "user") for d in udirs]
     p_entries = [_entry(d, o, "user") for r, o in roots[::-1] for d in _skill_dirs(r)]
 
-    if not rbxpaths.plugin_enabled("vault", "skills"):
-        v_entries = []
-        kit_list = [e for e in kit_list if e["origin"] == "app" or os.path.normpath(e["dir"]).startswith(os.path.normpath(os.path.join(KIT, "vault", "Fridae")) + os.sep)]
-        u_entries = [e for e in u_entries if not os.path.isfile(os.path.join(e["dir"], ".fridae-vault-managed.json"))]
     found = sorted(kit_list, key=lambda e: e["origin"] != "app") + v_entries + u_entries + p_entries
     out = {}
     for e in found:

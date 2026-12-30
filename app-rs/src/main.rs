@@ -115,7 +115,6 @@ mod ui_sync;
 mod update;
 mod user_theme;
 mod usage;
-mod vault_sync;
 #[cfg(test)]
 mod bench_internal;
 mod webhook_routines;
@@ -225,7 +224,6 @@ fn app_services(web_cfg: Option<web_ui::WebConfig>) -> Result<(String, Option<Ar
     thread::spawn(chat_relay::watch); // stream desktop chats to server & poll incoming cross-computer chat commands
     user_theme::start_watcher(); // live-reload ~/.config/fridae/{theme.css,custom.css,themes/*.css} (+ SIGUSR2)
     routines::start_watcher(); // scheduled routines & notepad watcher
-    vault_sync::start_watcher(); // background auto-updates for installed Fridae Vault
     task_queue::start_dispatcher();
     server_hooks::start_telegram_poller(); // optional inbound Telegram bot commands (active when configured)
     Ok((url, web))

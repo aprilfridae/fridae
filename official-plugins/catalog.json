@@ -1,23 +1,6 @@
 {
   "schema": 1,
   "packages": {
-    "vault": {
-      "version": 1,
-      "hostApi": 1,
-      "name": "Fridae Vault",
-      "capabilities": [
-        "guides",
-        "skills",
-        "vault-sync"
-      ],
-      "settings": [
-        "guides",
-        "skills"
-      ],
-      "jobs": [
-        "vault-sync"
-      ]
-    },
     "roblox": {
       "version": 1,
       "hostApi": 1,
