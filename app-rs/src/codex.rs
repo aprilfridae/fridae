@@ -127,8 +127,14 @@ pub(crate) fn own_tool(kind: &str, item: &Value) -> Option<(&'static str, Option
     })
 }
 
-/// Gives a run its MCP servers and the app's own toolbox as `-c` overrides.
-fn add_servers(cmd: &mut Command, servers: &Value, toolbox: Option<&crate::app_mcp::Wire>) {
+/// Shared by the kept app-server and the one-shot exec fallback, including resumes.
+fn configure_chat(cmd: &mut Command, servers: &Value, toolbox: Option<&crate::app_mcp::Wire>, manager: Option<&Limits>) {
+    // Fridae schedules continuations. A native goal can start a turn while Live
+    // is idle and trigger cleanup just as Fridae reuses the process.
+    // For managers, limit() already disables goals when Codex supports them.
+    if manager.is_none() {
+        cmd.args(["-c", "features.goals=false"]);
+    }
     let (overrides, extra_env) = server_overrides(servers);
     for o in overrides {
         cmd.args(["-c", &o]);
@@ -181,7 +187,7 @@ pub fn command(
     for img in images {
         cmd.arg("-i").arg(img);
     }
-    add_servers(&mut cmd, servers, toolbox);
+    configure_chat(&mut cmd, servers, toolbox, manager);
     if let Some(id) = thread {
         cmd.arg(id);
     }
@@ -208,7 +214,7 @@ pub fn app_server_command(
         Some(l) => if !limit(&mut cmd, exe, workspace, servers, l.home) { return Err(io::Error::other("Codex did not say which tool servers its settings have.")); },
         None => { cmd.args(["-c", "sandbox_mode=\"danger-full-access\""]); }
     }
-    add_servers(&mut cmd, servers, toolbox);
+    configure_chat(&mut cmd, servers, toolbox, manager);
     cmd.current_dir(workspace);
     Ok(cmd)
 }
@@ -679,6 +685,21 @@ mod tests {
     }
 
     #[test]
+    fn fridae_owns_goal_continuations_even_on_resume_and_fallback() {
+        let ws = std::env::temp_dir().join(format!("fridae-goal-{}", std::process::id()));
+        let exe = Path::new("codex");
+        let servers = json!({});
+        for cmd in [
+            app_server_command(exe, &ws, &servers, None, None).unwrap(),
+            command(exe, &ws, &servers, None, None, None, None, &[], None),
+            command(exe, &ws, &servers, Some("thread"), None, None, None, &[], None),
+        ] {
+            let args: Vec<_> = cmd.get_args().collect();
+            assert!(args.windows(2).any(|a| a[0] == "-c" && a[1] == "features.goals=false"), "{args:?}");
+        }
+    }
+
+    #[test]
     fn a_managers_codex_has_no_shell_no_writing_and_no_helpers() {
         let ws = paths::test_dir("codex-manager");
         fs::create_dir_all(&ws).unwrap();
@@ -723,6 +744,7 @@ mod tests {
         assert!(good.contains(&"mcp_servers.github={command=\"false\",enabled=false}".to_string()) && !good.contains(&"--ignore-user-config".to_string()), "{good:?}");
         assert_eq!(good.iter().filter(|a| *a == "--disable").count(), 1, "only a feature it knows: {good:?}");
         let kept = args(&app_server_command(&says, &ws, &servers, None, Some(&limits)).unwrap());
+        assert!(!good.iter().chain(&kept).any(|a| a.starts_with("features.goals=")), "this manager's Codex does not know goals");
         assert!(kept.contains(&"sandbox_mode=\"read-only\"".to_string()) && kept.contains(&"mcp_servers.github={command=\"false\",enabled=false}".to_string()) && !kept.iter().any(|a| a.contains("danger")), "{kept:?}");
         for (name, script) in [("fails", "echo '[]'; exit 3"), ("babbles", "echo hello")] {
             let exe = codex(name, script);
