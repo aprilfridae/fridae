@@ -30,6 +30,7 @@ mod chat_relay;
 mod chat_title;
 mod chat_tree;
 mod civil;
+mod cleanup;
 mod claude_helpers;
 mod claude_live;
 mod codemap;
@@ -201,6 +202,7 @@ fn app_start() -> Option<String> {
     app_mcp::secrets::start_up();
     agents::restore_open();
     worktree_cleanup::start_watcher();
+    cleanup::start_watcher();
     pulls::start_watcher();
     manager::start_up();
     bots::start_up();
@@ -276,6 +278,9 @@ fn main() {
         process::exit(headless::enqueue_main(&args[1..]));
     }
     let _ = fs::create_dir_all(&PATHS.work);
+    if args.iter().any(|a| a == "--cleanup-dry-run") {
+        process::exit(cleanup::cli_dry_run(&args[1..]));
+    }
     if args.iter().any(|a| a == "--version") {
         let _ = fs::write(paths::work("version.txt"), VERSION);
         // (and said, for a terminal: a server's headless copy is run from one; Windows' app has no console to say it in)

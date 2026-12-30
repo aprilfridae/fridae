@@ -1235,6 +1235,36 @@ fn state_in_use(st: &State) -> bool {
         || st.retiring.iter().any(|l| !l.reaped())
 }
 
+pub(crate) struct OpenChatSnapshot {
+    pub id: String,
+    pub session: Option<String>,
+    pub project: Option<String>,
+    pub tree_path: Option<String>,
+}
+
+pub(crate) fn open_chat_snapshots() -> Vec<OpenChatSnapshot> {
+    let mut out = Vec::new();
+    for a in agents() {
+        let st = a.lock();
+        out.push(OpenChatSnapshot {
+            id: a.id.clone(),
+            session: st.session.clone(),
+            project: st.project.clone(),
+            tree_path: st.tree.as_ref().map(|t| t.path.clone()),
+        });
+    }
+    for a in lock(&CLOSING).clone() {
+        let st = a.lock_unpoisoned();
+        out.push(OpenChatSnapshot {
+            id: a.id.clone(),
+            session: st.session.clone(),
+            project: st.project.clone(),
+            tree_path: st.tree.as_ref().map(|t| t.path.clone()),
+        });
+    }
+    out
+}
+
 pub(crate) fn open_tree_snapshots() -> Vec<OpenTreeSnapshot> {
     let mut out = Vec::new();
     for a in agents() {

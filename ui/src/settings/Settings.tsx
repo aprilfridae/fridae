@@ -44,6 +44,7 @@ const LazyAppearance = lazyPage(() => import("./Appearance").then((m) => m.Appea
 const LazyConnections = lazyPage(() => import("./Connections").then((m) => m.Connections));
 
 const LazySkills = lazyPage(() => import("./Skills").then((m) => m.Skills));
+const LazyCleanup = lazyPage(() => import("./Cleanup").then((m) => m.Cleanup));
 const LazyAbout = lazyPage(() => import("./About").then((m) => m.About));
 
 const LazyImport = lazyPage(() => import("./ImportChats").then((m) => m.ImportChats), true);
@@ -96,7 +97,7 @@ const LazyMemoryPage = lazyPage(async () => {
 const VIEWS: Record<string, ComponentType<{ onReady?: () => void }>> = {
   general: General, appearance: LazyAppearance, import: LazyImport, ais: LazyConnections, plugins: Marketplace, workspaces: Workspaces,
   ...Object.fromEntries(catalog.map(item => [item.id, PluginPage])),
-  memory: LazyMemoryPage, skills: LazySkills, computers: LazyComputersToolsPage, about: LazyAbout,
+  memory: LazyMemoryPage, skills: LazySkills, computers: LazyComputersToolsPage, cleanup: LazyCleanup, about: LazyAbout,
 };
 
 function reveal(body: HTMLElement, id: string) {
