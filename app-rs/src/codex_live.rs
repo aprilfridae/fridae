@@ -548,6 +548,7 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
     }
 
     host.out(Out::Model("ChatGPT".to_string()));
+    let mut active_model = spec.model.clone();
     let mut stream = StreamTurn::default();
     let mut active_turn: Option<String> = None;
     let begun = |turn: &Value, host: &mut dyn Host, active_turn: &mut Option<String>| {
@@ -632,18 +633,24 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
                     && params["turnId"] == id
                     && let Some(model) = params.str("toModel").filter(|m| crate::expert_ai::model_id_ok(m))
                 {
+                    active_model = Some(model.to_string());
                     host.out(Out::Model(model.into()));
                 }
                 if method == "turn/completed"
                     && let Some(id) = params["turn"].str("id")
                     && let Some(model) = crate::codex::model_used(&thread_id, started, Some(id), spec.codex_home.as_deref())
                 {
+                    active_model = Some(model.clone());
                     host.out(Out::Model(model));
                 }
                 let (outs, is_done) = stream.feed(method, params, &mut prev_totals);
                 if !outs.is_empty() {
                     host.heard();
                     for o in outs {
+                        let o = match o {
+                            Out::Usage(u) => Out::Usage(u.with_model(active_model.clone())),
+                            other => other,
+                        };
                         host.out(o);
                     }
                     host.activity(stream.has_long_tool(), stream.open_count() > 0);
