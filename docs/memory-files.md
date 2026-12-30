@@ -23,3 +23,9 @@ This change adds file access. Switching the old readers and retiring background 
 `/remember` asks the current AI to read the relevant Markdown file, edit just the requested note and save with that revision. Use a project decision for shared facts, a personal chat for a private preference and the running job for its progress. The AI must report a failed save without falling back to another scope. `/recall` reads the relevant file and names it in the answer. Ask separately for a chat history search.
 
 Fresh and resumed chats receive file instructions. No profile, house rules, notepad or reflection text is inserted. A read-only manager can request a project update from a local worker. A routine can still explicitly query scheduler fields with `cronjob get`. Only a named dependency's latest result goes into a downstream run. Existing scheduler data stays on disk.
+
+## Bot job handoffs
+
+At a worker pause, completion, verification change or move, Fridae updates a marked section of that job’s private Markdown note. It records the goal, progress, changed paths, branch, PR, current checks and the last passing revision when available. A worker can include short `Decision:`, `Blocker:` and `Next:` lines in its reply. These are reports, never proof that the job passed. Resume by reading the job and project files and checking the live checkout and CI.
+
+Keep manual notes above or below the marked section. Editing inside it freezes automatic replacement until the whole section including its comment markers is removed. The writer leaves full files and concurrent manual changes alone. The 20-line and 2 KiB limits still apply. An unavailable note never changes job status. A worker should commit shared decisions and reasons to PROJECT.md before testing. The checkpoint writer never writes to the checkout or USER.md.

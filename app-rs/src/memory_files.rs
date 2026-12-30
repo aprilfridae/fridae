@@ -4,6 +4,10 @@ use crate::prelude::*;
 static WRITER: Mutex<()> = Mutex::new(());
 const MAX_EXISTING: usize = 4 * 1024 * 1024;
 
+pub(crate) fn safe(text: &str) -> bool {
+    !text.contains('\0') && crate::learning::scan::scan(text).is_empty()
+}
+
 struct Document {
     path: PathBuf,
     private: bool,
@@ -86,7 +90,7 @@ impl Document {
         if text.trim().is_empty() || text.len() > self.bytes || text.lines().count() > self.lines {
             return Err(format!("Supply a complete document up to {} bytes and {} lines. Archive older details first.", self.bytes, self.lines));
         }
-        if text.contains('\0') || !crate::learning::scan::scan(text).is_empty() {
+        if !safe(text) {
             return Err("Remove secrets, unsafe instructions or data transfers first.".into());
         }
         let _guard = lock(&WRITER);
@@ -207,7 +211,19 @@ fn transfer(doc: &Document) -> Result<Value> {
     Ok(json!({"text":text}))
 }
 
+/// Use the same path, safety checks and revision guard as an explicit edit.
+pub(crate) fn checkpoint(chat: &str, job: &str, edit: impl FnOnce(&str, usize, usize) -> Option<String>) -> Result {
+    let Some(doc) = current_job(chat) else { return Ok(()) };
+    let (old, revision, _) = doc.snapshot()?;
+    if let Some(text) = edit(&old, doc.bytes, doc.lines)
+        && text != old && crate::manager::job_id_for_notes(chat).as_deref() == Some(job) {
+        doc.save(&revision, &text)?;
+    }
+    Ok(())
+}
+
 pub fn outgoing(chat: &str) -> Result<Option<Value>> {
+    crate::manager::handoff::before_move(chat);
     current_job(chat).as_ref().map(transfer).transpose()
 }
 
