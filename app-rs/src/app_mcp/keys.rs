@@ -123,6 +123,11 @@ impl Registry {
         lock(&self.inner)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn current(&self, scope: &Scope) -> bool {
+        self.lock().live.get(&scope.chat).is_some_and(|(current, _)| current == scope)
+    }
+
     /// The chat's key: the same one while its chat, AI and subagent flag are unchanged, else the old one is revoked
     /// and a new one issued ("Live providers build MCP clients once; reuse credentials across workspace handoffs.").
     pub fn prepare(&self, chat: &str, ai: &str, subagent: bool) -> Credential {

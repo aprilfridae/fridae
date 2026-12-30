@@ -93,8 +93,8 @@ fn session_of(chat: &str, service: &str, scope: Option<&str>) -> Option<(String,
 /// One that is open, for a chat.
 struct Open { service: String, live: Arc<Live>, session: String, /** what it was started with */ key: String, names: Vec<String> }
 static OPEN: Mutex<Option<HashMap<String, Arc<Open>>>> = Mutex::new(None);
-/// Those in the middle of a turn.
-static AT_WORK: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// Active chats and, for a supported local CLI, the service actually launched for that turn.
+static AT_WORK: Mutex<Option<HashMap<String, Option<String>>>> = Mutex::new(None);
 
 fn close(open: Vec<Arc<Open>>) { for o in open { thread::spawn(move || { o.live.shut(CLOSE_WAIT); o.live.kill(); }); } }
 fn take(which: impl Fn(&str, &Open) -> bool) -> Vec<Arc<Open>> {
@@ -103,9 +103,15 @@ fn take(which: impl Fn(&str, &Open) -> bool) -> Vec<Arc<Open>> {
     let gone: Vec<String> = all.iter().filter(|(c, o)| which(c, o)).map(|(c, _)| c.clone()).collect();
     gone.iter().filter_map(|c| all.remove(c)).collect()
 }
+#[cfg(target_os = "linux")]
+pub(crate) fn desktop_service(chat: &str) -> Option<String> {
+    let launched = lock(&AT_WORK).as_ref()?.get(chat)?.clone()?;
+    super::acts_in(chat).filter(|id| *id == launched)
+}
+
 /// Whether one of its Bots is in the middle of a turn.
 pub(super) fn at_work(service: &str) -> bool {
-    let busy: Vec<String> = lock(&AT_WORK).iter().flatten().cloned().collect();
+    let busy: Vec<String> = lock(&AT_WORK).iter().flat_map(|all| all.keys()).cloned().collect();
     busy.iter().any(|c| lock(&OPEN).as_ref().and_then(|all| all.get(c)).is_none_or(|o| o.service == service))
 }
 /// A chat got somebody else to answer.
@@ -116,7 +122,7 @@ pub(super) fn end_service(id: &str) { close(take(|_, o| o.service == id)); }
 pub fn shut_down() { for o in take(|_, _| true) { o.live.kill(); } }
 /// Every minute: those that nobody wrote to for a while.
 pub(super) fn look() {
-    let busy = |c: &str| lock(&AT_WORK).as_ref().is_some_and(|w| w.contains(c));
+    let busy = |c: &str| lock(&AT_WORK).as_ref().is_some_and(|w| w.contains_key(c));
     close(take(|c, o| !busy(c) && (o.live.idle_for() > IDLE || o.live.exited())));
     loop {
         let oldest = { let all = lock(&OPEN); let Some(all) = all.as_ref().filter(|a| a.len() > MOST_OPEN) else { return }; all.iter().filter(|(c, _)| !busy(c)).max_by_key(|(_, o)| o.live.idle_for()).map(|(c, _)| c.clone()) };
@@ -436,7 +442,8 @@ fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut
     let p = s.program.clone().filter(|p| !p.run.is_empty()).ok_or_else(|| format!("{} is not installed yet.", s.name))?;
     struct Works(String);
     impl Drop for Works { fn drop(&mut self) { if let Some(w) = lock(&AT_WORK).as_mut() { w.remove(&self.0); } } }
-    lock(&AT_WORK).get_or_insert_with(HashSet::new).insert(chat.to_string());
+    let local = (s.via.is_empty() && p.supported_cli()).then(|| s.id.clone());
+    lock(&AT_WORK).get_or_insert_with(HashMap::new).insert(chat.to_string(), local);
     let _works = Works(chat.to_string());
 
     let set = a.for_a_program();
