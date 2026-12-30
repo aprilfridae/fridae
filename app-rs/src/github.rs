@@ -617,30 +617,37 @@ fn push_branch(dir: &Path, repo: &str, remote: &str, branch: &str, token: String
         (ok, out) = send(Some(&format!("--force-with-lease=refs/heads/{branch}:{last}")));
     }
     drop(own);
-    let low = out.to_lowercase();
     if ok {
+        let low = out.to_lowercase();
         git(dir, &["config", "--", &format!("branch.{branch}.remote"), remote], None);
         git(dir, &["config", "--", &format!("branch.{branch}.merge"), &format!("refs/heads/{branch}")], None);
         git(dir, &["update-ref", &format!("refs/remotes/{remote}/{branch}"), &sha], None);
         if ours { git(dir, &["update-ref", &sent_ref(remote, branch), &sha], None); }
         return (true, if low.contains("everything up-to-date") { "GitHub already had everything.".into() } else { "Sent your latest commits to GitHub.".into() });
     }
+    (false, push_error(&out, branch, &last))
+}
+
+fn push_error(out: &str, branch: &str, last: &str) -> String {
+    let ours = branch.starts_with(OWN_BRANCHES);
+    let low = out.to_lowercase();
     let has = |ps: &[&str]| ps.iter().any(|p| low.contains(p));
-    let line = if has(&["authentication failed", "could not read username", "could not read password", " 403", "permission to"]) {
+    // Git echoes the source commit in a rejection. Its first digits can also be 403.
+    static FORBIDDEN: Pattern = Pattern::new(r"\b(?:http(?:/\d(?:\.\d)?)?|returned error:)\s+403\b");
+    if FORBIDDEN.is_match(&low) || has(&["authentication failed", "could not read username", "could not read password", "permission to"]) {
         REFUSED.to_string()
-    } else if ours && turned_away(&out) && last.is_empty() {
+    } else if ours && turned_away(out) && last.is_empty() {
         taken(branch)
-    } else if ours && turned_away(&out) {
+    } else if ours && turned_away(out) {
         format!("GitHub has commits on {branch} that this copy doesn't have. Bring them in first (git fetch, then merge them), then send it again.")
-    } else if turned_away(&out) {
+    } else if turned_away(out) {
         "GitHub has changes this computer doesn't have yet. Press Pull first, then push again.".to_string()
     } else if has(&["could not resolve host", "unable to access", "timed out"]) {
         OFFLINE.to_string()
     } else {
         let last = crate::store_util::clamp_chars(out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim(), 200);
         format!("The push did not work. Git said: {last}")
-    };
-    (false, line)
+    }
 }
 
 fn start_job(path: &str, first: &str, work: impl FnOnce() -> (bool, String) + Send + 'static) -> Value {
@@ -1920,6 +1927,23 @@ pub(crate) mod tests {
         let v = put(&path, "opt", true);
         assert!(v["text"].as_str().unwrap().contains("won't push a branch named \"--mirror\""), "{v}");
         assert_eq!(requests_to(&s, "/user/repos"), 0);
+    }
+
+    #[test]
+    fn a_rejected_commit_beginning_with_403_is_not_a_sign_in_failure() {
+        let branch = "fridae/rework";
+        let out = format!(" ! [rejected]        403abcdef0123456789abcdef0123456789abcde -> {branch} (fetch first)\nerror: failed to push some refs");
+        assert_eq!(push_error(&out, branch, ""), taken(branch));
+        assert!(push_error(&out, branch, "known").contains("GitHub has commits"));
+        assert!(push_error(&out, "main", "").contains("Press Pull first"));
+        for msg in [
+            "fatal: unable to access remote: The requested URL returned error: 403",
+            "error: RPC failed; HTTP 403 curl 22",
+            "HTTP/1.1 403 Forbidden",
+            "fatal: Authentication failed",
+        ] {
+            assert_eq!(push_error(msg, branch, ""), REFUSED);
+        }
     }
 
     #[test]
