@@ -32,7 +32,7 @@ function FinishedWork() {
     <Group id="finished-work" title="Finished work">
       <SettingsRow title="How it reaches the main branch"
         desc={way === "pull"
-          ? "A chat opens a pull request when its work is done. You merge it."
+          ? "A chat opens a pull request when its work is done. A project Bot can follow up."
           : "Work stays on the chat’s branch until you open its pull request."}
         ctl={<SlideTabs<Way> id="finished-choice" label="How finished work reaches the main branch" value={way} busy={busy} onChange={(to) => void pick(to)}
           items={[{ id: "pull", label: "Pull request" }, { id: "direct", label: "When I ask" }]} />}>

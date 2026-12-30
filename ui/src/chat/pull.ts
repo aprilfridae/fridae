@@ -30,22 +30,3 @@ export function mergeOf(p: Pull): { name: string; send: { when_ready?: boolean; 
   if (p.step === "failing" || p.step === "changes" || p.step === "review") return { name: "Merge anyway", send: { anyway: true } };
   return null;
 }
-
-/** What to ask the chat it is from, when the request needs work first. */
-export function askOf(p: Pull): { name: string; hint: string; text: string } | null {
-  if (p.state !== "open") return null;
-  const failed = p.checks?.failed || [], files = p.conflicts || [];
-  if (p.step === "conflicts") return {
-    name: "Ask the chat to settle it", hint: files.slice(0, 3).join(", "),
-    text: `Pull request #${p.number} conflicts with ${p.base}${files.length ? ` in ${files.join(", ")}` : ""}. Bring ${p.base} into your branch, settle the conflicts, check the result and update the pull request.`,
-  };
-  if (p.step === "failing") return {
-    name: "Ask the chat to fix it", hint: failed.slice(0, 3).join(", "),
-    text: `Checks failed on pull request #${p.number}: ${failed.join(", ")}. Find out why, fix it on your branch and update the pull request.`,
-  };
-  if (p.step === "changes") return {
-    name: "Ask the chat to answer it", hint: "",
-    text: `The review of pull request #${p.number} asked for changes. Read it on GitHub, make the changes on your branch and update the pull request.`,
-  };
-  return null;
-}

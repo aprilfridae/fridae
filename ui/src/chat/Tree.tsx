@@ -5,7 +5,7 @@ import { api } from "../api";
 import { method } from "../settings/catalog";
 import { openSetup } from "../windows";
 import { workspaceFor } from "./treePref";
-import { C, closePops, sendApp, togglePop } from "./compose";
+import { C, closePops, togglePop } from "./compose";
 import { H } from "./host";
 import { poke } from "./chatStore";
 import { TICK } from "./AccountChip";
@@ -13,7 +13,7 @@ import { openPage } from "./appTools";
 import { isHome } from "../remote/route";
 import { setTreePref, wantsTree } from "./treePref";
 import { multiTargets, registerTreeProbe } from "./multiModel";
-import { askOf, mergeOf, plural, sayOf, sizeOf, toneOf, unsettled, type Pull } from "./pull";
+import { mergeOf, plural, sayOf, sizeOf, toneOf, type Pull } from "./pull";
 import { quiet } from "../util";
 
 const BRANCH = (
@@ -246,10 +246,8 @@ function BranchMenu({ p, proj, made }: { p: any; proj: string; made: any }) {
   };
   useEffect(() => {
     let live = true;
-    const look = () => read().then((r) => { if (live && r?.status) setGot(r); });
-    void look();
-    const again = unsettled(brief) ? setInterval(look, 10_000) : 0;
-    return () => { live = false; clearInterval(again); };
+    void read().then((r) => { if (live && r?.status) setGot(r); });
+    return () => { live = false; };
   }, [p.id, p.busy, doing, brief?.number, brief?.step, brief?.state]);
 
   const st = got?.status, seen: Pull | null = got?.pull && got.pull.number === brief?.number ? { ...got.pull, auto: brief!.auto, held: brief!.held } : null;
@@ -257,7 +255,7 @@ function BranchMenu({ p, proj, made }: { p: any; proj: string; made: any }) {
   const base = open?.base || made.base, here = !!st && st.present !== false;
   // work the request doesn't have yet: not committed, or committed since it was sent
   const fresh = here && (open ? st.changes > 0 || (!!st.head && !!open.head && st.head !== open.head) : st.changes > 0 || st.ahead > 0);
-  const merge = open && mergeOf(open), ask = open && askOf(open);
+  const merge = open && mergeOf(open);
   const later = p.busy ? "When this reply is over." : "";
   const row = (name: string, hint: string, on: () => void, off?: boolean, going?: string) => (
     <button class="opt" role="menuitem" disabled={!!doing || off} onClick={on}>
@@ -286,7 +284,6 @@ function BranchMenu({ p, proj, made }: { p: any; proj: string; made: any }) {
         later || (here && !fresh ? `Nothing here that ${base} doesn’t have.` : got?.by_request ? "The chat opens it by itself when its work is done." : `Proposes this work for ${base}.`),
         () => void (old ? actOld(p, proj) : act(p, "pull")), !!p.busy || (here && !fresh), doing === "pull" ? "Opening the pull request…" : "")}
       {open && fresh && row("Update pull request", later || (st.changes ? `${plural(st.changes, "file")} changed since.` : "New commits since."), () => void act(p, "pull"), !!p.busy, doing === "pull" ? "Updating the pull request…" : "")}
-      {ask && row(ask.name, later || ask.hint, () => { sendApp(p, ask.text); closePops(); }, !!p.busy)}
       {merge && row(merge.name, "", () => void act(p, "pull_merge", merge.send), false, doing === "pull_merge" ? "Merging…" : "")}
       {open?.auto && row("Don’t merge by itself", "", () => void act(p, "pull_wait_no_more"))}
       {open?.url && row("Open on GitHub", "", () => { closePops(); openPage(open.url); })}
