@@ -10152,7 +10152,6 @@ pub fn shut_down() {
     remember_open();
 }
 
-pub(crate) const ABOUT_YOU_CAP: usize = 1500;
 pub(crate) fn hash_text(s: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();

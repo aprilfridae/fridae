@@ -425,7 +425,7 @@ pub fn should_apply_on_startup() -> bool {
 
 /// Check paired LAN server's `/api/dev-releases/manifest` first when on the `dev` channel.
 fn check_lan_dev() -> Option<Found> {
-    let peer = crate::memory::sync::primary_server_peer()?;
+    let peer = crate::paired::primary_server_peer()?;
     let a = crate::remote_client::forward_within(
         crate::remote_client::book(),
         &peer.id,

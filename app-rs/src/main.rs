@@ -54,8 +54,8 @@ mod limits;
 mod live;
 mod media;
 mod bots;
+mod cli_bot;
 mod manager;
-mod memory;
 mod memory_files;
 mod multi_send;
 mod notes;
@@ -68,6 +68,7 @@ mod orchestrator;
 mod signin;
 mod skills;
 mod skill_usage;
+mod paired;
 mod paths;
 mod pricing;
 mod prelude;
@@ -207,7 +208,6 @@ fn app_start() -> Option<String> {
     bots::start_up();
     trash::start_up();
     project_delete::start_up();
-    memory::migrate::ensure_migrated();
     None
 }
 
@@ -220,7 +220,6 @@ fn app_services(web_cfg: Option<web_ui::WebConfig>) -> Result<(String, Option<Ar
     };
     let (url, web) = server::start_with_web(token, web_cfg)?;
     thread::spawn(remote_host::start); // network access for the user's other computers, when they left it on
-    thread::spawn(memory::sync::watch); // silent background CRDT memory sync across paired computers
     thread::spawn(ui_sync::watch); // instant LAN UI sync from paired always-on server
     thread::spawn(chat_relay::watch); // stream desktop chats to server & poll incoming cross-computer chat commands
     user_theme::start_watcher(); // live-reload ~/.config/fridae/{theme.css,custom.css,themes/*.css} (+ SIGUSR2)

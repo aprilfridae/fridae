@@ -16,7 +16,6 @@ pub const GAMES: &str = "Games";
 pub const SKILLS: &str = "Skills";
 /// Knowledge's hidden record: what came from the app (shipped.json), the vault's base record, the games file.
 pub const STATE: &str = ".fridae-vault";
-pub const RULES_FILE: &str = "House rules.md";
 const NAME_MAX: usize = 60;
 
 /// `<home>/Knowledge`.
@@ -161,44 +160,6 @@ pub fn all_notes(home: &Path) -> PathBuf {
     knowledge(home)
 }
 
-/// (the Knowledge paths copied from the app, the paths the vault gave), with /: a note in neither is the user's own.
-pub fn provenance(know: &Path) -> (HashSet<String>, HashSet<String>) {
-    let files = |name: &str| read_json_map(&know.join(STATE).join(name), Some("files")).map(|m| m.keys().cloned().collect()).unwrap_or_default();
-    (files("shipped.json"), files("base.json"))
-}
-
-/// The user's own Markdown notes in a Knowledge-shaped folder, every depth (at most `DEPTH` folders down): not under
-/// a dot- or _-folder, not in a category's Skills or Roblox/Games, not the top House rules.md, never through a link,
-/// and not copied from the app or given by the vault (`provenance`). Paths relative to the folder, with /.
-pub fn yours(know: &Path) -> Vec<String> {
-    const DEPTH: usize = 6;
-    let (ship, vault) = provenance(know);
-    let mut out = Vec::new();
-    let mut stack = vec![(know.to_path_buf(), String::new(), 0usize)];
-    while let Some((dir, rel, depth)) = stack.pop() {
-        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let name = e.file_name().shown();
-            let Ok(ft) = e.file_type() else { continue };
-            if name.starts_with('.') || ft.is_symlink() {
-                continue;
-            }
-            let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if ft.is_dir() {
-                let parts: Vec<&str> = path.split('/').collect();
-                let skip = name.starts_with('_') || (parts.len() == 2 && parts[1] == SKILLS) || (parts.len() == 1 && parts[0] == SKILLS)
-                    || (parts.len() == 2 && parts[0] == ROBLOX && parts[1] == GAMES);
-                if !skip && depth < DEPTH {
-                    stack.push((e.path(), path, depth + 1));
-                }
-            } else if name.to_lowercase().ends_with(".md") && path != RULES_FILE && !ship.contains(&path) && !vault.contains(&path) {
-                out.push(path);
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
 /// What the move into Knowledge could not move and left where it was (`sorted.json` `left`): `[{path, reason, at}]`,
 /// for Settings to list until a later start moves it.
 pub fn left(home: &Path) -> Vec<Value> {
@@ -206,13 +167,6 @@ pub fn left(home: &Path) -> Vec<Value> {
     let mut out: Vec<Value> = map.iter().map(|(p, v)| json!({"path": p, "reason": v.get("reason").cloned().unwrap_or(Value::Null), "at": v.get("at").cloned().unwrap_or(Value::Null)})).collect();
     out.sort_by(|a, b| a.str("path").cmp(&b.str("path")));
     out
-}
-
-/// The house rules in a folder: the bullets of its House rules.md.
-pub fn rules_count(dir: &Path) -> usize {
-    fs::read_to_string(dir.join(RULES_FILE))
-        .map(|t| t.lines().filter(|l| l.trim_start().starts_with("- ") || l.trim_start().starts_with("* ")).count())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -334,25 +288,6 @@ mod tests {
     }
 
     #[test]
-    fn the_users_notes_are_counted_at_every_depth_without_shipped_ones() {
-        let k = tmp("cat-yours");
-        let w = |p: &str| {
-            let f = k.join(p);
-            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-            std::fs::write(f, "x").unwrap();
-        };
-        for p in ["House rules.md", "Roblox/02 Luau Scripting/Shipped.md", "Roblox/02 Luau Scripting/Mine.md", "Roblox/Skills/a/SKILL.md",
-                  "Roblox/Games/Obby/Lesson.md", "UI and UX/Motion.md", "Writing/Drafts/Deep/Voice.md", ".trash/Old.md", "Roblox/_tools/x.md",
-                  "Skills/old/SKILL.md", "From vault.md"] {
-            w(p);
-        }
-        w(".fridae-vault/shipped.json");
-        std::fs::write(k.join(STATE).join("shipped.json"), r#"{"files": {"Roblox/02 Luau Scripting/Shipped.md": "h"}}"#).unwrap();
-        std::fs::write(k.join(STATE).join("base.json"), r#"{"files": {"From vault.md": "h"}}"#).unwrap();
-        assert_eq!(yours(&k), ["Roblox/02 Luau Scripting/Mine.md", "UI and UX/Motion.md", "Writing/Drafts/Deep/Voice.md"]);
-    }
-
-    #[test]
     fn what_the_move_left_is_listed() {
         let home = tmp("cat-left");
         assert!(left(&home).is_empty());
@@ -373,7 +308,7 @@ mod tests {
         std::fs::create_dir_all(home.join("notes")).unwrap();
         assert_eq!(all_notes(&home), home.join("notes"));
         std::fs::create_dir_all(home.join("Knowledge")).unwrap();
-        std::fs::write(home.join("Knowledge").join(RULES_FILE), "- x\n").unwrap();
+        std::fs::write(home.join("Knowledge").join("House rules.md"), "- x\n").unwrap();
         assert_eq!(all_notes(&home), home.join("notes"), "Knowledge's own House rules do not count as the move");
         std::fs::create_dir_all(home.join("Knowledge").join(STATE)).unwrap();
         std::fs::write(home.join("Knowledge").join(STATE).join("sorted.json"), "{}").unwrap();

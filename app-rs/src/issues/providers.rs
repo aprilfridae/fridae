@@ -7,7 +7,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 
 use crate::prelude::*;
-use crate::memory::encode_query_component;
+use crate::paired::encode_query_component;
 
 const GITHUB_API: &str = "https://api.github.com";
 const GITLAB_API: &str = "https://gitlab.com/api/v4";
