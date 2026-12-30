@@ -1263,9 +1263,12 @@ fn call(conn: &Conn, method: &str, path: &str, body: Option<&Value>) -> Result<(
             sleep(millis(250));
             continue;
         }
-        let v = if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text)) };
-        return Ok((status, v));
+        return Ok((status, response_body(text)));
     }
+}
+
+fn response_body(text: String) -> Value {
+    if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text)) }
 }
 
 fn connect(conn: &Conn, read_timeout: Duration) -> Result<TcpStream> {
@@ -1358,7 +1361,10 @@ impl<R: BufRead> Read for Chunked<R> {
 }
 
 fn request(conn: &Conn, method: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<(u16, String)> {
-    let mut s = connect(conn, timeout)?;
+    request_on(connect(conn, timeout)?, conn, method, path, body)
+}
+
+fn request_on(mut s: TcpStream, conn: &Conn, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, String)> {
     let body = body.map(|b| b.to_string()).unwrap_or_default();
     s.write_all(head(conn, method, path, "application/json", &body).as_bytes()).str_err()?;
     let mut r = BufReader::new(s);
@@ -1465,6 +1471,7 @@ pub struct Spec {
 /// Terminal outcome of an OpenCode turn beyond streamed `Out` events.
 #[derive(Default)]
 pub struct Ended {
+    pub protected_write: bool,
     pub err: String,
     pub killed: bool,
     /// Steering messages OpenCode had not read when the turn ended (oldest first), taken back out of its inbox so
@@ -1474,6 +1481,8 @@ pub struct Ended {
 
 #[derive(Default)]
 struct Active {
+    guarded: bool,
+    submitted: AtomicBool,
     dir: PathBuf,
     session: Mutex<Option<String>>,
     server: Mutex<Option<String>>,
@@ -1606,7 +1615,7 @@ pub fn run(spec: &Spec, put: impl FnMut(Out)) -> Ended { run_for(spec, None, put
 
 pub fn run_for(spec: &Spec, account_dir: Option<&Path>, mut put: impl FnMut(Out)) -> Ended {
     let dir = account_dir.map(Path::to_path_buf).unwrap_or_else(store);
-    let me = Arc::new(Active { dir, ..Active::default() });
+    let me = Arc::new(Active { dir, guarded: crate::cli_bot::native(&spec.agent_id, "opencode"), ..Active::default() });
     active().as_mut().unwrap().insert(spec.agent_id.clone(), me.clone());
     let mut ended = run_with(spec, &me, &mut put);
     me.done.set(true);
@@ -1614,7 +1623,7 @@ pub fn run_for(spec: &Spec, account_dir: Option<&Path>, mut put: impl FnMut(Out)
         ended.left = steer_left(&me);
     }
     leave(&spec.agent_id, &me);
-    Ended { killed: me.killed.get(), ..ended }
+    Ended { protected_write: me.submitted.get(), killed: me.killed.get(), ..ended }
 }
 
 /// Each chat's conversation that was opened before its first message, with the server and folder it is in.
@@ -1744,6 +1753,21 @@ fn turn_steps(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) 
     }
 }
 
+// The general HTTP helper retries database errors. A prompt may already be running
+// when that response arrives, so only retry opening the connection, before writing.
+fn post_turn(conn: &Conn, path: &str, body: Option<&Value>, me: &Active) -> Result<(u16, Value)> {
+    if !me.guarded { return call(conn, "POST", path, body); }
+    let socket = connect(conn, secs(60)).or_else(|e| {
+        if me.cancelled.get() { return Err(e); }
+        sleep(millis(250));
+        connect(conn, secs(60))
+    })?;
+    if me.cancelled.get() { bail!("OpenCode stopped before submission."); }
+    me.submitted.set(true);
+    let (status, text) = request_on(socket, conn, "POST", path, body)?;
+    Ok((status, response_body(text)))
+}
+
 fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) -> Result<Ended> {
     let conn = conn.clone();
     let gate = opening(&spec.agent_id);
@@ -1800,7 +1824,7 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
     let mut events = Events::open(&conn)?;
     let compact_only = spec.text.trim() == COMPACT;
     let (route, body) = if compact_only { ("compact", json!({})) } else { ("prompt", json!({"text": spec.text})) };
-    match call(&conn, "POST", &session_url(&session, &format!("/{route}")), Some(&body)) {
+    match post_turn(&conn, &session_url(&session, &format!("/{route}")), Some(&body), me) {
         Ok((s, _)) if (compact_only && s < 300) || s == 200 => {}
         Ok((409, _)) => bail!("OpenCode is still busy with this chat's last message. Wait a moment, or press Stop, then send again."),
         Ok((s, v)) => {
@@ -3985,6 +4009,24 @@ mod tests {
         assert_eq!([decides(&its, "webfetch", "https://a.example"), decides(&its, "websearch", "x")], ["allow", "allow"]);
         assert_eq!(decides(&its, &format!("{}fridae_project_manager", chat_prefix("c1")), "*"), "allow", "its own tool servers");
         assert_eq!([decides(&its, "subagent", "*"), decides(&its, "execute", "*")], ["deny", "deny"]);
+    }
+
+    #[test]
+    fn native_delivery_never_reposts_after_a_database_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let conn = Conn { port: listener.local_addr().unwrap().port(), auth: "Basic x".into() };
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 0 && !line.ends_with("\r\n\r\n") {}
+            socket.write_all(b"HTTP/1.1 500 Error\r\nContent-Length: 18\r\n\r\ndatabase is locked").unwrap();
+        });
+        let me = Active { guarded: true, ..Active::default() };
+        let result = post_turn(&conn, "/prompt", None, &me);
+        assert!(me.submitted.get());
+        server.join().unwrap();
+        assert_eq!(result.unwrap().0, 500, "preserve the first response");
     }
 
     /// A server's tools stay callable until OpenCode has let go of it, so a manager waits for that.
