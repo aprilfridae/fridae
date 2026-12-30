@@ -12,6 +12,8 @@ use sha2::Digest;
 mod replay;
 mod recovery;
 
+const LITE: &str = "Automatic Bot routines require a headless Linux server. This schedule is saved. Run it manually here.";
+
 use crate::prelude::*;
 use crate::{
     alerts,
@@ -261,6 +263,14 @@ pub struct Routine {
 }
 
 impl Routine {
+    fn routing(&self) -> Self {
+        Self {
+            id: self.id.clone(), chat_id: self.chat_id.clone(), agent_id: self.agent_id.clone(),
+            project: self.project.clone(), ai: self.ai.clone(), updated_at: self.updated_at,
+            enabled: self.enabled, circuit_open: self.circuit_open, ..Default::default()
+        }
+    }
+
     fn delivery_target(&self) -> Option<String> {
         self.deliver.clone().or_else(|| self.hears().map(|id| format!("chat:{id}")))
     }
@@ -282,11 +292,12 @@ impl Routine {
     /// It in a few words, for a Bot's list: when it runs, and what came of the last run.
     pub fn brief(&self) -> Value {
         let running = self.running_chat_id.is_some();
+        let lite = self.schedule != Schedule::Manual && recovery::lite(self);
         let last = self.runs.iter().find(|r| r.status != "running" && r.status != "missed");
         json!({
             "id": self.id, "name": self.name, "when": describe_schedule(&self.schedule), "enabled": self.enabled, "gaveUp": self.circuit_open,
             "kind": match self.schedule { Schedule::Manual => "manual", Schedule::Webhook => "webhook", Schedule::Once { .. } => "once", _ => "repeats" },
-            "nextRun": self.next_run_at.map(local_words), "running": running,
+            "nextRun": self.next_run_at.filter(|_| !lite).map(local_words), "running": running, "availability": lite.then_some(LITE),
             "last": last.map(|r| json!({"id":r.id, "trigger": r.trigger, "replayOf":r.replay_of, "replayable":replay::available(self, r), "status": r.status, "text": r.error.as_ref().or(r.summary.as_ref()), "ran": local_words(r.started_at)})),
         })
     }
@@ -836,8 +847,9 @@ pub fn due() -> Vec<Value> {
     // (a copy: whose it is may ask the chat, which must not wait for the list)
     with_store(&dir(), paths::now_secs(), |list| list.clone()).iter().filter_map(|r| {
         let project = r.belongs_to()?;
-        Some(json!({"id": r.id, "name": r.name, "project": project, "chat": r.chat_id, "next": r.next_run_at.filter(|_| r.enabled), "last": r.last_run_at, "made": r.created_at,
-            "ok": r.last_status.as_deref().is_none_or(|s| s == "ok" || s == "skipped"), "running": r.running_chat_id.is_some(), "when": describe_schedule(&r.schedule), "waits": r.schedule == Schedule::Webhook && r.takes_runs()}))
+        let automatic = r.enabled && !recovery::lite(r);
+        Some(json!({"id": r.id, "name": r.name, "project": project, "chat": r.chat_id, "next": r.next_run_at.filter(|_| automatic), "last": r.last_run_at, "made": r.created_at,
+            "ok": r.last_status.as_deref().is_none_or(|s| s == "ok" || s == "skipped"), "running": r.running_chat_id.is_some(), "when": describe_schedule(&r.schedule), "waits": automatic && r.schedule == Schedule::Webhook && r.takes_runs()}))
     }).collect()
 }
 
@@ -848,7 +860,15 @@ fn snapshot_of(routines: &[Routine]) -> Value {
 fn snapshot_for_chat(routines: &[Routine], chat_id: Option<&str>) -> Value {
     json!({
         "ok": true,
-        "routines": routines.iter().filter(|r| chat_id.is_none() || r.chat_id.as_deref() == chat_id).map(Routine::to_json).collect::<Vec<_>>(),
+        "routines": routines.iter().filter(|r| chat_id.is_none() || r.chat_id.as_deref() == chat_id).map(|r| {
+            let mut v = r.to_json();
+            if r.schedule != Schedule::Manual && recovery::lite(r) {
+                v["next_run"] = Value::Null;
+                v["next_run_at"] = Value::Null;
+                v["availability"] = json!(LITE);
+            }
+            v
+        }).collect::<Vec<_>>(),
     })
 }
 
@@ -874,7 +894,7 @@ pub fn api_get() -> Value {
 }
 
 pub(crate) fn api_list(chat_id: Option<&str>) -> Value {
-    with_store(&dir(), paths::now_secs(), |list| snapshot_for_chat(list, chat_id))
+    snapshot_for_chat(&all_of(None), chat_id)
 }
 
 fn stop_routine_chat(routine_id: &str, chat_id: Option<&str>) {
@@ -893,11 +913,11 @@ fn cleanup_routine_worktree(routine_id: &str, proj: Option<&str>) {
     }
 }
 
-fn finalize_api_res(res: Result<Value>) -> Value {
+fn finalize_api_res(res: Result<Vec<Routine>>) -> Value {
     match res {
         Ok(out) => {
             notify_changed();
-            out
+            snapshot_of(&out)
         }
         Err(e) => err_json(e),
     }
@@ -936,7 +956,7 @@ pub fn api_post(body: &Value) -> Value {
                     run.finished_at = Some(now);
                 }
                 save_to_dir(&root, list);
-                Ok(snapshot_of(list))
+                Ok(list.clone())
             });
             return finalize_api_res(res);
         }
@@ -947,7 +967,7 @@ pub fn api_post(body: &Value) -> Value {
                 let stop_chat = existing.and_then(|r| r.running_chat_id.clone());
                 let cleanup_proj = existing.filter(|r| r.worktree).and_then(|r| r.project.clone());
                 match mutate_in(list, "delete", body, now) {
-                    Ok(()) => { save_to_dir(&root, list); (Ok(snapshot_of(list)), stop_chat, cleanup_proj) }
+                    Ok(()) => { save_to_dir(&root, list); (Ok(list.clone()), stop_chat, cleanup_proj) }
                     Err(e) => (Err(e), None, None),
                 }
             });
@@ -970,7 +990,7 @@ pub fn api_post(body: &Value) -> Value {
                     list.iter().find(|r| r.id == id).is_some_and(|r| !r.worktree || r.project.as_deref() != Some(old_proj.as_str())).then_some((id, old_proj))
                 });
                 save_to_dir(&root, list);
-                (Ok(snapshot_of(list)), cleanup)
+                (Ok(list.clone()), cleanup)
             }
             Err(e) => (Err(e), None),
         }
@@ -1643,9 +1663,18 @@ pub fn start_watcher() {
             if agents::shutting() { return; }
             // Resolve ownership outside STATE. Manager and chat lookups may themselves read routines.
             let now = paths::now_secs();
-            let due = with_store(&dir(), now, |list| list.iter().filter(|r| r.takes_runs() &&
-                r.running_chat_id.is_none() && r.next_run_at.is_some_and(|t| t <= now)).cloned().collect::<Vec<_>>());
-            let mut scopes: HashMap<_, _> = due.iter().map(|r| (r.id.clone(), (r.updated_at, recovery::scope(r)))).collect();
+            let server = crate::cli_bot::server();
+            let candidates = with_store(&dir(), now, |list| list.iter().filter_map(|r| {
+                if server {
+                    return (r.takes_runs() && r.running_chat_id.is_none() && r.next_run_at.is_some_and(|t| t <= now))
+                        .then(|| r.clone());
+                }
+                // Local eligibility needs ownership only. Do not copy saved prompts and replay inputs on each wake.
+                (r.takes_runs() || r.running_chat_id.is_some()).then(|| r.routing())
+            }).collect::<Vec<_>>());
+            let lite: HashSet<_> = candidates.iter().filter(|r| recovery::lite(r)).map(|r| r.id.clone()).collect();
+            let mut scopes: HashMap<_, _> = candidates.iter().filter(|r| !lite.contains(&r.id))
+                .map(|r| (r.id.clone(), (r.updated_at, recovery::scope(r)))).collect();
             let (due_ids, deliveries) = {
                 let mut st = lock(&STATE);
                 let mut before = Vec::new();
@@ -1654,6 +1683,7 @@ pub fn start_watcher() {
                 let mut track = |ts: f64| earliest = Some(earliest.map_or(ts, |e| e.min(ts)));
 
                 for (index, r) in st.routines.iter_mut().enumerate() {
+                    if lite.contains(&r.id) { continue; }
                     if let Some(run) = r.runs.first().filter(|x| recovery::owns(r, &x.id)) {
                         if run.status == "retry_pending" {
                             before.push((index, r.clone()));
@@ -1740,7 +1770,7 @@ pub fn start_watcher() {
                     continue;
                 }
                 // (one that is due by the clock right now starts for that, and takes its deliveries after)
-                let (deliveries, next) = ready_deliveries(st.routines.iter().filter(|r| !ready.iter().any(|(id, _)| *id == r.id)), now);
+                let (deliveries, next) = ready_deliveries(st.routines.iter().filter(|r| !lite.contains(&r.id) && !ready.iter().any(|(id, _)| *id == r.id)), now);
                 if let Some(ts) = next { earliest = Some(earliest.map_or(ts, |e| e.min(ts))); }
                 if !ready.is_empty() || !deliveries.is_empty() {
                     (ready, deliveries)
@@ -1772,7 +1802,8 @@ pub fn start_watcher() {
 
 /// Whether a routine takes deliveries now; nothing when there is no such routine.
 pub(crate) fn takes_webhooks(id: &str) -> Option<bool> {
-    with_store(&dir(), paths::now_secs(), |list| list.iter().find(|r| r.id == id).map(Routine::takes_runs))
+    with_store(&dir(), paths::now_secs(), |list| list.iter().find(|r| r.id == id).map(Routine::routing))
+        .map(|r| r.takes_runs() && !recovery::lite(&r))
 }
 
 /// Every routine by name, for the form that connects a webhook to one.
@@ -1808,7 +1839,7 @@ fn run_delivery(d: Waiting) {
         let begin = || if agents::shutting() || webhook_routines::begin(&d.key).is_err() { Err(LATER.to_string()) } else { Ok(()) };
         match dispatch_when(id, "webhook", Some(d.text()), &begin) {
             Ok(()) => webhook_routines::finish(&d.key, None),
-            Err(e) if e.starts_with(BUSY) || e == PAUSED || e == LATER => webhook_routines::put_back(&d.key, now + 5.0),
+            Err(e) if e.starts_with(BUSY) || e == PAUSED || e == LATER || e == LITE => webhook_routines::put_back(&d.key, now + 5.0),
             Err(e) => webhook_routines::finish(&d.key, Some(&e)),
         }
     }
@@ -2224,6 +2255,12 @@ fn dispatch_input(id: &str, trigger: &str, extra_prompt: Option<String>, replay_
             if let Err(e) = dispatch_input(&id, if replaying { "replay" } else { "manual" }, extra_prompt, replay_id, None, &|| Ok(())) { eprintln!("[routines] {id} did not run after its Bot: {e}"); }
         });
         return Ok(());
+    }
+    // Recheck after a webhook or clock tick was claimed. A Bot can change owners while queued.
+    if matches!(trigger, "schedule" | "webhook") && !crate::cli_bot::server()
+        && with_store(&root, now, |list| list.iter().find(|r| r.id == id).map(Routine::routing))
+            .is_some_and(|r| recovery::lite(&r)) {
+        bail!("{LITE}");
     }
     let (eff_ai, pinned_model) = itself.as_ref().map_or((eff_ai, pinned_model), |a| (a.ai(), a.model()));
     let lim_state = (trigger == "schedule").then(limits::state);
@@ -3721,4 +3758,40 @@ mod recovery_tests {
         assert_eq!(r.consecutive_failures, 0);
     }
 
+}
+
+#[cfg(test)]
+mod lite_tests {
+    use super::*;
+
+    #[test]
+    fn lite_bot_preserves_job_but_never_starts_a_clock_or_webhook_command() {
+        let _serial = crate::app_mcp::tools::testing::serial();
+        let rig = crate::manager::tests::Rig::new("lite-routine");
+        let made = api_post(&json!({"action":"create", "name":"Local work", "ai":"claude",
+            "project":rig.project, "chat_id":rig.chat, "schedule":"daily at 9am", "prompt":"Check project.",
+            "pre_check":"echo check"}));
+        let id = made["routines"][0].text("id");
+        let saved = find_by_id_or_name(id, None).unwrap();
+        assert!(saved.enabled && saved.next_run_at.is_some());
+        assert_eq!(takes_webhooks(id), Some(false));
+        assert!(saved.brief()["nextRun"].is_null());
+        assert!(made["routines"][0].text("availability").contains("headless Linux"));
+        for trigger in ["schedule", "webhook"] {
+            let ran = std::cell::Cell::new(false);
+            let result = dispatch_when(id, trigger, None, &|| { ran.set(true); Err("test".into()) });
+            assert!(!ran.get() && result.unwrap_err().contains("headless Linux"));
+        }
+        assert!(find_by_id_or_name(id, None).unwrap().runs.is_empty());
+        // Manual work reaches the same pre-command boundary.
+        let manual = dispatch_when(id, "manual", None, &|| Err("manual accepted".into()));
+        assert_eq!(manual, Err("manual accepted".into()));
+        // The manager still has the same fallback CLI, but a cloud service now answers.
+        rig.by_bot();
+        assert_eq!(takes_webhooks(id), Some(true));
+        let cloud = find_by_id_or_name(id, None).unwrap();
+        assert_eq!(cloud.next_run_at, saved.next_run_at);
+        assert!(cloud.brief()["nextRun"].is_string());
+        api_post(&json!({"action":"delete","id":id}));
+    }
 }
