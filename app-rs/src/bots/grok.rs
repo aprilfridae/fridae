@@ -446,7 +446,7 @@ fn open_of(agent: &str, f: impl FnOnce(&mut Open)) -> bool {
     true
 }
 /// What a turn hears while it is open.
-pub enum Heard { Said(String), Doing(String) }
+pub enum Heard { Said(String), Doing(String), /** as one of the user's AIs says it, piece by piece (`cli`) */ Out(crate::antigravity::Out) }
 
 /// One turn: the message goes out, and what the Bot says and does comes in as it happens.
 pub(super) fn turn(agent: &str, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
@@ -519,11 +519,12 @@ pub(super) fn as_tool(o: &Value) -> Result<(&str, Value, bool)> {
         "answer" => ("manager_answer", args, false),
         "rebrief" => ("manager_rebrief", args, false),
         "status" => ("manager_status", args, false),
+        "works" => ("manager_works", args, false),
         "take" => ("manager_take_over", args, false),
         "give" => ("manager_give_back", args, false),
         "routine" => ("cronjob", if args["action"].is_string() { args } else { with(args, "action", "create") }, true),
         "tool" => (o.str("name").ok_or("`name` is missing.")?, o["with"].as_object().map(|_| o["with"].clone()).unwrap_or_else(|| json!({})), true),
-        _ => bail!("There is no such order. `do` is start, tell, done, needs, stop, drop, read, card, answer, rebrief, status, take, give, routine or tool."),
+        _ => bail!("There is no such order. `do` is start, tell, done, needs, stop, drop, read, card, answer, rebrief, status, works, take, give, routine or tool."),
     })
 }
 /// Orders whose answer the Bot asked for.

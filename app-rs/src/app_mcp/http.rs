@@ -234,7 +234,7 @@ pub(crate) fn shown(chat: &str, mode: exposure::Mode) -> Vec<crate::app_mcp::Too
         manager::NAME | scripts::NAME => manages,
         cron::NAME if manages => true,
         ask_bot::NAME => bot,
-        secret::NAME if manages => false,
+        secret::NAME if manages && !crate::manager::works_itself(chat) => false,
         n => exposure::listed(mode, n) && (standing || !n.starts_with("director_")),
     }).collect()
 }

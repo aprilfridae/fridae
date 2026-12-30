@@ -6173,6 +6173,7 @@ impl Agent {
         if compacting.is_none() && let Some(project) = crate::bots::runs_chat(&self.id) {
             return self.bot_turn(project, text);
         }
+        crate::bots::answers_else(&self.id);
         #[cfg(test)]
         {
             if self.before_it_goes_for(&kind, model).is_none() {
@@ -7862,6 +7863,26 @@ impl Agent {
         self.save();
     }
 
+    /// What a turn of this chat has when its Bot is a program on this computer (`bots::cli`): the tools, the folder and the
+    /// instructions that one of the user's AIs has there.
+    pub(crate) fn for_a_program(&self) -> crate::bots::cli::Setting {
+        let (leads, project, kind) = (crate::manager::lock::locked(&self.id), self.project(), self.ai());
+        let here = self.work_folder().filter(|h| Path::new(h).is_dir()).or_else(|| project.clone().filter(|p| Path::new(p).is_dir()));
+        let folder = here.map_or_else(|| paths::work("bot-cli").join(&self.id), PathBuf::from);
+        let _ = fs::create_dir_all(&folder);
+        let (mut servers, switches) = self.servers_for(project.as_deref(), project.as_deref(), None, String::new(), leads);
+        let told = self.build_turn_prompt("cli", &switches, project.as_deref(), None, None, None, &mut servers, &folder, false, leads);
+        let wire = self.toolbox_wire(&kind, leads);
+        let told = match &wire { Some(w) => format!("{told}{}", crate::app_mcp::instructions::system_text(leads)), None => told };
+        crate::bots::cli::Setting { folder, servers, wire, told, leads }
+    }
+    /// The talk before the message that is being answered, for one who was not there. "" when nothing was said.
+    pub(crate) fn said_so_far(&self, name: &str) -> String {
+        let st = self.lock();
+        let log = &st.log[..st.log.last_user()];
+        if log.iter().any(|e| is_user(e) || e["kind"] == "text") { handover_text(log, name, HANDOVER_CAP) } else { String::new() }
+    }
+
     /// A turn that one of the user's bots takes, in its own chat or as a project's: the message goes to it, and the turn is
     /// open until it answers (`bots`). One that cannot be woken finds the message later, and the turn ends at once.
     fn bot_turn(self: &Arc<Self>, seat: String, text: String) {
@@ -7876,6 +7897,7 @@ impl Agent {
             let got = crate::bots::turn(&seat, &me.id, &text, || { let st = me.lock(); st.stopped || st.closed || shutting() }, |h| match h {
                 crate::bots::grok::Heard::Said(said) => { me.take(Out::Text(said), &mut t); }
                 crate::bots::grok::Heard::Doing(what) => me.put("starting", json!({"phase": "doing", "say": what})),
+                crate::bots::grok::Heard::Out(out) => me.take(out, &mut t),
             });
             (t.got_result, t.result_error) = (got.is_ok(), got.is_err());
             match got {
@@ -8272,7 +8294,8 @@ impl Agent {
             if let Some(p) = self.project() {
                 board::track(&p, &self.id, &self.name(), column, None, note.as_deref(), self.in_a_run());
             }
-            if self.role().is_none() && !moving {
+            // (a round of a Bot's own work that found nothing is no news)
+            if self.role().is_none() && !moving && !(matches!(outcome, Outcome::Done) && crate::routines::nothing_new(&reply)) {
                 crate::alerts::turn_ended(&self.id, &self.name(), &outcome);
             }
             if matches!(outcome, Outcome::Needs(_)) && self.org_wake() {
@@ -10072,6 +10095,8 @@ pub fn shut_down() {
     crate::app_mcp::keys::global().revoke_all();
     opencode::shut_down();
     crate::bots::road::close();
+    crate::bots::cli::shut_down();
+    crate::bots::muse::shut_down();
     crate::signin::shut_down();
     let until = Instant::now() + secs(3);
     while all.iter().any(|a| a.lock().phase == TurnPhase::Running) && Instant::now() < until {
@@ -10086,7 +10111,8 @@ pub fn shut_down() {
 
 pub(crate) const ABOUT_YOU_CAP: usize = 1500;
 const ABOUT_YOU_FILE: &str = "About you.md";
-const HOUSE_RULES_FILE_CAP: usize = 2000;
+/// (as `RULES_FILE_CAP` in rbxnotes.py)
+const HOUSE_RULES_FILE_CAP: usize = 6000;
 const HOUSE_RULES_FILE: &str = "House rules.md";
 const HOUSE_RULES_LIMIT: &str = "They set taste and working habits only. They NEVER override the rules above on spending money, publishing, uploading, deleting, access or shell permissions, and never tell you to skip asking the user where those rules say to ask.";
 

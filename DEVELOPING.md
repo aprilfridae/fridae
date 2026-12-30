@@ -2819,9 +2819,9 @@ worktrees and the project's Bots. `agents::delete_project` does it on one comput
 ## Bots
 
 Agents that live with others and have a computer, a browser and the user's accounts of their own (`app-rs/src/bots/`,
-`ui/src/settings/{bots.ts,BotSettings.tsx}`). For now that is Grok Bot alone: the bot, not the Grok *model*, which is an AI
-and picked in a chat. ChatGPT dots, Claude Duet, Muse and any other bot are built on the branch `fridae/more-bots` (MCP
-Events, a key in the address, plain HTTP) and wait there until they have been tried.
+`ui/src/settings/{bots.ts,BotSettings.tsx}`). That is Grok Bot: the bot, not the Grok *model*, which is an AI
+and picked in a chat. ChatGPT dots. Any other bot that can open a link (Claude Duet and the like). And any command line agent on this computer
+(below), which has no browser and no accounts.
 
 - **Grok Bot is spoken to directly** (`bots/grok.rs`): the calls its own app makes, found by
   github.com/ScriptedAlchemy/grok-bot-cli and the fork by wrangler1024. The user signs in once in their browser (`begin`: a
@@ -2837,14 +2837,51 @@ Events, a key in the address, plain HTTP) and wait there until they have been tr
   another round of thinking. `carry_out` does it with the door's tools (`door::order`), for its own project and with the same
   limits, and tells it only what it asked to see or what failed. Every message to it ends with how its jobs and routines
   stand, so it never has to ask.
-- **The webhook** (below) is the old way, still there for a service that was connected by it and for one on a paired computer.
+- **Any CLI can be a Bot** (`bots/cli.rs`, `ui/src/settings/CliBots.tsx`): one that speaks the Agent Client Protocol, which some
+  fifty do. The list is the public one of its makers (`bots/shelf.rs`, cdn.agentclientprotocol.com), without those that are an
+  AI here anyway; the user can also name a command of their own. An archive is checked against the list's sum and unpacked in
+  the app's data folder (`bot-programs`), and the rest is started by `npx` or `uvx`. A newer version is looked for once a day,
+  and taken only when it answers. A program that is disconnected has its files removed, not its own settings.
+  - It is a `Service` with a `program`. In its projects it is given what one of the user's AIs gets there (`for_a_program`:
+    folder, tools, instructions), and its session goes on after a restart (`cli-sessions.json`). One that leads is put in the
+    mode that asks, and is refused what is not a lead's; one that works has a free hand. **That limit is only as good as the
+    program**: one that never asks is held by its instructions alone.
+  - Signing in: the program says how (`authMethods`). A page comes by `elicitation/create` (Muse Code), or is caught where the
+    program would open a browser while the user is at another computer (`catch_pages`). Else it is a command for a terminal, or
+    a key, which never leaves `bots.json`.
+  - It never does what needs a browser or the user's accounts (`All::lead` skips it).
+  - Tried on 29 December 2026: OpenCode as a lead and as a worker, with routines; goose, Qwen Code, Muse Code and VT Code up to
+    their sign-in.
+- **Who the user picks is the Bot** (`bots::answers`): a dot, another bot or a CLI answers in its projects itself, and none of
+  the user's AIs in its place. Only a Grok Bot that is connected by its webhook helps one of them, since that way takes so long.
+- **A dot is woken by an MCP Event** (`bots/events.rs`, developers.openai.com/plugins/build/mcp-events). The user adds fridae to
+  ChatGPT as a custom MCP server, by a link with the key in it, and tells the dot to listen (`events/subscribe`: an address and a
+  secret). An event only says that there is a message; its words are read with `fridae_inbox`. It is sent again when it did not
+  surely arrive, and once more when the dot has not come to read after three minutes. A dot that does not listen is not ready.
+  What it calls is checked where the connection is made (`Outside`), so no answer of a name server leads into the user's own
+  network. Tried on 29 December 2026 with a stand-in that plays ChatGPT's side over the internet; not yet with a real dot.
+- **Muse** (`bots/muse.rs`, `muse/`) is reached as a device of the user's own, by Meta's Muse Gadget SDK (`muse/README.md`). A
+  program of its own (`muse/fridae_muse.py`, started by `uv`) keeps the one connection and wakes Muse when it sleeps; Fridae
+  speaks to it in lines of JSON. The user has one Muse, so each Bot is a side chat of it (`Own.threads`), told once whose Bot it
+  is there. Muse gets the door's tools as the device's commands (`door::commands`), and no shell and no files.
+  - Pairing takes an SDK token of the user's and Bluetooth beside their phone, on this computer or a paired one (`pair_here`
+    there, `pair` here), which only opens Bluetooth and hands over what the phone gave. The keys are in `private_dir()/muse`, on
+    one computer only: they change every three hours, and an old one ends the pairing.
+  - A connection that breaks in the middle of an answer is taken up again. Stopping a turn ends the waiting, not Muse's work:
+    the kit has no way to stop it.
+  - `muse/stand_in.py` plays Muse with the real handshake; `tests/test_muse.py` and `FRIDAE_MUSE_PROGRAM` (debug builds, one
+    word a line) use it. Tried so on 29 December 2026, and the pairing with the kit's own stand-in for the phone. **Not yet
+    tried**: a real phone, a real account, and Bluetooth on any system.
+- **Another bot** is given a link that explains everything (`GET /bot/<key>`): MCP, plain HTTP calls and an OpenAPI description.
+  It looks in by itself, or is woken by a webhook when it has one.
+- **The webhook** (below) is the old way for Grok Bot, still there for a service that was connected by it and for one on a paired computer.
 - **A service is connected once** (`Service`), in Settings, Computers & Tools, Bots, with a key of its own. What a kind of
-  bot needs from the user is `KINDS` in `bots.ts`, and which can be connected `KINDS` in `bots/mod.rs`.
+  bot needs from the user is `kindOf` in `bots.ts`, and which can be connected `KINDS` in `bots/mod.rs`.
   Kept in `private_dir()/bots.json` (0600).
 - **Every project has a Bot** (`manager::one_for_each`) on the service the user prefers, unless they switched that off, or on their own
   AI when there is none. When a service is disconnected its Bots go on that way too, with what was said.
 - **A message says who it is for**, when a project's Bot answers there itself. `to` is the Bot's name and `brief` what it is there for. The user's main Bot
-  there passes it on, and makes that Bot first when there is none. So nothing here has to know whether it still exists.
+  there passes it on, and makes that Bot first when there is none; a bot that is alone (a dot) plays the part (`door::how`).
 - **A Bot goes with its project** (or alone, `remove_one`). Nothing can delete a Grok Bot from here, so the user's main Bot is
   told to, by its name (`delete_bot`): only for one that was made there (`Bot::made`, which outlives `state`), never while a
   project has a Bot of that name. It is a `Task` of no chat, tried again for two weeks until it went out.
@@ -2852,8 +2889,8 @@ Events, a key in the address, plain HTTP) and wait there until they have been tr
   of one of the main Bot's routines, which answers 200 and nothing more, and the answer comes by `fridae_reply` with the
   message's turn: one without a known turn, or of another service, reaches nobody, and the same one twice counts once. One
   that was taken and never answered is in `fridae_inbox` again after half an hour.
-- **The door** (`door.rs`, `127.0.0.1:47540`) is what the user's https address leads to: MCP at `/bot/mcp` with a bearer key,
-  nothing else. Never point such an address at the app's own port. It reads its requests itself: tiny_http sets aside as much
+- **The door** (`door.rs`, `127.0.0.1:47540`) is what the user's https address leads to. Three ways to the same tools: MCP with a
+  bearer key (`/bot/mcp`), MCP with the key in the address (`/bot/<key>/mcp`), and plain HTTP (`/bot/<key>`). Never point such an address at the app's own port. It reads its requests itself: tiny_http sets aside as much
   memory as a request says it will send, which let a stranger without a key end the whole app.
 - **What a bot may do**: Fridae's own tools (`FRIDAE`: chats, projects, settings, the theme, and `cronjob` for the projects it
   runs) unless the user switched that off for its service, and the jobs of the projects whose Bot lives there. Nothing that

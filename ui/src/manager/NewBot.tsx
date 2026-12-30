@@ -1,4 +1,4 @@
-/* Another Bot for a project: what it is called, what it is for, and who it is: Grok Bot, or one of the user's AIs. */
+/* Another Bot for a project: what it is called, what it is for, and who it is: Grok Bot, a dot, a CLI, or one of the user's AIs. */
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, useStore } from "../store";
@@ -8,8 +8,9 @@ import { at, machineOf, withM } from "../remote/route";
 import { boxStatus } from "../remote/remote";
 import { giveChat } from "../chat/compose";
 import type { Bots } from "../settings/bots";
+import { ProgramMark } from "../settings/CliBots";
+import { OtherMark } from "../settings/OtherBots";
 import { AI_NAME, AiLogo } from "../ui/AiLogo";
-import { stroke } from "../ui/icons";
 import { askManager, projectName } from "./model";
 import { ProjectFace } from "./ProjectBotFace";
 import "./manager.css";
@@ -18,7 +19,6 @@ const asking = cell({ on: false, project: "", n: 0 });
 export const newBot = (project: string) => asking.set({ on: true, project, n: asking.get().n + 1 });
 
 const AIS = ["claude", "chatgpt", "gemini", "opencode", "cursor"];
-const Face = stroke(14, 32, 3, <><circle cx="16" cy="16" r="13" /><path d="M12.5 13v5M19.5 13v5" /></>);
 
 export function NewBot() {
   const a = asking.use(), wrap = useRef<HTMLDivElement>(null), project = a.project, m = machineOf(project);
@@ -52,7 +52,7 @@ export function NewBot() {
   };
   const enter = (e: KeyboardEvent) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); void go(); } };
   const get = (id: string) => document.getElementById(id);
-  const choices = [...live.map((s) => ({ id: s.id, name: s.name, icon: Face })), ...mine.map((id) => ({ id, name: AI_NAME[id], icon: <AiLogo ai={id} size={14} /> }))];
+  const choices = [...live.map((s) => ({ id: s.id, name: s.name, icon: s.program ? <ProgramMark mark={s.program.mark} size={14} /> : s.kind === "grok" ? <AiLogo ai="grokbot" size={14} /> : <OtherMark kind={s.kind} size={14} /> })), ...mine.map((id) => ({ id, name: AI_NAME[id], icon: <AiLogo ai={id} size={14} /> }))];
   const move = (e: KeyboardEvent) => {
     const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
     if (!step || !choices.length) return;
@@ -68,8 +68,8 @@ export function NewBot() {
       <label class="nb-f"><span>Name</span><input class="field" id="nb-name" maxLength={40} autocomplete="off" placeholder="Scout" value={name} onInput={(e) => setName(e.currentTarget.value)} onKeyDown={enter} /></label>
       <label class="nb-f"><span>What is it for?</span><input class="field" id="nb-role" maxLength={300} autocomplete="off" placeholder="Answers support mail" value={role} onInput={(e) => setRole(e.currentTarget.value)} onKeyDown={enter} /></label>
       {choices.length > 1 && <div class="nb-f"><span id="nb-by-l">Runs on</span>
-        <div class="nb-by" role="radiogroup" aria-labelledby="nb-by-l" onKeyDown={move}>{choices.map((c) =>
-          <button key={c.id} type="button" id={"nb-by-" + c.id} role="radio" aria-checked={c.id === pick} tabIndex={c.id === pick ? 0 : -1} disabled={busy} onClick={() => setBy(c.id)}>{c.icon}<span>{c.name}</span></button>)}</div>
+        <div class={"nb-by" + (choices.some((c) => c.name.length > 10) ? " two" : "")} role="radiogroup" aria-labelledby="nb-by-l" onKeyDown={move}>{choices.map((c) =>
+          <button key={c.id} type="button" id={"nb-by-" + c.id} role="radio" aria-checked={c.id === pick} tabIndex={c.id === pick ? 0 : -1} disabled={busy} title={c.name} onClick={() => setBy(c.id)}>{c.icon}<span>{c.name}</span></button>)}</div>
       </div>}
     </ModalShell>
   );
