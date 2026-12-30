@@ -16,7 +16,7 @@ Most import problems are decided before the file reaches Studio: units, applied 
 
 ## Inputs
 
-- The LihFolk vault (1,300+ Roblox notes) is built into rbxkit: search it with the `rbx_vault` tool (`query`), read one section with `read` + `heading`, list a folder with `list`. Where this guide says the vault note `<path>` (rbx_vault), use `rbx_vault` with that note title or folder.
+- When available, read the referenced LihFolk Markdown files directly in the Roblox folder.
 - The source file(s) and what they are for (prop, kit piece, character, weapon, terrain material).
 - The target device class (assume mid-range phones unless told otherwise).
 

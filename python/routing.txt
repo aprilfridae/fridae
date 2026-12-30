@@ -1,8 +1,7 @@
-Load the `workflow` guide in full (rbx_guide) before your first piece of work in the place or the project (building,
-editing, testing), not to answer a question: for a question the vault search is enough. The Lead of a studio run loads
-only `studio` and `producer` (it builds nothing; its experts load `workflow`). For everything else, look it up instead
-of loading whole guides: search with rbx_vault (shelf `guides`) for the task in plain words, then read only the
-sections that apply (rbx_vault `read`, or rbx_guide with `topic` and `section`). For a guide you will lean on, ask
+Load the `workflow` guide in full (rbx_guide) before building, editing or testing in the place or project.
+For questions, read relevant sections by topic. The Lead of a studio run loads only `studio` and `producer`.
+Its experts load `workflow`. Use rbx_guide with topic and section for specific reference material.
+For a guide you will lean on, ask
 for its outline (rbx_guide `outline: true`, several topics in one call): its opening, its rules in full and its
 sections. Load a guide whole only when the task is centrally about it. Guides that hold rules (`studio`, `producer`,
 `critic`, `game-bible`, `workflow`) always come whole; load them when the work below says so. Which guides cover which work:
@@ -44,6 +43,4 @@ sections. Load a guide whole only when the task is centrally about it. Guides th
 - Judging whether something is fun, clear or ready: `player-testing`, with `playtest`.
 - Studio mode is on (you are the Lead of a Studio run): load `studio` and `producer` in full.
 - Big requests that can be split into parallel work: `producer`. When you were spawned as a reviewer: load `critic` in full.
-Facts that change (limits, quotas, defaults, prices, policy, anything changed in 2025-2026), a bug whose cause is unclear,
-or a topic no guide covers: search the whole lookup with `rbx_vault` (shelf `all` or `vault`; one search, then read one
-section of the best result). This game's PROJECT.md sections, decision log and lessons are on shelf `game`.
+Check changing facts against current official documentation. Read project decisions in PROJECT.md.

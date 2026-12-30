@@ -32,7 +32,7 @@ class KindsTests(unittest.TestCase):
     def test_any_other_project_gets_the_general_tools_and_words(self):
         names, text = listed({"RBXKIT_ROBLOX": "0", "RBXKIT_PROJECT": "/work/app"})
         self.assertFalse(set(names) & rbxkit_mcp.ROBLOX_TOOLS, names)
-        for keep in ("rbx_vault", "rbx_skill", "rbx_board", "rbx_codemap", "rbx_image", "rbx_video", "rbx_promo"):
+        for keep in ("rbx_skill", "rbx_board", "rbx_codemap", "rbx_image", "rbx_video", "rbx_promo"):
             self.assertIn(keep, names)
         for hidden in ("rbx_guide", "rbx_doctor"):
             self.assertNotIn(hidden, names)
