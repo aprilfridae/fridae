@@ -256,6 +256,7 @@ def main(argv=None):
         "rbxskills": "skills",
         "rbxcodemap": "codemap",
         "rbxlearn": "learn",
+        "rbxmemory_export": "memory-export",
         "rbxstt": "stt",
         "rbxtts": "tts",
     }
@@ -278,6 +279,7 @@ def main(argv=None):
         "skills": "the user's skills, for every AI: catalog, list, load, read, import, pending, decide, index",
         "codemap": "build and query the project code map",
         "learn": "learning loop history and review",
+        "memory-export": "back up and verify existing memories privately",
         "stt": "speech-to-text transcription",
         "tts": "Caramel-2 and ElevenLabs text-to-speech voice synthesis",
     }

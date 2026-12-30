@@ -31,7 +31,7 @@ for folder, dirs, files in os.walk(os.path.join(HERE, "promo")):
         if f not in (".DS_Store", "font_metrics.py") and not f.endswith((".test.mjs", ".test.ts"))
     ]
 hidden = ["rbx", "rbxtex", "rbximg", "rbximage", "rbxvideo", "rbxpack", "rbxgen", "rbxkit_mcp", "rbxtools", "rbxpaths",
-          "rbxstudio", "rbxproject", "rbxeconomy", "rbxmarket", "rbxresearch", "rbxboard", "rbxvault", "rbxnotes", "rbxupkeep", "rbxskills", "rbxlearn", "rbxcodemap", "rbxcategories", "rbxstt", "rbxtts", "rbxcaramel",
+          "rbxstudio", "rbxproject", "rbxeconomy", "rbxmarket", "rbxresearch", "rbxboard", "rbxvault", "rbxnotes", "rbxupkeep", "rbxskills", "rbxlearn", "rbxmemory_export", "rbxcodemap", "rbxcategories", "rbxstt", "rbxtts", "rbxcaramel",
           "rbxpromo", "rbxpromo.cli", "rbxpromo.tool", "rbxpromo.engine", "rbxpromo.probe", "rbxpromo.reference",
           "rbxpromo.director", "rbxpromo.production", "rbxpromo.takes", "rbxpromo.studio_render", "rbxpromo.explainer",
           "rbxpromo.audio", "rbxpromo.render", "rbxpromo.check", "rbxpromo.recipe", "rbxpromo.guides", "rbxpromo.publish", "rbxpromo.signin", "rbxpromo.soundtrack", "rbxpromo.creative"]
