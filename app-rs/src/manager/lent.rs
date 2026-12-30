@@ -25,6 +25,7 @@ pub(crate) struct Lent {
     pub chat: String,
     pub state: String,
     pub proof: Option<verify::Proof>,
+    pub repairs: repair::Repairs,
     pub note: String,
     /// when it last changed (ms); it only grows, so whoever reads it knows what they have heard already
     pub n: u64,
@@ -75,6 +76,7 @@ pub(super) fn record(chat: &str, p: &verify::Proof, begin: bool) -> bool {
     note(chat, |l| {
         if l.closed || l.state == STOPPED || (!begin && l.proof.as_ref().is_none_or(|x| x.ticket != p.ticket)) { return; }
         let (state, why) = verify::outcome(p);
+        l.repairs.reset_if_green(p);
         l.proof = Some(p.clone());
         l.state = state.into();
         l.note = why;
@@ -228,7 +230,19 @@ pub(super) fn restart_for_test() { *lock(&STORE) = None; }
 #[cfg(test)]
 pub(super) fn forget_for_test() { with(Vec::clear); }
 
-
 pub(super) fn decision(chat: &str, entry: Decision) {
     note(chat, |l| remember_decision(&mut l.decisions, entry));
+}
+
+pub(super) fn reserve_repair(chat: &str, old: &verify::Proof, failed: &verify::Proof) -> Result<Option<(String,usize)>> {
+    let mut reserved = Ok(None);
+    note(chat, |l| {
+        if l.closed || !l.moved.is_empty() || !matches!(l.state.as_str(), WORKING | DONE) { return; }
+        reserved = repair::claim(&mut l.proof, &mut l.repairs, old, failed).map(|n| n.map(|n| {
+            l.note = l.proof.as_ref().unwrap().result.clone();
+            l.state = WORKING.into();
+            (l.lead.clone(), n)
+        }));
+    });
+    reserved
 }
