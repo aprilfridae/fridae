@@ -104,6 +104,9 @@ impl Desktop {
         Self::launch()
     }
 
+    #[cfg(test)]
+    pub(crate) fn launch_for_test() -> Result<Self> { Self::launch() }
+
     fn launch() -> Result<Self> {
         let mut cmd = docker();
         cmd.args(RUN);

@@ -327,6 +327,8 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
         return None;
     }
     st.halted = false;
+    #[cfg(target_os = "linux")]
+    { st.desktop = None; }
     st.near_window = None;
     cancel_ahead_in(st, true);
     st.ctx_fresh = false;
@@ -806,6 +808,8 @@ static TEXTURE_COMMAND: Pattern = Pattern::new(r"(?is)^/(texture|surface|particl
 static WORDS: Pattern = Pattern::new(r"[A-Za-z0-9]+");
 
 mod bus;
+#[cfg(target_os = "linux")]
+mod desktop;
 mod history_window;
 mod log;
 pub use bus::*;
@@ -829,6 +833,8 @@ enum TurnPhase {
 // ------------------------------------------------------------------- agents
 #[derive(Default)]
 struct State {
+    #[cfg(target_os = "linux")]
+    desktop: Option<Arc<desktop::Lease>>,
     name: String,
     named: bool,
     title_locked: bool,
@@ -7073,7 +7079,12 @@ impl Agent {
             let raw = crate::app_mcp::keys::global().prepare(&self.id, kind, self.is_subagent()).raw;
             return Some(crate::app_mcp::Wire { url, raw, deferred: kind == "gemini", manager });
         }
-        crate::app_mcp::wire_for(&self.id, kind, self.is_subagent(), manager)
+        let wire = crate::app_mcp::wire_for(&self.id, kind, self.is_subagent(), manager)?;
+        #[cfg(target_os = "linux")]
+        if !manager && crate::cli_bot::server() && let Ok(scope) = crate::app_mcp::keys::global().resolve(&wire.raw) {
+            self.bind_desktop(&scope);
+        }
+        Some(wire)
     }
 
     fn show_tool(&self, name: &str, studio: bool) {
@@ -7478,6 +7489,8 @@ impl Agent {
     fn finish_turn_state(&self, phase: TurnPhase, roll: Option<(&str, &TurnEnd)>) -> bool {
         let (stopped, given_back) = {
             let mut st = self.lock();
+            #[cfg(target_os = "linux")]
+            { st.desktop = None; }
             let unread = std::mem::take(&mut st.unread_steers);
             let given_back = !unread.is_empty();
             for (_, text, ask) in unread.into_iter().rev() {
@@ -8040,6 +8053,8 @@ impl Agent {
 
     fn end_send(&self) {
         let mut st = self.lock();
+        #[cfg(target_os = "linux")]
+        { st.desktop = None; }
         st.phase = TurnPhase::Ending;
         st.claim += 1;
         st.gate = None;
@@ -8465,6 +8480,8 @@ impl Agent {
         }
         let (pid, making) = {
             let mut st = self.lock();
+            #[cfg(target_os = "linux")]
+            { st.desktop = None; }
             if !matches!(st.phase, TurnPhase::Running | TurnPhase::Making) {
                 st.overnight_until = 0.0;
                 st.autopilot_left = 0;
