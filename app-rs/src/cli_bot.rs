@@ -79,6 +79,9 @@ pub(crate) fn uncertain(chat: &str, reason: &str) -> String {
     )
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) mod desktop;
+
 #[test]
 fn native_delivery_only_for_server_bot_work() {
     let _s = crate::app_mcp::tools::testing::serial();
