@@ -357,12 +357,12 @@ pub fn orphans_under(prefix: &str) -> Vec<(u32, u32)> {
     if cfg!(windows) || prefix.len() < 8 {
         return Vec::new();
     }
-    table(true).map_or_else(Vec::new, |ps| under(&ps, prefix))
+    table(true).map_or_else(Vec::new, |ps| under(&ps, prefix, process::id()))
 }
 
 /// An orphan's parent is pid 1, or (Linux desktops) the user's `systemd --user`, which takes in the orphans of the
 /// session's programs instead of pid 1.
-fn under(text: &str, prefix: &str) -> Vec<(u32, u32)> {
+fn under(text: &str, prefix: &str, own_pid: u32) -> Vec<(u32, u32)> {
     let rows: Vec<(u32, u32, u32, String)> = text
         .lines()
         .filter_map(|l| {
@@ -373,7 +373,7 @@ fn under(text: &str, prefix: &str) -> Vec<(u32, u32)> {
         .collect();
     let reapers: Vec<u32> = rows.iter().filter(|(_, _, _, c)| is_user_systemd(c)).map(|r| r.0).chain([1]).collect();
     rows.iter()
-        .filter(|(pid, _, ppid, command)| reapers.contains(ppid) && command.starts_with(prefix) && *pid != process::id())
+        .filter(|(pid, _, ppid, command)| reapers.contains(ppid) && command.starts_with(prefix) && *pid != own_pid)
         .map(|&(pid, pgid, _, _)| (pid, pgid))
         .collect()
 }
@@ -439,7 +439,7 @@ mod tests {
     #[test]
     fn processes_under_a_folder_are_found_by_their_command() {
         let ps = "  101   101     1 /store/cache/opencode/bin/opencode-pty/0.6/opencode-pty daemon --runtime-dir /store/state\n  103   103   900 /store/cache/opencode/bin/opencode-pty/0.6/opencode-pty daemon\n  102   7     1 /usr/bin/opencode-pty daemon\n  bad line\n";
-        assert_eq!(under(ps, "/store/cache/opencode/bin/opencode-pty/"), [(101, 101)], "only an orphan: one whose server still runs is the server's");
+        assert_eq!(under(ps, "/store/cache/opencode/bin/opencode-pty/", 104), [(101, 101)], "only an orphan: one whose server still runs is the server's");
     }
 
     #[test]
@@ -496,7 +496,9 @@ mod tests {
                    4002  4002     1 /home/a/Documents/Fridae Studios/work/opencode serve\n\
                    4003  4003  3000 /home/a/Documents/Fridae Studios/work/opencode serve\n\
                    4004  4004   900 /usr/bin/gnome-text-editor\n";
-        assert_eq!(under(ps, "/home/a/Documents/Fridae Studios/work/"), [(4001, 4001), (4002, 4002)], "a parent still running keeps its child");
+        let prefix = "/home/a/Documents/Fridae Studios/work/";
+        assert_eq!(under(ps, prefix, 4005), [(4001, 4001), (4002, 4002)], "a parent still running keeps its child");
+        assert_eq!(under(ps, prefix, 4001), [(4002, 4002)], "the running app must never select itself");
         assert!(is_user_systemd("/lib/systemd/systemd --user") && !is_user_systemd("/usr/lib/systemd/systemd-logind") && !is_user_systemd("/sbin/init splash"));
     }
 }
