@@ -848,7 +848,7 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 static SOON: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
 /// Look soon: a request was just opened, or waits for its checks.
-fn wake() {
+pub(crate) fn wake() {
     *SOON.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
     SOON.1.notify_all();
 }

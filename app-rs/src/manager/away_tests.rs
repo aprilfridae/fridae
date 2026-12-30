@@ -566,3 +566,21 @@ fn a_manager_may_move_a_jobs_chat_and_the_user_is_asked_first() {
     assert!(agents::get(&j.chat).is_some() && r.m().json()["jobs"][0]["far"].is_null(), "the job is where it was");
     lead.set_running_for_test(false);
 }
+
+#[test]
+fn a_paired_worker_reserves_a_failed_revision_once_and_reports_it_to_the_right_lead() {
+    let _s = serial();
+    let r = Rig::new("far-repair");
+    let l = Laptop::new("paired-repair");
+    let j = on(&r, &l, "Test build", &[]);
+    let chat = raw(&j);
+    let old = verify::Proof { state:"ci".into(), ticket:"ticket".into(), repo:"a/b".into(), number:11, head:"abc".into(), ..Default::default() };
+    let failed = verify::Proof { state:"failed".into(), result:"Linux failed".into(), ..old.clone() };
+    assert!(lent::record(&chat, &old, true));
+    let (lead, n) = lent::reserve_repair(&chat, &old, &failed).unwrap().unwrap();
+    assert!(lead.ends_with(&r.chat) && n == 1);
+    assert!(lent::reserve_repair(&chat, &old, &failed).unwrap().is_none());
+    l.tells();
+    assert_eq!(r.job(&j.id).proof.unwrap().state, "repairing");
+    assert!(!r.job(&j.id).checked);
+}

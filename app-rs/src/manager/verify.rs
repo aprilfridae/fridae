@@ -45,9 +45,10 @@ impl Proof {
             self.fail("The PR revision changed. Verify the updated branch.");
         } else if pr["state"] == "closed" {
             self.fail("The pull request was closed.");
-        } else if checks.items("failed").next().is_some() {
+        } else if checks.items("failed").next().is_some() && checks.uint("done") == checks.uint("total") && checks["readable"] == true {
             self.fail(&format!("CI failed on #{}: {}", self.number, checks.items("failed").filter_map(Value::as_str).joined(", ")));
-        } else if checks.uint("total") > 0
+        } else if checks.items("failed").next().is_none()
+            && checks.uint("total") > 0
             && checks.uint("total") == checks.uint("done")
             && checks["readable"] == true
             && checks["green"] == true
@@ -177,6 +178,7 @@ fn inspect(chat: &str, project: &str, p: &mut Proof) -> Result {
         p.result = format!("Waiting for green CI on #{}", p.number);
         if let Some(seen) = crate::pulls::observed(project, p.number, &p.repo)
             && seen["head"] == p.head
+            && seen["checks"].items("failed").next().is_none()
         {
             p.receive(&seen);
         }
@@ -208,7 +210,7 @@ pub(super) fn start(chat: &str, note: &str) -> bool {
         if let Err(e) = inspect(&chat, &project, &mut proof) {
             proof.fail(&e);
         }
-        store(&chat, &proof, false);
+        if store(&chat, &proof, false) && proof.state == "ci" { crate::pulls::wake(); }
     });
     true
 }
@@ -233,6 +235,7 @@ pub(super) fn store(chat: &str, p: &Proof, begin: bool) -> bool {
         if j.proof.as_ref() == Some(p) {
             return false;
         }
+        j.repairs.reset_if_green(p);
         j.proof = Some(p.clone());
         if state == WORKING {
             j.note = note;
@@ -263,6 +266,12 @@ pub(crate) fn observed(pr: &Value) {
     }
     let old = p.clone();
     p.receive(pr);
+    if p.state == "failed" && pr["state"] == "open" && pr["head"] == p.head && pr["checks"].items("failed").next().is_some() {
+        match repair::route(chat, &old, &p) {
+            Ok(()) => return,
+            Err(why) => p.fail(&format!("{why} {}", p.result)),
+        }
+    }
     if p != old {
         store(chat, &p, false);
     }
