@@ -28,6 +28,7 @@ pub(crate) struct Lent {
     pub note: String,
     /// when it last changed (ms); it only grows, so whoever reads it knows what they have heard already
     pub n: u64,
+    pub decisions: Vec<Decision>,
     /// the same for the last turn on the user's own message
     pub you: u64,
     /// and for the last end that its Bot has to hear of. (Not one that the user brought about: they know.)
@@ -136,6 +137,7 @@ pub(crate) fn reports() -> Vec<Value> {
         let said = if l.state == WORKING { String::new() } else { agents::get(&l.chat).map(|a| a.last_reply()).unwrap_or_default() };
         let branch = agents::tree_of(&l.chat).filter(|t| !t.is_jj()).map(|t| t.branch).unwrap_or_default();
         let mut v = json!({"lead": l.lead, "job": l.job, "chat": l.chat, "state": l.state, "note": l.note, "n": l.n, "you": l.you, "end": l.end, "closed": l.closed, "wrote": l.wrote, "moved": l.moved,
+            "decisions": l.decisions,
             "verification": l.proof, "said": tail(&said), "branch": branch, "asks": asks_in(&l.chat).into_iter().map(|(a, _)| a).collect::<Vec<_>>()});
         crate::app_mcp::keys::global().redact_value(&mut v);
         v
@@ -225,3 +227,8 @@ pub(super) fn all_for_test() -> Vec<Lent> { lock(&STORE).get_or_insert_with(load
 pub(super) fn restart_for_test() { *lock(&STORE) = None; }
 #[cfg(test)]
 pub(super) fn forget_for_test() { with(Vec::clear); }
+
+
+pub(super) fn decision(chat: &str, entry: Decision) {
+    note(chat, |l| remember_decision(&mut l.decisions, entry));
+}
