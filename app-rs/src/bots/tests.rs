@@ -2082,3 +2082,26 @@ fn server_cli_never_resumes_an_uninitialized_or_unscoped_session() {
     }
     manager::remove_one(&m.seat());
 }
+
+#[test]
+#[cfg(unix)]
+fn lite_installed_program_chats_in_its_project_without_automatic_runs() {
+    let _s = serial();
+    let r = Rig::new("lite-program");
+    let Some(tool) = StandIn::new("Lite", "") else { return };
+    let m = manager::add_one(&r.project, "Local", "Project work", Some(&tool.id)).unwrap();
+    for id in ["claude-acp", "codex-acp", "gemini-cli", "opencode"] {
+        edit(&tool.id, |s| s.program.as_mut().unwrap().id = id.into()).unwrap();
+        let created = crate::routines::api_post(&json!({"action":"create","project":r.project,
+            "chat_id":m.chat,"name":"Daily","prompt":"Review","schedule":"daily at 9am"}));
+        let job = &created["routines"][0];
+        assert!(job.text("availability").contains("headless Linux"), "{id}: {job}");
+        assert_eq!(crate::routines::takes_webhooks(job.text("id")), Some(false));
+        crate::routines::api_post(&json!({"action":"delete","id":job["id"]}));
+    }
+    assert!(tool.heard("session/prompt").is_empty());
+    let reply = turn(&m.seat(), &m.chat, "Hi.", || false, |_| {});
+    assert!(matches!(reply, Ok(Came::Told(t)) if t == "Hello there."));
+    assert_eq!(tool.heard("session/new").last().unwrap()["params"]["cwd"], r.project);
+    cli::end_chat(&m.chat);
+}
