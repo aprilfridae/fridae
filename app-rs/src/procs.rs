@@ -448,27 +448,35 @@ mod tests {
         // a ledger folder of its own: every test that starts an AI records into the one the tests share
         let dir = crate::paths::test_dir("procs-ledger-test");
         let _ = fs::remove_dir_all(&dir);
-        let spawn = |secs: &str| {
-            let mut cmd = Command::new("sleep");
-            cmd.arg(secs);
+        // Wait for the shell to start, then keep it in a builtin until signalled or stdin closes.
+        // No further exec can change its command between recording and reaping.
+        let spawn = || {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "printf .; read -r line"]).stdin(Stdio::piped()).stdout(Stdio::piped());
             crate::paths::own_group(&mut cmd);
-            cmd.start().unwrap()
+            let mut child = cmd.start().unwrap();
+            child.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
+            child
         };
         // this run's own process: recorded in its file, and left alone by the reap (M3: a turn may already be running)
-        let mut own = spawn("30");
+        let mut own = spawn();
         record_in(&dir, "test", own.id());
-        assert_eq!(read_in(&mine_in(&dir))["processes"][0]["command"], "sleep 30");
+        let ledger = read_in(&mine_in(&dir));
+        let entry = &ledger["processes"][0];
+        assert_eq!(entry["pid"], own.id());
+        assert!(same(entry, describe(own.id()).as_ref()));
         // a crashed run's file: an app pid that is gone, a process still running exactly as recorded, and one whose
         // start time no longer matches (someone else's process now)
-        let mut left = spawn("32");
-        let mut other = spawn("31");
-        let (g, started, command) = settled(left.id()).unwrap();
+        let mut left = spawn();
+        let mut other = spawn();
+        let (g, started, command) = describe(left.id()).unwrap();
+        let (_, _, other_command) = describe(other.id()).unwrap();
         let crashed = json!({"app": {"pid": 999_999, "started": "Mon Jan  1 00:00:00 2001", "command": "fridae"}, "processes": [
             {"owner": "test", "pid": left.id(), "pgid": g, "started": started, "command": command},
-            {"owner": "test", "pid": other.id(), "pgid": other.id(), "started": "Mon Jan  1 00:00:00 2001", "command": "sleep 31"}]});
+            {"owner": "test", "pid": other.id(), "pgid": other.id(), "started": "Mon Jan  1 00:00:00 2001", "command": other_command}]});
         write_in(&dir.join("999999.json"), &crashed);
         assert_eq!(reap_in(&dir), 1);
-        assert!(left.wait().is_ok());
+        assert!(left.wait().unwrap().code().is_none(), "ended by a signal");
         assert!(!dir.join("999999.json").exists(), "the crashed run's file is gone");
         assert!(other.try_wait().unwrap().is_none(), "not an exact match: still running");
         assert!(own.try_wait().unwrap().is_none(), "this run's own process is never reaped");
