@@ -261,6 +261,8 @@ pub(super) fn reserve_repair(chat: &str, old: &verify::Proof, failed: &verify::P
     note(chat, |l| {
         if l.closed || !l.moved.is_empty() || !matches!(l.state.as_str(), WORKING | DONE) { return; }
         reserved = repair::claim(&mut l.proof, &mut l.repairs, old, failed).map(|n| n.map(|n| {
+            l.run = next(l.n);
+            l.start = attempts::StartPoint::default();
             l.note = l.proof.as_ref().unwrap().result.clone();
             l.state = WORKING.into();
             (l.lead.clone(), n)

@@ -262,6 +262,10 @@ pub(super) fn hear_one(seat: &str, lead: &str, j: &Job, r: &Value) {
         f.heard = n;
         // it was stopped before anybody here knew that it had got there
         if new && x.state == STOPPED { return true; }
+        if restarted && x.state == WORKING && r["verification"]["state"] == "repairing" {
+            x.state = FAILED.into();
+            x.note = clamp_chars(r.text("note"), 300);
+        }
         let (id, title, stood) = (x.id.clone(), x.title.clone(), x.state.clone());
         for w in r.items("wrote").filter(|w| w[0].as_u64().is_some_and(|at| at > was)) { m.events_of_words(&id, &title, w[1].as_str().unwrap_or("")); }
         let you = r.uint("you") > was;
