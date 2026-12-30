@@ -9,6 +9,7 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 ## Memory transition
 
 1. Export and independently verify private snapshots on each host, preserving originals.
+   Test legacy Studio lessons alongside newer notes and check that project registration leaves GAME.md intact.
 2. Move project context, preferences, job checkpoints and handoffs to scoped Markdown reads and writes.
 3. Retire background learning, ranked memory, vector infrastructure, automatic suggestions and the knowledge map. Preserve explicit tools, chat history, compaction and the independent Bot integration.
 
@@ -17,6 +18,8 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 - 2026-12-29 — PR #52 keeps issue links alongside attempt history in both job responses so retries retain tracker context. Verify with manager tests and a pinned UI rebuild.
 - 2026-12-29 — Use short, directly read Markdown files. Keep personal data and backups outside Git. Export before switching readers because the old database and Markdown can hold different information.
 - 2026-12-29 — Resolve notes from the active chat and carry a job checkpoint on handoff. Bind offline preferences to the paired server. Create USER.md only after verified export and only for unambiguous explicit global rules, so a conflict or old profile cannot silently become a preference.
+- 2026-12-30 — Verify a private snapshot on the first installed start before restoring chats or cleaning worktrees. A source checkout must explicitly target the installation because both share one private directory.
+- 2026-12-30 — Preserve GAME.md on project visits and back up legacy Studio lessons separately. Record unrelated repository links without following them so they cannot block migration. Links used by projects or chats still block it.
 - 2026-12-29 — Remove vector search and per-turn suggestions. Leave downloaded caches and original notes alone so a rollback never depends on recreating them.
 - 2026-12-29 — Retire automatic learning and skill upkeep. Keep explicit skill creation, undo, archive restore and job verification independent so a normal turn cannot trigger a memory review.
 - 2026-12-30 — Test crash recovery with children that signal readiness and compare their live identities. Verify with the headless process tests so differences in command spelling cannot mask ledger failures.
@@ -26,9 +29,11 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 - 2026-12-29 — Keep attempt metadata and supervision decisions together in manager and lent-job reports so callers can inspect both.
 - 2026-12-29 — Keep attempt history and cumulative costs together in local and paired job reports so retries retain both records. Verify dispatch limits and stale reports with the manager tests.
 - 2026-12-29 — Remove the personal Knowledge graph and its note picker. Opening Overview and typing @ must never scan personal notes. Keep the project graph, file mentions and explicit chat links.
+- 2026-12-29 — Build code maps only on request. Overview reads the last saved map and file mentions use their own bounded listing, so opening a project does no indexing.
 - 2026-12-30 — Omit wall-clock time from the tracked UI manifest to avoid rebuild-only merge conflicts. Check it in CI and verify that LAN sync still uses runtime file times to reject older updates.
 - 2026-12-30 — Retire the SQLite memory store, startup importer, ranked search and peer replication. Keep archived files private and unopened. Share only server discovery and transport with Markdown preferences, chat relay and updates.
 - 2026-12-30 — Keep pending learning suggestions as read-only history. Retire the decision routes so older clients cannot apply them after migration. Keep undo for saved entries.
 - 2026-12-30 — Save a server CLI Bot’s scheduled run ID with the schedule advance. Recover an unstarted reservation once under the same owner and settings. Persist the start before pre-checks, leave uncertain deliveries for inspection, and suspend after three consecutive failures. Test restarts, failed writes, stale claims, cancellation and provider scope.
+- 2026-12-30 — Save the latest user or lead request in private Markdown job notes on headless Linux CLI workers. A transfer can happen before the first reply. Keep manual edits, decisions and verified results, and reject unrelated senders. Check all four providers and paired restarts.
 - 2026-12-30 — For installed CLI Bots on headless Linux, reuse live and saved sessions only with matching account, model, role, instructions, tools and folder. Otherwise start fresh with the existing chat handover. Save the new session only after writing its instructions so cancellation cannot leave it uninitialized.
 - 2026-12-30 — Match HTTP 403 in Git push diagnostics only with HTTP status context. Git prints the source commit on rejected pushes and IDs beginning with 403 must still use the existing branch-collision handling.
