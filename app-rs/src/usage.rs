@@ -221,6 +221,8 @@ pub fn record_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project:
         })
     });
     if !wrote { *lock(&CHAT_TOTALS) = None; }
+    drop(_guard);
+    if tag.is_none() || tag == Some("critic") { crate::manager::cost::record(chat, &line); }
 }
 
 /// Every turn since `since` (seconds), oldest first.

@@ -65,6 +65,31 @@ fn raw(j: &Job) -> String { chat_relay::split_qualified(&j.chat).expect("its cha
 fn shown(r: &Rig, id: &str) -> Value { r.m().json()["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id).unwrap().clone() }
 
 #[test]
+fn paired_usage_counts_once_even_when_a_worker_repeats_a_report() {
+    let _s = serial();
+    let r = Rig::new("paired-cost");
+    let l = Laptop::new("paired-price");
+    cost::set(&r.project, &json!({"attempts":1})).unwrap();
+    let j = on(&r, &l, "Build", &[]);
+    let chat = raw(&j);
+    chat_started(&chat,false);
+    cost::record(&chat,&json!({"cost":0.25}));
+    l.tells();
+    l.tells();
+    cost::record(&chat,&json!({"cost":0.5,"cost_estimated":true}));
+    l.tells();
+    let request = r.m().json()["requests"][0].clone();
+    assert_eq!(request["starts"],1);
+    assert_eq!(request["total"]["reported"],0.25);
+    assert_eq!(request["total"]["estimated"],0.5);
+    assert_eq!(request["total"]["turns"],2);
+    let old = verify::Proof { state:"ci".into(), ticket:"budget".into(), repo:"a/b".into(), number:11, head:"abc".into(), ..Default::default() };
+    let failed = verify::Proof { state:"failed".into(), result:"Linux failed".into(), ..old.clone() };
+    assert!(lent::record(&chat,&old,true));
+    assert!(lent::reserve_repair(&chat,&old,&failed).unwrap_err().contains("attempt"));
+}
+
+#[test]
 fn a_retried_remote_job_rejects_duplicate_sends_and_late_reports() {
     let _s = serial();
     let r = Rig::new("far-attempt");

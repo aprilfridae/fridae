@@ -113,7 +113,7 @@ export function Foot() {
         <nav class="seg foot-seg" ref={seg} aria-label="Where you are">
           <NavBtn id="b-chat" label="Chat" title="Chat" active={here === "chat"} onClick={() => toPage("chat")}>{ChatIcon}</NavBtn>
           <NavBtn id="b-promos" label="Shorts" title="Shorts" active={here === "promos"} show={shorts} onClick={() => toPage("promos")}>{PromosIcon}</NavBtn>
-          <NavBtn id="b-ov" label="Knowledge" title="Knowledge: 3D map of projects, knowledge graph & what fridae knows" active={here === "all"} onClick={() => host.showAll()}>{KnowledgeIcon}</NavBtn>
+          <NavBtn id="b-ov" label="Overview" title="Projects and chats in 3D" active={here === "all"} onClick={() => host.showAll()}>{KnowledgeIcon}</NavBtn>
           <NavBtn id="b-use" label="Stats" title="Stats: AI usage and socials" active={here === "usage"} onClick={() => (here === "usage" ? closeUsage() : openUsage())}>{UsageIcon}</NavBtn>
           <NavBtn id="b-setup" label="Settings" title="Settings" active={here === "setup"} onClick={() => (here === "setup" ? closeSetup() : openSetup())}>{SetupIcon}</NavBtn>
         </nav>

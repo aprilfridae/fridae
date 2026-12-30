@@ -12,7 +12,6 @@ import { jumpToLatest, useLatest, scrollFromBar } from "./Timeline";
 import { FindBar, finder, findClose } from "./finder";
 import { ChangesSheet, changesShown, changesClose, changesToggle, changesPrefetch, sheet, peek, peekShown, SeeChanges } from "../changes/state";
 import { ContextTop } from "./Context";
-import { ovMode } from "../overview/mode";
 import { lib } from "../promos/lib";
 import { connections } from "../promos/data";
 import { shortsAccount } from "../promos/library";
@@ -81,8 +80,7 @@ export function TopBar() {
   shortsAccount.use();
   connections.watch();
   lib.use();
-  const mode = ovMode.use(),
-    actOpen = stripOpen.use(),
+  const actOpen = stripOpen.use(),
     csOpen = changesShown(sheet.use());
   const nav = useStore("nav"),
     projectsList = useStore("projects");
@@ -95,7 +93,7 @@ export function TopBar() {
   const name = view === "newproj" ? "New project" : view === "all" ? "3D Map" : curProj && !isHome(curProj) ? (pr ? pr.name : H.prName(curProj)) : "Chat";
   const crumb =
     view === "all"
-      ? ["3D Map", mode === "knowledge" ? "Knowledge" : mode === "about" ? "What fridae knows" : "Chats"]
+      ? ["3D Map", "Chats"]
       : view === "promos"
         ? shortsCrumb()
         : null;

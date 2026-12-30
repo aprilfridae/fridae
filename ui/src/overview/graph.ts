@@ -5,7 +5,6 @@ import { xpOld } from "../sidebar/fold";
 import { isChat, nameKey } from "../sidebar/model";
 import { bornAt, memberOf, splitExpert } from "../sidebar/team";
 import { g3, load3d, sharp, stepPaced, watchMotion } from "./load3d";
-import { ovMode } from "./mode";
 import { api } from "../api";
 import { bare, nameOf } from "../remote/route";
 import type { Layout, Space } from "../graph3d/index";
@@ -21,12 +20,12 @@ export function stats() {
   const sp = og.space, L = og.layout;
   return {
     frames: sp?.frames || 0, drawn: sp?.drawn || 0, waiting: !!sp?.waiting, timer: !!og.timer, asleep: L ? L.asleep : true,
-    mine: !!sp?.mine, ready: !!sp, mode: ovMode.get(),
+    mine: !!sp?.mine, ready: !!sp, mode: "chats",
     zoom: sp ? +(1000 / Math.max(1, sp.camera.position.distanceTo(sp.controls.target))).toFixed(3) : 1,
     nodes: og.nodes.map((n, i) => ({ id: n.id, kind: n.kind, label: n.label, busy: !!n.busy, swarm: n.swarm || "", ...(sp ? sp.screen(i) : { x: 0, y: 0 }) })),
   };
 }
-const seen = () => !!el && store.get().nav.view === "all" && ovMode.get() === "chats" && !document.hidden;
+const seen = () => !!el && store.get().nav.view === "all" && !document.hidden;
 watchMotion((v) => { og.still = v; og.space?.need(); });
 
 type CodeMap = { files: { id: string; label: string; kind?: string }[]; links: [string, string, number, string][]; at: number; building: boolean };

@@ -169,6 +169,7 @@ fn settle(agent: &Arc<Agent>, body: &Value, by: &str, send: impl FnOnce(&str) ->
         agent.set_question(id, &prev_state, json!({}));
         return Err(e);
     }
+    crate::manager::decision(&agent.id, id, new_state);
     Ok(json!({"ok": true, "state": new_state, "message": msg}))
 }
 

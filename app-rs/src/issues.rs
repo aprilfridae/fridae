@@ -132,6 +132,12 @@ pub(crate) fn forget(project: &str) {
 pub fn handle(body: &Value) -> Value {
     handle_checked(body).unwrap_or_else(|e| err_json(e))
 }
+pub(crate) fn lookup(project:&str,provider:&str,scope:&str,id:&str,query:&str)->Result<(crate::manager::source::Source,Value)> {
+    let v=handle_checked(&json!({"action":"lookup","project":project,"provider":provider,"scope":scope,"id":id,"query":query}))?;
+    let item=&v["item"];
+    Ok((crate::manager::source::Source::new(provider,scope,v.text("site"),item)?,item.clone()))
+}
+
 fn handle_checked(body: &Value) -> Result<Value> {
     let field = |key: &str| body.text(key).trim();
     let project = field("project");
@@ -170,6 +176,11 @@ fn handle_checked(body: &Value) -> Result<Value> {
             json!({"ok":true,"connection":saved.as_ref().map(Connection::public),"hint":hint,"signedIn":provider=="github" && github::connected()}),
         );
     }
+    if action == "assign" {
+        let (source,row)=lookup(project,provider,field("scope"),field("id"),field("query"))?;
+        if source.site != field("site") {bail!("The tracker changed. Refresh this issue.");}
+        return crate::manager::source::give(project,field("bot"),source,&row);
+    }
     if action == "disconnect" {
         if saved.is_some() {
             fs::remove_file(file).map_err(|_| "Could not disconnect tracker.")?;
@@ -201,6 +212,13 @@ fn handle_checked(body: &Value) -> Result<Value> {
     if token.is_empty() || token.len() > 8192 || token.chars().any(char::is_control) {
         bail!("Enter a valid access token.");
     }
+    if action == "lookup" {
+        if config.scope != field("scope") || field("id").is_empty() {bail!("Choose an issue in the connected tracker.");}
+        let action=if matches!(provider,"github"|"gitlab"){"lookup"}else{"list"};
+        let v=providers::request(provider,&config.scope,&token,&config.email,&config.site,&json!({"action":action,"id":field("id"),"query":field("query")}))?;
+        let item=v.items("issues").find(|i| i["id"]==field("id") || i["key"]==field("id")).ok_or("Issue not found. Refresh the tracker or narrow the search.")?;
+        return Ok(json!({"ok":true,"item":item,"site":config.site}));
+    }
     if !matches!(action, "list" | "comment" | "status" | "connect" | "create") {
         bail!("Unknown issue action.");
     }
@@ -229,6 +247,10 @@ fn handle_checked(body: &Value) -> Result<Value> {
         crate::task_queue::write_private_json_700(&file, &config)
             .map_err(|_| "Could not save issue tracker settings.")?;
         result["connection"] = config.public();
+    }
+    if result["issues"].is_array() {
+        result["bots"]=json!(crate::manager::source::bots(project));
+        result["links"]=json!(crate::manager::source::links(project,provider,&config.scope,&config.site));
     }
     result["ok"] = json!(true);
     Ok(result)
