@@ -225,7 +225,11 @@ pub(super) fn outcome(p: &Proof) -> (&'static str, String) {
 }
 
 pub(super) fn store(chat: &str, p: &Proof, begin: bool) -> bool {
-    let Some((project, job)) = job_of(chat) else { return lent::record(chat, p, begin) };
+    let Some((project, job)) = job_of(chat) else {
+        let applied = lent::record(chat, p, begin);
+        if applied { handoff::save(chat, None); }
+        return applied;
+    };
     let (state, note) = outcome(p);
     let applied = change(&project, |m| {
         let Some(j) = m.jobs.iter_mut().find(|j| j.id == job.id && j.chat == chat) else { return false };
@@ -247,6 +251,7 @@ pub(super) fn store(chat: &str, p: &Proof, begin: bool) -> bool {
         }
         true
     }) == Some(true);
+    if applied { handoff::save(chat, None); }
     if applied && state != WORKING {
         wake(&project);
         pump(&project);
