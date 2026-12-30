@@ -411,6 +411,24 @@ def _why(s, terms):
             best, hit = n, text
     return _cut(hit or s["description"])
 
+def _skill_scores(terms, docs):
+    """BM25F for an explicit catalog query. Only skill metadata is passed in."""
+    size = len(docs)
+    average = {f: sum(d["len"][f] for d in docs) / size or 1 for f in SEARCH_FIELDS}
+    scores = [0.0] * size
+    for term, weight in terms.items():
+        matches = []
+        for i, doc in enumerate(docs):
+            freq = sum(boost * doc["tf"][field][term] / (0.25 + 0.75 * doc["len"][field] / average[field])
+                       for field, boost in SEARCH_FIELDS.items() if term in doc["tf"][field])
+            if freq:
+                matches.append((i, freq))
+        df = len(matches)
+        idf = weight * math.log(1 + (size - df + 0.5) / (df + 0.5))
+        for i, freq in matches:
+            scores[i] += idf * freq / (1.2 + freq)
+    return scores
+
 def keyword_search(q, kind="", k=5, project=None):
     import rbxvault
     terms, pool = rbxvault.pquery_terms(q), [s for s in library(project) if _fits(s, kind)]
@@ -423,7 +441,7 @@ def keyword_search(q, kind="", k=5, project=None):
               "examples": collections.Counter(rbxvault.ptokens(" ".join(s["examples"])))}
         docs.append({"tf": tf, "len": {key: sum(c.values()) for key, c in tf.items()}})
     total, out = sum(terms.values()) or 1, []
-    for score, s, d in zip(rbxvault.bm25f(terms, docs, SEARCH_FIELDS), pool, docs):
+    for score, s, d in zip(_skill_scores(terms, docs), pool, docs):
         if score > 0:
             cover = sum(w for t, w in terms.items() if any(d["tf"][f].get(t) for f in SEARCH_FIELDS)) / total
             out.append((score, {"id": s["id"], "description": s["description"], "why": _why(s, terms), "score": round(min(cover, 1.0), 3)}))

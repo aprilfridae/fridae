@@ -332,14 +332,19 @@ mod tests {
     fn effect_lane_orders_per_chat_and_blocks_await_pending() {
         static TEST_LANE: LazyLock<EffectLane> = LazyLock::new(EffectLane::new);
         let order = Arc::new(Mutex::new(Vec::new()));
-        let first_done = Arc::new(AtomicBool::new(false));
+        let (started, running) = std::sync::mpsc::channel();
+        let (release, gate) = std::sync::mpsc::channel();
 
-        let (o1, f1) = (order.clone(), first_done.clone());
+        let o1 = order.clone();
         TEST_LANE.enqueue_capture("chat-a", move || {
-            thread::sleep(Duration::from_millis(35));
-            o1.lock().unwrap().push(1);
-            f1.store(true, Ordering::SeqCst);
+            started.send(()).unwrap();
+            // Bound a regression that serializes chats. The test checks the send
+            // because drain catches panics inside jobs.
+            if gate.recv_timeout(Duration::from_secs(30)).is_ok() {
+                o1.lock().unwrap().push(1);
+            }
         });
+        running.recv_timeout(Duration::from_secs(30)).expect("chat-a did not start");
         let o2 = order.clone();
         TEST_LANE.enqueue_capture("chat-a", move || {
             o2.lock().unwrap().push(2);
@@ -352,7 +357,8 @@ mod tests {
         });
         TEST_LANE.await_pending("chat-b");
         assert!(other_done.load(Ordering::SeqCst));
-        assert!(!first_done.load(Ordering::SeqCst), "chat-b must not wait on chat-a");
+        assert!(order.lock().unwrap().is_empty(), "chat-a advanced while waiting for chat-b");
+        release.send(()).expect("chat-b must not wait on chat-a");
 
         TEST_LANE.await_pending("chat-a");
         assert_eq!(*order.lock().unwrap(), vec![1, 2]);

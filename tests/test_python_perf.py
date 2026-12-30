@@ -10,14 +10,6 @@ import rbxskills
 import rbxvault
 
 class VaultRegexCacheTests(unittest.TestCase):
-    def test_head_end_patterns_are_compiled_once_per_level(self):
-        rbxvault._head_end_re.cache_clear()
-        first, second = rbxvault._head_end_re(3), rbxvault._head_end_re(3)
-        self.assertIs(first, second)
-        self.assertEqual(first.pattern, r"^#{2,3} ")
-        self.assertEqual(rbxvault._head_end_re.cache_info().misses, 1)
-        self.assertEqual(rbxvault._head_end_re.cache_info().hits, 1)
-
     def test_frontmatter_key_patterns_are_compiled_once_each(self):
         rbxvault._front_key_re.cache_clear()
         first, second = rbxvault._front_key_re("supersedes"), rbxvault._front_key_re("supersedes")

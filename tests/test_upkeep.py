@@ -1,5 +1,5 @@
-"""Vault upkeep: superseded notes (front matter supersedes / superseded_by, the sidecar for shipped notes, ranking in
-both searches), the checks when a note is filed (near-duplicates, possible contradictions) and the upkeep sweep.
+"""Vault upkeep: superseded notes (front matter supersedes / superseded_by, the sidecar for shipped notes)
+and the checks when a note is filed (near-duplicates, possible contradictions) and the upkeep sweep.
 
 Every test points HOME_DIR and WORK at temporary folders: the real notes folder is never touched.
 """
@@ -58,7 +58,7 @@ class UpkeepCase(unittest.TestCase):
         return mock.patch.dict(os.environ, {"RBXKIT_PROJECT": self.project})
 
     def vault(self, action, **a):
-        return rbxvault.run(action, dict(a, action=action))
+        return rbxnotes.run(action, dict(a, action=action))
 
     def mine(self, title, body, folder=None, days_old=None, **front):
         return write(os.path.join(folder or self.notes, title + ".md"), note_text(title, body, **front), days_old)
@@ -103,44 +103,6 @@ class FrontMatterTests(unittest.TestCase):
                    {"title": "Self", "supersedes": ["self"]}]
         sup = rbxvault.superseded_map(entries, {"vault note": "Mine"})
         self.assertEqual(sup, {"old": "Newest", "vault note": "Mine"})  # the old note's own mark wins; no self-loops
-        # search's map: by identity, a title naming the nearest note of that title
-        known = rbxvault.known_titles([("yours", "New"), ("yours", "Old"), ("vault", "Old"), ("yours", "Newest"),
-                                       ("yours", "Self"), ("vault", "Vault note"), ("yours", "Mine")])
-        sup = rbxvault.supersession_map([("yours", "New", ["Old"], ""), ("yours", "Self", ["self"], "")],
-                                        [("Vault note", None, "Mine", "yours"), ("Old", None, "Mine", "yours")], known)
-        self.assertEqual(sup, {("yours", "old"): ("New", "yours"), ("vault", "vault note"): ("Mine", "yours"),
-                               ("vault", "old"): ("Mine", "yours")})
-        sup = rbxvault.supersession_map([("yours", "Old", [], "Newest")], [("Old", "yours", "Mine", "yours")], known)
-        self.assertEqual(sup, {("yours", "old"): ("Newest", "yours")})
-
-    def place(self, titles, k, sup, fetchable=()):
-        """place_superseded over vault notes named by title, best first: the titles shown."""
-        items = [{"title": t} for t in titles]
-        out = rbxvault.place_superseded(
-            items, k, lambda d: rbxvault.replacement_of(sup, d), lambda d: rbxvault.note_key(d),
-            lambda key, old: {"title": key[1].capitalize(), "fetched": True} if key[1] in fetchable else None)
-        return [d["title"] + ("*" if d.get("fetched") else "") for d in out]
-
-    def test_the_replacement_takes_the_old_notes_place_and_the_old_note_follows(self):
-        sup = {("vault", "old"): ("New", "vault")}
-        self.assertEqual(self.place(["A", "Old", "B", "New"], 3, sup), ["A", "New", "Old"])
-        # the replacement above already: the old note goes directly after it
-        self.assertEqual(self.place(["New", "A", "Old"], 3, sup), ["New", "Old", "A"])
-        # not a candidate: fetched into the results, k kept
-        self.assertEqual(self.place(["Old", "A", "B"], 3, sup, {"new"}), ["New*", "Old", "A"])
-        # a replacement replaced in turn: the newest first
-        sup2 = {**sup, ("vault", "new"): ("Newest", "vault")}
-        self.assertEqual(self.place(["Old", "A", "New", "Newest"], 4, sup2), ["Newest", "New", "Old", "A"])
-        self.assertEqual(self.place(["Old", "A"], 5, sup), ["A", "Old"], "fewer than k: nothing made up")
-
-    def test_an_old_note_without_its_replacement_stays_in_the_first_k(self):
-        sup = {("vault", "old"): ("Gone", None), ("vault", "older"): ("Missing", "vault")}
-        self.assertEqual(self.place(["Old", "A", "B", "C"], 3, sup), ["A", "B", "Old"])
-        self.assertEqual(self.place(["Old", "Older", "A", "B"], 3, sup), ["A", "Old", "Older"])
-        self.assertEqual(self.place(["A", "B", "C", "Old"], 3, sup), ["A", "B", "C"], "only the first k count")
-
-
-# ------------------------------------------------------------------ filing with supersedes
 class SupersedeFilingTests(UpkeepCase):
     @classmethod
     def setUpClass(cls):
@@ -175,17 +137,6 @@ class SupersedeFilingTests(UpkeepCase):
             self.assertNotIn("superseded_by", self.front(self.at(t + ".md")))
             self.assertEqual((side[t]["by"], side[t]["shelf"]), ("Lantern buttons", "yours"))
         self.assertFalse(os.path.exists(os.path.join(self.notes, rbxnotes.SIDECAR)))
-        with self.in_project():
-            out = self.vault("search", query="buttons square", shelf="yours", k=5)
-        self.assertIn("(replaced by Lantern buttons)", out)
-        other = os.path.join(self.tmp, "Other game")
-        os.makedirs(os.path.join(other, ".fridae"))
-        for project in (other, ""):
-            with mock.patch.dict(os.environ, {"RBXKIT_PROJECT": project}):
-                out = self.vault("search", query="buttons square", shelf="yours", k=5)
-            self.assertIn("[yours] Button shape", out)
-            self.assertNotIn("replaced by", out)
-
     def test_an_expert_cannot_mark_a_general_note(self):
         self.vault("note", text="Buttons are square.", title="Button shape", scope="all")
         with self.in_project(), mock.patch.dict(os.environ, {"RBXKIT_AGENT_ROLE": "ui"}):
@@ -222,8 +173,6 @@ class SupersedeFilingTests(UpkeepCase):
         self.assertNotIn("superseded_on", old)
         self.assertEqual(old["title"], "Throw meter position", "the rest of its front matter is kept")
         self.assertIn("24 px above", rbxvault.read(self.at("Throw meter position.md")))
-        out = self.vault("search", query="throw meter position HUD", shelf="yours", k=5)
-        self.assertNotIn("replaced by", out)
         self.vault("forget", title="Our way", scope="all")
         with open(os.path.join(self.notes, rbxnotes.SIDECAR), encoding="utf-8") as f:
             self.assertNotIn(vault_title, json.load(f))
@@ -235,8 +184,6 @@ class SupersedeFilingTests(UpkeepCase):
             self.vault("note", text="Round lantern buttons.", title="Lantern buttons", scope="game",
                        supersedes="Button shape")
             self.vault("forget", title="Lantern buttons", scope="game")
-            out = self.vault("search", query="buttons square outlined", shelf="yours", k=5)
-        self.assertNotIn("replaced by", out)
         with open(os.path.join(self.game_notes, rbxnotes.SIDECAR), encoding="utf-8") as f:
             self.assertEqual(json.load(f), {})
 
@@ -257,198 +204,6 @@ class SupersedeFilingTests(UpkeepCase):
         self.assertEqual(self.front(self.at("Server size.md"))["superseded_by"], "Server notes")
 
 
-# ------------------------------------------------------------------ search: keyword
-class KeywordSearchTests(UpkeepCase):
-    @classmethod
-    def setUpClass(cls):
-        guides.use_guides()  # some of these read real guide notes
-        super().setUpClass()
-
-    def test_superseded_ranks_below_its_replacement_and_says_so(self):
-        self.mine("Coin cap", "The coin cap per player is 500 coins in the shop economy.")
-        self.mine("Coin cap raised", "The coin cap per player is now 900 coins in the economy.",
-                  supersedes='"Coin cap"')  # as the exam builder writes it: only the newer note says so
-        out = self.vault("search", query="coin cap per player", shelf="yours", k=5)
-        self.assertIn("Coin cap raised", out)
-        self.assertLess(out.index("[yours] Coin cap raised"), out.index("[yours] Coin cap ›"))
-        old_line = next(l for l in out.splitlines() if "[yours] Coin cap ›" in l)
-        self.assertIn("(replaced by Coin cap raised)", old_line)
-        self.assertIn("[lesson", old_line, "the labels are still shown")
-        new_line = next(l for l in out.splitlines() if "[yours] Coin cap raised" in l)
-        self.assertNotIn("replaced by", new_line)
-
-    def test_superseded_ranks_below_even_when_it_matches_the_words_better(self):
-        # the old note holds more of the query's words than its replacement (review finding 1)
-        self.mine("Throw meter position", "The throw meter sits at the bottom centre of the HUD, 24 px above the safe "
-                  "area.")
-        self.mine("Throw meter v2", "The throw meter sits on the left edge of the screen now.",
-                  supersedes='"Throw meter position"')
-        for q in ("throw meter position HUD", "HUD throw meter safe area"):
-            out = self.vault("search", query=q, shelf="yours", k=5)
-            self.assertLess(out.index("[yours] Throw meter v2"), out.index("[yours] Throw meter position"), out)
-            hits = rbxvault._keyword_passages(q, ["yours"], 3, None, None)  # the Librarian's keyword lookup
-            titles = [h["title"] for h in hits]
-            self.assertLess(titles.index("Throw meter v2"), titles.index("Throw meter position"), q)
-
-    def test_superseded_by_on_the_old_note_alone_is_enough(self):
-        self.mine("Spawn rule", "Players spawn at the lantern shrine.", superseded_by='"Spawn rule two"')
-        self.mine("Spawn rule two", "Players spawn at the village gate.")
-        out = self.vault("search", query="where do players spawn", shelf="yours", k=5)
-        self.assertLess(out.index("Spawn rule two"), out.index("[yours] Spawn rule ›"))
-        self.assertIn("(replaced by Spawn rule two)", out)
-
-    def test_never_dropped_when_it_is_the_only_match(self):
-        self.mine("Torch fuel", "Torches burn kerosene for ninety seconds.", superseded_by="Lamp oil")
-        out = self.vault("search", query="torches kerosene", shelf="yours", k=5)
-        self.assertIn("[yours] Torch fuel", out)
-        self.assertIn("(replaced by Lamp oil)", out)
-
-    def test_the_replacement_is_fetched_into_the_old_notes_place(self):
-        # its words do not match the query, but it is the right answer (review finding 4)
-        self.mine("Throw meter position", "The throw meter sits at the bottom centre of the HUD, 24 px above the safe "
-                  "area.", superseded_by="Lamp layout")
-        self.mine("Lamp layout", "Everything on the left edge now.")
-        for n in range(6):
-            self.mine("Filler %d" % n, "The HUD shows a throw meter filler %d." % n)
-        out = self.vault("search", query="throw meter position HUD safe area", shelf="yours", k=4)
-        firsts = [l for l in out.splitlines() if l[:3] in ("1. ", "2. ", "3. ", "4. ", "5. ")]
-        self.assertEqual(len(firsts), 4, out)
-        self.assertTrue(firsts[0].startswith("1. [yours] Lamp layout"), out)
-        self.assertTrue(firsts[1].startswith("2. [yours] Throw meter position"), out)
-        self.assertIn("(replaced by Lamp layout)", firsts[1])
-
-    def test_an_old_note_whose_replacement_is_gone_stays_in_the_first_k(self):
-        self.mine("Throw meter position", "The throw meter sits at the bottom centre of the HUD, 24 px above the safe "
-                  "area.", superseded_by="Trashed note")
-        for n in range(6):
-            self.mine("Filler %d" % n, "The HUD shows a throw meter position filler %d." % n)
-        out = self.vault("search", query="throw meter position HUD safe area", shelf="yours", k=3)
-        firsts = [l for l in out.splitlines() if l[:3] in ("1. ", "2. ", "3. ", "4. ")]
-        self.assertEqual(len(firsts), 3, out)
-        self.assertTrue(firsts[2].startswith("3. [yours] Throw meter position"), out)
-
-    def test_game_notes_and_all_shelves(self):
-        self.mine("Lantern colour", "Lanterns glow warm yellow at night in the village.")
-        with self.in_project():
-            self.mine("Lantern colour here", "Lanterns glow cold blue at night in the village.",
-                      folder=self.game_notes, supersedes="Lantern colour")
-            out = self.vault("search", query="lanterns glow at night village", k=8, source="user,game")
-            self.assertLess(out.index("Lantern colour here"), out.index("[yours] Lantern colour ›"))
-            self.assertIn("(replaced by Lantern colour here)", out)
-            # over every shelf: the pair stays together, the replacement first
-            out = self.vault("search", query="lanterns glow at night village", k=3)
-        self.assertIn("[game] Lantern colour here", out)
-        self.assertNotIn("[yours] Lantern colour ›", out.split("[game] Lantern colour here")[0])
-
-    def test_a_vault_cache_from_before_the_labels_is_rebuilt(self):
-        # an updated app keeps the vault files' times: a cache signed the old way (version and file times only) must
-        # not be read as current (review finding 8)
-        h = hashlib.sha1(rbxpaths.VERSION.encode())
-        for p in rbxvault.note_files() + [os.path.join(rbxvault.KB, "SYMPTOMS.md"), os.path.abspath(rbxvault.__file__)]:
-            if os.path.exists(p):
-                st = os.stat(p)
-                h.update(f"{p}|{st.st_mtime_ns}|{st.st_size}".encode())
-        write(rbxvault.cache_path(), json.dumps({"sig": h.hexdigest(), "symptoms": [], "docs": [
-            {"title": "Label-less note", "path": "Label-less note.md", "tags": [], "tldr": "", "summary": "", "kb": 1,
-             "tf": {f: {} for f in rbxvault.FIELDS}, "len": {f: 0 for f in rbxvault.FIELDS}}]}))
-        idx = rbxvault.load_index()
-        self.assertNotIn("Label-less note", [d["title"] for d in idx["docs"]])
-        self.assertTrue(all("labels" in d and "links" in d for d in idx["docs"]))
-        self.assertEqual(rbxvault.load_index()["sig"], idx["sig"], "rebuilt once, then read")
-
-    def test_a_mark_names_one_note_not_every_note_of_that_title(self):
-        # the user's own note has a vault note's exact title; a newer note replaces the user's (review finding 7)
-        idx = rbxvault.load_index()
-        vt = next(d["title"] for d in idx["docs"] if len(d["title"].split()) >= 4 and d["tldr"])
-        q = " ".join(vt.split()[:6])
-        self.vault("note", title=vt, text="My own take on this topic for my game, short.", scope="all", force=True)
-        self.vault("note", title="My newer take", text="Totally different newer take on something else entirely.",
-                   scope="all", supersedes=vt, force=True)
-        self.assertEqual(self.front(self.at(vt + ".md"))["superseded_by"], "My newer take")
-        out = self.vault("search", query=q, shelf="all", k=8)
-        vault_line = next(l for l in out.splitlines() if "[vault] %s " % vt in l)
-        self.assertNotIn("replaced by", vault_line)
-        self.assertTrue(out.splitlines()[1].startswith("1. [vault] %s " % vt), out)
-        out = self.vault("search", query=q, shelf="yours", k=5)
-        self.assertIn("(replaced by My newer take)", next(l for l in out.splitlines() if "[yours] %s " % vt in l))
-        # the Librarian's lookup and the vault on its own agree
-        out = self.vault("search", query=q, shelf="vault", k=3)
-        self.assertNotIn("replaced by", out)
-        hits = rbxvault._keyword_passages(q, ["vault", "yours"], 3, None, None)
-        self.assertNotIn("replaced", next(h for h in hits if h["shelf"] == "vault" and h["title"] == vt)["text"])
-
-    def test_a_shipped_note_mark_in_the_sidecar_leaves_a_user_note_of_that_title(self):
-        self.mine("Spawn rule", "Players spawn at the lantern shrine.")
-        write(os.path.join(self.notes, rbxnotes.SIDECAR), json.dumps({"Spawn rule": {"by": "Our spawn", "date": "x"}}))
-        out = self.vault("search", query="where do players spawn shrine", shelf="yours", k=5)
-        self.assertIn("[yours] Spawn rule", out)
-        self.assertNotIn("replaced by", out)
-
-    def test_a_vault_search_reads_the_vault_index_once(self):
-        # review finding 11: the superseded check read and parsed the whole vault cache a second time
-        rbxvault.load_index()
-        idx = rbxvault.load_index()
-        title = next(d["title"] for d in idx["docs"] if "DataStore" in d["title"])
-        real = rbxvault.load_index
-        for marked in (False, True):
-            if marked:
-                write(os.path.join(self.notes, rbxnotes.SIDECAR), json.dumps({title: {"by": "Mine", "date": "x"}}))
-            with mock.patch.object(rbxvault, "load_index", side_effect=real) as loads:
-                out = self.vault("search", query="datastore session locking", shelf="vault")
-                self.assertEqual(loads.call_count, 1, "marked" if marked else "plain")
-                self.vault("search", query="datastore session locking", shelf="all")
-                self.assertEqual(loads.call_count, 2)
-            self.assertEqual("replaced by" in self.vault("search", query=title, shelf="vault"), marked, out)
-        # the maps over the whole vault are worked out once per loaded index, not per search
-        with mock.patch.object(rbxvault, "_sup_entries", wraps=rbxvault._sup_entries) as made:
-            rbxvault.superseded_for(idx, [], "")
-            rbxvault.superseded_for(rbxvault.load_index(), [], "")
-        self.assertEqual([c.args[1:] for c in made.call_args_list], [(), ()], "the vault's are kept")
-        self.assertIs(rbxvault._vault_by_title(idx), rbxvault._vault_by_title(idx))
-
-    def test_a_shipped_vault_note_marked_in_the_sidecar(self):
-        idx = rbxvault.load_index()
-        d = next(d for d in idx["docs"] if len(d["title"].split()) >= 3 and d["tldr"])
-        q = d["title"]
-        before = rbxvault.combined_search(q, ["vault"], 5)
-        self.assertIn("[vault] %s " % d["title"], before)
-        os.makedirs(self.notes, exist_ok=True)
-        with open(os.path.join(self.notes, rbxnotes.SIDECAR), "w", encoding="utf-8") as f:
-            json.dump({d["title"]: {"by": "My own note", "date": "2026-11-20"}}, f)
-        out = self.vault("search", query=q, shelf="vault", k=8)
-        line = next(l for l in out.splitlines() if "[vault] %s " % d["title"] in l)
-        self.assertIn("(replaced by My own note)", line)
-        first = [l for l in out.splitlines() if l[:3] in ("1. ", "2. ")]
-        self.assertFalse(any(d["title"] + " " in l for l in first[:1]), out)
-
-    def test_links_still_followed(self):
-        self.mine("Shop layout", "The shop layout puts the lantern stall first. See [[Lantern stall prices]].")
-        self.mine("Lantern stall prices", "Lantern stall prices: shop lantern layout costs ten coins.",
-                  superseded_by="Stall prices 2")
-        self.mine("Stall prices 2", "Prices moved to the market board.")
-        for n in range(4):
-            self.mine("Filler %d" % n, "The shop layout lantern stall filler %d text." % n)
-        out = self.vault("search", query="shop layout lantern stall", shelf="yours", k=6)
-        self.assertIn("Lantern stall prices", out)
-        self.assertIn("(replaced by Stall prices 2)", out)
-
-    def test_librarian_passages_say_it_was_replaced(self):
-        self.mine("Coin cap", "The coin cap per player is 500 coins in the shop economy.")
-        self.mine("Coin cap raised", "The coin cap per player is now 900 coins in the economy.",
-                  supersedes="Coin cap")
-        hits = rbxvault._keyword_passages("coin cap per player", ["yours"], 3, None, None)
-        titles = [h["title"] for h in hits]
-        self.assertLess(titles.index("Coin cap raised"), titles.index("Coin cap"))
-        old = next(h for h in hits if h["title"] == "Coin cap")
-        self.assertIn("replaced by 'Coin cap raised'", old["text"])
-        self.assertNotIn("replaced", hits[0]["text"])
-        [part] = rbxvault.lookup(["coin cap per player"], k=3)  # over every shelf: the replacement comes first
-        titles = [h["title"] for h in part["hits"]]
-        self.assertIn("Coin cap raised", titles)
-        self.assertNotIn("Coin cap", titles[:titles.index("Coin cap raised")])
-
-
-# ------------------------------------------------------------------ checks when a note is filed
 class FilingCheckTests(UpkeepCase):
     def test_same_title_is_not_filed_twice(self):
         self.vault("note", text="Menus fade in over a quarter second.", title="Menu motion", scope="all")

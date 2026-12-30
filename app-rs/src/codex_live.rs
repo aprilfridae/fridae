@@ -543,6 +543,7 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
     }
     let start_req_id = live.next_request();
     let started = paths::now_secs();
+    host.submitting();
     if live.write(&rpc_req(start_req_id, "turn/start", turn_params)).is_err() {
         return End { ended: true, ..Default::default() };
     }

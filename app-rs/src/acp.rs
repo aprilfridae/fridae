@@ -584,6 +584,7 @@ pub trait Host {
     fn heard(&mut self);
     fn taken(&mut self);
     fn activity(&mut self, long_tool: bool, tool_open: bool);
+    fn submitting(&mut self) {}
     fn began(&mut self);
     fn end(&mut self);
     fn stopped(&mut self) -> bool;
@@ -912,6 +913,7 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
     let began = SystemTime::now();
     let prompt = live.next_request();
     let text = first_prompt(text, spec.toolbox.as_ref(), !session.prompted.swap(true, Ordering::SeqCst));
+    c.host.submitting();
     if !c.send(&rpc_req(prompt, "session/prompt", json!({"sessionId": session.id, "prompt": [{"type": "text", "text": text}]}))) {
         return gone(&mut c, false);
     }

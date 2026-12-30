@@ -5290,3 +5290,99 @@ fn a_managers_command_goes_as_it_is_and_its_servers_are_ours_alone() {
     crate::manager::turn_off(&r.project);
     assert_eq!(mcp_servers(&a.id, "x", Some(&r.project), None, false)["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"], "");
 }
+
+#[test]
+fn native_delivery_distinguishes_a_missing_ack_from_an_unsent_request() {
+    let mut t = TurnEnd::default();
+    t.guarded = true;
+    assert!(t.may_fallback());
+    t.submitted = true;
+    assert!(!t.may_fallback(), "a write can succeed without an acknowledgement");
+    t.guarded = false;
+    assert!(t.may_fallback(), "preserve ordinary chat fallback");
+    t.began = true;
+    assert!(!t.may_fallback());
+}
+
+#[cfg(unix)]
+#[test]
+fn native_delivery_without_acknowledgement_on_kept_processes() {
+    fn disconnect<L: Kept>(a: &Arc<Agent>, launch: L, folder: &Path, early: bool) {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.current_dir(folder).args(["-c", r#"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) [ "$1" = early ] && exit 1; result='{"protocolVersion":1,"userAgent":"fake"}';;
+    *'"method":"thread/start"'*) result='{"thread":{"id":"t1"}}';;
+    *'"method":"session/new"'*) result='{"sessionId":"s1"}';;
+    *'"method":"turn/start"'*|*'"method":"session/prompt"'*|*'"type":"user"'*) echo action >> actions; exit 1;;
+    *) result='{}';;
+  esac
+  [ -z "$id" ] || printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+"#, "fixture", if early { "early" } else { "late" }]);
+        paths::own_group(&mut cmd);
+        let live = Live::start_as(cmd, "fixture".into(), launch.ai(), |_| false).unwrap();
+        live.set_in_turn(true);
+        let last = Mutex::new((Instant::now(), false, false));
+        let tp = TurnProc::on(&live);
+        let mut t = launch.turn(Run { a, live: &live, tp: &tp, text: "act", last: &last, first: true });
+        live.close();
+        assert!(!t.got_result && !t.began, "{}", launch.ai());
+        t.guarded = true;
+        assert_eq!(t.may_fallback(), early, "{}", launch.ai());
+    }
+    let folder = paths::test_dir("native-delivery").join(paths::random_hex(1));
+    fs::create_dir_all(&folder).unwrap();
+    for early in [true, false] {
+        let a = Agent::detached_for_test("native-delivery-codex", None);
+        disconnect(&a, codex_launch("fake".into(), json!({}), String::new(), String::new(), folder.clone(), None, None, None, None, vec![], false), &folder, early);
+        let a = Agent::detached_for_test("native-delivery-agy", None);
+        disconnect(&a, a.gemini_launch(Path::new("fake"), json!({}), String::new(), String::new(), &folder, None, None, None, None, false), &folder, early);
+    }
+    disconnect(&Agent::detached_for_test("native-delivery-claude", None), toolbox_claude_launch(), &folder, false);
+    assert_eq!(fs::read_to_string(folder.join("actions")).unwrap().lines().count(), 3);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn native_delivery_does_not_continue_an_uncertain_turn_or_resend_on_quota() {
+    for (kind, message) in [
+        ("claude", "Claude usage limit reached"),
+        ("chatgpt", "You’ve hit your usage limit."),
+        ("gemini", "Individual quota reached. Resets in 1h."),
+        ("opencode", "OpenCode Go weekly usage limit reached."),
+    ] {
+        for quota in [false, true] {
+            crate::accounts::stand_in(true, true);
+            let a = chat_on_first(&format!("native-delivery-{kind}-{quota}"));
+            a.lock().ai = Some(kind.to_owned());
+            a.send("one action", &Ask::default());
+            a.lock().overnight_until = paths::now_secs() + 600.;
+            let mut t = TurnEnd { guarded: true, submitted: true, got_result: quota, ..Default::default() };
+            if quota { a.record_result_failure(kind, message, &mut t); }
+            let stopped = a.turn_over_at(kind, &t);
+            a.after_turn(kind, t, "", Some((true, 0)), stopped);
+            assert!(a.lock().resent_for_test.is_empty(), "{kind}");
+            assert_eq!(a.lock().overnight_until, 0., "{kind}");
+            assert!(!a.busy(), "{kind}");
+            if !quota { assert!(a.last_error().contains("Delivery uncertain"), "{kind}"); }
+        }
+    }
+}
+
+#[test]
+fn native_delivery_reports_uncertainty_to_the_lead_even_on_exit_zero() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = crate::manager::tests::Rig::new("native-lost");
+    let j = r.start("Check", &[]);
+    let chat = get(&j.chat).unwrap();
+    let t = TurnEnd { guarded: true, submitted: true, ..Default::default() };
+    let stopped = chat.turn_over_at("claude", &t);
+    chat.after_turn("claude", t, "", Some((true, 0)), stopped);
+    let job = r.job(&j.id);
+    assert_eq!(job.state, crate::manager::FAILED);
+    assert!(job.note.contains("Delivery uncertain"), "{}", job.note);
+    assert_eq!(r.said_to(&j.chat).len(), 1);
+}
