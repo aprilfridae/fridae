@@ -583,6 +583,7 @@ pub trait Host {
     fn out(&mut self, out: Out);
     fn heard(&mut self);
     fn taken(&mut self);
+    fn guarded(&self) -> bool { false }
     fn activity(&mut self, long_tool: bool, tool_open: bool);
     fn submitting(&mut self) {}
     fn began(&mut self);
@@ -918,6 +919,7 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
         return gone(&mut c, false);
     }
     let mut t = Turn::new(&spec.rules.servers, spec.pictures.as_deref());
+    let mut activity = c.host.guarded().then(crate::cli_bot::progress::Activity::default);
     t.compacted = is_compact;
     if let Some(dir) = antigravity::conversation_dir(&spec.rules.agent_dir, &session.id) {
         c.host.out(Out::Helpers(dir.clone(), began));
@@ -971,7 +973,9 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
             c.host.activity(false, false);
             return End { background: t.tool_open(), ..End::default() };
         }
-        c.host.activity(t.long_open(), t.tool_open());
+        if activity.as_mut().is_none_or(|clock| m["method"] == "session/update" && clock.native("gemini", &m["params"]["update"])) {
+            c.host.activity(t.long_open(), t.tool_open());
+        }
     }
 }
 

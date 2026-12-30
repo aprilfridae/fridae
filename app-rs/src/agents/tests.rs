@@ -5386,3 +5386,58 @@ fn native_delivery_reports_uncertainty_to_the_lead_even_on_exit_zero() {
     assert!(job.note.contains("Delivery uncertain"), "{}", job.note);
     assert_eq!(r.said_to(&j.chat).len(), 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn native_quiet_answer_pauses_stall_and_poll_limits_until_answered() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = crate::manager::tests::Rig::new("native-quiet");
+    let a = get(&r.chat).unwrap();
+    let (mut child, _) = shell_with_grandchild();
+    let tp = a.set_turn_pid_for_test(child.id());
+    a.put_question(json!({"card":"q","state":"open","question":"Continue?"})).unwrap();
+    let old = Instant::now() - secs(3700);
+    a.lock().job_polls = Some(old);
+    let last = Arc::new(Mutex::new((old, false, true)));
+    let watch = {
+        let (a, tp, last) = (a.clone(), tp.clone(), last.clone());
+        thread::spawn(move || turn_proc::watch_stall_on(a, tp, last, true))
+    };
+    for _ in 0..100 {
+        if lock(&last).0 > old || tp.overpolled.get() || tp.stalled.get() { break; }
+        thread::sleep(millis(30));
+    }
+    let paused = lock(&last).0 > old && !tp.overpolled.get() && !tp.stalled.get();
+    a.set_question("q", "answered", json!({})).unwrap();
+    a.lock().job_polls = None;
+    lock(&last).0 = old;
+    for _ in 0..100 {
+        if tp.stalled.get() || tp.overpolled.get() { break; }
+        thread::sleep(millis(30));
+    }
+    tp.done.set(true);
+    watch.join().unwrap();
+    tp.end();
+    let _ = child.wait();
+    assert!(paused, "question must pause both guards");
+    assert!(tp.stalled.get(), "the guard must resume after the answer");
+}
+
+#[test]
+fn native_quiet_fallback_keeps_other_tools_open() {
+    for provider in ["gemini", "chatgpt"] {
+        let mut open = HashMap::new();
+        let mut event = |id: i32, done: bool, long: bool| {
+            let e = if provider == "gemini" {
+                json!({"step_update":{"step_type":"tool","step_index":id,"state":if done {"DONE"} else {"ACTIVE"}}})
+            } else {
+                json!({"type":if done {"item.completed"} else {"item.started"},"item":{"id":id.to_string()}})
+            };
+            fallback_tool_state(&mut open, provider, &e, !done, long)
+        };
+        assert_eq!(event(1, false, true), (true, true));
+        assert_eq!(event(2, false, false), (true, true));
+        assert_eq!(event(1, true, false), (false, true));
+        assert_eq!(event(2, true, false), (false, false));
+    }
+}

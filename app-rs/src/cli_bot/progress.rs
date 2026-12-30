@@ -129,6 +129,10 @@ impl Activity {
             }
             _ => return false,
         };
+        self.distinct(key)
+    }
+
+    fn distinct(&mut self, key: Value) -> bool {
         let hash = crate::agents::hash_text(&key.to_string());
         if !self.seen.insert(hash) {
             return false;
@@ -190,5 +194,180 @@ mod tests {
         assert!(clock.update(&tool));
         assert!(!clock.update(&json!({"sessionUpdate":"tool_call","status":"in_progress"})));
         assert!(!clock.update(&json!({"sessionUpdate":"usage_update","used":123})));
+    }
+}
+
+impl Activity {
+    /// Compare provider content and tool transitions, excluding timestamps and transport metadata.
+    pub(crate) fn native(&mut self, kind: &str, e: &Value) -> bool {
+        if e["isReplay"] == true {
+            return false;
+        }
+        let key = match kind {
+            "claude" => match e.text("type") {
+                "assistant" | "user" => {
+                    let items: Vec<_> = e["message"]
+                        .items("content")
+                        .filter_map(|v| {
+                            let kind = v.text("type");
+                            let value = match kind {
+                                "tool_use" => v.text("id"),
+                                "tool_result" => v.text("tool_use_id"),
+                                "thinking" | "text" => v.text(kind),
+                                _ => return None,
+                            };
+                            (!value.trim().is_empty()).then_some((kind, value))
+                        })
+                        .collect();
+                    if items.is_empty() {
+                        return false;
+                    }
+                    json!(items)
+                }
+                "stream_event" => {
+                    let event = &e["event"];
+                    match event.text("type") {
+                        "content_block_delta" => {
+                            let delta = &event["delta"];
+                            let (field, text) = ["text", "thinking", "partial_json"]
+                                .into_iter()
+                                .map(|key| (key, delta.text(key)))
+                                .find(|(_, text)| !text.trim().is_empty())
+                                .unwrap_or_default();
+                            if text.is_empty() {
+                                return false;
+                            }
+                            json!([event["index"], field, text])
+                        }
+                        "content_block_start" => {
+                            let block = &event["content_block"];
+                            if !matches!(block.text("type"), "tool_use" | "thinking" | "text") {
+                                return false;
+                            }
+                            json!([event["index"], block["type"], block["id"]])
+                        }
+                        _ => return false,
+                    }
+                }
+                _ => return false,
+            },
+            "chatgpt" if e["method"].is_string() => {
+                let p = &e["params"];
+                let method = e.text("method");
+                match method {
+                    "item/started" | "item/completed" if !p["item"].text("id").is_empty() => {
+                        json!([method, p["item"]["id"]])
+                    }
+                    "item/commandExecution/outputDelta"
+                    | "item/fileChange/outputDelta"
+                    | "item/agentMessage/delta"
+                    | "item/reasoning/summaryTextDelta"
+                    | "item/reasoning/textDelta"
+                        if !p.text("delta").trim().is_empty() =>
+                    {
+                        json!([method, p["itemId"], p["delta"]])
+                    }
+                    "item/mcpToolCall/progress" if !p.text("message").trim().is_empty() => {
+                        json!([method, p["itemId"], p["message"]])
+                    }
+                    _ => return false,
+                }
+            }
+            "chatgpt"
+                if matches!(e.text("type"), "item.started" | "item.completed")
+                    && !e["item"].text("id").is_empty() =>
+            {
+                json!([e["type"], e["item"]["id"]])
+            }
+            "gemini" if e["event"] == "step_update" => {
+                let step = &e["step_update"];
+                if !step["step_index"].is_number() || step.text("step_type").is_empty() {
+                    return false;
+                }
+                json!([
+                    step["step_index"],
+                    step["state"],
+                    step["text_delta"],
+                    step["tool_info"]["output"]
+                ])
+            }
+            "gemini" => return self.update(e),
+            "opencode" => {
+                let data = &e["data"];
+                let event = e.text("type");
+                match event {
+                    "session.text.delta" | "session.reasoning.delta"
+                        if !data.text("delta").trim().is_empty() =>
+                    {
+                        json!([event, data["id"], data["delta"]])
+                    }
+                    "session.text.ended"
+                    | "session.reasoning.ended"
+                    | "session.reasoning.completed"
+                        if !data.text("text").trim().is_empty() =>
+                    {
+                        json!([event, data["id"], data["text"]])
+                    }
+                    "session.tool.input.started"
+                    | "session.tool.called"
+                    | "session.tool.success"
+                    | "session.tool.failed"
+                    | "permission.asked"
+                        if !data.text("id").is_empty() =>
+                    {
+                        json!([event, data["id"]])
+                    }
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        };
+        self.distinct(key)
+    }
+}
+
+#[test]
+fn native_quiet_uses_distinct_provider_progress_not_replays() {
+    for (provider, event, noise) in [
+        (
+            "claude",
+            json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"text":"building"}}}),
+            json!({"type":"system","subtype":"api_retry"}),
+        ),
+        (
+            "chatgpt",
+            json!({"method":"item/commandExecution/outputDelta","params":{"itemId":"a","delta":"built"}}),
+            json!({"method":"item/commandExecution/outputDelta","params":{}}),
+        ),
+        (
+            "gemini",
+            json!({"sessionUpdate":"tool_call","toolCallId":"x","status":"in_progress"}),
+            json!({"sessionUpdate":"usage_update","used":400}),
+        ),
+        (
+            "opencode",
+            json!({"type":"session.text.delta","data":{"delta":"working"}}),
+            json!({"type":"heartbeat","data":{"sessionID":"s"}}),
+        ),
+    ] {
+        let mut clock = Activity::default();
+        assert!(clock.native(provider, &event), "{provider}");
+        let mut again = event.clone();
+        again["timestamp"] = json!(12345);
+        assert!(!clock.native(provider, &again), "replay from {provider}");
+        assert!(!clock.native(provider, &noise), "noise from {provider}");
+        assert!(!clock.native(provider, &Value::Null));
+    }
+}
+
+#[test]
+fn native_quiet_malformed_claude_chunks_are_not_progress() {
+    let mut clock = Activity::default();
+    for event in [
+        json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"timestamp":5}}}),
+        json!({"type":"stream_event","event":{"type":"content_block_start","content_block":{}}}),
+        json!({"type":"assistant","message":{"content":[{"type":"text","text":""}]}}),
+    ] {
+        assert!(!clock.native("claude", &event), "{event}");
     }
 }

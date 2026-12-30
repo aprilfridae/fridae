@@ -551,6 +551,7 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
     host.out(Out::Model("ChatGPT".to_string()));
     let mut active_model = spec.model.clone();
     let mut stream = StreamTurn::default();
+    let mut activity = host.guarded().then(crate::cli_bot::progress::Activity::default);
     let mut active_turn: Option<String> = None;
     let begun = |turn: &Value, host: &mut dyn Host, active_turn: &mut Option<String>| {
         if let Some(tid) = turn.str("id").nonempty() {
@@ -612,6 +613,9 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
                 if params.str("threadId").is_some_and(|id| id != thread_id) {
                     continue;
                 }
+                if activity.is_some() && let (Some(active), Some(id)) = (active_turn.as_deref(), params.str("turnId")) && id != active {
+                    continue;
+                }
                 if method == "turn/started" {
                     begun(&params["turn"], host, &mut active_turn);
                     continue;
@@ -625,7 +629,9 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
                 }
                 if matches!(method, "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" | "item/mcpToolCall/progress") {
                     host.heard();
-                    host.activity(stream.has_long_tool(), stream.open_count() > 0);
+                    if activity.as_mut().is_none_or(|clock| clock.native("chatgpt", &msg)) {
+                        host.activity(stream.has_long_tool(), stream.open_count() > 0);
+                    }
                     continue;
                 }
                 if method == "model/rerouted"
@@ -645,6 +651,8 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
                     host.out(Out::Model(model));
                 }
                 let (outs, is_done) = stream.feed(method, params, &mut prev_totals);
+                // Completion can close a tool without producing any visible output.
+                let advances = activity.as_mut().map_or(!outs.is_empty(), |clock| clock.native("chatgpt", &msg));
                 if !outs.is_empty() {
                     host.heard();
                     for o in outs {
@@ -654,6 +662,8 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
                         };
                         host.out(o);
                     }
+                }
+                if advances {
                     host.activity(stream.has_long_tool(), stream.open_count() > 0);
                 }
                 if is_done {
@@ -727,13 +737,16 @@ mod tests {
         heard: bool,
         taken: bool,
         stopped: bool,
+        guarded: bool,
+        progress: Vec<bool>,
     }
 
     impl Host for RecHost {
         fn out(&mut self, out: Out) { self.outs.push(out); }
         fn heard(&mut self) { self.heard = true; }
         fn taken(&mut self) { self.taken = true; }
-        fn activity(&mut self, _long_tool: bool, _tool_open: bool) {}
+        fn guarded(&self) -> bool { self.guarded }
+        fn activity(&mut self, _long_tool: bool, tool_open: bool) { self.progress.push(tool_open); }
         fn began(&mut self) {}
         fn end(&mut self) {}
         fn stopped(&mut self) -> bool { self.stopped }
@@ -852,6 +865,11 @@ while IFS= read -r line; do
       printf '{"id":%s,"result":{"turn":{"id":"tu-1"}}}\n' "$id"
       printf '{"method":"turn/started","params":{"threadId":"th-1","turn":{"id":"tu-1","status":"inProgress"}}}\n'
       printf '{"method":"item/started","params":{"threadId":"th-1","turnId":"tu-1","item":{"id":"cmd-1","type":"commandExecution","command":"echo wait"}}}\n'
+      printf '{"method":"item/commandExecution/outputDelta","params":{"threadId":"th-1","turnId":"old","itemId":"cmd-1","delta":"stale"}}\n'
+      for i in 1 2; do
+        printf '{"method":"item/commandExecution/outputDelta","params":{"threadId":"th-1","turnId":"tu-1","itemId":"cmd-1","delta":"working"}}\n'
+      done
+      printf '{"method":"item/completed","params":{"threadId":"th-1","turnId":"tu-1","item":{"id":"cmd-1","type":"commandExecution","command":"echo wait"}}}\n'
       ;;
     *'"method":"turn/steer"'*)
       id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -893,8 +911,9 @@ done
             }
             false
         });
-        let mut host = RecHost::default();
+        let mut host = RecHost { guarded: true, ..Default::default() };
         let end = turn(&live, &spec, None, "hello", None, &[], &mut host);
+        assert_eq!(host.progress, [true, true, false, false, false], "tool start, fresh output, silent close, message delta and message completion");
         assert!(steer_thread.join().unwrap(), "mid-turn steer succeeded");
         assert!(!end.ended && end.rejected_steers.is_empty());
         assert!(host.outs.iter().any(|o| matches!(o, Out::Conversation(id) if id == "th-1")));

@@ -1527,6 +1527,15 @@ pub fn steer_ready(agent_id: &str) -> bool {
     active().as_ref().and_then(|a| a.get(agent_id).cloned()).is_some_and(|me| takes_steer(&me))
 }
 
+fn exclusive_server_pid(me: &Active, conn: &Conn) -> Option<u32> {
+    if active().as_ref()?.values().any(|other| other.dir == me.dir && !std::ptr::eq(other.as_ref(), me)) {
+        return None;
+    }
+    let servers = lock(&SERVERS);
+    let server = servers.get(&me.dir)?;
+    (server.port == conn.port && server.auth == conn.auth).then(|| server.child.id())
+}
+
 fn takes_steer(me: &Active) -> bool {
     me.prompted.get() && !me.done.get() && !me.cancelled.get() && !me.killed.get() && lock(&me.session).is_some()
 }
@@ -1845,8 +1854,19 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
     }
     let mut turn = Turn::new(&spec.agent_id, &spec.servers, spec.model.clone());
     turn.compact_only = compact_only;
+    let mut activity = me.guarded.then(crate::cli_bot::progress::Activity::default);
     let (mut asked, mut progress, mut queued) = (HashSet::new(), Instant::now(), VecDeque::new());
     let ended = loop {
+        if let Some(clock) = &mut activity {
+            let limit = if turn.working() { paths::STALL_WORKING } else { paths::STALL };
+            // OpenCode shares a process per account. Never credit another chat's build.
+            let pid = if turn.working() && progress.elapsed() >= limit / 2 {
+                exclusive_server_pid(me, &conn)
+            } else { None };
+            if clock.keep_alive(&spec.agent_id, pid.unwrap_or_default(), pid.is_some(), progress.elapsed(), limit) {
+                progress = Instant::now();
+            }
+        }
         if paths::stalled(progress.elapsed(), turn.waiting_long(), turn.working()) {
             break give_up(&conn, &session, me, &paths::stall_message());
         }
@@ -1870,7 +1890,7 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
                 None => break give_up(&conn, &session, me, "The connection to OpenCode was lost and could not be restored, so Fridae ended the turn."),
             },
         };
-        if e["data"]["sessionID"] == session.as_str() {
+        if e["data"]["sessionID"] == session.as_str() && activity.as_mut().is_none_or(|clock| clock.native("opencode", &e)) {
             progress = Instant::now();
         }
         let step = turn.feed(&session, &e);
