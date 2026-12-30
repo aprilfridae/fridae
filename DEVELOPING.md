@@ -2233,8 +2233,7 @@ on Claude's default). Every writer is sent the text with keys masked (`mask`). G
 servers, nothing allowed beyond what Ask me allows, the text through its input, read by the AI's own parser
 (`printed_reply`), never carried on by any chat. OpenCode: `opencode::write_only` on the chat's model. What a writer
 that saw the conversation itself wrote is masked like the text (`mask`). The OpenCode plan's models no longer write
-hand-over summaries; they still answer the swarm Librarian and skill advice (`compact::tries`, `opencode_once`,
-`skill_advice`).
+hand-over summaries.
 The `--safe-mode` text command: `claude -p --safe-mode --model <m> --tools "" --no-session-persistence
 --strict-mcp-config --disable-slash-commands --setting-sources "" --output-format json`, the text through its
 input, in the writers' folder. `--safe-mode` keeps CLAUDE.md, skills, plugins, hooks and the user's other
@@ -2262,8 +2261,8 @@ back** (`tidy`): square brackets become round ones and a line that repeats one o
 dropped, so a summary cannot close the frame or pose as the user's next message; then it is cut to its room.
 The step and one line in the Guide say who writes it.
 
-**The session that only writes** (`opencode::write_only`, on Fridae's own server, never the user's OpenCode; a chat
-on OpenCode's summary, the Librarian and skill advice):
+**The session that only writes** (`opencode::write_only`, on Fridae's own server, never the user's OpenCode; used for
+summary writing):
 one rule, "deny everything" (a denied tool is not offered, so the model has no tools); no tool servers, no
 environment for commands, no standing instructions; in the writers' folder (`compact::folder`:
 `<app data>/Fridae/writers`, outside OpenCode's store, in `paths::app_protected()`); the rules are read

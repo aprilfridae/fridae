@@ -16,3 +16,4 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 
 - 2026-12-29 — Use short, directly read Markdown files. Keep personal data and backups outside Git. Export before switching readers because the old database and Markdown can hold different information.
 - 2026-12-29 — Retire automatic learning and skill upkeep. Keep explicit skill creation, undo, archive restore and job verification independent so a normal turn cannot trigger a memory review.
+- 2026-12-30 — Remove the Librarian subprocess and its batch lookup command with the last reviewer gone. Keep chat search, compaction and explicit skill tools separate.

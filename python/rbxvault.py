@@ -643,7 +643,6 @@ def _loopback():
         import urllib.request
         _LOOPBACK = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     return _LOOPBACK
-LOOKUP_K, LOOKUP_MAX, LOOKUP_CHARS = 3, 6, 600
 NOTE_ACTIONS, POINTER_AT, POINTERS = ("note", "notes", "forget", "rule_edit", "upkeep"), 0.5, 2
 
 def size_text(n):
@@ -1680,87 +1679,6 @@ def rag_search(q, shelves, k, filters=None):
         _close_quietly(e)
         return None
 
-
-# ------------------------------------------------------------------ Librarian lookup & dispatch
-def replaced_mark(replaced):
-    return "(Outdated: replaced by '%s'; prefer that note.) " % replaced if replaced else ""
-
-def _cut(text, n=LOOKUP_CHARS):
-    text = " ".join(text.split())
-    return text if len(text) <= n else text[:n - 1].rsplit(" ", 1)[0] + "…"
-
-def _rag_passages(end, q, shelves, k):
-    try:
-        hits = _rag_hits(end, q, shelves, k)
-    except Exception as e:
-        _close_quietly(e)
-        return None
-    out = []
-    for hit in (hits or [])[:k]:
-        if isinstance(hit, dict) and hit.get("shelf") in KNOWLEDGE and hit.get("title"):
-            text = hit.get("text") if isinstance(hit.get("text"), str) else ""
-            lines = passage(text, LOOKUP_CHARS) if text.strip() else []
-            if lines:
-                title = _team_label(hit["title"]) if hit["shelf"] == "team" else str(hit["title"])
-                replaced = hit.get("replaced_by") if isinstance(hit.get("replaced_by"), str) else None
-                out.append({"shelf": hit["shelf"], "title": title, "heading": str(hit.get("heading") or ""),
-                            "text": replaced_mark(replaced) + " ".join(lines)})
-    return out or None
-
-def _keyword_passages(q, shelves, k, idx, docs):
-    terms, info = query_terms(q), {}
-    pool, _ = _keyword_pool(q, shelves, k, idx, docs, info=info)
-    out = []
-    for _, shelf, d in pool:
-        mark = replaced_mark(replaced_by(info.get("sup"), d))
-        if shelf == "vault":
-            bullets, _ = tldr_parts(d)
-            try:
-                lines = snippet(split_front(read(os.path.join(kb_dir(), d["path"])))[1], terms, n=3, width=200)
-            except (OSError, UnicodeDecodeError):
-                lines = []
-            out.append({"shelf": "vault", "title": d["title"], "heading": "",
-                        "text": mark + _cut(" ".join([b[2:] if b.startswith("- ") else b for b in bullets[:2]] + lines))})
-            continue
-        try:
-            p = parse_sections(_reader_text(d))
-        except (OSError, UnicodeDecodeError):
-            continue
-        s = p["sections"][d["i"]] if d["i"] < len(p["sections"]) else None
-        if s:
-            lines = snippet(p["body"][s["start"]:s["own_end"]], terms, n=4, width=200)
-            out.append({"shelf": shelf, "title": d["title"] if shelf == "guides" else d.get("label") or d["title"],
-                        "heading": d["heading"], "text": mark + _cut(" ".join(lines))})
-    return out
-
-def _lookup_one(q, shelves, k, end, corpora):
-    hits = _rag_passages(end, q, shelves, k) if end else None
-    if hits is not None:
-        return {"query": q, "via": "rag", "hits": hits}
-    return {"query": q, "via": "keyword", "hits": _keyword_passages(q, shelves, k, *corpora())}
-
-def lookup(queries, k=LOOKUP_K):
-    queries = [" ".join(str(q).split()) for q in queries if str(q).strip()][:LOOKUP_MAX]
-    if not queries:
-        return []
-    k, shelves, end = max(1, min(int(k), 8)), [s for s in KNOWLEDGE if s != "game" or project_dir()], rag_endpoint()
-    loaded, lock = {}, threading.Lock()
-
-    def corpora():
-        with lock:
-            if not loaded:
-                loaded["idx"], loaded["docs"] = (load_index() if has_guides() else None), section_corpus()
-            return loaded["idx"], loaded["docs"]
-
-    def one(q):
-        try:
-            return _lookup_one(q, shelves, k, end, corpora)
-        except Exception as e:
-            return {"query": q, "via": "", "hits": [], "error": "%s: %s" % (type(e).__name__, e)}
-
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=len(queries)) as ex:
-        return list(ex.map(one, queries))
 
 def _list(folder):
     kb = kb_dir()
