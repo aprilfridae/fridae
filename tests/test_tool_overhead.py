@@ -27,7 +27,7 @@ class ToolOverhead(unittest.TestCase):
         data = catalog(False)
         self.assertLessEqual(len(data), 12000)
         names = {t["name"] for t in json.loads(data)["tools"]}
-        self.assertTrue({"rbx_vault", "rbx_skill", "rbx_board", "rbx_codemap"} <= names)
+        self.assertTrue({"rbx_skill", "rbx_board", "rbx_codemap"} <= names)
         self.assertFalse(names & rbxkit_mcp.ROBLOX_TOOLS)
         self.assertFalse(names & rbxkit_mcp.SHORTS_TOOLS)
 

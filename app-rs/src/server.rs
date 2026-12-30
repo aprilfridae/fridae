@@ -586,14 +586,12 @@ fn view(path: &str, url: &str) -> Option<Value> {
         "/api/manager" => crate::manager::api_get(),
         "/api/bots" => crate::bots::api_get(),
         "/api/agy-fast" => crate::agy_fast::status(),
-        "/api/knowledge-graph" => crate::knowledge_graph::graph(),
         "/api/skills" => crate::skills::api_get(),
         "/api/remote/host" => crate::remote_host::api_get(),
         "/api/remote/asks" => crate::remote_host::asks_waiting(),
         "/api/remote/machines" => crate::remote_client::api_machines(),
         "/api/mentions" => mentions(&qp(url, "path")),
         "/api/chat-usage" => usage::chat_total(&qp(url, "chat")),
-        "/api/knowledge-note" => crate::knowledge_graph::note(&qp(url, "path")),
         "/api/notes" => crate::notes::info(&qp(url, "path")),
         "/api/chat-page" => {
             let offset = |key| q_opt(key).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
@@ -625,7 +623,6 @@ fn view(path: &str, url: &str) -> Option<Value> {
         "/api/agy-swarm" => crate::agy_helpers::swarm_api(&qp(url, "chat")),
         "/api/review" => needs_of(&qp(url, "path")),
         "/api/reviews" => all_needs(),
-        "/api/rag/status" => crate::rag::status(rc::query_param(url, "mode")),
         "/api/stt" => crate::stt::status(),
         "/api/tts" => crate::tts::status(),
         "/api/tts/elevenlabs" => crate::tts::elevenlabs_get(),
@@ -841,14 +838,10 @@ fn learning_post(path: &str, body: &Value) -> Option<Value> {
 }
 // end of the learning loop routes
 
-/// The message box's "@" list: `{files, notes}`. Files only for a project the app knows (never any folder a page
-/// names), as paths inside it; notes as `{title, path, category}` from the Knowledge map.
+/// The @ picker lists only files under a known project. Chat links come from the UI.
 fn mentions(project: &str) -> Value {
     let files = if !project.is_empty() && projects::known(project) { crate::codemap::files(project, crate::codemap::LIST_MOST) } else { Vec::new() };
-    let graph = crate::knowledge_graph::graph();
-    let notes: Vec<Value> = graph.items("notes").filter(|n| n["kind"] != "skill")
-        .map(|n| json!({"title": n["title"], "path": n["path"], "category": n["category"]})).collect();
-    json!({"files": files, "notes": notes})
+    json!({"files": files})
 }
 
 /// Close the app and let the updater script swap the new version in.
@@ -949,8 +942,6 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/shorts-panel" => paths::set_shorts_panel(body),
         "/api/remote/host" => crate::remote_host::api_post(body),
         "/api/remote/answer" => crate::remote_host::answer_asker(body),
-        "/api/rag/mode" => crate::rag::choose(body),
-        "/api/rag/setup" => crate::rag::setup(body),
         "/api/stt/setup" => crate::stt::setup(),
         "/api/transcribe" => crate::stt::transcribe(body.text("data")),
         "/api/tts/setup" => match body.str("engine") {
@@ -966,7 +957,6 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
             Some(_) => err_json("Unknown voice engine."),
         },
         "/api/tts/elevenlabs" => crate::tts::elevenlabs_post(body),
-        "/api/rag/test" => crate::rag::test_query(body),
         "/api/marketplace" => crate::skill_marketplace::handle_post(body),
         "/api/learning/settings" => paths::set_learning_settings(body),
         "/api/grok-cards" => match target {
@@ -982,7 +972,6 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/promo-styles" => promo_tab::styles(),
         "/api/first-run" => first_run::finish(),
         "/api/diagnostic" => diag::report(),
-        "/api/rag/rebuild" => crate::rag::rebuild(),
         "/api/send" => {
             // Stale clients must not send a retired browser request to a native CLI.
             if retired_browser_request(body) {
@@ -1011,7 +1000,6 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/multi-send" => crate::multi_send::handle(body),
         "/api/compact" => target.map_or_else(gone, |a| ok_err(a.compact("manual"))),
         "/api/notes-open" => ok_if(crate::notes::open(&text_of("scope"), &text_of("path"))),
-        "/api/knowledge-open" => crate::knowledge_graph::open(&text_of("path")),
         "/api/changes/revert" | "/api/changes/put-back" => {
             let chat = text_of("chat");
             crate::orchestrator::EFFECTS.await_pending(&chat);
@@ -1978,7 +1966,6 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/remote/pair"
             | "/api/remote/ask"
             | "/api/remote/ask-wait"
-            | "/api/rag/rebuild"
             | "/api/learning/synthesize"
             | "/api/pick-files"
             | "/api/chat-import"
@@ -2056,14 +2043,14 @@ pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) 
     let url = format!("http://127.0.0.1:{local_port}/?t={token}");
     let watchers: &[fn()] = if cfg!(feature = "window") {
         &[
-            textures::watch, promo::watch, crate::shorts_publish::watch, crate::shorts_guides::watch, crate::limits::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
+            textures::watch, promo::watch, crate::shorts_publish::watch, crate::shorts_guides::watch, crate::limits::watch, crate::skills::upkeep_watch,
             || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby, agents::ask_what_claude_knows,
         ]
     } else {
         // Headless server skips desktop-only Roblox Studio & clipboard polling threads,
         // while keeping promo/Shorts card & guide receipt watching active so LAN clients see updates live.
         &[
-            promo::watch, crate::shorts_publish::watch, crate::shorts_guides::watch, crate::limits::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
+            promo::watch, crate::shorts_publish::watch, crate::shorts_guides::watch, crate::limits::watch, crate::skills::upkeep_watch,
             || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby, agents::ask_what_claude_knows,
         ]
     };
@@ -2099,6 +2086,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mentions_never_search_personal_notes_or_unlisted_folders() {
+        for path in ["", "/no-such-project"] {
+            assert_eq!(mentions(path), json!({"files": []}));
+        }
+    }
+
+    #[test]
     fn a_page_can_ask_to_interrupt_a_busy_chat() {
         assert!(build_ask(&json!({"text": "hi", "steer": true, "interrupt": true})).interrupt);
         assert!(!build_ask(&json!({"text": "hi", "steer": true})).interrupt, "only when it is asked for");
@@ -2108,7 +2102,7 @@ mod tests {
     fn calls_that_wait_long_get_their_own_thread_and_quick_ones_share_the_pool() {
         for url in ["/api/events/stream", "/api/events?after=3&wait=20", "/mcp", "/m/x", "/api/git", "/api/github/repos",
                     "/api/marketplace?refresh=1", "/api/remote/ask", "/api/remote/ask-wait", "/api/remote/pair",
-                    "/api/remote/discover", "/api/rag/rebuild", "/api/learning/synthesize", "/api/pick-files"] {
+                    "/api/remote/discover", "/api/learning/synthesize", "/api/pick-files"] {
             assert!(is_long_lived_route(url), "{url}");
         }
         for url in ["/api/status", "/api/send", "/api/stop", "/api/history?id=c1", "/api/settings-start", "/api/remote/machines"] {

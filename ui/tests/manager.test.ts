@@ -278,3 +278,26 @@ test("a job on another computer: its chat is this page's own, one it reaches, or
   managers.set({});
   store.set({ hereId: "", machines: [] });
 });
+
+import { attentionRows, explain } from "../src/manager/supervision";
+
+test("Jobs separates CI and lead review from ordinary queueing",()=>{
+  const check=job("j1","working",{title:"Run tests",verification:{state:"ci",number:42}});
+  const next=job("j2","waiting",{after:["j1"],chat:""});
+  const why=(parent:Job)=>explain(inOrder([next,parent],[]).find(r=>r.job===next)!,[next,parent]);
+  assert.match(why(check).words,/CI.*#42/);
+  assert.equal(why(check).target,"c-j1");
+  assert.match(why({...check,state:"done",checked:false,verification:{state:"passed"}}).words,/review/i);
+  assert.match(why({...check,state:"done",checked:true,verification:{state:"passed"}}).words,/free/);
+  assert.match(why({...check,state:"failed"}).words,/failed/i);
+  assert.match(why({...check,id:"missing"}).words,/missing/i);
+});
+
+test("attention shows actionable work across Bots, hides successes and never copies private answers",()=>{
+  const one=manager([job("j1","needs"),job("j2","done")],{asks:[ask("secret-card",{kind:"secret",name:"hidden",question:"hidden"})]});
+  const two=manager([job("j3","waiting",{far:{name:"Laptop",asleep:true}}),job("j4","working"),job("j5","failed")],{key:"/other",project:"/other",chat:"other"});
+  const rows=attentionRows([one,two],[]);
+  assert.deepEqual(rows.map(x=>x.job.id).sort(),["j1","j3","j5"]);
+  assert.ok(!rows[0].info.words.includes("hidden"));
+  assert.match(rows.find(x=>x.job.id==="j3")!.info.words,/Laptop.*reconnect/);
+});

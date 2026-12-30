@@ -14,6 +14,7 @@ import { askBots, bots, connectorMessage, serviceSays, type Bots, type Service }
 import { CliBots } from "./CliBots";
 import { OtherBots } from "./OtherBots";
 import "./bot.css";
+import { RequestLimits } from "./RequestLimits";
 
 const AIS = ["claude", "chatgpt", "gemini", "opencode", "cursor"];
 
@@ -21,7 +22,7 @@ export function BotSettings() {
   const b = bots.use();
   useEffect(() => { void askBots(); }, []);
   if (!b) return <div class="sg-list"><DotRow dot="" name="Grok Bot"><small>{b === null ? "Checking…" : "Update fridae on this computer to connect it."}</small></DotRow></div>;
-  return <><Start b={b} /><All b={b} />{b.services.every((s) => s.tools !== undefined) && <><OtherBots b={b} /><CliBots b={b} /></>}<List /></>;
+  return <><Start b={b} /><All b={b} />{b.services.every((s) => s.tools !== undefined) && <><OtherBots b={b} /><CliBots b={b} /></>}<List /><RequestLimits /></>;
 }
 
 /** Whether projects start with a Bot, and who runs a new one. */

@@ -48,7 +48,7 @@ class UpkeepCase(unittest.TestCase):
         os.makedirs(os.path.join(self.project, ".fridae"))
         for p in (mock.patch.object(rbxpaths, "HOME_DIR", self.home), mock.patch.object(rbxpaths, "WORK", self.work),
                   mock.patch.dict(os.environ, {"RBXKIT_PROJECT": "", "RBXKIT_AGENT_NAME": "Librarian",
-                                               "RBXKIT_AGENT_ROLE": "", "FRIDAE_RAG_FILE": ""})):
+                                               "RBXKIT_AGENT_ROLE": ""})):
             p.start()
             self.addCleanup(p.stop)
         self.notes = os.path.join(self.home, "Knowledge")  # the user's notes for everything
@@ -448,27 +448,6 @@ class KeywordSearchTests(UpkeepCase):
         self.assertNotIn("Coin cap", titles[:titles.index("Coin cap raised")])
 
 
-# ------------------------------------------------------------------ search: the knowledge index's hit lines
-class RagLineTests(UpkeepCase):
-    def test_rag_hit_lines_show_the_replacement(self):
-        from tests.test_rag_vault import StubRag, hit_for
-        old = self.mine("Coin cap", "## Cap\n\nThe coin cap per player is 500 coins.")
-        new = self.mine("Coin cap raised", "## Cap\n\nThe coin cap per player is 900 coins.", supersedes="Coin cap")
-        marked = self.mine("Spawn", "## Where\n\nPlayers spawn at the shrine.", superseded_by="Spawn two")
-        hits = [dict(hit_for("yours", "Coin cap raised", new, "Cap")),
-                dict(hit_for("yours", "Coin cap", old, "Cap"), replaced_by="Coin cap raised"),
-                dict(hit_for("yours", "Spawn", marked, "Where"))]
-        stub = StubRag(self, hits)
-        path = os.path.join(self.tmp, "endpoint.json")
-        write(path, json.dumps({"url": stub.url, "token": "t"}))
-        with mock.patch.dict(os.environ, {"FRIDAE_RAG_FILE": path}):
-            out = self.vault("search", query="coin cap", shelf="yours", k=5)
-        lines = out.splitlines()
-        self.assertIn("(replaced by Coin cap raised)", next(l for l in lines if l.startswith("2. ")))
-        self.assertNotIn("replaced by", next(l for l in lines if l.startswith("1. ")))
-        self.assertIn("(replaced by Spawn two)", next(l for l in lines if l.startswith("3. ")))
-
-
 # ------------------------------------------------------------------ checks when a note is filed
 class FilingCheckTests(UpkeepCase):
     def test_same_title_is_not_filed_twice(self):
@@ -632,6 +611,8 @@ class SweepTests(UpkeepCase):
         self.assertEqual(res["path"], os.path.join(self.notes, ".upkeep", "2026-11-24.md"))
         self.assertEqual(self.snapshot(), before, "the sweep never changes a note")
         text = rbxvault.read(res["path"])
+        self.assertNotIn("rbx_vault", text)
+        self.assertIn("PROJECT.md", text)
         sections = {}
         cur = None
         for line in text.splitlines():

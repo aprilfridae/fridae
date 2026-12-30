@@ -66,12 +66,11 @@ const LazyComputersToolsPage = lazyPage(async () => {
 });
 
 const LazyMemoryPage = lazyPage(async () => {
-  const [{ AboutYou }, { Learning }, { SkillsCleanup }, { History }, { Rag }, { Chats }, { MemoryPanel }] = await Promise.all([
+  const [{ AboutYou }, { Learning }, { SkillsCleanup }, { History }, { Chats }, { MemoryPanel }] = await Promise.all([
     import("./AboutYou"),
     import("./Learning"),
     import("./SkillsCleanup"),
     import("./History"),
-    import("./Rag"),
     import("./Chats"),
     import("./MemoryPanel"),
   ]);
@@ -87,7 +86,6 @@ const LazyMemoryPage = lazyPage(async () => {
       <Group id="st-adv-memory" title="History and storage">
         <Fold title="Memory and skill changes"><History /></Fold>
         <Fold title="Saved chats and compaction"><Chats /></Fold>
-        <Fold title="Search index"><Rag /></Fold>
         <Fold title="Skills cleanup" id="st-cleanup"><SkillsCleanup /></Fold>
       </Group>
     </>;

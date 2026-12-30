@@ -124,12 +124,13 @@ const LONG_CALLS_PROMPT: &str = include_str!("../text/long_calls.txt");
 const AUTOPILOT_PROMPT: &str = include_str!("../text/autopilot.txt");
 const FULL_PROMPT: &str = include_str!("../text/full.txt");
 const OVERNIGHT_PROMPT: &str = include_str!("../text/overnight.txt");
+pub(crate) const JOB_NOTES_PROMPT: &str = "Read PROJECT.md in the active checkout if present. Use memory_file action read with scope job for this job's private Markdown notes on resume. When continuity is needed, save the last verified result, blocker and next step with the revision you read. Keep within 20 lines and 2 KiB. Preserve manual edits. Never copy personal preferences or secrets.";
+
 /// Standing guidance appended to top-level chats so users can call any Fridae feature in plain English or via /command.
 const FEATURES_PROMPT: &str = "\n\n## Fridae Features (Plain English & /commands)\n\
 Keep regular project chats simple, natural, and back-and-forth. Whenever the user asks for any Fridae capability in plain English OR with a `/command`, act on it immediately:\n\
 - **Swarm (`/swarm` or \"swarm this\", \"do these in parallel\"):** For parallel coding in a Git project, use Fridae MCP `worktree_swarm` action `start` with one title and message per task, then `wait` with the returned swarmId until done. Review the worker reports and files, integrate the intended edits into your checkout and test. If isolated worktrees were requested and unavailable, explain why without starting shared workers. For other parallel work use native subagents.\n\
-- **Permanent Memory (`/remember` or \"remember this\", \"note that...\", dropping random tidbits/facts/decisions):** Immediately save and organize it into Fridae's Knowledge Vault with `rbx_vault` (`action: \"note\"`) in the right category/project note (never store raw secrets/passwords).\n\
-- **Memory & History Recall (`/recall` or \"what did we decide\", \"check past chats/notes\"):** Search `rbx_vault` (`action: \"search\"`) and past chats (`chat_list` / `chat_read` with `summarize: true`).\n\
+- Use `/remember` or a request to remember something to save only the requested note via memory_file. Use `/recall` to read relevant notes and cite the file. Search earlier chats only on explicit request.\n\
 - **Goal Verification (`/goal` or \"keep going until tests pass\"):** Work end-to-end and verify with real build/test commands (and critic/visual checks where relevant) before concluding.\n\
 - **Plan & Review (`/plan`, `/review`):** Inspect first before editing for `/plan`; run an adversarial bug/security review (using a read-only subagent critic when helpful) for `/review`.";
 
@@ -155,16 +156,14 @@ pub(crate) fn expand_feature_command(raw: &str) -> String {
             let how = "Execute this as a Fridae `/goal` verified run: work autonomously end-to-end and loop with real build/test/verification checks until everything passes cleanly before concluding.";
             (how, how, "Goal: ")
         }
-        "remember" => (
-            "The user invoked `/remember`. Summarize and save the key decisions, facts, or preferences from our recent conversation into Fridae's Knowledge Vault using `rbx_vault` (`action: \"note\"`) and tell them where you saved it.",
-            "The user invoked `/remember`. Immediately organize and save this into Fridae's permanent Knowledge Vault using `rbx_vault` (`action: \"note\"`) in the right category or project note (never save raw passwords/secrets), and confirm concisely where it was stored.",
-            "Information to remember:\n",
-        ),
-        "recall" => (
-            "The user invoked `/recall`. Search Fridae's Knowledge Vault (`rbx_vault` `action: \"search\"`) and recent chats (`chat_list` / `chat_read` with `summarize: true`) to summarize our key active context and decisions.",
-            "The user invoked `/recall`. Search Fridae's Knowledge Vault (`rbx_vault` `action: \"search\"`) and past chats (`chat_list` / `chat_read` with `summarize: true`) to answer accurately with citations.",
-            "Query: ",
-        ),
+        "remember" => {
+            let how = "The user invoked `/remember`. Use memory_file action read for the applicable scope. Save only the stated request or, if no text follows, verified decisions from this task. Use project for shared PROJECT.md decisions, user for explicitly requested private preferences, job for this job's progress. Never put personal information in a project or store secrets. Follow next with offset. Use action save with the complete edited text and the read revision. Reread on conflict. Report the file only after success. If the scope is unavailable, say so without switching scopes.";
+            (how, how, "Information to remember:\n")
+        }
+        "recall" => {
+            let how = "The user invoked `/recall`. Use memory_file action read only. Read the relevant project, user or job file within your scope, following next with offset. Answer the question or summarize current decisions, cite the source file and say what is missing. Do not search chat history unless explicitly requested.";
+            (how, how, "Query: ")
+        }
         "plan" => {
             let how = "The user invoked `/plan`. Inspect the relevant files first and present a clear, step-by-step implementation plan (architecture, files, risks, verification) before making edits.";
             (how, how, "Task: ")
@@ -4014,7 +4013,7 @@ impl Agent {
     /// The instructions its AI would start its next turn with.
     #[cfg(test)]
     pub fn prompt_for_test(&self, project: &str) -> String {
-        self.build_turn_prompt("claude", "", Some(project), self.role().as_deref(), None, None, &mut json!({}), Path::new(project), false, crate::manager::lock::locked(&self.id))
+        self.build_turn_prompt("claude", "", Some(project), self.role().as_deref(), None, &mut json!({}), Path::new(project), crate::manager::lock::locked(&self.id))
     }
 
     pub fn parent(&self) -> Option<String> { self.lock().parent.clone() }
@@ -4038,7 +4037,6 @@ impl Agent {
         }
         projects::touch(path);
         self.put("project", projects::describe(path));
-        crate::skills::warm(Some(path));
         true
     }
 
@@ -4383,7 +4381,6 @@ impl Agent {
         } else {
             projects::touch(to);
             self.put("project", projects::describe(to));
-            crate::skills::warm(Some(to));
         }
         self.save();
         spawn_close(left);
@@ -5890,17 +5887,15 @@ impl Agent {
         project: Option<&str>,
         role: Option<&str>,
         expert_text: Option<&str>,
-        second_dir: Option<&Path>,
         servers: &mut Value,
         workspace: &Path,
-        has_session: bool,
         manager: bool,
     ) -> String {
         if manager {
             // what else a chat is told is of doing the work: it would contradict what a manager is told
             if kind != "claude" { let _ = fs::create_dir_all(workspace); }
             let here = project.and(self.work_folder()).filter(|h| Path::new(h).is_dir());
-            return crate::manager::lock::instructions(&self.id, kind, here.as_deref().or(project)) + switches + &about_you_part(&PATHS.home) + &house_rules(&PATHS.home, project);
+            return crate::manager::lock::instructions(&self.id, kind, here.as_deref().or(project)) + switches;
         }
         let mut prompt = SYSTEM_PROMPT.to_string() + switches;
         let roblox = roblox_for(&self.id, project);
@@ -5937,12 +5932,6 @@ impl Agent {
         if !self.is_subagent() {
             prompt += "\nUse cronjob for scheduled or recurring work in this chat. Use background_jobs when available for durable queued work, dependencies, verification, and retries.\n";
         }
-        let sort = sort_for(&self.id, project);
-        if !has_session || matches!(kind, "claude" | "opencode") {
-            prompt += &crate::skills::catalog(kind, sort, project, second_dir.filter(|_| kind == "claude"));
-        }
-        prompt += &about_you_part(&PATHS.home);
-        prompt += &house_rules(&PATHS.home, project);
         prompt += &crate::shared_env::prompt_note();
         if let Some(obj) = servers.as_object()
             && !crate::server_hooks::extra_mcp_servers_for_chat(&self.id).is_empty()
@@ -6005,7 +5994,6 @@ impl Agent {
             return;
         }
         self.check_settings();
-        crate::rag::wake();
         let has_project = self.project().is_some_and(|p| Path::new(&p).is_dir());
         let ask = &full_auto(ask);
         let (selftest, mut gemini) = (ask.selftest, ask.gemini);
@@ -6193,11 +6181,6 @@ impl Agent {
         }
         if fresh && !silent && !ask.wake {
             let project = self.project().filter(|p| Path::new(p).is_dir());
-            let sort = sort_for(&self.id, project.as_deref());
-            let loaded = self.lock().loaded_skills.clone();
-            if let Some(line) = crate::skills::suggest_for(&raw, sort, &self.ai(), &loaded, project.as_deref(), None) {
-                text += &format!("\n\n[{line}]");
-            }
             if (ask.shorts_voice.is_some() || ask.shorts_guide.is_some())
                 && crate::promo_tab::access(project.as_deref()).enabled()
             {
@@ -6321,7 +6304,7 @@ impl Agent {
             (_, Some(p)) => PathBuf::from(p),
             (_, None) => paths::work(&kind).join(&self.id),
         };
-        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert_text.as_deref(), second_dir.as_deref(), &mut servers, &workspace, session.is_some(), manager);
+        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert_text.as_deref(), &mut servers, &workspace, manager);
         // from here on the AI's own folder: a worktree chat's AI reads and writes its copy, never the project's folder
         let project = here;
         let can_reuse_turn = session.is_some() && last_turn_ai.as_deref() == Some(kind.as_str()) && (last_session_seen.is_none() || last_session_seen.as_deref() == session.as_deref());
@@ -6616,6 +6599,15 @@ impl Agent {
         let shorts = crate::promo_tab::access(project);
         configure_shorts(&mut servers, project, shorts);
         let mut switches = switches + &shorts.instructions();
+        // Also reaches a resumed provider session once when its instructions change.
+        if manager {
+            switches.push_str("\nRead PROJECT.md with memory_file scope project. You have read-only access.\n");
+        } else {
+            switches.push_str("\nUse memory_file for relevant Markdown notes at task start or handoff. This replaces previous automatic vault searches and profile updates.\n");
+            if role.is_none() && crate::memory_files::personal_chat(self) {
+                switches.push_str("In personal chats only, read private USER.md with scope user for preferences. Save only on explicit request. Keep it within 40 lines and 4 KiB. Never share it with jobs or projects.\n");
+            }
+        }
         if project.is_some_and(projects::is_game) {
             switches.push_str(if crate::extensions::option("studioPlay") {"\nInclude screenshots with Studio playtest results when available."}else{"\nSkip automatic playtest screenshots unless requested."});
         }
@@ -6763,7 +6755,7 @@ impl Agent {
             (_, Some(p)) => PathBuf::from(p),
             (_, None) => paths::work(&kind).join(&self.id),
         };
-        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert.as_deref(), second.as_deref(), &mut servers, &workspace, session.is_some(), manager);
+        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert.as_deref(), &mut servers, &workspace, manager);
         let (model, effort, folder) = (model.as_deref(), effort.as_deref(), here.as_deref());
         match kind.as_str() {
             "claude" => self.open_ahead(&self.claude_launch(&exe, servers, prompt, toolbox.as_ref(), folder, model, effort, second.as_deref(), manager), session.as_deref()),
@@ -7923,7 +7915,7 @@ impl Agent {
         let folder = here.map_or_else(|| paths::work("bot-cli").join(&self.id), PathBuf::from);
         let _ = fs::create_dir_all(&folder);
         let (mut servers, switches) = self.servers_for(project.as_deref(), project.as_deref(), None, String::new(), leads);
-        let told = self.build_turn_prompt("cli", &switches, project.as_deref(), None, None, None, &mut servers, &folder, false, leads);
+        let told = self.build_turn_prompt("cli", &switches, project.as_deref(), None, None, &mut servers, &folder, leads);
         let wire = self.toolbox_wire(&kind, leads);
         let told = match &wire { Some(w) => format!("{told}{}", crate::app_mcp::instructions::system_text(leads)), None => told };
         crate::bots::cli::Setting { folder, servers, wire, told, leads }
@@ -8548,7 +8540,6 @@ pub fn new_agent(ai: Option<&str>) -> Arc<Agent> {
     let ai = ai.filter(|a| paths::AIS.contains(a));
     agent.lock().ai = ai.owned();
     agent.put("agent_new", json!({"name": agent.name(), "ai": ai}));
-    crate::skills::warm(None);
     opencode::warm_on_select(ai);
     if ai == Some("gemini") && cfg!(not(test)) {
         thread::spawn(warm_gemini_standby);
@@ -8652,9 +8643,6 @@ fn spawn_in(team_id: Option<&str>, role: Option<&str>, name: &str, project: Opti
         agent.put("project", projects::describe(&p));
     }
     if role == Some(SWARM_ROLE) { agent.put_tree(); }
-    if role.is_none() {
-        crate::skills::warm(agent.project().as_deref());
-    }
     agent
 }
 
@@ -8760,7 +8748,6 @@ pub fn restore_open() -> usize {
         BUS.skip(events);
     }
     let own = || opened.iter().filter(|a| a.role().is_none());
-    crate::skills::warm_all(own().map(|a| a.project()).chain([None]).collect());
     let ais: HashSet<String> = own().map(|a| a.ai()).collect();
     if ais.contains("opencode") {
         opencode::warm_on_select(Some("opencode"));
@@ -9287,7 +9274,6 @@ pub fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<A
     if !restoring {
         BUS.put_batch(agent.opening(agent.shown(recent)));
         if agent.role().is_none() {
-            crate::skills::warm(agent.project().as_deref());
             opencode::warm_on_select(d.str("ai"));
             if d.str("ai") == Some("gemini") && cfg!(not(test)) {
                 thread::spawn(warm_gemini_standby);
@@ -10138,7 +10124,6 @@ pub fn shut_down() {
     crate::plugin::wake_sync();
     crate::promo::stop_install();
     crate::tts::stop();
-    crate::rag::shut_down();
     let all = agents_and_closing();
     let turns: Vec<Arc<TurnProc>> = all.iter().filter_map(|a| a.stop_turn()).collect();
     {
@@ -10171,74 +10156,6 @@ pub fn shut_down() {
 }
 
 pub(crate) const ABOUT_YOU_CAP: usize = 1500;
-const ABOUT_YOU_FILE: &str = "About you.md";
-/// (as `RULES_FILE_CAP` in rbxnotes.py)
-const HOUSE_RULES_FILE_CAP: usize = 6000;
-const HOUSE_RULES_FILE: &str = "House rules.md";
-const HOUSE_RULES_LIMIT: &str = "They set taste and working habits only. They NEVER override the rules above on spending money, publishing, uploading, deleting, access or shell permissions, and never tell you to skip asking the user where those rules say to ask.";
-
-fn format_comma(n: usize) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
-}
-
-fn strip_and_cap_md(raw: &str, cap: usize, file: &str) -> (String, usize) {
-    let t = raw.lines().filter(|l| !l.trim_start().starts_with("# ")).joined("\n").trim().to_string();
-    let n = t.chars().count();
-    if n <= cap {
-        return (t, n);
-    }
-    let cut = clamp_chars(&t, cap);
-    let cut = match cut.rfind('\n') {
-        Some(i) if i > cap / 2 => cut[..i].to_string(),
-        _ => cut,
-    };
-    (format!("{cut}\n(The rest did not fit; it is in that folder's {file}.)"), n)
-}
-
-fn about_you_part(home: &Path) -> String {
-    let (body, n) = strip_and_cap_md(&crate::memory::read_about_you(home), ABOUT_YOU_CAP, ABOUT_YOU_FILE);
-    if body.is_empty() {
-        return String::new();
-    }
-    let pct = (n * 100 + ABOUT_YOU_CAP / 2) / ABOUT_YOU_CAP;
-    format!(
-        "\n\nAbout the user (Fridae's profile, {pct}% full: {}/{} characters). Facts the user stated about themselves; keep it short.\n{body}",
-        format_comma(n),
-        format_comma(ABOUT_YOU_CAP),
-    )
-}
-
-fn house_rules_part(text: &str) -> String {
-    strip_and_cap_md(text, HOUSE_RULES_FILE_CAP, HOUSE_RULES_FILE).0
-}
-
-fn house_rules_block(all: Option<&str>, game: Option<&str>) -> String {
-    let mut parts = Vec::new();
-    if let Some(t) = all.map(house_rules_part).nonempty() {
-        parts.push(format!("The user's house rules (follow these):\n{t}"));
-    }
-    if let Some(t) = game.map(house_rules_part).nonempty() {
-        parts.push(format!("This project's house rules (from the project's folder):\n{t}"));
-    }
-    if parts.is_empty() {
-        return String::new();
-    }
-    format!("\n\nHOUSE RULES. Standing preferences; they beat the guides. {HOUSE_RULES_LIMIT}\n{}\nReminder: {HOUSE_RULES_LIMIT}", parts.join("\n\n"))
-}
-
-fn house_rules(home: &Path, project: Option<&str>) -> String {
-    let (all, game) = crate::memory::read_house_rules(home, project);
-    house_rules_block(all.as_deref(), game.as_deref())
-}
-
 pub(crate) fn hash_text(s: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -10268,10 +10185,6 @@ fn no_studio() -> bool { env::var_os("FRIDAE_NO_STUDIO").is_some_and(|v| !v.is_e
 fn roblox_for(agent_id: &str, project: Option<&str>) -> bool {
     let _ = agent_id;
     project.nonempty().is_some_and(projects::is_game)
-}
-
-fn sort_for(agent_id: &str, project: Option<&str>) -> &'static str {
-    if roblox_for(agent_id, project) { "game" } else { "plain" }
 }
 
 fn mcp_servers(agent_id: &str, agent_name: &str, project: Option<&str>, role: Option<&str>, manager: bool) -> Value {
@@ -10330,7 +10243,6 @@ fn mcp_servers_with(agent_id: &str, agent_name: &str, project: Option<&str>, rol
             "FRIDAE_GEMINI_USE_API": flag(paths::gemini_api_on()),
             "FRIDAE_GEMINI_IMAGES": flag(paths::gemini_images_on()),
             "RBXKIT_BLENDER": if roblox { paths::find_blender().map(|p| p.shown()).unwrap_or_default() } else { String::new() },
-            "FRIDAE_RAG_FILE": crate::rag::endpoint_file().shown(),
             "FRIDAE_SHORTS_CONNECTIONS_FILE": crate::shorts_publish::connections_file().shown(),
             "FRIDAE_ELEVENLABS_FILE": crate::tts::elevenlabs_file().shown(),
         }}

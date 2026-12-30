@@ -140,6 +140,14 @@ fn book<R>(f: impl FnOnce(&mut Vec<Pull>) -> R) -> R {
 
 fn same(a: &str, b: &str) -> bool { projects::same(a, b) }
 
+/// Keep the issue link after a merged worktree is put away. Never use another chat's branch by name.
+pub(crate) fn job_pull(project:&str, chat:&str, branch:&str) -> Value {
+    if chat.is_empty() { return Value::Null; }
+    noted(|all| all.iter().filter(|p| p.chat==chat && !p.fork && same(&p.project,project) && (branch.is_empty() || branch==p.branch))
+        .max_by_key(|p| (p.open(),p.ended,p.opened))
+        .map_or(Value::Null, |p| json!({"branch":p.branch,"number":p.number,"url":p.url,"state":p.state})))
+}
+
 /// The open request from a branch, else the last one that ended.
 fn of_branch(project: &str, branch: &str) -> Option<Pull> {
     noted(|all| {

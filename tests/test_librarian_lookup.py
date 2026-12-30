@@ -13,21 +13,13 @@ import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbx
 import rbxpaths
 import rbxvault
-from tests.test_rag_vault import StubRag, closed_port, guide_hits
-
 PARTS = ["past lessons on ProximityPrompts interfering with touch throw drags",
          "phone safe-zone rules around the HUD",
          "part and emitter budget rules for ambient VFX"]
 
 
-def env(url="", token=""):
-    """FRIDAE_RAG_FILE pointing at an endpoint file as the app writes it (none without a url), and no game."""
-    path = ""
-    if url:
-        fd, path = tempfile.mkstemp(prefix="rag-endpoint-", suffix=".json", dir=_WORK)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"url": url, "token": token}, f)
-    return mock.patch.dict(os.environ, {"FRIDAE_RAG_FILE": path, "RBXKIT_PROJECT": ""})
+def env():
+    return mock.patch.dict(os.environ, {"RBXKIT_PROJECT": ""})
 
 
 def setUpModule():
@@ -50,7 +42,7 @@ class LookupTests(unittest.TestCase):
         seen, lock = [], threading.Lock()
         together = threading.Barrier(len(PARTS), timeout=5)  # breaks unless every part's search runs at once
 
-        def one(q, shelves, k, end, corpora):
+        def one(q, shelves, k, corpora):
             with lock:
                 seen.append(q)
             together.wait()
@@ -75,22 +67,8 @@ class LookupTests(unittest.TestCase):
         self.assertIn("disk gone", out[1]["error"])
         self.assertNotIn("error", out[0])
 
-    def test_passages_come_from_the_knowledge_index_when_it_runs(self):
-        hits = guide_hits()
-        for h in hits:
-            h["text"] = "%s › %s\nThe matching passage for %s." % (h["title"], h["heading"], h["title"])
-        stub = StubRag(self, hits)
-        with env(stub.url, "tok"):
-            out = rbxvault.lookup(PARTS[:2], k=3)
-        self.assertEqual(len(stub.seen), 2)  # one call to the index per part
-        self.assertEqual(sorted(s["body"]["q"] for s in stub.seen), sorted(PARTS[:2]))
-        for part in out:
-            self.assertEqual(part["via"], "rag")
-            self.assertEqual(part["hits"][0], {"shelf": "guides", "title": hits[0]["title"], "heading": hits[0]["heading"],
-                                               "text": "The matching passage for %s." % hits[0]["title"]})
-
-    def test_keyword_search_answers_when_the_index_is_down(self):
-        with env("http://127.0.0.1:%d" % closed_port(), "tok"):
+    def test_keyword_search_returns_bounded_passages(self):
+        with env():
             out = rbxvault.lookup(["datastore session lock", "ProximityPrompt touch"], k=3)
         for part in out:
             self.assertEqual(part["via"], "keyword")
@@ -102,7 +80,7 @@ class LookupTests(unittest.TestCase):
                 self.assertNotIn("tags:", h["text"])  # no front matter
 
     def test_keyword_guide_hits_name_a_topic_rbx_guide_loads(self):
-        # the app's pointer is "Call rbx_guide with topic `<title>`": the title must be the topic, as on the RAG path
+        # the app's pointer is "Call rbx_guide with topic `<title>`": the title must be the topic
         import rbxkit_mcp
         queries = ["how to make code testable with unit tests in roblox", "particle emitter budgets for ambient vfx",
                    "build and check roblox ui layout"]

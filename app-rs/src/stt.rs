@@ -1,6 +1,6 @@
 //! Voice messages' speech to text, on this computer: `rbx stt` (NVIDIA's Parakeet TDT 0.6B v3 run by sherpa-onnx,
-//! int8 on the CPU). The model is fetched once, on the first voice message, into the app's own `stt` folder beside
-//! the knowledge index; the recording never leaves the computer.
+//! int8 on the CPU). The model is fetched once, on the first voice message, into the app's own `stt` folder.
+//! The recording never leaves the computer.
 
 use crate::prelude::*;
 use crate::{
@@ -21,7 +21,7 @@ pub fn dir() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("stt");
     #[allow(unreachable_code)]
-    crate::rag::dir().parent().map(Path::to_path_buf).unwrap_or_default().join("stt")
+    paths::data_folder("stt")
 }
 
 pub fn model_present() -> bool { model_present_in(&dir()) }

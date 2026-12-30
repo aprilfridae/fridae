@@ -787,11 +787,8 @@ pub fn status() -> Value {
     status_payload(&st)
 }
 
-fn emit_changed(st: &VaultSyncState, warm_skills: bool) {
+fn emit_changed(st: &VaultSyncState) {
     agents::BUS.put("vault_sync", status_payload(st));
-    if warm_skills {
-        thread::spawn(|| crate::skills::warm(None));
-    }
 }
 
 fn install_or_update_in(
@@ -858,7 +855,7 @@ pub fn handle(body: &Value) -> Value {
             drop(_busy);
             match res {
                 Ok((st, report)) => {
-                    emit_changed(&st, report.written_files > 0 || report.removed_files > 0);
+                    emit_changed(&st);
                     let mut v = status_payload(&st);
                     v["written_files"] = json!(report.written_files);
                     v["removed_files"] = json!(report.removed_files);
@@ -867,7 +864,7 @@ pub fn handle(body: &Value) -> Value {
                 Err(e) => {
                     set_last_error(Some(e.clone()));
                     let st = load_state(&know);
-                    emit_changed(&st, false);
+                    emit_changed(&st);
                     err_json(e)
                 }
             }
@@ -880,7 +877,7 @@ pub fn handle(body: &Value) -> Value {
             drop(_busy);
             match res {
                 Ok(st) => {
-                    emit_changed(&st, false);
+                    emit_changed(&st);
                     status_payload(&st)
                 }
                 Err(e) => {
@@ -897,7 +894,7 @@ pub fn handle(body: &Value) -> Value {
             if let Err(e) = save_state(&know, &st) {
                 return err_json(e);
             }
-            emit_changed(&st, false);
+            emit_changed(&st);
             status_payload(&st)
         }
         "uninstall" => {
@@ -908,7 +905,7 @@ pub fn handle(body: &Value) -> Value {
             drop(_busy);
             match res {
                 Ok((st, removed)) => {
-                    emit_changed(&st, removed > 0);
+                    emit_changed(&st);
                     let mut v = status_payload(&st);
                     v["removed_skills"] = json!(removed);
                     v
@@ -959,7 +956,7 @@ pub fn start_watcher() {
                             Ok((updated, report)) => {
                                 set_last_error(None);
                                 drop(_busy);
-                                emit_changed(&updated, report.written_files > 0 || report.removed_files > 0);
+                                emit_changed(&updated);
                             }
                             Err(e) => {
                                 set_last_error(Some(e));

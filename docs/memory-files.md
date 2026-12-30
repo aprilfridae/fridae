@@ -18,6 +18,12 @@ On a desktop with a paired always-on server, USER.md lives on the server. After 
 
 The installed app [backs up existing memories](memory-export.md) before enabling local personal notes. If preparation fails, restore access to missing sources and restart. Original documents stay in place.
 
+## Chat commands
+
+`/remember` asks the current AI to read the relevant Markdown file, edit just the requested note and save with that revision. Use a project decision for shared facts, a personal chat for a private preference and the running job for its progress. The AI must report a failed save without falling back to another scope. `/recall` reads the relevant file and names it in the answer. Ask separately for a chat history search.
+
+Fresh and resumed chats receive file instructions. No profile, house rules, notepad or reflection text is inserted. A read-only manager can request a project update from a local worker. A routine can still explicitly query scheduler fields with `cronjob get`. Only a named dependency's latest result goes into a downstream run. Existing scheduler data stays on disk.
+
 ## Bot job handoffs
 
 At a worker pause, completion, verification change or move, Fridae updates a marked section of that job’s private Markdown note. It records the goal, progress, changed paths, branch, PR, current checks and the last passing revision when available. A worker can include short `Decision:`, `Blocker:` and `Next:` lines in its reply. These are reports, never proof that the job passed. Resume by reading the job and project files and checking the live checkout and CI.

@@ -368,27 +368,5 @@ class Small(Tmp):
                 t.join()
             self.assertEqual(len({id(g) for g in got}), 1)
 
-    def test_the_keyword_ranker_loads_once_for_searches_at_once(self):
-        from rbxrag import engine
-        ranker = engine.KeywordRanker(every=0.0, background=False)
-        loads = []
-        real = ranker._refresh
-
-        def counted():
-            loads.append(1)
-            time.sleep(0.05)
-            real()
-        ranker._refresh = counted
-        with mock.patch("rbxvault.keyword_ranking", return_value=[]), mock.patch("rbxvault.load_sections", return_value=[]), \
-                mock.patch("rbxvault.load_index", return_value={"sig": "s", "docs": [], "symptoms": []}):
-            ts = [threading.Thread(target=lambda: ranker("q", ["vault"], 5, "")) for _ in range(5)]
-            for t in ts:
-                t.start()
-            for t in ts:
-                t.join()
-        self.assertGreaterEqual(len(loads), 1)
-        self.assertIsNotNone(ranker._idx)
-
-
 if __name__ == "__main__":
     unittest.main()

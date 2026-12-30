@@ -172,6 +172,11 @@ fn current_job(chat: &str) -> Option<Document> {
     crate::task_queue::job_id_for_notes(chat).map(|id| Document::job(&root, "task", &id))
 }
 
+pub(crate) fn personal_chat(agent: &agents::Agent) -> bool {
+    agent.is_ordinary() && !crate::manager::is_manager(&agent.id)
+        && !agents::is_protected_standing_chat(&agent.id) && current_job(&agent.id).is_none()
+}
+
 pub fn for_chat(agent: &agents::Agent, helper: bool, args: &Value) -> Result<Value> {
     let chat = &agent.id;
     if args["action"] == "save" && crate::manager::lock::locked(chat) {
@@ -180,8 +185,7 @@ pub fn for_chat(agent: &agents::Agent, helper: bool, args: &Value) -> Result<Val
     match args.text("scope") {
         "project" => Document::project(Path::new(&agent.work_folder().ok_or("This chat has no project.")?)).apply(args),
         "job" => current_job(chat).ok_or("This chat has no job.")?.apply(args),
-        "user" if !helper && agent.is_ordinary() && !crate::manager::is_manager(chat)
-            && !agents::is_protected_standing_chat(chat) && current_job(chat).is_none() => user(args),
+        "user" if !helper && personal_chat(agent) => user(args),
         _ => Err("This chat cannot access that file.".into()),
     }
 }
