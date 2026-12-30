@@ -27,9 +27,7 @@ Two things do the work:
 
 ## Which guides to read
 
-Find what the other guides say about the request before starting, not just
-this one: search them (from rbxkit, `rbx_vault` with shelf `guides`) and read
-the sections that apply. Read a whole guide when the task is centrally about it.
+Use `rbx_guide` with a topic and section to read the sections that apply. Read a whole guide when the task is centrally about it.
 
 | Request | Also read |
 |---|---|
@@ -54,7 +52,7 @@ the sections that apply. Read a whole guide when the task is centrally about it.
 | A new system end to end; ready-made data, shop, eggs, codes, daily, rebirth, quests, leaderboards | `roblox-system-builder`; `lihfolk-systems` |
 | Something broken, errors, desync | `roblox-debugging` |
 | Tutorials and onboarding; trend games; scoring work against a quality bar | `lihfolk-tutorial`; `roblox-trend-game`; `quality-score` |
-| Limits, prices, policy, 2025-2026 changes, unclear bugs, anything no guide covers | search LihFolk Vault V2 with the `rbx_vault` tool |
+| Limits, prices, policy, 2025-2026 changes, unclear bugs, anything no guide covers | check current official documentation |
 
 The `lihfolk-*` guides, `roblox-system-builder`, `roblox-debugging`, `roblox-asset-import`, `roblox-blender-modeling`,
 `roblox-trend-game` and `quality-score` come from LihFolk Vault V2 (CC BY 4.0) and are `rbx_guide` topics.
