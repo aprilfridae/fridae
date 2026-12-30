@@ -50,7 +50,7 @@ class SkillsTests(unittest.TestCase):
         patches = [mock.patch.object(rbxskills, "HOME", self.home),
                    mock.patch.object(rbxskills, "KIT", self.kit),
                    mock.patch.object(rbxskills, "user_dir", lambda: self.user),
-                   mock.patch.dict(os.environ, {"FRIDAE_USER_CLAUDE": "", "CLAUDE_CONFIG_DIR": "", "FRIDAE_RAG_FILE": ""})]
+                   mock.patch.dict(os.environ, {"FRIDAE_USER_CLAUDE": "", "CLAUDE_CONFIG_DIR": ""})]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -149,8 +149,8 @@ class SkillsTests(unittest.TestCase):
         lines = [l for l in text.splitlines() if l.startswith("- ")]
         self.assertEqual(lines, ["- skill-00: Skill number 0.", "- skill-01: Skill number 1."])
         self.assertEqual(text.splitlines()[-1], rbxskills.OTHER_SKILLS)
-        self.assertEqual(rbxskills.OTHER_SKILLS, "Other skills: search with rbx_skill (action search) when a task "
-                         "needs know-how you do not have; the app also suggests matching skills on your messages.")
+        self.assertEqual(rbxskills.OTHER_SKILLS, "Search for a skill on request with rbx_skill (action search).")
+        self.assertNotIn("suggests matching skills", text)
         self.assertEqual(rbxskills.CLAUDE_PREFERS, "When a Fridae skill (rbx_skill) and a Claude Code skill cover "
                          "the same thing, use the Fridae one.")
         game = [l for l in rbxskills.catalog("gemini", kind="game").splitlines() if l.startswith("- ")]
@@ -619,8 +619,7 @@ class SkillsShelfTests(unittest.TestCase):
         self.user = tempfile.mkdtemp(prefix="user skills shelf é ")
         self.addCleanup(shutil.rmtree, self.user, True)
         for p in (mock.patch.object(rbxskills, "user_dir", lambda: self.user),
-                  mock.patch.object(rbxvault, "rag_endpoint", lambda: None),
-                  mock.patch.dict(os.environ, {"RBXKIT_PROJECT": "", "RBXKIT_AGENT_ROLE": "", "FRIDAE_RAG_FILE": ""})):
+                  mock.patch.dict(os.environ, {"RBXKIT_PROJECT": "", "RBXKIT_AGENT_ROLE": ""})):
             p.start()
             self.addCleanup(p.stop)
         skill_with(at(self.user, "menu-polish"), "menu-polish", "Make menus feel good.",
@@ -643,58 +642,17 @@ class SkillsShelfTests(unittest.TestCase):
         self.assertNotIn("tax-notes", [h["id"] for h in rbxskills.search("file my receipts", kind="game")])
         self.assertIn("tax-notes", [h["id"] for h in rbxskills.search("file my receipts", kind="plain")])
 
-    def test_search_uses_the_index_service_when_it_runs(self):
-        hits = [{"shelf": "skills", "title": "tax-notes", "score": 0.9}, {"shelf": "skills", "title": "gone", "score": 0.8},
-                {"shelf": "skills", "title": "menu-polish", "score": 0.5}]
-        with mock.patch.object(self.vault, "rag_endpoint", lambda: ("http://127.0.0.1:1", "t")), \
-                mock.patch.object(self.vault, "_rag_hits", lambda end, q, shelves, k, filters=None: hits) as m:
-            got = rbxskills.search("anything", kind="plain")
-        self.assertEqual([h["id"] for h in got], ["tax-notes", "menu-polish"])
-        self.assertEqual(got[0]["score"], 0.9)
-        self.assertEqual(got[0]["description"], "Keep a tidy tax folder.")
-
-    def test_search_falls_back_when_the_service_fails(self):
-        def boom(*a, **k):
-            raise OSError("down")
-        with mock.patch.object(self.vault, "rag_endpoint", lambda: ("http://127.0.0.1:1", "t")), \
-                mock.patch.object(self.vault, "_rag_hits", boom):
-            self.assertEqual(rbxskills.search("shop menu feels flat")[0]["id"], "menu-polish")
-
-    def test_skill_chunk_is_one_summary(self):
-        from rbxrag import chunks
-        folder = at(self.user, "huge")
-        skill_with(folder, "huge", "A big one.", ["do the huge thing"], body="Paragraph of words.\n\n" * 2000 + "## Part\n\nMore.\n")
-        path = os.path.join(folder, "SKILL.md")
-        self.assertGreater(os.path.getsize(path), 40000)
-        out = chunks.chunks_for_file("skills", "huge", path, chunks.make_token_counter())
-        self.assertEqual(len(out), 1)
-        self.assertTrue(out[0]["text"].startswith("huge\n"))
-        self.assertEqual(out[0]["shelf"], "skills")
-        self.assertNotIn("Paragraph of words", out[0]["text"])
-
-    def test_corpus_has_one_skills_entry_per_skill_and_guides_keep_their_bodies(self):
-        from rbxrag import chunks
-        files = chunks.corpus_files(None)
-        mine = [f for f in files if f[0] == "skills"]
-        self.assertIn("menu-polish", [t for _, t, _ in mine])
-        self.assertEqual(len({t for _, t, _ in mine}), len(mine))
-        keys = [p for _, _, p in files]
-        self.assertEqual(len(keys), len(set(keys)), "no index key twice (a guide's SKILL.md is on both shelves)")
-        self.assertTrue(any(s == "guides" and t == "workflow" for s, t, _ in files))
-        for _, t, p in mine:
-            self.assertTrue(os.path.isfile(chunks.real_path(p)), t)
-
     def test_skills_are_not_in_ordinary_searches(self):
         self.assertNotIn("skills", self.vault.KNOWLEDGE)
         self.assertIn("skills", self.vault.SHELVES)
         text = self.vault.run("search", {"query": "enemies spawn too fast", "shelf": "guides"})
-        self.assertNotIn("spawn-tuning", text.split("Skills that may apply")[0])
+        self.assertNotIn("spawn-tuning", text)
 
-    def test_vault_search_points_at_skill(self):
+    def test_general_search_does_not_recommend_skills(self):
         res = self.mcp.t_vault({"action": "search", "query": "shop menu feels flat"})
         text = res["content"][0]["text"]
         self.assertFalse(res["isError"], text)
-        self.assertIn("rbx_skill load menu-polish", text)
+        self.assertNotIn("rbx_skill load menu-polish", text)
 
     def test_vault_search_on_the_skills_shelf_lists_skills(self):
         text = self.vault.run("search", {"query": "shop menu feels flat", "shelf": "skills"})
@@ -727,7 +685,7 @@ class ImportTests(unittest.TestCase):
         for p in (mock.patch.object(rbxskills, "HOME", self.home),
                   mock.patch.object(rbxskills, "KIT", self.kit),
                   mock.patch.object(rbxskills, "user_dir", lambda: self.user),
-                  mock.patch.dict(os.environ, {"FRIDAE_USER_CLAUDE": "", "CLAUDE_CONFIG_DIR": "", "FRIDAE_RAG_FILE": ""})):
+                  mock.patch.dict(os.environ, {"FRIDAE_USER_CLAUDE": "", "CLAUDE_CONFIG_DIR": ""})):
             p.start()
             self.addCleanup(p.stop)
         self.claude = os.path.join(self.home, ".claude", "skills")
@@ -1103,12 +1061,13 @@ class ImportTests(unittest.TestCase):
         self.assertIn("- second:", rbxskills.catalog("gemini"))
 
     def test_the_apps_catalog_call_never_imports(self):
-        """The app asks for the catalog on the turn (--no-import): the import is the background index load's."""
+        """Explicit lists and catalogs can skip importing external skills."""
         p = mock.patch.object(rbxskills, "CORE", ("first",))
         p.start()
         self.addCleanup(p.stop)
         skill(os.path.join(self.agents, "first"), "first", "Fold paper cranes.")
         with mock.patch.object(rbxskills, "import_external", side_effect=AssertionError("imported on the turn")):
+            self.assertNotIn("Fold paper cranes.", self.cli("index", "--json", "--no-import"))
             self.assertNotIn("- first:", rbxskills.catalog("gemini", do_import=False))
             self.assertNotIn("- first:", self.cli("catalog", "--ai", "gemini", "--no-import"))
         self.assertFalse(os.path.exists(at(self.user, ".imported")), "no import ran")
@@ -1411,7 +1370,7 @@ class NoteDecideTests(unittest.TestCase):
         for p in (mock.patch.object(rbxpaths, "HOME_DIR", self.home),
                   mock.patch.object(rbxpaths, "WORK", os.path.join(self.tmp, "work")),
                   mock.patch.object(rbxskills, "user_dir", lambda: os.path.join(self.home, "skills")),
-                  mock.patch.dict(os.environ, {"RBXKIT_PROJECT": "", "FRIDAE_RAG_FILE": ""})):
+                  mock.patch.dict(os.environ, {"RBXKIT_PROJECT": ""})):
             p.start()
             self.addCleanup(p.stop)
         self.notes = os.path.join(self.home, "Knowledge")  # the user's notes for everything (rbxnotes.home_notes)

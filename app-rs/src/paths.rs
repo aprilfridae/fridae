@@ -795,7 +795,7 @@ pub fn app_protected() -> Vec<(PathBuf, bool)> {
         accounts::base(),
         crate::github::folder(),
         crate::compact::folder(),
-        crate::rag::dir(),
+        data_folder("rag"), // Keep old index files protected during rollback.
         crate::codemap::root(),
         rc::folder(),
         crate::ui_sync::live_dir(),
@@ -917,7 +917,7 @@ pub fn update_config<R>(change: impl FnOnce(&mut Object) -> R) -> R {
 pub const GUARDED: &[&str] = &[
     "allowed_commands", "use_env_keys", "gemini_use_api", "gemini_key", "gemini_images",
     "projects", "plugin_token", "expert_ai", "lead_picks_ai",
-    "rag_mode", crate::opencode::PICK_KEY,
+    crate::opencode::PICK_KEY,
     crate::opencode::PICK_SIGNED_KEY, accounts::SETTING, "remote_listen",
     "learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge", "finished_work",
 ];
@@ -934,7 +934,6 @@ pub fn setting_name(key: &str) -> &'static str {
         "plugin_token" => "Studio plugin link",
         "expert_ai" => "Experts table",
         "lead_picks_ai" => "Lead may pick the AI",
-        "rag_mode" => "Knowledge index",
         "second_accounts" => "Second accounts",
         "remote_listen" => "Let my other computers connect",
         "learning" => "Learn from my chats",
@@ -999,6 +998,14 @@ fn with_guard<R>(f: impl FnOnce(&mut Guard, &Store) -> R) -> R {
     let _across = copy_lock(&st.copy);
     let mut g = guard_locked(&st);
     f(g.as_mut().expect("started"), &st)
+}
+
+/// A per-user data directory beside the app’s local tool store.
+pub fn data_folder(name: &str) -> PathBuf {
+    #[cfg(test)]
+    return test_dir(name);
+    #[allow(unreachable_code)]
+    crate::opencode::own_store().parent().map(Path::to_path_buf).unwrap_or_default().join(name)
 }
 
 /// The app's private config folder (outside work, games, and kit).
@@ -1097,9 +1104,6 @@ fn sync_from_copy(g: &mut Guard, st: &Store) -> Vec<String> {
     let taken: Vec<String> = GUARDED.iter().filter(|k| g.known.get(**k) != c.get(**k)).map(|k| k.to_string()).collect();
     g.known = c;
     g.version = v;
-    if taken.iter().any(|k| k == "rag_mode") {
-        crate::rag::mode_changed();
-    }
     taken
 }
 
@@ -1138,7 +1142,6 @@ fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
         "use_env_keys" | "gemini_use_api" | "gemini_images" | "lead_picks_ai" | "opencode_model_signed_in" | "remote_listen" => v.as_bool().map(Value::from),
         "gemini_key" | "plugin_token" => v.as_str().map(Value::from),
         "opencode_model" => v.as_str().filter(|m| crate::expert_ai::model_id_ok(m)).map(Value::from),
-        "rag_mode" => v.as_str().filter(|m| crate::rag::MODES.contains(m)).map(Value::from),
         "learning" | "skills_cleanup" | "skills_merge" => v.as_str().filter(|m| matches!(*m, "on" | "off")).map(Value::from),
         "learning_save" => v.as_str().filter(|m| matches!(*m, "now" | "ask")).map(Value::from),
         "finished_work" => v.as_str().filter(|m| matches!(*m, "pull" | "direct")).map(Value::from),
@@ -1227,7 +1230,7 @@ fn describe_change(key: &str, file: Option<&Value>, kept: Option<&Value>) -> Str
             }
             format!("{name}: {}", parts.join("; "))
         }
-        "opencode_model" | "rag_mode" | "learning" | "learning_save" | "skills_cleanup" | "skills_merge" | "finished_work" => {
+        "opencode_model" | "learning" | "learning_save" | "skills_cleanup" | "skills_merge" | "finished_work" => {
             let show = |v: Option<&Value>| v.and_then(Value::as_str).map(shown_name).unwrap_or_else(|| "not set".into());
             format!("{name}: the file said {}, put back to {}", show(file), show(kept))
         }
@@ -1419,9 +1422,6 @@ fn answer_in(g: &mut Guard, st: &Store, take_file: bool) -> bool {
         sync_from_copy(g, st);
         let known = g.known.clone();
         update_in(g, st, |cfg| take_file_values(cfg, &note, &known));
-        if g.known.get("rag_mode") != known.get("rag_mode") {
-            crate::rag::mode_changed();
-        }
     }
     true
 }
@@ -2325,10 +2325,6 @@ pub fn set_finished_work(body: &Value) -> Value {
     };
     update_config(|cfg| cfg.insert("finished_work".into(), v));
     json!({"ok": true, "finished_work": finished_work()})
-}
-
-pub fn rag_mode() -> String {
-    setting_with("rag_mode", |v| crate::rag::mode_of(v.unwrap_or(&Value::Null)).to_string())
 }
 
 // ------------------------------------------------------------ learning loop

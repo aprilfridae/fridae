@@ -87,7 +87,6 @@ mod pulls;
 mod shorts_guides;
 mod shorts_publish;
 mod shorts_login;
-mod rag;
 mod stt;
 mod tool_child;
 mod trash;
@@ -208,9 +207,6 @@ fn app_start() -> Option<String> {
     bots::start_up();
     trash::start_up();
     project_delete::start_up();
-    // the knowledge index chosen in Setup (Off / Light / Heavy): its service starts in the background, and is ended
-    // on quit (`agents::shut_down` -> `rag::shut_down`)
-    rag::start_on_launch();
     None
 }
 
@@ -300,7 +296,7 @@ fn main() {
             process::exit(headless::EXIT_CODE_STATE_DIR_OWNED);
         }
     };
-    // an update that finished downloading last time goes in before anything starts: no agent, knowledge index or
+    // an update that finished downloading last time goes in before anything starts: no agent or
     // server is left running behind it
     let mut clear_stage = false;
     if paths::packaged() {
