@@ -268,7 +268,7 @@ def register(sub):
     s = p.add_subparsers(dest="stt_cmd", required=True)
 
     def common(x):
-        x.add_argument("--data", required=True, help="the speech folder (the app's own stt folder beside its knowledge index)")
+        x.add_argument("--data", required=True, help="the app's speech data folder")
 
     x = s.add_parser("serve", help="decode successive length-prefixed WAVs from stdin")
     common(x)

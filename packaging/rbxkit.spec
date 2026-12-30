@@ -34,13 +34,8 @@ hidden = ["rbx", "rbxtex", "rbximg", "rbximage", "rbxvideo", "rbxpack", "rbxgen"
           "rbxstudio", "rbxproject", "rbxeconomy", "rbxmarket", "rbxresearch", "rbxboard", "rbxvault", "rbxnotes", "rbxupkeep", "rbxskills", "rbxlearn", "rbxcodemap", "rbxcategories", "rbxstt", "rbxtts", "rbxcaramel",
           "rbxpromo", "rbxpromo.cli", "rbxpromo.tool", "rbxpromo.engine", "rbxpromo.probe", "rbxpromo.reference",
           "rbxpromo.director", "rbxpromo.production", "rbxpromo.takes", "rbxpromo.studio_render", "rbxpromo.explainer",
-          "rbxpromo.audio", "rbxpromo.render", "rbxpromo.check", "rbxpromo.recipe", "rbxpromo.guides", "rbxpromo.publish", "rbxpromo.signin", "rbxpromo.soundtrack", "rbxpromo.creative",
-          "rbxrag", "rbxrag.chunks", "rbxrag.engine", "rbxrag.stores", "rbxrag.models", "rbxrag.net", "rbxrag.setup",
-          "rbxrag.serve", "rbxrag.cli"]
-# the knowledge index (rbxrag): fastembed's models run on onnxruntime, count tokens with tokenizers, stem with
-# py_rust_stemmers and hash with mmh3 (bm25). Heavy talks to Qdrant over plain HTTP (QdrantHttpStore), so
-# qdrant-client, grpcio, pydantic and protobuf are never needed at runtime (~30 MB saved).
-from PyInstaller.utils.hooks import collect_all, collect_dynamic_libs, copy_metadata
+          "rbxpromo.audio", "rbxpromo.render", "rbxpromo.check", "rbxpromo.recipe", "rbxpromo.guides", "rbxpromo.publish", "rbxpromo.signin", "rbxpromo.soundtrack", "rbxpromo.creative"]
+from PyInstaller.utils.hooks import collect_all, copy_metadata
 binaries = []
 
 # Trim test suites, type stubs, C headers, static archives, proto specs and bytecode caches from third-party
@@ -60,16 +55,12 @@ def _keep_hidden(mod):
     return "tests" not in parts and "test" not in parts and "__pyinstaller" not in parts and not parts[-1].startswith("test_")
 
 # sherpa_onnx (voice messages, rbxstt) carries its own native runtime and reads its version from its metadata
-for pkg in ("fastembed", "tokenizers", "py_rust_stemmers", "sherpa_onnx"):
+for pkg in ("sherpa_onnx",):
     d, b, h = collect_all(pkg)
     datas += [x for x in d if _keep_collected(x)]
     binaries += [x for x in b if _keep_collected(x)]
     hidden += [m for m in h if _keep_hidden(m)]
-# onnxruntime: its own hook (pyinstaller-hooks-contrib) brings the package; only the runtime is needed, not its
-# training, quantization and transformers tools (which pull in onnx, sympy and torch when present)
-binaries += [x for x in collect_dynamic_libs("onnxruntime") if _keep_collected(x)]
-hidden += ["onnxruntime", "onnxruntime.capi._pybind_state", "mmh3", "loguru", "huggingface_hub"]
-for dist in ("fastembed", "onnxruntime", "tokenizers", "huggingface-hub", "hf-xet", "py-rust-stemmers", "sherpa-onnx", "sherpa-onnx-core"):
+for dist in ("sherpa-onnx", "sherpa-onnx-core"):
     datas += copy_metadata(dist)
 # the code map (rbxcodemap): Graphify (Apache-2.0, see THIRD_PARTY.md) reads code with tree-sitter, one reader package
 # per language, each loaded by name only when a file of its language turns up; networkx keeps the map and rapidfuzz
