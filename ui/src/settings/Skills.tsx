@@ -42,8 +42,7 @@ function DecisionCard({ d, said }: { d: any; said?: string }) {
           : <><Side tag="In use" name={d.a} who={who(a, a.origin === "project" ? "this project's" : "")} desc={a.description} where={a.source || skHome(d.a_dir)} whereTitle={[a.source, d.a_dir].filter(Boolean).join("\n")} scripts={a.scripts} />
             <Side tag="New" name={d.b} who={who(b, from ? "from " + from : "")} desc={b.description} where={b.source || skHome(d.source || d.b_dir)} whereTitle={[b.source, d.source || d.b_dir].filter(Boolean).join("\n")} scripts={b.scripts} /></>}
       </div>
-      {!rec ? <div class="plain-words sk-rec none"><b>No suggestion yet</b><p>Connect an AI in Settings › AIs for suggestions, or choose a version yourself.</p><small class="sk-by"></small></div>
-        : <div class={"plain-words sk-rec" + (pick ? "" : " none")}><b>{pick ? "Suggested: " + labels[pick] : "No clear pick"}</b>{rec.why && <p>{rec.why}</p>}<small class="sk-by">{rec.by ? "by " + rec.by : ""}</small></div>}
+      {rec && <div class={"plain-words sk-rec" + (pick ? "" : " none")}><b>{pick ? "Suggested: " + labels[pick] : "No clear pick"}</b>{rec.why && <p>{rec.why}</p>}<small class="sk-by">{rec.by ? "by " + rec.by : ""}</small></div>}
       {canMerge && <details class="moreinfo sk-merged"><summary>See the merged version</summary><pre>{rec.merged}</pre></details>}
       <div class="act">
         {["keep", "replace", "merge", "keep_both"].filter((c) => !(app && (c === "replace" || c === "merge")) && !(c === "merge" && !canMerge)).map((c) => (
@@ -103,7 +102,7 @@ function Decisions() {
   return (
     <section class="st-sec" id="sk-dec-wrap" hidden={!(n + sk.done.size)}>
       <div class="st-sec-head"><h2 class="sk-h">Needs your decision <span id="sk-dec-n">{n ? String(n) : ""}</span></h2><div class="st-sec-act">
-        <button class="pill sm" id="sk-all" hidden={n < 2} disabled={sk.busy} title={open.some((d) => d.recommendation?.choice) ? "Take every suggestion; those without one stay here" : "No suggestions yet"} onClick={skAcceptAll}>Accept all recommendations</button></div></div>
+        <button class="pill sm" id="sk-all" hidden={n < 2 || !open.some((d) => d.recommendation?.choice)} disabled={sk.busy} title="Apply saved recommendations" onClick={skAcceptAll}>Accept all recommendations</button></div></div>
       <p class="sub sk-err" id="sk-all-err" role="status">{sk.allErr}</p>
       <div class="rv-list sk-decs" id="sk-decs">
         {open.map((d) => <DecisionCard key={d.id} d={d} />)}

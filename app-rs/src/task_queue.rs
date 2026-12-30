@@ -1888,11 +1888,11 @@ fn run_critic_verify(
 ) -> CriticVerdict {
     let fail = |feedback: String| CriticVerdict { passed: false, feedback };
     let base = chat.chat_writer();
-    let Some(writer) = crate::learning::review::reviewer_writer(&base) else {
+    let Some(writer) = crate::small_model::critic_writer(&base) else {
         return fail("No read-only Critic reviewer model is available for this AI.".into());
     };
     let prompt = build_critic_prompt(task, assistant_summary, diff_stat);
-    match crate::learning::review::ask_fast(&writer, &prompt, secs(CRITIC_TIMEOUT_SECS)) {
+    match crate::small_model::verify(&writer, &prompt, secs(CRITIC_TIMEOUT_SECS)) {
         Ok((text, used)) => {
             crate::usage::record_tagged(
                 &writer.ai, (writer.account, writer.account_name.as_deref()),
@@ -2002,16 +2002,10 @@ fn retry_or_block_verify(
     wt_branch: Option<&str>,
     wt_path: Option<&str>,
     verify_attempts: u32,
-    verify_failures: &mut Vec<String>,
     active_guard: &mut ActiveTaskGuard,
-    failure_output: String,
     feedback_prompt: &str,
     block_reason: &str,
 ) -> bool {
-    verify_failures.push(failure_output);
-    for sk in chat.loaded_skills() {
-        crate::skill_usage::record_outcome(&sk, false);
-    }
     if verify_attempts < task.max_verify_attempts {
         mark_running(task_id, Some(&chat.id), wt_branch, wt_path, now_unix(), DEFAULT_LEASE_SECS);
         notify_queue_changed();
@@ -2022,40 +2016,6 @@ fn retry_or_block_verify(
     }
     end_task_unsuccessful("blocked", task_id, agent_prof, task, active_guard, block_reason, block_reason, false);
     false
-}
-
-fn spawn_trajectory_for_task(
-    chat: &agents::Agent,
-    agent_prof: &crate::server_agents::ServerAgent,
-    task: &TaskItem,
-    log: Vec<Value>,
-    loaded_skills: Vec<String>,
-    verify_failures: Vec<String>,
-    verified_passed: bool,
-    tool_steps: usize,
-    auto_apply: bool,
-) {
-    let ctx = crate::learning::trajectory::TrajectoryContext {
-        chat_id: chat.id.clone(),
-        project: task.project.clone(),
-        agent_id: Some(agent_prof.id.clone()),
-        agent_name: Some(agent_prof.name.clone()),
-        loaded_skills,
-        verify_failures,
-        verified_passed,
-        tool_steps,
-    };
-    if verified_passed && !crate::learning::trajectory::should_synthesize(&ctx) {
-        return;
-    }
-    let ag_id_cb = agent_prof.id.clone();
-    crate::learning::trajectory::spawn_trajectory_review(
-        ctx, log, chat.ai(), auto_apply,
-        Some(Box::new(move |updates| {
-            let _ = crate::server_agents::apply_notepad_updates(&ag_id_cb, &updates);
-            notify_queue_changed();
-        })),
-    );
 }
 
 fn renew_lease_if_due(task_id: &str, last_lease: &mut Instant) {
@@ -2157,7 +2117,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
     }
 
     let deadline = (agent_prof.max_run_minutes > 0).then(|| Instant::now() + secs(agent_prof.max_run_minutes as u64 * 60));
-    let (mut verify_attempts, mut verify_failures, mut last_mid_steps) = (0u32, Vec::<String>::new(), 0usize);
+    let mut verify_attempts = 0u32;
 
     loop {
         loop {
@@ -2181,13 +2141,6 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
                 return;
             }
             renew_lease_if_due(&task_id, &mut last_lease);
-            // Mid-run autonomous consolidation nudge (Gap L6) every DUE_AUTONOMOUS_STEPS tool steps.
-            let log_snap = chat.log_snapshot();
-            let steps_now = log_snap.iter().filter(|e| e["kind"] == "tool").count();
-            if crate::learning::trajectory::mid_run_due(steps_now.saturating_sub(last_mid_steps)) {
-                last_mid_steps = steps_now;
-                spawn_trajectory_for_task(&chat, &agent_prof, &task, log_snap, chat.loaded_skills(), verify_failures.clone(), false, steps_now, false);
-            }
             POLL_WAKE.wait(seq, millis(250));
         }
         if agents::shutting() {
@@ -2203,9 +2156,6 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
         if outcome_status != "ok" {
             let trimmed = outcome_text.trim();
             let err = if trimmed.is_empty() { format!("Agent turn ended with status `{outcome_status}`.") } else { clip_bytes(trimmed, MAX_ERROR_BYTES) };
-            for sk in chat.loaded_skills() {
-                crate::skill_usage::record_outcome(&sk, false);
-            }
             end_task_unsuccessful("failed", &task_id, &agent_prof, &task, &mut active_guard, &err, &err, true);
             return;
         }
@@ -2230,7 +2180,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
                 if !outcome.passed {
                     let fb = format_retry_feedback(verify_attempts, task.max_verify_attempts, &outcome);
                     let reason = format!("Verification failed after {verify_attempts}/{} attempts (exit {:?}).", task.max_verify_attempts, outcome.exit_code);
-                    if retry_or_block_verify(&task_id, &agent_prof, &task, &chat, &ask, wt_branch.as_deref(), wt_path.as_deref(), verify_attempts, &mut verify_failures, &mut active_guard, outcome.output_tail, &fb, &reason) {
+                    if retry_or_block_verify(&task_id, &agent_prof, &task, &chat, &ask, wt_branch.as_deref(), wt_path.as_deref(), verify_attempts, &mut active_guard, &fb, &reason) {
                         continue;
                     }
                     return;
@@ -2251,7 +2201,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
                     record_verify_result(&task_id, verify_attempts, &critic_out, now_unix());
                     let fb = format_critic_retry_feedback(verify_attempts, task.max_verify_attempts, &verdict.feedback);
                     let reason = format!("Critic verification failed after {verify_attempts}/{} attempts: {}", task.max_verify_attempts, verdict.feedback);
-                    if retry_or_block_verify(&task_id, &agent_prof, &task, &chat, &ask, wt_branch.as_deref(), wt_path.as_deref(), verify_attempts, &mut verify_failures, &mut active_guard, critic_out, &fb, &reason) {
+                    if retry_or_block_verify(&task_id, &agent_prof, &task, &chat, &ask, wt_branch.as_deref(), wt_path.as_deref(), verify_attempts, &mut active_guard, &fb, &reason) {
                         continue;
                     }
                     return;
@@ -2262,20 +2212,13 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
             }
         }
 
-        // Passed (or no verifier): record outcome, worktree diff stat, tokens, skill outcomes, and trajectory learning!
+        // Passed (or no verifier): record the outcome, worktree diff and token count.
         let log = chat.log_snapshot();
         let summary = summary_with_fallback(&log, &outcome_text);
         let diff_stat = wt_path.as_deref().and_then(|p| worktree_diff_stat(Path::new(p)));
         mark_done(&task_id, summary.as_deref(), diff_stat.as_deref(), now_unix());
         active_guard.finish(true, None);
         crate::server_hooks::notify_task_event("done", &agent_id, &agent_prof.name, &task.title, summary.as_deref().unwrap_or("Completed successfully."));
-        let loaded = chat.loaded_skills();
-        for sk in &loaded {
-            crate::skill_usage::record_outcome(sk, true);
-        }
-        // Closed-loop Hermes Trajectory Skill Synthesis (Gap L1): distill verified runs into skills/notes/notepad.
-        let tool_steps = log.iter().filter(|e| e["kind"] == "tool").count();
-        spawn_trajectory_for_task(&chat, &agent_prof, &task, log, loaded, verify_failures, true, tool_steps, !paths::learning_ask_first());
         notify_queue_changed();
         wake_dispatcher();
         return;

@@ -28,8 +28,7 @@ const entries: Record<string, Entry[]> = {
   memory: [
     ["st-memories", "Memories", "memory house rules vault notes"],
     ["set-about-you", "About you", "profile information facts"],
-    ["set-learning", "Learning", "models synthesis corrections"],
-    ["st-cleanup", "Skills cleanup", "duplicates merge"],
+    ["st-cleanup", "Skill recovery", "archived restore unused"],
     ["set-history", "Memory and skill changes", "memory history changes rules undo notes"],
     ["set-rag", "Search index", "rag indexing knowledge embeddings"],
     ["set-compact", "Chat compaction", "compact idle context"],

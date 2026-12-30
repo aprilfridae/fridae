@@ -51,6 +51,7 @@ mod jobs;
 mod librarian;
 mod knowledge_graph;
 mod learning;
+mod small_model;
 mod limits;
 mod live;
 mod media;

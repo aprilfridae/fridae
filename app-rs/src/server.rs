@@ -643,11 +643,6 @@ fn view(path: &str, url: &str) -> Option<Value> {
 /// `GET /api/learning/...`: None when the path is not one of them.
 fn learning_get(path: &str, url: &str) -> Option<Value> {
     Some(match path {
-        "/api/learning/settings" => {
-            let mut v = paths::learning_settings();
-            v["defaults"] = crate::learning::review::defaults();
-            v
-        }
         "/api/about-you" => {
             let text = crate::memory::read_about_you(&PATHS.home);
             json!({"text": text, "used": text.chars().count(), "cap": agents::ABOUT_YOU_CAP})
@@ -782,12 +777,10 @@ fn learning_post(path: &str, body: &Value) -> Option<Value> {
         "/api/learning/run" => {
             let Some(agent) = learning_chat(body) else { return Some(gone()) };
             let source = body.text("source").trim().to_string();
-            if source.is_empty() {
-                return Some(crate::learning::ask_now(&agent));
-            }
             if let Some(why) = agent.refuses_messages() {
                 return Some(err_json(why));
             }
+            if agent.busy() { return Some(err_json("Wait for this turn to finish before creating a skill.")); }
             match crate::learning::source_message(&source) {
                 Err(why) => err_json(why),
                 Ok(text) => {
@@ -885,30 +878,6 @@ fn build_ask(body: &Value) -> agents::Ask {
     }
 }
 
-fn synthesize_patterns(body: &Value) -> Value {
-    static SYNTH_BUSY: AtomicBool = AtomicBool::new(false);
-    if SYNTH_BUSY.replace(true) {
-        return err_json("Pattern synthesis is already running.");
-    }
-    let _guard = paths::Lowers(&SYNTH_BUSY);
-    let ag = body.filled("agent_id").and_then(crate::server_agents::get);
-    let recent_notes: Vec<String> = fs::read_dir(crate::notes::all_dir(&PATHS.home)).into_iter().flatten().flatten().take(12)
-        .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
-        .filter_map(|e| fs::read_to_string(e.path()).ok())
-        .map(|t| clamp_chars(&t, 400)).collect();
-    let reflections = ag.as_ref().map(|a| a.reflections.clone()).unwrap_or_default();
-    let prompt = crate::learning::synthesis::build_synthesis_prompt(&crate::memory::read_about_you(&PATHS.home), &crate::learning::synthesis::read_change_history_tail_in(&crate::categories::knowledge(&PATHS.home), 80), &recent_notes, ag.as_ref().map(|a| a.name.as_str()), &reflections);
-    let base = agents::Writer { ai: paths::default_ai(), account: 1, account_name: None, model: None, session: None, folder: None };
-    let Some(writer) = crate::learning::review::reviewer_writer(&base) else { return err_json("No reviewer model is configured for synthesis.") };
-    match crate::learning::review::ask_fast(&writer, &prompt, secs(45)) {
-        Ok((raw, used)) => {
-            crate::usage::record_tagged(&writer.ai, (writer.account, writer.account_name.as_deref()), "", None, &used, None, Some("synthesis"));
-            json!({"ok": true, "patterns": crate::learning::synthesis::validate_patterns(&raw).iter().map(|c| c.to_json()).collect::<Vec<_>>()})
-        }
-        Err(e) => err_json(format!("Synthesis did not finish: {e}")),
-    }
-}
-
 fn post(path: &str, body: Value) -> Reply { answer(path, &body).map_or_else(not_found, send_json) }
 
 /// What a POST address does and says; nothing when there is no such address.
@@ -966,7 +935,6 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/tts/elevenlabs" => crate::tts::elevenlabs_post(body),
         "/api/rag/test" => crate::rag::test_query(body),
         "/api/marketplace" => crate::skill_marketplace::handle_post(body),
-        "/api/learning/settings" => paths::set_learning_settings(body),
         "/api/grok-cards" => match target {
             Some(a) => {
                 let mut data = crate::bots::grok::recent_cards(&a.id);
@@ -1406,7 +1374,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
             _ => crate::agy_fast::status(),
         },
         p if p.starts_with("/api/learning/") || matches!(p, "/api/about-you" | "/api/skills/cleanup" | "/api/chat/answer") => {
-            if p == "/api/learning/synthesize" { synthesize_patterns(body) } else { return learning_post(p, body) }
+            return learning_post(p, body);
         }
         "/api/remote/discover" | "/api/remote/pair" | "/api/remote/ask" | "/api/remote/ask-wait" | "/api/remote/forget" => crate::remote_client::api_post(path, body),
         "/api/remove" => {
@@ -1958,7 +1926,7 @@ static HTTP_POOL: LazyLock<HttpPool> = LazyLock::new(|| {
 
 /// Routes that hold their thread for long: streams and long polls, and calls that wait on the network, a writer
 /// model or the user (git push/pull and AI-written commits, GitHub, the skill marketplace, pairing with another
-/// computer, the search index rebuild, pattern synthesis, the native file picker). They get their own thread, so a
+/// computer, the search index rebuild, the native file picker). They get their own thread, so a
 /// few of them at once can't take every worker of the shared pool and stall status, send and stop for every chat.
 fn is_long_lived_route(url: &str) -> bool {
     let path = url.split('?').next().unwrap_or("/");
@@ -1977,7 +1945,6 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/remote/ask"
             | "/api/remote/ask-wait"
             | "/api/rag/rebuild"
-            | "/api/learning/synthesize"
             | "/api/pick-files"
             | "/api/chat-import"
             | "/api/chat-tree"
@@ -2054,14 +2021,14 @@ pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) 
     let url = format!("http://127.0.0.1:{local_port}/?t={token}");
     let watchers: &[fn()] = if cfg!(feature = "window") {
         &[
-            textures::watch, promo::watch, crate::shorts_publish::watch, crate::shorts_guides::watch, crate::limits::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
+            textures::watch, promo::watch, crate::shorts_publish::watch, crate::shorts_guides::watch, crate::limits::watch, || crate::skills::warm(None),
             || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby, agents::ask_what_claude_knows,
         ]
     } else {
         // Headless server skips desktop-only Roblox Studio & clipboard polling threads,
         // while keeping promo/Shorts card & guide receipt watching active so LAN clients see updates live.
         &[
-            promo::watch, crate::shorts_publish::watch, crate::shorts_guides::watch, crate::limits::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
+            promo::watch, crate::shorts_publish::watch, crate::shorts_guides::watch, crate::limits::watch, || crate::skills::warm(None),
             || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby, agents::ask_what_claude_knows,
         ]
     };
@@ -2106,7 +2073,7 @@ mod tests {
     fn calls_that_wait_long_get_their_own_thread_and_quick_ones_share_the_pool() {
         for url in ["/api/events/stream", "/api/events?after=3&wait=20", "/mcp", "/m/x", "/api/git", "/api/github/repos",
                     "/api/marketplace?refresh=1", "/api/remote/ask", "/api/remote/ask-wait", "/api/remote/pair",
-                    "/api/remote/discover", "/api/rag/rebuild", "/api/learning/synthesize", "/api/pick-files"] {
+                    "/api/remote/discover", "/api/rag/rebuild", "/api/pick-files"] {
             assert!(is_long_lived_route(url), "{url}");
         }
         for url in ["/api/status", "/api/send", "/api/stop", "/api/history?id=c1", "/api/settings-start", "/api/remote/machines"] {

@@ -549,6 +549,7 @@ export function send(asked?: BusySend) {
   const btw = /^\/btw(?:\s+([\s\S]*))?$/i.exec(said), learn = /^\/learn(?:\s+([\s\S]*))?$/i.exec(said);
   if (btw) { askBtw(p, (btw[1] || "").trim(), (q) => { if (cur() === p && !text().trim() && C.box) { C.box.value = "/btw " + q; fit(); } }); C.box!.value = ""; fit(); return; }
   if (C.pending.some(a => !a.name && !a.failed)) return;
+  if (learn && !learn[1]?.trim()) { note("Give a folder or link after /learn to create a skill."); return; }
   if (learn && !C.pending.some((a) => a.name)) { learnNow(p, (learn[1] || "").trim()); return; }
   const hasQuotes = quotesOf().length > 0;
   if (p.busy && !said && !hasQuotes && !C.pending.some((a) => a.name)) { stopTurn(p); return; }
@@ -569,7 +570,7 @@ async function sendFromDraft() {
   if ((!raw && !draftQuotes.length && !C.pending.some((a) => a.name)) || C.pending.some((a) => !a.name && !a.failed)) return;
   if (raw === "/compact") { note("Start a conversation before compacting this chat."); return; }
   if (/^\/btw(\s|$)/i.test(raw)) { note("Start a conversation first: a side question is about what a chat is doing."); return; }
-  if (/^\/learn$/i.test(raw)) { note("Start a conversation first: /learn reviews what a chat taught fridae."); return; }
+  if (/^\/learn$/i.test(raw)) { note("Give a folder or link after /learn to create a skill."); return; }
   if (multiTargets().length >= 2 && canMultiModel(undefined)) { await sendMultiFromDraft(); return; }
   const acct = C.draftAccount?.ai === H.chatAi(null) ? C.draftAccount : null; C.draftAccount = null;
   const id = await H.ensureChat(H.curProj, false, acct?.name);
@@ -615,8 +616,8 @@ async function sendMultiFromDraft(p?: any) {
 function learnNow(p: any, source: string) {
   const said = text(); C.box!.value = ""; fit();
   const back = (why: string) => { if (cur() === p && !text().trim() && C.box) { C.box.value = said; fit(); } note(why); };
-  api("/api/learning/run", { chat: p.id, source, ...(source ? { studio: false, ...sendOpts(p), attachments: [] } : {}) }).then(
-    (r) => { if (!r?.ok) back(r?.error || "fridae could not start the review."); else if (!source && !r.now) note(r.running ? "fridae is reviewing this chat already." : "fridae will review this chat when this turn ends."); },
+  api("/api/learning/run", { chat: p.id, source, studio: false, ...sendOpts(p), attachments: [] }).then(
+    (r) => { if (!r?.ok) back(r?.error || "Could not start creating a skill."); },
     () => back("Could not reach the app."),
   );
 }

@@ -1768,7 +1768,6 @@ fn with_handover(st: &State, text: &str) -> String {
 
 fn note_loaded(st: &mut State, names: Vec<String>) {
     for n in names {
-        crate::skill_usage::bump(&n);
         if !st.loaded_skills.contains(&n) {
             st.loaded_skills.push(n);
         }
@@ -7725,7 +7724,6 @@ impl Agent {
             (st.compact.take().filter(|_| st.handover.is_some()), Writer { ai: kind.to_string(), session: None, ..Writer::of(&st) })
         };
         let Some(due) = due else { return true };
-        crate::learning::flush_before_compaction(self);
         let stop = || self.stop_requested();
         let step = |writer: &str| self.put("tool", json!({"label": summary_step(writer), "app": true}));
         let mut writers = Vec::new();
@@ -7804,7 +7802,6 @@ impl Agent {
             (writer, window, crate::compact::older_text(&lines), st.log.len(), cancel)
         };
         let me = self.clone();
-        crate::learning::flush_before_compaction(self);
         thread::spawn(move || {
             let gone = || cancel.get() || shutting() || {
                 let st = me.lock();
@@ -8292,7 +8289,7 @@ impl Agent {
             self.org_turn_ended(!got_result || result_error);
         }
         let mut held = self.done_take_held();
-        crate::learning::after_turn(self, &crate::learning::End { stopped, failed: result_error || !got_result, compaction });
+        crate::learning::finish_source(self, !stopped && !result_error && got_result && !compaction);
         crate::chat_title::after_turn(self, stopped, result_error || !got_result, compaction);
         let reply = self.last_reply();
         let last_line = reply.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
