@@ -58,7 +58,7 @@ fn the_door_speaks_mcp_for_the_projects_it_manages() {
     assert_eq!(door::answer_for_test(S, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).0, 202);
     let names = || ask("tools/list", json!({}))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     let all = names();
-    assert!(all.len() == 2 + 23 + 15 && all[0] == "fridae_inbox", "{all:?}");
+    assert!(all.len() == 2 + 23 + 16 && all.iter().any(|x| x == "manager_combine") && all[0] == "fridae_inbox", "{all:?}");
     r.by_bot();
     assert_eq!(names(), all, "always the same list: it may be kept by the other side");
     let mine = crate::app_mcp::project_id(&r.project);
@@ -68,7 +68,7 @@ fn the_door_speaks_mcp_for_the_projects_it_manages() {
     assert_eq!(r.said_to(&r.job(&id).chat), ["Fix the footer."]);
     assert_eq!(call("manager_send", json!({"job": id, "message": "Also the logo."}))["isError"], false);
     assert!(!call("manager_overview", json!({})).to_string().contains("Private"));
-    for tool in ["manager_read", "manager_send", "manager_drop"] { assert_eq!(call(tool, json!({"job": theirs.id, "message": "x"}))["isError"], true, "another project's job"); }
+    for tool in ["manager_read", "manager_send", "manager_drop", "manager_combine"] { assert_eq!(call(tool, json!({"job": theirs.id, "message": "x"}))["isError"], true, "another project's job"); }
     for p in [crate::app_mcp::project_id(&other.project), other.project.clone(), "".into()] { assert_eq!(call("manager_overview", json!({"project": p}))["isError"], true, "another project"); }
     assert_eq!(call("manager_tell", json!({"text": "The footer is in."}))["isError"], false);
     assert_eq!(agents::get(&r.chat).unwrap().last_reply(), "The footer is in.");
@@ -1745,6 +1745,12 @@ def ask(s, kind, title):
 for line in sys.stdin:
     m = json.loads(line); p = m.get("params", {}); me = m.get("id"); how = m.get("method")
     log.write(json.dumps(m) + "\n"); log.flush()
+    if how == "initialize" and os.path.exists(log.name + ".fail"):
+        path = log.name + ".fail"
+        with open(path) as f: n = int(f.read())
+        if n:
+            with open(path, "w") as f: f.write(str(n-1))
+            sys.exit(3)
     if how == "initialize": say({"id": me, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "mcpCapabilities": {"http": True}, "sessionCapabilities": {"resume": {}}}, "authMethods": [{"id": "in", "name": "Sign in", "description": "In the browser", "type": "terminal", "args": ["login"]}, {"id": "key", "name": "A key", "type": "env_var", "vars": [{"name": "TOOL_KEY"}]}]}})
     elif how == "authenticate" and p["methodId"] == "page":
         say({"id": 901, "method": "elicitation/create", "params": {"mode": "url", "elicitationId": "e", "url": "https://example.com/device?code=AB-CD", "requestId": me, "message": "Enter the code AB-CD there."}})
@@ -1759,6 +1765,8 @@ for line in sys.stdin:
     elif how == "session/resume": say({"id": me, "result": {"modes": {"currentModeId": "ask", "availableModes": [{"id": "ask"}, {"id": "bypassPermissions"}]}}} if p["sessionId"] == "s1" else {"id": me, "error": {"code": 1, "message": "no such session"}})
     elif how == "session/prompt":
         t, s = p["prompt"][0]["text"], p["sessionId"]
+        if "act then die" in t:
+            with open(os.environ["STAND_IN_LOG"] + ".action", "a") as f: f.write("did it\n")
         if "die" in t: sys.stderr.write("out of memory\n"); sys.exit(3)
         if "slow" in t:
             while json.loads(sys.stdin.readline()).get("method") != "session/cancel": pass
@@ -1878,7 +1886,11 @@ fn a_program_that_is_not_signed_in_says_how_and_takes_a_key() {
     let _s = serial();
     let Some(tool) = StandIn::new("Keyed", "out") else { return };
     let s = tool.service();
-    assert!(s["ready"] == false && s["error"] == "You are not signed in to Keyed yet. It takes a key." && s["program"]["how"][0]["command"].as_str().unwrap().ends_with("tool login"), "{s}");
+    assert!(s["ready"] == false && s["error"] == "You are not signed in to Keyed yet. It takes a key.", "{s}");
+    // A temporary directory containing spaces requires quotes around the executable.
+    let exe = tool.dir.join("tool").shown();
+    let expected = if exe.contains(char::is_whitespace) { format!("\"{exe}\" login") } else { format!("{exe} login") };
+    assert_eq!(s["program"]["how"][0]["command"], expected);
     assert_eq!(s["program"]["how"][1]["keys"], json!(["TOOL_KEY"]));
     assert_eq!(api_post(&json!({"service": tool.id, "keys": {"PATH": "/evil"}}))["ok"], false, "only the keys it names itself");
     let out = api_post(&json!({"service": tool.id, "keys": {"TOOL_KEY": "k-secret-1"}}));
@@ -1951,4 +1963,40 @@ fn grok_widgets_survive_live_and_late_delivery_without_running_orders() {
     assert!(log()[1].text("text").contains("Notes.pdf"));
     assert!(!log()[1].to_string().contains("/private"));
     assert!(r.m().jobs.is_empty());
+}
+
+#[test]
+#[cfg(unix)]
+fn server_cli_does_not_repeat_an_action_after_a_silent_exit() {
+    let _s = serial();
+    let r = Rig::new("cli-delivery");
+    let dir = Path::new(&r.project);
+    assert!(crate::projects::git_in(dir, &["init", "-q"]).0);
+    fs::write(dir.join("private-name.txt"), "private content").unwrap();
+    for provider in ["claude-acp", "codex-acp", "antigravity-acp", "opencode"] {
+        let Some(tool) = StandIn::new(provider, "") else { return };
+        let mut s = one(&tool.id, Clone::clone).unwrap();
+        s.program.as_mut().unwrap().id = provider.into();
+        let m = manager::add_one(&r.project, provider, "coordinates", Some(&tool.id)).unwrap();
+        let say = |text: &str| cli::turn_on(&s, &m.chat, text, &|| false, &mut |_| {}, true);
+        let before = tool.heard("initialize").len();
+        fs::write(tool.dir.join("log.fail"), "1").unwrap();
+        assert!(say("Hello").is_ok());
+        assert_eq!(tool.heard("initialize").len(), before + 2);
+        let e = say("act then die").err().unwrap();
+        let actions = fs::read_to_string(tool.dir.join("log.action")).unwrap();
+        assert_eq!(actions, "did it\n", "{provider} must never replay after writing the prompt");
+        assert!(e.contains("Delivery uncertain") && e.contains("pending changes"), "{provider}: {e}");
+        assert!(!e.contains("private-name") && !e.contains("private content"));
+        assert_eq!(fs::read_to_string(dir.join("private-name.txt")).unwrap(), "private content");
+        assert!(say("Check progress").is_ok());
+        assert_eq!(tool.heard("session/prompt").len(), 3);
+        assert_eq!(tool.heard("session/resume").len(), 1);
+        cli::end_service(&tool.id);
+        fs::write(tool.dir.join("log.fail"), "3").unwrap();
+        let before = tool.heard("initialize").len();
+        assert!(say("No more than two attempts").is_err());
+        assert_eq!(tool.heard("initialize").len(), before + 2);
+        assert_eq!(tool.heard("session/prompt").len(), 3);
+    }
 }

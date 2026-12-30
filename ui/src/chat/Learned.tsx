@@ -37,7 +37,7 @@ const guideWords = (l: Learned) => { const n = l.items.filter((it) => it.status 
 function chipWords(l: Learned): { text: string; warn: boolean } {
   const wait = l.items.filter(waiting).length, saved = l.items.filter((it) => it.status === "saved").length;
   if (guideOnly(l) && !wait) return { text: guideWords(l), warn: false };
-  return wait ? { text: things(wait) + " to learn", warn: true } : saved ? { text: "Learned " + things(saved), warn: false }
+  return wait ? { text: wait === 1 ? "Archived suggestion" : "Archived suggestions", warn: false } : saved ? { text: "Learned " + things(saved), warn: false }
     : { text: l.items.some((it) => it.status === "undone") ? "Undone" : "Learned from this chat", warn: false };
 }
 const line = (it: Item) => { const at = it.summary.indexOf(": "); return at > 0 ? it.summary.slice(at + 2) : it.summary || it.title; };
@@ -239,19 +239,15 @@ export function LearnedChip({ row }: { row: Row }) {
     setClosing(true); drawFrame(); runSpring();
   };
 
-  const act = async (it: Item, what: "undo" | "redo" | "save" | "skip") => {
+  const act = async (it: Item, what: "undo" | "redo") => {
     if (it.busy) return;
     it.busy = true; it.why = ""; redraw((n) => n + 1);
     const base = { chat: p?.id, review: it.review || l.review, item: it.id };
-    const r = await (what === "save" || what === "skip"
-      ? api("/api/learning/decide", { ...base, id: it.id, action: what })
-      : api("/api/learning/item-undo", { ...base, entry: what === "redo" ? it.undo : it.entry, redo: what === "redo" })).catch(() => null);
+    const r = await api("/api/learning/item-undo", { ...base, entry: what === "redo" ? it.undo : it.entry, redo: what === "redo" }).catch(() => null);
     it.busy = false;
     if (r?.ok) {
       if (what === "undo") { it.status = "undone"; it.undo = r.undo || it.undo; }
-      else if (what === "redo") { it.status = "saved"; if (r.undo) it.entry = r.undo; }
-      else if (what === "save") { it.status = r.status || "saved"; if (r.entry) it.entry = r.entry; if (r.path) it.path = r.path; }
-      else it.status = "rejected";
+      else { it.status = "saved"; if (r.undo) it.entry = r.undo; }
     } else it.why = r?.why === "Changed since" ? "Changed since. Open it to undo by hand." : (r?.why || r?.error || "That didn't work. Try again.");
     touch(row);
   };
@@ -260,20 +256,20 @@ export function LearnedChip({ row }: { row: Row }) {
     if (it.kind === "profile") { openSetup("profile"); return; }
     if (it.path) api("/api/reveal", { path: it.path }).then((x: any) => { if (!x?.ok) { it.why = "That file isn't there any more."; touch(row); } }, () => {});
   };
-  const settings = () => openSetup("learning");
+  const settings = () => openSetup("memory");
 
   const wait = l.items.some(waiting) || (l.ask && l.items.every((it) => it.status !== "saved" && it.status !== "undone")), showCard = !!l.open || closing;
   /* a receipt for a style guide the chat was asked to save: what was saved and a way back, nothing about learning */
   const guide = guideOnly(l) && !wait, mark = guide ? <GuideIcon size={14} /> : SPARK;
-  const head = guide ? guideWords(l) : wait ? "fridae wants to remember" : "Learned from this chat";
+  const head = guide ? guideWords(l) : wait ? "Archived suggestions" : "Learned from this chat";
   return (
     <div class="learn" ref={wrap}>
       {/* Keep the label on one element so glyphs never swap layers at rest. */}
-      <button class="learn-chip" ref={chip} inert={showCard} aria-expanded={showCard} onClick={open} title={guide ? "See the style guide this chat saved" : wait ? "See what fridae wants to remember from this chat" : "See what fridae learned from this chat"}>
+      <button class="learn-chip" ref={chip} inert={showCard} aria-expanded={showCard} onClick={open} title={guide ? "See the style guide this chat saved" : wait ? "See archived suggestions from this chat" : "See what fridae learned from this chat"}>
           {words.warn ? <span class="wait" aria-hidden="true" /> : mark}{words.text}{CHEV}
       </button>
       {showCard && (
-        <div class={"learn-card" + (closing ? " closing" : "")} ref={card} tabIndex={closing ? undefined : -1} inert={closing} role="region" aria-label={guide ? head : "Learned from this chat"} onKeyDown={(e) => { if (e.key === "Escape" && !closing) { e.stopPropagation(); close(); } }}>
+        <div class={"learn-card" + (closing ? " closing" : "")} ref={card} tabIndex={closing ? undefined : -1} inert={closing} role="region" aria-label={head} onKeyDown={(e) => { if (e.key === "Escape" && !closing) { e.stopPropagation(); close(); } }}>
           <div class="lc-in">
             <div class="lc-head"><h4>{mark}{head}</h4><button class="lc-x" aria-label="Close" title="Close" onClick={close}>{CLOSE}</button></div>
             <ul class="lc-items">
@@ -287,7 +283,7 @@ export function LearnedChip({ row }: { row: Row }) {
                     {it.why && <span class="lc-why" role="status">{it.why}</span>}
                   </div>
                   <div class="lc-acts">
-                    {waiting(it) ? <><button class="pill sm" disabled={it.busy} onClick={() => void act(it, "skip")}>Skip</button><button class="pill sm main" disabled={it.busy} onClick={() => void act(it, "save")}>Save</button></>
+                    {waiting(it) ? <span class="lc-said">Archived</span>
                       : it.status === "rejected" ? <span class="lc-said">Skipped</span>
                       : it.status === "undone" ? <><span class="lc-said">Undone</span>{it.undo && <button class="pill sm" disabled={it.busy} onClick={() => void act(it, "redo")}>Redo</button>}</>
                       : <>{(it.path || it.kind === "profile") && <button class="pill sm" onClick={() => openIt(it)}>Open</button>}{it.entry && <button class="pill sm" disabled={it.busy} onClick={() => void act(it, "undo")}>Undo</button>}</>}
@@ -296,7 +292,7 @@ export function LearnedChip({ row }: { row: Row }) {
               ))}
             </ul>
             {guide ? <div class="lc-foot"><span>{l.asked ? "Saved because you asked" : `Saved by ${l.by || "the chat's AI"}`}</span></div>
-              : <div class="lc-foot"><span>{l.source ? "Saved from the source you gave" : `Reviewed by ${l.by || "the chat's AI"}${wait ? " · waits 30 days" : ""}`}</span><button class="linkish" onClick={settings}>Learning settings</button></div>}
+              : <div class="lc-foot"><span>{l.source ? "Saved from the source you gave" : `Reviewed by ${l.by || "the chat's AI"}`}</span><button class="linkish" onClick={settings}>Memory settings</button></div>}
           </div>
         </div>
       )}
