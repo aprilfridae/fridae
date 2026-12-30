@@ -672,6 +672,7 @@ fn learning_get(path: &str, url: &str) -> Option<Value> {
             }
         }
         "/api/skills/cleanup" => crate::skill_usage::summary(),
+        "/api/cleanup/scan" => crate::cleanup::api_scan(),
         "/api/learning/pending" => match learning_cli(&["learn", "pending", "--json"], None) {
             Some(v @ Value::Array(_)) => json!({"ok": true, "items": v}),
             _ => json!({"ok": false, "items": [], "error": "What waits for your OK could not be read."}),
@@ -922,6 +923,8 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/vault-sync" => crate::vault_sync::handle(body),
         "/api/compact-settings" => paths::set_compact_settings(body),
         "/api/settled-settings" => { let r = paths::set_settled_days(body); if r["ok"] == true { agents::sweep_settled_soon(); } r }
+        "/api/cleanup/run" => crate::cleanup::api_run(body),
+        "/api/cleanup/settings" => crate::cleanup::api_settings(body),
         "/api/finished-work" => paths::set_finished_work(body),
         "/api/theme-now" => crate::app_mcp::events::report_theme(body),
         "/api/user-theme" => crate::user_theme::handle_post(body),

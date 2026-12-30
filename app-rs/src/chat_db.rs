@@ -1067,6 +1067,11 @@ impl ChatDb {
         self.look(|conn| rows(conn, &format!("SELECT {SELECT_CHAT_COLS} FROM chats WHERE tree_json IS NOT NULL ORDER BY updated DESC"), [], row_to_record))
     }
 
+    /// Metadata rows for every saved chat across all states (used by the read-only cleanup scanner).
+    pub fn all_chat_records(&self) -> Vec<ChatRecord> {
+        self.look(|conn| rows(conn, &format!("SELECT {SELECT_CHAT_COLS} FROM chats ORDER BY updated DESC"), [], row_to_record))
+    }
+
     /// Drops a chat's stale worktree pointer after that worktree was cleaned up (any chat state).
     /// `again`: the chat's next message gets a fresh worktree (one that worked in its lead's doesn't ask for its own).
     pub fn clear_tree_pointer(&self, chat_id: &str, expected: &str, again: bool) -> bool {

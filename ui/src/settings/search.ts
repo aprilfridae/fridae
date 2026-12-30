@@ -64,6 +64,12 @@ const entries: Record<string, Entry[]> = {
     ["set-check", "Check everything", "external tools other apps diagnostics"],
     ["set-connections", "Connections", "integrations apps discord telegram slack mcp webhooks"],
   ],
+  cleanup: [
+    ["set-cleanup-disk", "Disk cleanup", "cleanup storage disk space free leftovers cache logs releases"],
+    ["set-cleanup-safe", "Safe leftovers", "cli session logs codex claude old releases deploy build caches cargo uv pnpm playwright codemap"],
+    ["set-cleanup-optin", "Optional cleanup", "turns undo history stale worktrees git uncommitted unpushed model weights docker unused images"],
+    ["set-cleanup-auto", "Automatic cleanup", "schedule interval days low disk threshold log"],
+  ],
   about: [
     ["set-version", "Version and updates", "about upgrade release"],
     ["set-auto-update", "Update automatically", "auto updates"],
