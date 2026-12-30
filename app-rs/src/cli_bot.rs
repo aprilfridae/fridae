@@ -79,6 +79,8 @@ pub(crate) fn uncertain(chat: &str, reason: &str) -> String {
     )
 }
 
+pub(crate) mod progress;
+
 #[test]
 fn native_delivery_only_for_server_bot_work() {
     let _s = crate::app_mcp::tools::testing::serial();
