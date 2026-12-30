@@ -23,3 +23,4 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 - 2026-12-29 — Keep attempt metadata and supervision decisions together in manager and lent-job reports so callers can inspect both.
 - 2026-12-29 — Keep attempt history and cumulative costs together in local and paired job reports so retries retain both records. Verify dispatch limits and stale reports with the manager tests.
 - 2026-12-29 — Remove the personal Knowledge graph and its note picker. Opening Overview and typing @ must never scan personal notes. Keep the project graph, file mentions and explicit chat links.
+- 2026-12-30 — Omit wall-clock time from the tracked UI manifest to avoid rebuild-only merge conflicts. Check it in CI and verify that LAN sync still uses runtime file times to reject older updates.
