@@ -90,18 +90,13 @@ export function TopBar() {
     cur = nav.chat ? H.agents.get(nav.chat) : null;
 
   const pr = projectsList.find((x: any) => x.path === curProj) || (H.projects.projects || []).find((x: any) => x.path === curProj);
-  const name = view === "newproj" ? "New project" : view === "all" ? "3D Map" : curProj && !isHome(curProj) ? (pr ? pr.name : H.prName(curProj)) : "Chat";
-  const crumb =
-    view === "all"
-      ? ["3D Map", "Chats"]
-      : view === "promos"
-        ? shortsCrumb()
-        : null;
+  const name = view === "newproj" ? "New project" : curProj && !isHome(curProj) ? (pr ? pr.name : H.prName(curProj)) : "Chat";
+  const crumb = view === "promos" ? shortsCrumb() : null;
 
   return (
     <>
       {crumb ? (
-        <nav aria-label={crumb[0] + " breadcrumb"} id={view === "all" ? "ov-crumb" : "pr-crumb"}>
+        <nav aria-label={crumb[0] + " breadcrumb"} id="pr-crumb">
           <ol class="st-crumb">
             {crumb.map((c, i) =>
               i < crumb.length - 1 ? (

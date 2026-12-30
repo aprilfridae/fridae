@@ -1,13 +1,13 @@
 /* Keyboard shortcut definitions, platform formatting, and event matching (T3 Code defaults, MIT; THIRD_PARTY.md). */
 export const MAC = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
 
-export type Cmd = "palette" | "searchAll" | "find" | "newChat" | "newProject" | "changes" | "prevChat" | "nextChat" | "projects" | "lastProject" | "back" | "forward" | "settings" | "usage" | "keys" | "overview" | "jump";
+export type Cmd = "palette" | "searchAll" | "find" | "newChat" | "newProject" | "changes" | "prevChat" | "nextChat" | "projects" | "lastProject" | "back" | "forward" | "settings" | "usage" | "keys" | "jump";
 export type Shortcut = { cmd: Cmd; keys: string; what: string };
 
 export const SHORTCUTS: Shortcut[] = [
   { cmd: "palette", keys: "mod+k", what: "Go to anything: chats, projects, settings and actions" },
   { cmd: "searchAll", keys: "mod+shift+f", what: "Search every chat" },
-  { cmd: "find", keys: "mod+f", what: "Find in this chat, or a note on Overview" },
+  { cmd: "find", keys: "mod+f", what: "Find in this chat" },
   { cmd: "changes", keys: "mod+d", what: "Show what this chat changed" },
   { cmd: "newChat", keys: "mod+n", what: "New chat" },
   { cmd: "newProject", keys: "mod+shift+n", what: "New project" },
@@ -18,7 +18,6 @@ export const SHORTCUTS: Shortcut[] = [
   { cmd: "prevChat", keys: "mod+shift+[", what: "Previous chat" },
   { cmd: "nextChat", keys: "mod+shift+]", what: "Next chat" },
   { cmd: "jump", keys: "mod+1…9", what: "Go to this project's first to ninth chat" },
-  { cmd: "overview", keys: "mod+shift+o", what: "Overview" },
   { cmd: "usage", keys: "mod+u", what: "Stats" },
   { cmd: "settings", keys: "mod+,", what: "Settings" },
   { cmd: "keys", keys: "mod+/", what: "Keyboard shortcuts" },

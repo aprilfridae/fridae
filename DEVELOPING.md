@@ -82,14 +82,13 @@ Where things live:
   and the `useStore(selector)` hook a component reads it with. The old page writes into it where it already receives
   data: `reviewToStore()` after `loadReview`, `statusToStore()` in `refresh()` (the app's status, with its limits
   and settings; a new object only when it changed), `ghToStore()`, `savedToStore()`, the promo engine's row, text
-  size and the theme; and for the sidebar and Overview `sideToStore()` (`nav`: the page, project and chat in front;
+  size and the theme; and for the sidebar `sideToStore()` (`nav`: the page, project and chat in front;
   `chats`: every open chat as plain values, an unchanged one being the same object as before; `projects`),
-  `teamsToStore()` (each Lead's team), `stepsToStore()` (the steps each chat has taken, only while Overview is in
-  front) and what is not connected. `cell(value)` is the same thing for one screen's own data.
+  `teamsToStore()` (each Lead’s team) and what is not connected. `cell(value)` holds screen-local data.
 - `ui/src/host.ts` - what the new screens ask of the old page (`refresh`, `say`, `setTheme`, and where a press in the
-  sidebar or the graph goes: `showProject`, `openChat`, `openChatById`, `openInReview`, `setView`, ...): the old page
+  sidebar goes: `showProject`, `openChat`, `openChatById`, `openInReview`, `setView`, ...): the old page
   hands these over once with `fridae.setHost({...})`, and a screen reaches the old page no other way.
-- `ui/src/screen.ts` - changing screens (Chat, Overview, Settings, Usage, Promos) is one motion for all, "rise into
+- `ui/src/screen.ts` - changing screens (Chat, Settings, Usage, Promos) is one motion for all, "rise into
   place" (picked from seven mocked ways, 2026-11-30): `goScreen(change)` makes the change, then sets `data-slide` on
   the page for 760 ms. The new page rises 10px as it fades in, and the new list arrives row by row, top to bottom,
   each row 28 ms after the one above (`number()` gives each row of `ROWS` its `--i`, again a frame later for a list
@@ -137,7 +136,7 @@ Where things live:
     (the rows as plain values, worked out from the store), `fold.ts` (whose experts are shown, which projects are
     open and which boxes folded, kept on this computer), `order.ts` (the order the user dragged each box's projects
     into, and the boxes themselves), `drag.ts` (dragging a project, or a box by its heading; Alt+↑/↓) and `ease.ts` (a list easing open and shut), `ProjectMenu.tsx` (the right-click menu of every row: project, chat, expert, No project), `Rename.tsx` (a project's or a chat's name, typed where it stands), `DeleteProject.tsx` (the one question before a project is deleted, from its menu and its panel), `DeleteChat.tsx` (a chat or expert, here or on another computer, to Deleted), `Foot.tsx` (the
-    update button, the control center: one switch of the app's places, Chat, Overview, Settings, Usage and, while a
+    update button, the control center: one switch of the app's places, Chat, Settings, Usage and, while a
     game is in front, Promos at the end, which grows in and shrinks away; the one in front lit; there is no other
     switch of places, none in the top bar, which only says where you are; then the dot), `Grip.tsx` and `width.ts` (the width: the handle, and
     Settings' three widths), `team.ts` (a team's words) and `sidebar.css`.
@@ -146,31 +145,11 @@ Where things live:
     page of what is picked: a promo (video, caption, check, Download), one being made (its chat's state), or New promo
     (one box for the brief with its clips attached at its top). `lib.ts` keeps the library, the promo chats and the
     form; `engine.ts` the promo engine's state; `promos.css` the list and the page.
-  - `overview/`: `Overview.tsx` (the top line, the "?" key, the graph's place), `graph.ts` (the chats' graph in 3D:
-    what to show, its colours and names, what a press opens), `mode.tsx` (which map is in front, Chats or Knowledge,
-    kept in localStorage), `OvNav.tsx` (the sidebar's list while Overview is in front: the two maps, then the
-    Knowledge map's categories, each flying the map to it), `Knowledge.tsx` (the Knowledge map: the search box and the note beside it) and
-    `kmap.ts` (its drawing), `load3d.ts` (fetches `ui/graph3d.js` the first time a 3D view is in front) and
-    `overview.css`.
-  - `graph3d/`: Overview's 3D views, bundled apart into `ui/graph3d.js` with Three.js (`ui/vendor/three`).
-    `space.ts` (one view: the points and lines, each one geometry, the camera and its controls, the names over it,
-    drawn only while something changes), `layout.ts` (the 3D force layout, an octree for the pushes, cooling to
-    rest) and `look.ts` (the groups' colours and the glow). It keeps no state of the app's: `overview/` hands it
-    what to draw. Kept fast for a vault of 1,400 notes and 24,000 links: only the lines with any light are drawn
-    (packed on `looked()`), each nebula wisp's size is worked out at most three times a second and once at rest
-    (a quick select, not a sort), the dark sky's twinkle is 25 frames a second on a timer (not every screen
-    refresh, while anything that asks for a frame, the wheel too, is drawn at once), and a sharp screen draws
-    without MSAA. The wheel zooms in `space.ts` (Three.js's own zoom is off): each turn moves where the camera is
-    going and each frame glides most of the rest of the way. The Knowledge map keeps where its notes came to rest
-    (`localStorage` `fridae.kmap.rest`, by path), so it opens already settled; only new notes find their place.
-    A frame drawn only for the twinkle leaves the names where they are (they are laid out again at most every
-    quarter second then).
   - The README's screenshots (`docs/screenshots/`) are of `tests/remote-page/mock.py` run with `MOCK_DEMO=1`
     (made-up projects, chats, plan limits and two weeks of usage from `tests/remote-page/demo.py`) and `MOCK_KNOWLEDGE=vault`, at 1440x900 and
     twice the pixels, so nothing of anyone's real work is shown. The moving ones (`.webp`) are recorded by
-    `tests/remote-page/clips/`: a headless full Chrome (`--headless=new --use-angle=metal`, since the headless shell
-    can't draw the 3D maps) driven over its debugging port, with a drawn cursor that glides to what it clicks
-    (`cdp.mjs`). Each scene script (`chat.mjs`, `map.mjs`, `settings.mjs`, `palette.mjs`) records the page's frames
+    `tests/remote-page/clips/` using headless Chrome and a drawn cursor
+    (`cdp.mjs`). Each scene script (`chat.mjs`, `settings.mjs`, `palette.mjs`) records the page's frames
     with their times and marks when each click starts; `film.py DIR OUT.webp SCENE --start S --quality 72` puts the
     frames in a rounded window on a dark backdrop and moves a camera along the bezier keyframes `scenes.py` gives
     for that scene, starting and ending on the whole window so the loop has no seam. No text is added. `stills.mjs`
@@ -192,13 +171,10 @@ Where things live:
     for the AI chip), `Machines.tsx` (the chip left of the AI chip), `Pair.tsx` (pairing, a group in Settings › Other computers since 2026-11-30: it was a dialog over the chat; the chip's "Pair a computer…" now opens that page) and `remote.css`.
     Checked by `tests/remote-page/run.sh`.
   The sidebar is drawn again often while agents work, so its rows are keyed and each is a `memo` of plain values: a
-  step touches the one row it changes. The graph asks for a frame only while Overview is in front, the window can be
-  seen and something moves or pulses (`fridae.overview.stats()` counts them); with less motion asked for, none.
+  step touches the one row it changes.
   The old page keeps what must run before anything is drawn: the themes and `applyTheme` in the page's head, text
   size and the sidebar's width.
-- `ui/app.js`, `ui/app.css` - the bundle `index.html` loads (`server.rs` serves both), and `ui/graph3d.js`, the 3D
-  views and Three.js, which app.js imports the first time Overview's graph or Knowledge map is in front. Built
-  files, but committed: the Mac build bundles nothing and ships them as they are.
+- `ui/app.js`, `ui/app.css` and `ui/chunks/` are committed build outputs served by `server.rs`.
 - `ui/vendor/preact/` - Preact (its built modules are in `dist/` folders, which `.gitignore` lets through here
   only), and `tools/esbuild.exe` - the bundler. No Node, no npm, nothing downloaded.
 
@@ -207,7 +183,7 @@ which makes byte-for-byte the same bundle): put it first on PATH and `ui/build.p
 `PATH="$PWD/engine/renderer/node_modules/@esbuild/darwin-arm64/bin:$PATH" .venv/bin/python ui/build.py`.
 
 To change a screen: edit its files under `ui/src`, run `python ui/build.py` (or `python ui/build.py --watch` while
-working), reload the window, and commit `ui/app.js` and `ui/app.css` (and `ui/graph3d.js`, for a change to `ui/src/graph3d`) with
+working), reload the window, and commit `ui/app.js` and `ui/app.css` with
 the change. The legacy inline script has moved from `ui/index.html` into `ui/src/app/`; `tsc -p ui/tsconfig.json --noEmit`
 type-checks the UI (run in CI alongside `ui/build.py` and `git diff --exit-code`). `build_app.py` bundles again
 before its page check and stops if the bundling fails; that check loads the page with `app.js` in a headless browser
@@ -228,7 +204,7 @@ The files of an open page can be replaced at any time. A desktop copy takes the 
 `ui_updated`, and the page loads itself again. Fridae itself is not restarted.
 
 - **A file whose name stays is asked for by its content** (`app.js?v=<start of its SHA-256>`; `name_by_content` in
-  `ui/build.py`, also for `app.css`, `themes.js` and `graph3d.js`). WebKit, so the Mac app, takes a script it still has in memory
+  `ui/build.py`, also for `app.css` and `themes.js`). WebKit, so the Mac app, takes a script it still has in memory
   without asking the server, in a page that was just loaded again too, whatever `no-cache` says. It ran the old code beside the
   new styles, the chunks that code asked for were gone, and presses did nothing until the app was restarted (seen in
   Playwright's WebKit, 2026-12-26; Chromium asks). Never load such a file by its bare name.
@@ -249,11 +225,11 @@ empty elements for it (`#top` and `#chat-main`), mounts `chat-top` and `chat` in
 `fridae.chat` (`index.tsx`).
 
 - **Who keeps what.** A chat's state (`pane(id)`: its name, AI, project, `busy`, `now`, `last`, the experts it
-  started) is still made and listed by `index.html`, because the sidebar and the Overview read it. Its conversation
+  started) is still made and listed by `index.html`, because the sidebar reads it. Its conversation
   is `p.tl`, kept by `chatStore.ts`. The chat reads the page's state through `H` (`host.ts`: getters over the page's
   own `current`, `curProj`, `view`, `status`, `rvAll`, and the functions it already had), handed over once with
   `fridae.chat.init({...})`. Nothing is kept twice. `store.ts` was not changed for the chat.
-- **Events.** `poll()` and `onEvent` are still in `index.html` (they also feed Review, Promos, the Overview and the
+- **Events.** `poll()` and `onEvent` are still in `index.html` (they also feed Review, Promos and the
   sidebar). An agent's event goes to `fridae.chat.event(p, e)` first, which sets the chat's state and adds to its
   conversation; what the rest of the page does about it follows in `onEvent`. `poll()` starts once `app.js` has
   loaded. `fridae.chat.line(p, text, button, press)` puts one line into a chat's turn (a promo that is ready, a
@@ -559,12 +535,9 @@ from the kit at run time. The `studio` guide is the skill `vault/Fridae/Skills/s
 - `ui/index.html`: the run's menu at the top of a chat (`paintRunBar`, `RB`), Studio in the run-mode menu, experts by name, the undo picker.
 
 **The page's shape** (`ui/index.html`, one file, no framework, but for the screens that have moved to `ui/src`: see
-Front end below). The sidebar lists Overview, the games
+Front end below). The sidebar lists the games
 (`GET /api/projects`), No project (only while chats without a game exist) and New project; `curProj` is the game in
-front (`""` for No project, `null` on the Overview and New project pages) and `view` is `chat`, `review`,
-`promos`, `all` or `newproj`. The place is kept in `localStorage` under `place`; on start Overview opens when a
-game has a run going or something waiting for the user (`needsOf`: blocking review items and needs cards, the one
-count the sidebar, Review and Needs you share). Chats are grouped by `agent.project`, not by AI. The game
+front (`""` for No project, `null` on New project). Startup restores the saved project and tab, falling back to chat for retired views. The game
 in front shows its open chats under it (`sideChats`), and under a chat the experts it started (`expertsOf`: those its
 log names in `helper_started`, the saved chats with it as `parent` from `/api/history`, and the open ones; newest
 first). An arrow beside the chat shows or hides them, kept per chat in `localStorage` under `experts-shown`. Only
@@ -583,13 +556,7 @@ one line (`xpLink`), placed where the parent's log has the `helper_started` even
 its dot, words and mark are changed in place (`sideRow`), so a press is never lost to a repaint; after an event the
 sidebar is painted at most once a frame (`paintSideSoon`). A card in a helper's chat that asks to allow a program is
 live only while the helper is stopped on it (`approvalCard`). Restored agents carry `role`, `parent`, `team` and
-`expert` in `agent_new`. Overview (`view` `all`) is the graph over the whole page, with one line of totals over its top edge
-(`paintAll`); what needs the user is in Review. The graph (`og`,
-`overviewWanted`, `overviewSync`, `overviewStep`, `overviewDraw`) draws games, their open and saved chats, experts
-tied to their Lead and a working chat's last steps (`overviewNote`, called from `poll` beside `onEvent`). It asks
-for a frame only while something changes: the layout cools (`og.heat`) and goes to sleep, after which nothing is
-drawn until the pointer, a resize, or the 900 ms look at what there is to show (`overviewTick`, only while the page
-is in front) wakes it; a working chat pulses at thirty frames a second, and not at all with reduced motion. The message box
+`expert` in `agent_new`. The message box
 holds three menus (`POPS`: what to add, the AI and model picker `paintPicker`, the mode menu `paintSwitch`);
 `aiNotice(ai)` is the one place to say something about an AI in the picker and in Setup, Connections. The clean-up's
 spec is `docs/superpowers/specs/2026-11-23-ui-cleanup-design.md`.
@@ -3066,42 +3033,15 @@ it the skill front matter (`name`, `description`, `examples`, `applies`, and `ow
 `rbxskills.meta`) with a `description`, a title and descriptive section headings.
 Put long material in `references/*.md` beside it. Name it in `routing.txt` and in the expert files that need it.
 
-**The Knowledge map** (Overview's Knowledge switch; `knowledge_graph.rs`). `GET /api/knowledge-graph` is every note
-on the shelves the Librarian reads, `{notes: [{id, title, group, category, section, sectionKind, kind, shelf, path}],
-links: [[a, b], ...], categories: [...]}`, read from the folders' layout (the top folder is the category, `group`
-too; the one below the section without its number, `Skills`, or a game's name under `Roblox/Games`; `sectionKind`
-section | skills | game | top; `kind` note | skill, a skill being one point, its SKILL.md titled by its folder):
-`<home>/Knowledge` first (a note at the same place as one in `vault/` counted once, the user's copy winning), the
-app's `vault/` (only Fridae's own once Knowledge is made), the old `<home>/notes` until the move, and each plain
-project's `.fridae/notes` (a category named for it). A skill's SKILL.md opens like a note. Links resolve by
-file name whatever the case, without `|alias` or `#heading`; a link to no note is dropped and each pair kept once.
-The answer is kept until a note's path, size or time of change differs. `GET /api/knowledge-note?path=` and
-`POST /api/knowledge-open {path}` (open it in the program that opens Markdown) take only a `.md` file whose real
-path is inside one of those folders: never a path with `..`, never through a link that leads out.
-
 ## The code map
 
-Every project on this computer has a map of its code, which every chat asks before it searches or opens files
-(`rbx_codemap`), and which Overview > Chats draws around the project. It is built by Graphify (THIRD_PARTY.md) from the
-code alone: no AI, no tokens, about two seconds for a game of 40 scripts.
+Use `rbx_codemap` to query project code on demand. Graphify reads the code locally.
 
 - **Where it lives** (`codemap.rs`): `<app data>/codemap/<FNV-1a of the project's path>/`, never in the project; agents' file tools may not write it (`paths::app_protected`). `shadow/` is the copy of
   the project's code and notes Graphify reads (the art, promo, store_art, work, node_modules, Packages, build and dot
   folders left out; 3,000 files and 512 KB a file at most), `out/` is Graphify's own (`graph.json`, `GRAPH_REPORT.md`,
-  its cache and manifest), `files.json` the slim map Overview draws (the 140 best-connected files, the remotes and the
-  ties between them, `[a, b, weight, "uses" | "remote"]`), `state.json` when it was built and how big it is, or why it
-  failed.
-- **When it is built**: as a chat starts (`mcp_servers_with`, which also hands the tools the folder as
-  `FRIDAE_CODEMAP`), after each turn (`turn_over_at` / `turn_over`; not again within 20 s), and when Overview asks for
-  one that is missing or over ten minutes old (`GET /api/codemap?path=` -> `{state, building, files, links,
-  total_files}`, or `{none: true}` for a folder not on this computer). One build runs at a time across the app; a
-  project asked for while its build runs gets one more build after it. Each is `rbx codemap build --project P --out D`
-  with `PYTHONHASHSEED=0` (the same groups from the same code), in its own process group, recorded with `procs`,
-  ended after five minutes (`state.json` then says `timed_out`, and Overview tries that folder again only after six
-  hours). A poll while a project's build waits or runs asks for nothing more. Builds into one map folder take turns
-  (`build.lock`, `rbxcodemap._Lock`): a chat's tool building a missing map while the app builds it waits, then only
-  brings it up to date. Graphify updates only the files whose copy changed (`sync.json` keeps each file's size
-  and time; `CLEANER` in `rbxcodemap.py` makes every copy again when the Luau pass changes).
+  its cache and manifest). `state.json` records build status.
+- **When it is built** — Only an explicit tool or CLI request starts Graphify. Builds share a per-folder lock.
 - **Graphify, quietly** (`rbxcodemap.run_graphify`): its own command line run in the tools' process, with
   `GRAPHIFY_OUT` set before it is first imported, `GRAPHIFY_BACKEND=none`, no AI keys in the environment, its query
   log, tips, update notes and skill refresher off (`GRAPHIFY_NO_AUTO_REFRESH`), one worker. Never its `install`, never
@@ -3130,14 +3070,6 @@ code alone: no AI, no tokens, about two seconds for a game of 40 scripts.
   `report` run Graphify's own commands on `graph.json` through `rbx codemap ask` (a separate process, so nothing it
   prints reaches the protocol channel); a map not built yet is built first. Both instruction texts say to ask it before
   searching or opening files.
-- **Overview** (`overview/graph.ts`): each project's files and remotes as small dim points (`code`), tied where one
-  uses another, each separate cluster hanging from the project by its best-connected file; 80 files at most a
-  project. A code point pushes the others lightly (`MASS`) but is pulled to the middle like any node, and a project
-  and its code lean together (`groupK`), so each project's code stays a small cloud of its own. A project is never
-  made heavier for its code: when only some projects had maps, a heavier mapped project pushed the rest away harder
-  than they pushed back, was held in by only its own light pull, and ended far off at the edge. A file's name shows on hover; the project's own
-  hover names its chats, not its files. Maps are fetched for every project at once when Overview opens, again a minute
-  later (every 4 s while one is building).
 - **Not measured yet**: whether the map saves tokens. Graphify's own benchmark is about answers found (82% against
   71% on a 1M-line repository), not tokens. Tests: `python -m unittest tests.test_codemap`, `cargo test codemap`.
 
@@ -3798,7 +3730,7 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
   `START HERE.txt`).
 - `blender/` - the Blender tools.
 - `python/rbxkit_mcp.py` - the MCP server agents connect to; the server itself is `python/rbxtools.py`, a module, so Python can reuse its compiled copy.
-- `python/rbxcodemap.py` - the code map's builder (Graphify, the Luau pass and the Roblox links); `app-rs/src/codemap.rs` keeps the maps up to date.
+- `python/rbxcodemap.py` - the code map's builder (Graphify, the Luau pass and the Roblox links); `app-rs/src/codemap.rs` provides their paths and lists files for mentions.
 - `studio/` - Luau that runs in Roblox Studio.
 - `vault/` - Fridae's own knowledge (Obsidian-readable), one folder per category: `Roblox/` (the Roblox notes in
   numbered sections, and `Roblox/Skills/`: Fridae's game guides, the roblox-skills subjects and LihFolk's guides),

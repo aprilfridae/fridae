@@ -9,9 +9,7 @@
     "paths": {
       "preact": ["./vendor/preact/src/index.d.ts"],
       "preact/hooks": ["./vendor/preact/hooks/src/index.d.ts"],
-      "preact/jsx-runtime": ["./vendor/preact/jsx-runtime/src/index.d.ts"],
-      "three": ["./src/types/three.d.ts"],
-      "three/*": ["./src/types/three.d.ts"]
+      "preact/jsx-runtime": ["./vendor/preact/jsx-runtime/src/index.d.ts"]
     },
     "strict": false,
     "noEmit": true,

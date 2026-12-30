@@ -377,7 +377,7 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .bd-opt b { font: 500 13px var(--mono); color: var(--c, var(--text)); }
 .bd-opt small { font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* secondary pages */
-#promos, #newproj, #allproj { display: none; min-height: 0; overflow-y: auto; padding: 24px 24px 48px; }
+#promos, #newproj { display: none; min-height: 0; overflow-y: auto; padding: 24px 24px 48px; }
 .r-col { max-width: 960px; margin: 0 auto; }
 .r-col h2 { font-size: 16px; font-weight: 600; margin: 32px 0 4px; display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .r-col h2:first-child { margin-top: 0; }
@@ -436,18 +436,17 @@ body:is(.setup, .usage) :is(.stage, .side-list, .pr-side) { content-visibility: 
 /* what the chat forces visible on its own (the hover actions under a turn, an open menu or tip) stays hidden behind a modal screen too */
 body:is(.setup, .usage) .stage :is(.turn-acts, .you-acts, .menu.on, .saytip.on, .tick) { visibility: hidden; }
 /* Each rule names what it moves: one that ends in "any child" makes the browser restyle the whole page at every switch. */
-html[data-slide="prep"] body:not(.setup):not(.usage) :is(.main > .scroll-frame, .o-graph > .g3, .o-graph > .kn, .o-graph > .o-key, .ov-about-wrap, #promos, #newproj, .headfold.out .ovbar),
+html[data-slide="prep"] body:not(.setup):not(.usage) :is(.main > .scroll-frame, #promos, #newproj),
 html[data-slide="prep"] body:not(.setup):not(.usage) .stage > .top > :is(nav, .st-crumb, .pname, .sh-tools, .ps-tools),
 html[data-slide="prep"] .modal > .st-main > .su-body,
 html[data-slide="prep"] .st-head > :is(nav, .us-tools, .icon),
 html[data-slide="prep"] .side-list :is(.s-sec, .p-cat, .proj, .s-chat, .s-x, .s-earlier-btn, .s-past),
 html[data-slide="prep"] .st-nav-in :is(h3, li) { opacity: 0; }
 html[data-slide="prep"] body:not(.setup):not(.usage) .main > .dock { transform: translate3d(0, 10px, 0); }
-html[data-slide="on"] body:not(.setup):not(.usage) :is(.main > .scroll-frame, .o-graph > .g3, .o-graph > .kn, .o-graph > .o-key, .ov-about-wrap, #promos, #newproj),
+html[data-slide="on"] body:not(.setup):not(.usage) :is(.main > .scroll-frame, #promos, #newproj),
 html[data-slide="on"] .modal > .st-main > .su-body { animation: scr-rise 380ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
 html[data-slide="on"] body:not(.setup):not(.usage) .main > .dock { animation: scr-lift 380ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
 html[data-slide="on"] body:not(.setup):not(.usage) .stage > .top > :is(nav, .st-crumb, .pname, .sh-tools, .ps-tools),
-html[data-slide="on"] body:not(.setup):not(.usage) .headfold.out .ovbar,
 html[data-slide="on"] .st-head > :is(nav, .us-tools, .icon) { animation: scr-fade 200ms ease backwards; }
 html[data-slide="on"] .side-list :is(.s-sec, .p-cat, .proj, .s-chat, .s-x, .s-earlier-btn, .s-past),
 html[data-slide="on"] .st-nav-in :is(h3, li) { animation: scr-row 300ms cubic-bezier(0.22, 1, 0.36, 1) backwards; animation-delay: calc(40ms + var(--i, 0) * 28ms); }
@@ -510,7 +509,7 @@ body:not(.promos):not(.newproj) .stage:has(.headfold) > .top { border-bottom-col
   .composer > .cm-glass, .xp-bar::before, .drawer { background: var(--panel); }
   .bd-glass, .hf-glass, .stage > .top::before { background: var(--bg); }
 }
-.main:has(> .headfold), #promos, #newproj, #allproj { margin-top: -48px; }
+.main:has(> .headfold), #promos, #newproj { margin-top: -48px; }
 .main > .headfold { grid-row: 1; grid-column: 1; margin-top: 48px; }
 .main:has(> .headfold) > .scroll-frame { grid-row: 1 / 4; }
 .main:has(> .headfold) > .scroll-frame > .scroll { padding-top: 72px; scroll-padding-top: 72px; }
@@ -558,8 +557,8 @@ html[data-transparent="1"], html:not(.mac) ::-webkit-scrollbar-corner, .slide-ho
 .shot:hover { border-color: var(--outline); }
 .light.on img, .menu.down.on, .headfold.out .hf-in > * { transform: none; }
 .att:hover button, .att button:focus-visible, .opt:disabled b, .pk-ai:hover .ai-logo, .pk-ai[aria-checked="true"] .ai-logo, .hf-tab.saying .hf-say { opacity: 1; }
-html:not(.mac) ::-webkit-scrollbar-button, .moreinfo > summary::-webkit-details-marker, .sys-line:has(+ .sys-line), .ask.done :is(p, pre, .act, .wait), .send[disabled] .stars, .send.stop .stars, .send .i-stop, .pk-ais::-webkit-scrollbar, .fold-pills::-webkit-scrollbar, :is(#model-menu, .model-menu) .mfind input::-webkit-search-cancel-button, .bd-l.cont .bd-meta, body.promos .body, body.newproj .body, body.all .body, .eng-row.compact .act:has(.eng-install[hidden]), .eng-row.compact.ready, .rv-item.done > :not(.rv-said), :is(.notice, .chathead .meta, .hello-needs, .pk-models .notice, .bd-who, .bd-k, .eng-row .eng-error, .rv-err, #pd-changes, #pd-out, #pd-log):empty, body.all .stage > .top::before, body:not(.promos):not(.newproj):not(.all) .stage:has(.main > .headfold) > .top::before, .hf-tab .tab-shape .s { display: none; }
-.send.stop .i-stop, .pk-m[aria-selected="true"] .tick, .bd-ac.on, body.promos #promos, body.newproj #newproj, body.all #allproj, .rv-item.done .rv-said { display: block; }
+html:not(.mac) ::-webkit-scrollbar-button, .moreinfo > summary::-webkit-details-marker, .sys-line:has(+ .sys-line), .ask.done :is(p, pre, .act, .wait), .send[disabled] .stars, .send.stop .stars, .send .i-stop, .pk-ais::-webkit-scrollbar, .fold-pills::-webkit-scrollbar, :is(#model-menu, .model-menu) .mfind input::-webkit-search-cancel-button, .bd-l.cont .bd-meta, body.promos .body, body.newproj .body, .eng-row.compact .act:has(.eng-install[hidden]), .eng-row.compact.ready, .rv-item.done > :not(.rv-said), :is(.notice, .chathead .meta, .hello-needs, .pk-models .notice, .bd-who, .bd-k, .eng-row .eng-error, .rv-err, #pd-changes, #pd-out, #pd-log):empty, body:not(.promos):not(.newproj) .stage:has(.main > .headfold) > .top::before, .hf-tab .tab-shape .s { display: none; }
+.send.stop .i-stop, .pk-m[aria-selected="true"] .tick, .bd-ac.on, body.promos #promos, body.newproj #newproj, .rv-item.done .rv-said { display: block; }
 
 @media (max-width: 980px) {
   :root { --side-col: min(var(--side-w, 232px), 40vw); }

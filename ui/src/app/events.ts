@@ -4,7 +4,7 @@ import { shortsEnabled } from "../promos/model";
 import {
   ONCE, OPEN_MENU, SHOW, STAGE_NAMES, SW, aiName, allowed, app, bdName, boxAis, boxStatus, caps,
   chatAi, chatKnown, docEl, fridaeApp, hooks, isChat, isGameProj, isHelper, isHome, isPage, leadsRun,
-  machineOf, memberOf, modeKept, pane, parentFor, plainProj, prName, projKey, projState,
+  machineOf, memberOf, modeKept, pane, parentFor, plainProj, prName, projKey,
   projectChats, runActive, setScale, slideMark, splitExpert, stageName, startStep, thingOf, xpState,
 } from "./state";
 import { streamSse } from "../api";
@@ -16,25 +16,15 @@ import { readStatus } from "../remote/remote";
 import { pullsChanged } from "../chat/pull";
 import { loadManagers, onManagerEvent } from "../manager/model";
 import { bots } from "../settings/bots";
-import { addClips, attachedHere, bindBoardAndGlobalListeners, panelClosed, panelOpened, stepsSoon, swarmPrime, swarmSoon } from "./board";
+import { addClips, attachedHere, bindBoardAndGlobalListeners, panelClosed, panelOpened, swarmPrime, swarmSoon } from "./board";
 import {
   allowCommands, chatPoke, closePops, closeProject, closeWindows, ensureChat, helloNeeds,
   loadHistory, loadProjects, loadReview, loadUsage, openChatById, openProject, openSaved, openSetup,
   openWaiting, paintNeeds, paintProject, paintSideSoon, projectDeleted, projectRenamed, refresh,
-  reloadReview, reloadSaved, runState, rvAnswered, savePlace, say, sayTop, select, setView, showAll,
+  reloadReview, reloadSaved, runState, rvAnswered, savePlace, say, sayTop, select, setView,
   showDraft, showNewProject, showProject, sideToStore } from "./nav";
 import { checkFresh, freshPage, takePlace, watchHands, type Place } from "./fresh";
 import { openUsage } from "../windows";
-
-function overviewNote(e: any) {
-  if (!e.agent || (e.kind !== "tool" && e.kind !== "user")) return;
-  const p = app.agents.get(e.agent);
-  if (!p) return;
-  if (e.kind === "user") { p.steps = 0; stepsSoon(); return; }
-  p.steps = (p.steps || 0) + 1;
-  if (e.id > app.bootMark) p.recent = (p.recent || []).concat([{ label: e.label, t: Date.now() }]).slice(-4);
-  stepsSoon();
-}
 
 function onPromo(e: any) {
   const c = e.card || {}; fridaeApp().promos.add(c);
@@ -176,7 +166,7 @@ function onEvent(e: any, batch?: BatchEffects) {
 
 function remoteEvents(list: any[]) {
   const batch = newBatch();
-  for (const e of list) { onEvent(e, batch); overviewNote(e); }
+  for (const e of list) { onEvent(e, batch); }
   batch.syncSide = false; /* the final sideToStore below covers it once */
   flushBatch(batch);
   if (list.length > 40) fridaeApp().chat.calm();
@@ -209,7 +199,6 @@ function bootView() {
     const p = [...app.agents.values()].filter((x) => isChat(x) && x.started && x.project).pop();
     key = p ? projKey(p) : list.length ? list[0].path : "";
   }
-  if (list.some((x: any) => runActive(app.rvAll[x.path]?.run) || projState(x.path).n)) { app.homeProj = key; showAll(); return; }
   showProject(key, isPage(app.view) ? "chat" : app.view);
 }
 
@@ -254,7 +243,7 @@ async function poll() {
         replay = { agent: e.agent, until: e.id + e.replay_count };
         continue;
       }
-      onEvent(e, batch); overviewNote(e);
+      onEvent(e, batch);
     }
     if (first) {
       /* The boot already refreshed the page and loaded history; replaying the backlog must not fetch them again. */
@@ -269,7 +258,7 @@ async function poll() {
   };
   if (ONCE) {
     const r = await f.api("/api/events?after=0&wait=0&recent=1");
-    for (const e of r.events) { onEvent(e); overviewNote(e); }
+    for (const e of r.events) { onEvent(e); }
     if (SHOW) select(SHOW);
     f.chat.toLatest(); swarmPrime();
     if (OPEN_MENU) docEl("model")?.click();
@@ -302,7 +291,7 @@ function hydrateSnapshot(id: string, snapshot: any) {
     const ev = m ? eventFrom(m, raw, false) : { ...raw, id: 0 };
     if (!ev) continue;
     if (!ev.agent) ev.agent = id;
-    onEvent(ev, batch); overviewNote(ev);
+    onEvent(ev, batch);
   }
   batch.syncSide = true;
   flushBatch(batch);
@@ -311,7 +300,7 @@ function hydrateSnapshot(id: string, snapshot: any) {
 
 const MOUNTS: [string, string][] = [
   ["chat-top", "top"], ["chat", "chat-main"], ["sidebar", "side"], ["side-over", "side-over"],
-  ["overview", "allproj"], ["settings", "sd"], ["usage", "ud"],
+  ["settings", "sd"], ["usage", "ud"],
   ["win-bar", "win-bar"], ["promos", "promos"], ["newproj", "newproj"], ["project", "pd"], ["lightbox", "light-host"],
 ];
 
@@ -336,7 +325,7 @@ export function bootApp() {
 
   f.setHost({
     refresh, panelOpened, panelClosed, closePops, closeProject, loadProjects, say, sayTop, allowCommands,
-    reloadSaved, setScale, showAll, showNewProject, setView, showProject, openChatById, openSaved,
+    reloadSaved, setScale, showNewProject, setView, showProject, openChatById, openSaved,
     hydrateSnapshot, openWaiting, projectRenamed, projectDeleted, remoteEvents,
     openChat: (id: string) => { select(id); setView("chat"); },
     chatMoved: (id: string, project: any) => {

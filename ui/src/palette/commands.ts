@@ -22,7 +22,7 @@ export const previousProject = () => lastProject(projectExists);
 
 export function run(cmd: Cmd, n?: number) {
   if (cmd !== "palette" && cmd !== "searchAll" && cmd !== "keys" && cmd !== "projects") closePalette();
-  if (["newChat", "newProject", "overview", "prevChat", "nextChat", "jump"].includes(cmd)) leaveWindows();
+  if (["newChat", "newProject", "prevChat", "nextChat", "jump"].includes(cmd)) leaveWindows();
   if (cmd === "palette") return pal.get().open && pal.get().mode === "all" ? closePalette() : openPalette("all");
   if (cmd === "searchAll") return openPalette("messages");
   if (cmd === "keys") return openPalette("keys");
@@ -43,7 +43,6 @@ export function run(cmd: Cmd, n?: number) {
   if (cmd === "changes") { if (H.view === "chat") { leaveWindows(); changesToggle(); } return; }
   if (cmd === "newChat") return host.newChat(H.curProj || "");
   if (cmd === "newProject") return host.showNewProject();
-  if (cmd === "overview") return host.showAll();
   if (cmd === "usage") return openUsage();
   if (cmd === "settings") return openSetup();
   const list = projectChats(); if (!list.length) return;
@@ -52,7 +51,7 @@ export function run(cmd: Cmd, n?: number) {
   if (to) host.openChatById(to.id);
 }
 
-const OVER_OK = new Set<Cmd>(["palette", "searchAll", "keys", "settings", "usage", "overview", "newProject", "projects", "lastProject", "back", "forward"]);
+const OVER_OK = new Set<Cmd>(["palette", "searchAll", "keys", "settings", "usage", "newProject", "projects", "lastProject", "back", "forward"]);
 export function installKeys() {
   document.addEventListener("keydown", (e) => {
     if (e.defaultPrevented) return;

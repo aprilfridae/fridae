@@ -1,6 +1,6 @@
 //! Instant LAN UI sync across Windows, macOS, and Linux.
 //!
-//! Because `ui/` (`index.html`, `app.js`, `app.css`, `graph3d.js`, `themes.js`, `chunks/*.js`) is
+//! Because `ui/` (`index.html`, `app.js`, `app.css`, `themes.js`, `chunks/*.js`) is
 //! platform-independent, a paired always-on server (`dockert1`) serves its active UI manifest and
 //! files over paired TLS (`/api/ui-sync/manifest`, `/api/ui-sync/file`). Desktop copies pull only
 //! changed files into `private_dir()/ui-live` (outside AI-writable folders and without breaking
@@ -15,7 +15,7 @@ use crate::paths::VERSION;
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_FILES: usize = 512;
-const TOP_FILES: [&str; 6] = ["index.html", "app.js", "app.css", "graph3d.js", "themes.js", "logo.png"];
+const TOP_FILES: [&str; 5] = ["index.html", "app.js", "app.css", "themes.js", "logo.png"];
 const REQUIRED_FILES: [&str; 3] = ["index.html", "app.js", "app.css"];
 const CFG_KEY: &str = "ui_sync";
 

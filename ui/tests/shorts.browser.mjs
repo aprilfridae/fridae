@@ -80,7 +80,7 @@ try {
   // 1. Sidebar is project-only & dock exposes Stats (#b-use) and Shorts (#b-promos)
   assert.equal(await attr("#b-use", "aria-label"), "Stats");
   assert.deepEqual(await page.$$eval(".foot-seg button", els => els.map(e => e.id)),
-    ["b-chat", "b-promos", "b-ov", "b-use", "b-setup"]);
+    ["b-chat", "b-promos", "b-use", "b-setup"]);
   const sideText = await text("#side");
   assert.ok(!sideText.includes("Studio"), "other projects must not appear in chat sidebar");
   assert.ok(!sideText.includes("Statistics"), "no Statistics nav row in chat sidebar");

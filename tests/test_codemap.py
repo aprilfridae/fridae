@@ -184,7 +184,7 @@ class RobloxLinks(unittest.TestCase):
         # scoreRemote is only a variable's own name: it counts because a script reaches "Score" by name
         self.assertIn("src/ServerScriptService/Game/Score.luau", remotes["Score"]["fires"])
 
-    def test_slim_map(self):
+    def test_roblox_links_replace_previous_edges(self):
         graph = {"nodes": [{"id": "a", "label": "A.luau", "source_file": "A.luau", "file_type": "code"},
                            {"id": "a_f", "label": "f()", "source_file": "A.luau", "file_type": "code"},
                            {"id": "b", "label": "B.luau", "source_file": "B.luau", "file_type": "code"},
@@ -193,12 +193,7 @@ class RobloxLinks(unittest.TestCase):
                            {"source": "a", "target": "x", "relation": "imports"}]}
         g = cm.add_roblox(graph, [("A.luau", "B.luau", 3)], {"Go": {"fires": {"A.luau": 4}, "answers": {"B.luau": 9}}})
         self.assertNotIn("x", {n["id"] for n in g["nodes"]})
-        s = cm.slim(g)
-        ids = {f["id"] for f in s["files"]}
-        self.assertEqual(ids, {"A.luau", "B.luau", "remote:Go"})
-        kinds = {(a, b): k for a, b, _, k in s["links"]}
-        self.assertEqual(kinds[("A.luau", "B.luau")], "uses")
-        self.assertEqual(kinds[("A.luau", "remote:Go")], "remote")
+        self.assertIn("fires", {edge["relation"] for edge in g["links"]})
         # a second pass replaces Fridae's own links rather than adding them twice
         g2 = cm.add_roblox(g, [("A.luau", "B.luau", 3)], {})
         self.assertEqual(sum(1 for l in g2["links"] if l["relation"] == "requires"), 1)
@@ -217,9 +212,7 @@ class Build(unittest.TestCase):
             self.assertEqual(st["remotes"], 3)
             self.assertFalse(os.path.exists(os.path.join(project, "graphify-out")))
             self.assertEqual(sorted(os.listdir(project)), ["GAME.md", "art", "src"])  # nothing written into the project
-            with open(os.path.join(out, "files.json"), encoding="utf-8") as f:
-                files = json.load(f)
-            self.assertIn("remote:Throw", {x["id"] for x in files["files"]})
+            self.assertFalse(os.path.exists(os.path.join(out, "files.json")))
             said = cm.ask(out, "explain", "Config.luau")
             self.assertIn("Config", said)
             # a change is picked up; a file that went is gone from the copy

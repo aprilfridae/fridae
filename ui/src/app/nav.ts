@@ -6,7 +6,7 @@ import {
   homeOf, isChat, isGameProj, isHelper, isHome, isPage, machineOf, pane, projKey, projectChats,
   samePath, stageName, stagesDone, startStep,
 } from "./state";
-import { paintBoard, stepsToStore, swarmFocus, swarmPrime } from "./board";
+import { paintBoard, swarmFocus } from "./board";
 import { host } from "../host";
 import { nameKey } from "../sidebar/model";
 import { setProjectScope } from "../sidebar/scope";
@@ -86,12 +86,12 @@ export function savePlace() {
     app.homeProj = app.curProj;
     if (!isPage(app.view)) app.lastTab[app.curProj] = app.view;
   }
-  remember("place", { proj: app.homeProj === null ? "" : app.homeProj, view: app.view === "all" ? "all" : isPage(app.view) ? "chat" : app.view });
+  remember("place", { proj: app.homeProj === null ? "" : app.homeProj, view: isPage(app.view) ? "chat" : app.view });
 }
 
 export function paintView() {
   if (app.view === "promos" && app.curProj !== null && !canShowShorts()) { setView("chat"); return; }
-  for (const v of ["promos", "newproj", "all"]) document.body.classList.toggle(v, app.view === v);
+  for (const v of ["promos", "newproj"]) document.body.classList.toggle(v, app.view === v);
   chatPoke();
 }
 
@@ -138,7 +138,6 @@ export function showProject(key: string, tab?: string) {
 }
 
 export const showNewProject = () => { clearDraftTarget(); app.curProj = null; setView("newproj"); };
-export const showAll = () => { clearDraftTarget(); closeWindows(); app.curProj = null; setView("all"); };
 export const setView = (v: string) => (window.goScreen ? window.goScreen(() => setViewNow(v)) : setViewNow(v));
 
 function setViewNow(v: string) {
@@ -151,7 +150,6 @@ function setViewNow(v: string) {
   if (v !== "chat") { f.chat.closeBtw(); closeWindows(true); }
   if (v === "promos") f.promos.open();
   else if (v === "newproj") f.newProject.open();
-  else if (v === "all") openAll();
   else f.chat.focus();
 }
 
@@ -423,16 +421,6 @@ export function runState(r: any, run: any): [string, string, string, string?] {
   return ["Working", run.stage ? `On the ${stageName(run.stage).toLowerCase()} stage.` : "Getting started.", "pause"];
 }
 
-let apTimer: any = 0;
-export function openAll() {
-  loadHistory(); stepsToStore(); swarmPrime(); loadReview(); fridaeApp().skills.count();
-  clearInterval(apTimer);
-  apTimer = setInterval(() => {
-    if (document.hidden) return;
-    if (app.view === "all") { loadReview(); fridaeApp().skills.count(); }
-    else clearInterval(apTimer);
-  }, 5000);
-}
 export const openWaiting = (path: string, id?: string) => fridaeApp().chat.goWaiting(path, id);
 
 export async function allowCommands(names: string[], allow: boolean) {

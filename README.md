@@ -7,7 +7,7 @@
 **Every AI that codes for you, in one place.**
 
 Claude Code, Gemini, Cursor, Codex and OpenCode in one place: projects, chats, a team of helpers working at
-the same time, your notes and skills, and a map of everything you know. You say what you want in plain words,
+the same time, your notes and skills. You say what you want in plain words,
 and it shows you what it did.
 
 A clean-room Rust + Preact fork of [T3 Code](https://github.com/pingdotgg/t3code) (not affiliated with T3 Tools Inc.; see [`THIRD_PARTY.md`](THIRD_PARTY.md)).
