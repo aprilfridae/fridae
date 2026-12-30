@@ -100,7 +100,7 @@ pub(super) fn keeps_tree(chat: &str) -> bool {
 }
 pub(super) fn working(chat: &str) -> bool { find(|l| l.chat == chat && l.state == WORKING).is_some() }
 
-fn next(n: u64) -> u64 { crate::memory::now_ms().max(n + 1) }
+fn next(n: u64) -> u64 { crate::paired::now_ms().max(n + 1) }
 /// What a chat does is noted, when it is such a one.
 fn note(chat: &str, f: impl FnOnce(&mut Lent)) -> bool {
     if !is(chat) { return false; }

@@ -1436,6 +1436,95 @@ fn missing_suite_blocks_a_code_change_and_stale_completion_cannot_replace_a_retr
 }
 
 #[test]
+fn related_prs_share_a_request_and_never_mix_alternatives() {
+    let _s = serial();
+    let r = Rig::new("related-prs");
+    let row = |id: &str, req: &str, alternative: bool| {
+        let mut j = Job { id: id.into(), state: DONE.into(), alternative, ..Default::default() };
+        j.bill.request = req.into();
+        j.proof = Some(verify::Proof { repo:"a/b".into(), number:1, state:"passed".into(), head:id.into(), ..Default::default() });
+        j
+    };
+    change(&r.project, |m| m.jobs = vec![
+        row("common", "req", false), row("a", "req", true), row("b", "req", true),
+        row("elsewhere", "other", false), row("old", "", false),
+    ]);
+    let view = overview(&r.project);
+    assert_eq!(view["pullGroups"].as_array().unwrap().len(), 1);
+    assert_eq!(view["pullGroups"][0]["jobs"].as_array().unwrap().len(), 3);
+    let mut m = r.m();
+    assert!(combined::selection(&m, "req", "").is_err());
+    assert!(combined::selection(&m, "req", "elsewhere").is_err());
+    let pick = combined::selection(&m, "req", "b").unwrap();
+    assert_eq!(pick.iter().map(|j| j.id.as_str()).collect::<Vec<_>>(), ["common", "b"]);
+    m.jobs[0].after = vec!["a".into()];
+    assert!(combined::selection(&m, "req", "b").is_err());
+    m.jobs[0].after.clear();
+    m.jobs[2].proof.as_mut().unwrap().state = "ci".into();
+    assert!(combined::selection(&m, "req", "b").is_err());
+}
+
+#[test]
+fn combined_checks_use_pinned_commits_and_leave_the_checkout_alone() {
+    let _s = serial();
+    let r = Rig::new("combined-checks");
+    let dir = Path::new(&r.project);
+    let git = |args: &[&str]| {
+        let (ok, out) = projects::git_in(dir, args);
+        assert!(ok, "{out}");
+        out.trim().to_string()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["config", "user.email", "test@example.invalid"]);
+    fs::write(dir.join("fridae.json"), r#"{"scripts":[{"name":"Verify","command":"git ls-files --error-unmatch one two"}]}"#).unwrap();
+    git(&["add", "fridae.json"]);
+    git(&["commit", "-qm", "base"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    let mut jobs = Vec::new();
+    for (i, file) in ["one", "two", "one", "four"].iter().enumerate() {
+        let branch = format!("part{i}");
+        git(&["checkout", "-qb", &branch, "main"]);
+        fs::write(dir.join(file), &branch).unwrap();
+        git(&["add", file]);
+        git(&["commit", "-qm", &branch]);
+        let p = verify::Proof { repo:"a/b".into(), number:i as u64 + 1, head:git(&["rev-parse", "HEAD"]),
+            branch:branch.clone(), base:"main".into(), state:"passed".into(), ..Default::default() };
+        let mut j = Job { id:branch, state:DONE.into(), proof:Some(p), ..Default::default() };
+        j.bill.request = "req".into();
+        jobs.push(j);
+    }
+    git(&["checkout", "-q", "main"]);
+    fs::write(dir.join("mine"), "untouched").unwrap();
+    let status = git(&["status", "--porcelain"]);
+    let check = |i: usize| combined::check(dir, &base, &[&jobs[0], &jobs[i]]);
+    assert_eq!(check(1).unwrap()["state"], "passed");
+    change(&r.project, |m| m.jobs = jobs[..2].to_vec());
+    assert_eq!(combined::start(&r.project, "part0", "", true).unwrap()["state"], "testing");
+    let deadline = Instant::now() + secs(30);
+    while r.m().combined["req"]["state"] == "testing" {
+        assert!(Instant::now() < deadline);
+        sleep(millis(30));
+    }
+    let notified = r.m();
+    assert!(notified.jobs[0].news);
+    assert!(report(&notified, &[&notified.jobs[0]]).contains("Combined PR check"));
+    let evidence = overview(&r.project)["pullGroups"][0]["combined"].clone();
+    assert_eq!(evidence["state"], "passed", "{evidence}");
+    assert_eq!(combined::start(&r.project, "part1", "", true).unwrap(), evidence);
+    change(&r.project, |m| m.jobs[1].proof.as_mut().unwrap().ticket = "newer".into());
+    assert!(overview(&r.project)["pullGroups"][0]["combined"].is_null());
+    change(&r.project, |m| m.jobs[1].proof.as_mut().unwrap().ticket.clear());
+    assert!(check(2).unwrap_err().contains("part2"));
+    assert!(check(3).unwrap_err().contains("Verification failed"));
+    assert_eq!(git(&["status", "--porcelain"]), status);
+    assert_eq!(git(&["rev-parse", "HEAD"]), base);
+    assert_eq!(fs::read_to_string(dir.join("mine")).unwrap(), "untouched");
+    git(&["commit", "--allow-empty", "-qm", "moved base"]);
+    assert_ne!(overview(&r.project)["pullGroups"][0]["combined"]["state"], "passed");
+}
+
+#[test]
 fn recording_a_decision_links_only_affected_work_and_never_releases_it() {
     let _s=serial();
     let r=Rig::new("job-decisions");

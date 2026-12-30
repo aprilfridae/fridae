@@ -363,17 +363,59 @@ fn permission(m: &Value, allow: bool) -> Value {
     json!({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": outcome}})
 }
 
-/// One turn of a chat whose Bot this is. A process that was kept and has died since is not what the user has to hear of: the
-/// message goes to a new one.
-pub(super) fn turn(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
-    let mut heard = false;
-    let kept = lock(&OPEN).as_ref().is_some_and(|all| all.contains_key(chat));
-    match once(s, chat, text, over, &mut |h| { heard |= !matches!(h, Heard::Doing(_)); hear(h) }) {
-        Err(_) if kept && !heard && !over() && !lock(&OPEN).as_ref().is_some_and(|all| all.contains_key(chat)) => once(s, chat, text, over, hear),
-        got => got,
+impl Program {
+    // Registry identity takes priority over a launcher. Never infer a provider from the user's display name.
+    pub(crate) fn supported_cli(&self) -> bool {
+        if !self.id.is_empty() {
+            return matches!(self.id.as_str(), "claude-acp" | "claude-agent-acp" | "codex-acp" | "gemini" | "gemini-cli" | "antigravity-acp" | "opencode" | "opencode-v2");
+        }
+        let Some(exe) = self.run.first().and_then(|x| Path::new(x).file_name()).and_then(|x| x.to_str()) else { return false };
+        match exe {
+            "claude" | "claude-acp" | "claude-agent-acp" | "codex" | "codex-acp" | "gemini" | "agy" | "antigravity-acp" | "opencode" => true,
+            "npx" => self.run.iter().skip(1).find(|x| !x.starts_with('-')).is_some_and(|pkg| {
+                ["@zed-industries/claude-agent-acp", "@zed-industries/codex-acp", "@google/gemini-cli", "opencode-ai"]
+                    .iter().any(|name| pkg.strip_prefix(name).is_some_and(|tail| tail.is_empty() || tail.starts_with('@')))
+            }),
+            _ => false,
+        }
     }
 }
-fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
+
+#[derive(Default, PartialEq)]
+enum Delivery {
+    #[default]
+    Preparing,
+    LostBeforeWrite,
+    Writing,
+    Answered,
+}
+
+pub(super) fn turn(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
+    turn_on(s, chat, text, over, hear, crate::cli_bot::server())
+}
+
+pub(super) fn turn_on(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard), server: bool) -> Result<Came> {
+    let guarded = server && s.program.as_ref().is_some_and(Program::supported_cli);
+    let kept = lock(&OPEN).as_ref().is_some_and(|all| all.contains_key(chat));
+    let mut heard = false;
+    for attempt in 0..=1 {
+        if guarded && over() { return Ok(Came::Stopped); }
+        let mut delivery = Delivery::Preparing;
+        let result = once(s, chat, text, over, &mut |h| { heard |= !matches!(h, Heard::Doing(_)); hear(h) }, &mut delivery);
+        let Err(reason) = result else { return result };
+        let retry = if guarded { delivery == Delivery::LostBeforeWrite } else {
+            kept && !lock(&OPEN).as_ref().is_some_and(|all| all.contains_key(chat))
+        };
+        if attempt == 0 && retry && !heard && !over() { continue; }
+        if guarded && delivery == Delivery::Writing && !over() {
+            return Err(crate::cli_bot::uncertain(chat, &reason));
+        }
+        return Err(reason);
+    }
+    unreachable!()
+}
+
+fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard), delivery: &mut Delivery) -> Result<Came> {
     let a = agents::get(chat).ok_or("That chat is not open.")?;
     let p = s.program.clone().filter(|p| !p.run.is_empty()).ok_or_else(|| format!("{} is not installed yet.", s.name))?;
     struct Works(String);
@@ -394,7 +436,9 @@ fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut
             let had = session_of(chat, &s.id);
             let (session, new, _) = match open(&p, &live, &set, had.as_ref().map(|h| h.0.as_str())) {
                 Ok(v) => v,
-                Err((no, how)) => { let w = why(&no, &s.name, &how, &live); live.kill(); return Err(if no.signed_out() { format!("{w} {WHERE}") } else { w }); }
+                Err((no, how)) => {
+                    if no == No::Gone { *delivery = Delivery::LostBeforeWrite; }
+                    let w = why(&no, &s.name, &how, &live); live.kill(); return Err(if no.signed_out() { format!("{w} {WHERE}") } else { w }); }
             };
             let names = set.servers.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default().into_iter().chain([crate::app_mcp::SERVER_NAME.to_string()]).collect();
             let o = Arc::new(Open { service: s.id.clone(), live, session, key, names });
@@ -412,19 +456,23 @@ fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut
     let text = if set.leads { text + crate::manager::lock::REMINDER } else { text };
 
     let mut gone = false;
-    let got = run(&o, &s.name, &text, set.leads, over, hear, &mut gone);
+    let got = run(&o, &s.name, &text, set.leads, over, hear, &mut gone, delivery);
     o.live.touch();
     // (one that ends has closed its output a moment before the system says that it ended)
-    if gone || matches!(got, Err(_) | Ok(Came::Stopped)) && o.live.exited() { close(take(|c, _| c == chat)); }
+    if gone || matches!(got, Err(_) | Ok(Came::Stopped)) && o.live.exited() {
+        close(take(|c, current| c == chat && std::ptr::eq(current, o.as_ref())));
+    }
     got
 }
 
 /// `gone`: the process is of no use any more.
-fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard), gone: &mut bool) -> Result<Came> {
+fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard), gone: &mut bool, delivery: &mut Delivery) -> Result<Came> {
     let mut lost = || { *gone = true; why(&No::Gone, name, &[], &o.live) };
-    if !o.live.drain() { return Err(lost()); }
+    if !o.live.drain() { *delivery = Delivery::LostBeforeWrite; return Err(lost()); }
     let rx = o.live.lines();
     let id = o.live.next_request();
+    // Even an error from the write can follow a partial or complete submission.
+    *delivery = Delivery::Writing;
     o.live.write(&rpc_req(id, "session/prompt", json!({"sessionId": o.session, "prompt": [{"type": "text", "text": text}]}))).map_err(|_| lost())?;
     let mut t = acp::Turn::new(&o.names, None);
     t.who = name.to_string();
@@ -461,6 +509,7 @@ fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, h
             None => {}
         }
     };
+    *delivery = Delivery::Answered;
     pass(t.finish(&answer), hear);
     if stopping.is_some() || answer["result"]["stopReason"] == "cancelled" { return Ok(Came::Stopped); }
     if let Some(w) = failed {
@@ -473,6 +522,20 @@ fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, h
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_cli_matches_only_known_programs_and_launchers() {
+        let matches = |id: &str, command: &str| Program {
+            id: id.into(), run: command.split_whitespace().map(String::from).collect(), ..Default::default()
+        }.supported_cli();
+        for command in ["/bin/claude-agent-acp", "codex-acp", "agy --acp", "gemini --acp", "opencode acp", "npx -y @zed-industries/codex-acp@1.2"] {
+            assert!(matches("", command), "{command}");
+        }
+        for command in ["cursor", "other gemini", "npx @zed-industries/codex-acp-other", "npx other opencode-ai"] {
+            assert!(!matches("", command), "{command}");
+        }
+        assert!(!matches("other", "opencode"));
+    }
 
     #[test]
     fn one_that_leads_may_use_our_tools_and_nothing_that_looks_like_them() {

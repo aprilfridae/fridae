@@ -9,9 +9,9 @@ const LEGACY: Record<string, string> = {
   knowledge: "memory", chats: "memory", remote: "computers", tools: "computers", guide: "about",
 };
 const TARGETS: Record<string, string> = {
-  github: "set-github", bots: "set-bots", voice: "set-engine", profile: "set-about-you",
+  github: "set-github", bots: "set-bots", voice: "set-engine", profile: "set-markdown",
   images: "set-ai-images", remote: "set-remote-pair-with", tools: "set-computers",
-  guide: "set-guide", chats: "set-saved", knowledge: "st-memories",
+  guide: "set-guide", chats: "set-saved", knowledge: "set-markdown",
 };
 export const resolvePage = (id: string) => LEGACY[id] || id;
 

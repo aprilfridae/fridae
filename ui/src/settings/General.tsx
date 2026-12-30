@@ -1,7 +1,7 @@
 /* Settings, General: default AI, follow-up mode, desktop alerts, background tray, web session, files and notes. */
 import { useState } from "preact/hooks";
 import { api } from "../api";
-import { cell, store, useStore } from "../store";
+import { useStore } from "../store";
 import { host } from "../host";
 import { defaultAi } from "../ai";
 import { Group } from "../ui/Group";
@@ -11,20 +11,9 @@ import { Segmented } from "../ui/Segmented";
 import { Press } from "../ui/controls";
 import { Switch } from "../ui/Switch";
 import { setFollowUp } from "../chat/compose";
-import { whenOpened } from "./state";
-
-const notes = cell<{ line: string; game: boolean }>({ line: "", game: false });
-const count = (c: any, what: string) => `${what}: ${c.notes} ${c.notes === 1 ? "note" : "notes"}, ${c.rules} ${c.rules === 1 ? "house rule" : "house rules"}`;
-async function loadNotes() {
-  let r; try { r = await api("/api/notes?path=" + encodeURIComponent(store.get().curProj)); } catch { return; }
-  if (!r?.all) return;
-  const lines = [count(r.all, "For everything"), ...(r.game ? [count(r.game, "For this project")] : [])];
-  notes.set({ line: lines.join(". ") + ".", game: !!r.game });
-}
-whenOpened(loadNotes);
 
 export function General() {
-  const ais = useStore("ais"), n = notes.use(), st = useStore("status") || {}, webMode = !!st.web_mode, followUp = useStore("followUp");
+  const ais = useStore("ais"), project = useStore("curProj"), st = useStore("status") || {}, webMode = !!st.web_mode, followUp = useStore("followUp");
   const [pendingAi, setPendingAi] = useState<string | null>(null);
   const pickAi = async (id: string) => { setPendingAi(id); try { await api("/api/ai", { choice: id }); await host.refresh(); } finally { setPendingAi(null); } };
   const toggle = (path: string) => async (on: boolean) => { await api(path, { on }); await host.refresh(); };
@@ -56,11 +45,10 @@ export function General() {
           <div class="sg">
             <SettingsRow id="set-output" title="Output folder" desc={webMode && st.web_work_dir ? `Saved on this server at ${st.web_work_dir}.` : "Models, textures, icons and renders are saved in one folder."}
               ctl={webMode ? null : <button class="pill" id="b-out" onClick={() => api("/api/open", { what: "work" })}>Open folder</button>} />
-            <SettingsRow id="set-notes" find="house rules memory corrections" title="Your notes" desc="Agents share notes from your corrections."
-              more="House rules are the standing preferences every agent follows. Shared notes stay on this computer. Project notes travel with the project folder. Open the folder to edit or delete any note."
-              ctl={webMode ? null : <><button class="pill" id="notes-open" onClick={() => api("/api/notes-open", { scope: "all" })}>Open notes folder</button><button class="pill" id="notes-open-game" hidden={!n.game} onClick={() => api("/api/notes-open", { scope: "game", path: store.get().curProj })}>Project notes</button></>}>
-              <p class="sr-status" id="notes-state">{n.line}</p>
-            </SettingsRow>
+            {!webMode && <SettingsRow id="set-notes" find="house rules memory corrections" title="Original notes"
+              desc="Open the folders where earlier versions saved notes and house rules."
+              ctl={<><button class="pill" id="notes-open" onClick={() => api("/api/notes-open", { scope: "all" })}>Open notes folder</button>
+                {project && <button class="pill" id="notes-open-game" onClick={() => api("/api/notes-open", { scope: "game", path: project })}>Project notes</button>}</>} />}
           </div>
         </Fold>
       </Group>
