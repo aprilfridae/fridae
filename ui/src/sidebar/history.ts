@@ -4,7 +4,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { store } from "../store";
 import { app } from "../app/state";
-import { openChatById, select, setView, showAll, showNewProject, showProject } from "../app/nav";
+import { openChatById, select, setView, showNewProject, showProject } from "../app/nav";
 import { closeSetup, closeUsage, openSetup, openUsage } from "../windows";
 
 type Win = "" | "setup" | "usage";
@@ -52,8 +52,7 @@ function go(p: Place) {
   if (p.win === "setup") return openSetup();
   if (p.win === "usage") return openUsage();
   closeSetup(); closeUsage();
-  if (p.view === "all") showAll();
-  else if (p.view === "newproj") showNewProject();
+  if (p.view === "newproj") showNewProject();
   else if (p.proj !== null) {
     if (p.chat && app.agents.has(p.chat)) select(p.chat);
     showProject(p.proj, p.view);

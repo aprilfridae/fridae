@@ -136,7 +136,7 @@ jobs:
           /tmp/ui-tools/node_modules/.bin/tsc -p ui/tsconfig.json --noEmit
           PATH="/tmp/ui-tools/node_modules/.bin:$PATH" node ui/tests/run.mjs
           PATH="/tmp/ui-tools/node_modules/.bin:$PATH" python3 ui/build.py
-          git diff --exit-code ui/app.js ui/app.css ui/graph3d.js ui/manifest.json
+          git diff --exit-code ui/app.js ui/app.css ui/manifest.json
 
   python-tests:
     runs-on: ubuntu-22.04

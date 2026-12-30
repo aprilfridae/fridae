@@ -4,7 +4,7 @@ from collections import deque
 from contextlib import redirect_stderr, redirect_stdout
 import rbxpaths
 
-CLEANER, MAX_FILES, MAX_DOCS, MAX_BYTES, DRAW_FILES = 4, 3000, 80, 512 * 1024, 140
+CLEANER, MAX_FILES, MAX_DOCS, MAX_BYTES = 4, 3000, 80, 512 * 1024
 SKIP_DIRS = {
     "node_modules", "Packages", "DevPackages", "ServerPackages", "venv", ".venv", "env", "__pycache__",
     "build", "dist", "target", "out", "art", "promo", "store_art", "work", "mockups", "vendor",
@@ -660,7 +660,7 @@ def roblox_links(project, rels):
         remotes.setdefault(name, {"fires": {}, "answers": {}})[how].setdefault(rel, line)
     return sorted(set(requires)), {n: s for n, s in remotes.items() if s["fires"] or s["answers"]}
 
-# ------------------------------------------------------------------ graph augmentation, slim map & build
+# ------------------------------------------------------------------ graph augmentation & build
 def add_roblox(graph, requires, remotes):
     nodes = [n for n in graph.get("nodes", []) if n.get("_origin") != "fridae"]
     links = [l for l in graph.get("links", []) if l.get("_origin") != "fridae"]
@@ -699,29 +699,6 @@ def add_roblox(graph, requires, remotes):
         for rel, line in sides["fires"].items(): link(file_id(rel), rid, "fires", rel, line)
         for rel, line in sides["answers"].items(): link(rid, file_id(rel), "handled_by", rel, line)
     return graph
-
-def slim(graph):
-    by_id, files, pairs, degree = {n["id"]: n for n in graph.get("nodes", [])}, {}, {}, {}
-    for n in graph.get("nodes", []):
-        if (sf := n.get("source_file")) and n.get("file_type") == "code" and n.get("node_kind") != "remote":
-            files[sf] = files.get(sf, 0) + 1
-    def owner(nid):
-        n = by_id.get(nid) or {}
-        if n.get("node_kind") == "remote":
-            return "remote:" + n["label"].replace(" (remote)", "")
-        return n.get("source_file") if n.get("source_file") in files else None
-    for l in graph.get("links", []):
-        if l.get("relation") != "contains" and (a := owner(l.get("source"))) and (b := owner(l.get("target"))) and a != b:
-            key = (a, b) if a < b else (b, a)
-            pairs[key] = ((pairs[key][0] + 1) if key in pairs else 1, "remote" if a.startswith("remote:") or b.startswith("remote:") else "uses")
-    for (a, b), (w, _) in pairs.items():
-        degree[a], degree[b] = degree.get(a, 0) + w, degree.get(b, 0) + w
-    keep_files = sorted(files, key=lambda f: (-degree.get(f, 0), -files[f], f))[:DRAW_FILES]
-    keep = set(keep_files) | {k for k in degree if k.startswith("remote:")}
-    out_files = ([{"id": f, "label": os.path.basename(f), "size": files[f]} for f in keep_files]
-                 + [{"id": k, "label": k[7:], "kind": "remote"} for k in sorted(keep) if k.startswith("remote:")])
-    return {"files": out_files, "links": [[a, b, w, kind] for (a, b), (w, kind) in sorted(pairs.items()) if a in keep and b in keep],
-            "total_files": len(files)}
 
 def _write_json(path, data, compact=False):
     rbxpaths.write_json(path, data, ensure_ascii=False, **({"separators": (",", ":")} if compact else {}))
@@ -775,9 +752,9 @@ def _build(project, out_dir):
             raise RuntimeError("The project folder is not on this computer.")
         total, changed, rels = _sync_shadow(project, out_dir)
         shadow = os.path.join(out_dir, "shadow")
-        graph_path, files_path, state_path = (os.path.join(out_dir, "out", "graph.json"),
-                                              os.path.join(out_dir, "files.json"), os.path.join(out_dir, "state.json"))
-        if changed == 0 and total > 0 and os.path.exists(graph_path) and os.path.exists(files_path):
+        graph_path = os.path.join(out_dir, "out", "graph.json")
+        state_path = os.path.join(out_dir, "state.json")
+        if changed == 0 and total > 0 and os.path.exists(graph_path):
             prev = rbxpaths.read_json(state_path)
             if isinstance(prev, dict) and prev.get("ok") is True and prev.get("cleaner") == CLEANER:
                 prev.update(started=int(started), built=int(time.time()), changed=0, seconds=round(time.time() - started, 2))
@@ -801,7 +778,6 @@ def _build(project, out_dir):
                 state["requires"], state["remotes"] = len(requires), len(remotes)
             if total:
                 _write_json(graph_path, graph, compact=True)
-        _write_json(files_path, slim(graph))
         state.update(ok=True, cleaner=CLEANER, files=total, nodes=len(graph.get("nodes", [])),
                      links=len(graph.get("links", [])), changed=changed)
     except Exception as e:
