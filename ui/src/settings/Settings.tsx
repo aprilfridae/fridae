@@ -13,6 +13,7 @@ import { NAV, PAGES } from "./nav";
 import { resolvePage, showPage } from "./state";
 import { searchSettings } from "./search";
 import { changed, skillsWaiting } from "./skills-data";
+import { SettingsRow } from "../ui/SettingsRow";
 import { Group } from "../ui/Group";
 import { Fold } from "./Fold";
 import { catalog, installs } from "./catalog";
@@ -66,22 +67,20 @@ const LazyComputersToolsPage = lazyPage(async () => {
 });
 
 const LazyMemoryPage = lazyPage(async () => {
-  const [{ AboutYou }, { Learning }, { SkillsCleanup }, { History }, { Rag }, { Chats }, { MemoryPanel }] = await Promise.all([
-    import("./AboutYou"),
+  const [{ Learning }, { SkillsCleanup }, { History }, { Rag }, { Chats }] = await Promise.all([
     import("./Learning"),
     import("./SkillsCleanup"),
     import("./History"),
     import("./Rag"),
     import("./Chats"),
-    import("./MemoryPanel"),
   ]);
   return function MemoryPage() {
     changed.use();
-    const { primary } = useHeadlessServers(), machine = primary ? primary.id : "";
     return <>
-      <Group title="What your AIs remember">
-        <Fold title="About you"><AboutYou machine={machine} /></Fold>
-        <Fold id="st-memories" title="Memories and rules" hint={primary?.name}><MemoryPanel machine={machine} serverName={primary?.name || ""} /></Fold>
+      <Group title="Notes">
+        <SettingsRow id="set-markdown" title="Markdown files"
+          desc="Use /remember to save a note and /recall to read it. Project decisions go in PROJECT.md and private preferences go in USER.md."
+          more="Jobs keep separate progress notes. For older notes, open Files and notes in General on the computer where they were saved." />
         <Fold title="Learning"><Learning /></Fold>
       </Group>
       <Group id="st-adv-memory" title="History and storage">

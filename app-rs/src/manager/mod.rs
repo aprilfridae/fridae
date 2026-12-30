@@ -868,7 +868,7 @@ pub fn start(project: &str, s: Start) -> Result<Job> {
     let mut machine = s.machine.trim().to_string();
     // (a chat on another computer says itself which)
     if let Some((m, c)) = crate::chat_relay::split_qualified(&into).map(|(m, c)| (m.to_string(), c.to_string())) {
-        if m == crate::memory::local_node_id() { into = c; } else { machine = m; }
+        if m == crate::paired::local_node_id() { into = c; } else { machine = m; }
     }
     let there = into.contains(crate::chat_relay::SEP);
     // (the chat of a job it has: that job goes on)

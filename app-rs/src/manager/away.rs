@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::chat_relay::{self, qualify, split_qualified};
-use crate::memory::local_node_id;
+use crate::paired::local_node_id;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]

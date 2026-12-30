@@ -174,7 +174,7 @@ fn user(args: &Value) -> Result<Value> {
     let known = |id: &str| machines.items("machines").find(|m| m["paired"] == true && m["id"] == id);
     let id = match known(cache.text("id")) {
         Some(m) => m.text("id").to_string(),
-        None => match crate::memory::sync::primary_server_peer() {
+        None => match crate::paired::primary_server_peer() {
             Some(server) => server.id,
             None if cache.is_null() => return local.apply(args),
             None => return Err("Pair your preferences server again.".into()),

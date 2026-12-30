@@ -15,7 +15,6 @@ use serde_json::json;
 
 use crate::{
     chat_index::{Index, Query},
-    memory::{MemoryKind, MemoryStore, search as mem_search},
     paths, server,
     task_queue::{QueueStore, bench_wait_poll_with_lease, notify_queue_changed},
 };
@@ -31,80 +30,6 @@ fn emit(name: &str, ops: usize, elapsed: Duration) {
     let total_ms = elapsed.as_secs_f64() * 1000.0;
     let us_per_op = (elapsed.as_secs_f64() * 1_000_000.0) / ops.max(1) as f64;
     println!("BENCH_JSON:{{\"name\":\"{name}\",\"ops\":{ops},\"total_ms\":{total_ms:.3},\"us_per_op\":{us_per_op:.3}}}");
-}
-
-#[test]
-#[ignore]
-fn bench_1_memory_search() {
-    let root = tmp_dir("mem");
-    let mem_dir = root.join("mem");
-    let kit_dir = root.join("kit");
-    let store = MemoryStore::open(&mem_dir);
-
-    let topics = [
-        ("RemoteEvent validation", "Validate client arguments on the server before updating player inventory, coins, or DataStore state with strict rate limiting."),
-        ("Heartbeat pooling", "Throttle Heartbeat updates using accumulators and object pools so physics parts avoid per-frame allocations in Roblox Studio."),
-        ("DataStore session locking", "Use UpdateAsync with session lock keys, retry backoff, andBindToClose flushing so concurrent server hops never overwrite inventory."),
-        ("UI tween batching", "Reuse TweenService instances and CanvasGroup fading sparingly so HUD animations stay under frame budget on mobile devices."),
-        ("Spatial query optimization", "Replace legacy Region3 loops with GetPartBoundsInBox and OverlapParams filtering only active hitbox collision groups."),
-        ("Replication bandwidth", "Pack projectile transforms into quantized buffers or UnreliableRemoteEvent packets instead of firing per-bullet tables."),
-        ("Pathfinding agent stalls", "Recompute ComputeAsync paths only when target Displacement exceeds four studs and handle Blocked connections cleanly."),
-        ("Memory leak prevention", "Disconnect RBXScriptConnection handles on PlayerRemoving and clear Weak tables inside combat state machines."),
-    ];
-    let projects = ["/work/obby", "/work/tycoon", "/work/Arena", "/work/rpg", "/work/sim"];
-
-    for i in 0..200 {
-        let (t, body) = topics[i % topics.len()];
-        let title = format!("{t} pattern #{i}");
-        let content = format!(
-            "# {title}\n\n{body}\n\nImplementation note {i}: cache lookups in ReplicatedStorage modules, verify server authority, and profile microprofiler scopes under load section_{}.\n\n- Check edge case {}\n- Benchmark budget {}ms",
-            i % 13, i % 7, (i % 5) + 1
-        );
-        let proj = Some(projects[i % projects.len()]);
-        store.upsert(&format!("note/b_{i}"), MemoryKind::Note, &title, &content, proj, vec!["roblox".into(), format!("topic{}", i % 8)], "bench").unwrap();
-    }
-
-    let folders = ["Lighting", "Net", "UI", "Data", "Combat", "Physics"];
-    for j in 0..180 {
-        let sub = kit_dir.join("vault/Roblox").join(folders[j % folders.len()]);
-        fs::create_dir_all(&sub).unwrap();
-        let (t, body) = topics[(j + 3) % topics.len()];
-        let guide = format!(
-            "# Guide {j}: {t}\n\n{body}\n\nBest practices for subsystem {}: always debounce client requests, sanitize numeric bounds, measure latency p95, and isolate shared libraries in ServerScriptService.\n",
-            folders[j % folders.len()]
-        );
-        fs::write(sub.join(format!("Guide_{j:03}.md")), guide).unwrap();
-    }
-
-    // Warm once so cold vs warm cache behavior is clean and consistent.
-    let _ = mem_search::search(&store, Some(&kit_dir), "RemoteEvent validation", Some("/work/obby"), true, 10);
-
-    let queries = [
-        "RemoteEvent validation rate limiting",
-        "DataStore UpdateAsync session lock",
-        "Heartbeat object pools allocations",
-        "GetPartBoundsInBox OverlapParams hitbox",
-        "UnreliableRemoteEvent quantized buffer",
-        "ComputeAsync pathfinding blocked",
-        "PlayerRemoving disconnect leak",
-        "TweenService CanvasGroup HUD mobile",
-        "ReplicatedStorage server authority microprofiler",
-        "subsystem debounce sanitize numeric",
-    ];
-    let ops = 100;
-    let start = Instant::now();
-    let mut acc = 0usize;
-    for i in 0..ops {
-        let q = queries[i % queries.len()];
-        let proj = if i % 3 == 0 { Some(projects[i % projects.len()]) } else { None };
-        let with_guides = i % 2 == 0;
-        let hits = mem_search::search(&store, Some(&kit_dir), q, proj, with_guides, 10);
-        acc += hits.len();
-    }
-    let elapsed = start.elapsed();
-    assert!(acc > 0);
-    emit("memory_search", ops, elapsed);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]

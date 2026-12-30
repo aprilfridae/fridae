@@ -507,7 +507,7 @@ pub fn sync_now() -> Value {
         s["error"] = json!("");
     });
 
-    let Some(peer) = crate::memory::sync::primary_server_peer() else {
+    let Some(peer) = crate::paired::primary_server_peer() else {
         with_state(|s| {
             if s["active"].as_bool() == Some(true) {
                 s["status"] = json!("synced");

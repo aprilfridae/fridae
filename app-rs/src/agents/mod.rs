@@ -10204,7 +10204,7 @@ fn strip_and_cap_md(raw: &str, cap: usize, file: &str) -> (String, usize) {
 }
 
 fn about_you_part(home: &Path) -> String {
-    let (body, n) = strip_and_cap_md(&crate::memory::read_about_you(home), ABOUT_YOU_CAP, ABOUT_YOU_FILE);
+    let (body, n) = strip_and_cap_md(&crate::notes::read_about_you(home), ABOUT_YOU_CAP, ABOUT_YOU_FILE);
     if body.is_empty() {
         return String::new();
     }
@@ -10235,7 +10235,7 @@ fn house_rules_block(all: Option<&str>, game: Option<&str>) -> String {
 }
 
 fn house_rules(home: &Path, project: Option<&str>) -> String {
-    let (all, game) = crate::memory::read_house_rules(home, project);
+    let (all, game) = crate::notes::read_house_rules(home, project);
     house_rules_block(all.as_deref(), game.as_deref())
 }
 

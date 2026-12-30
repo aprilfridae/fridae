@@ -9,7 +9,6 @@ use std::path::Component;
 use serde::{Deserialize, Serialize};
 
 use crate::prelude::*;
-use crate::memory::clip_bytes;
 use crate::{
     compact, headless,
     store_util::{
@@ -105,6 +104,8 @@ impl VerifyMode {
 
 fn default_verify_timeout() -> u64 { DEFAULT_VERIFY_TIMEOUT_SECS }
 fn default_max_verify_attempts() -> u32 { DEFAULT_MAX_VERIFY_ATTEMPTS }
+
+fn clip_bytes(s: &str, max_bytes: usize) -> String { s[..s.floor_char_boundary(max_bytes)].to_string() }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

@@ -393,7 +393,7 @@ fn a_jobs_chat_that_moves_takes_its_job_along() {
     // and back: from there the job is one of this computer's again
     let home = agents::new_agent(Some("claude"));
     home.set_project(&r.project);
-    chat_moved(&new.id, Some((&crate::memory::local_node_id(), &home.id)));
+    chat_moved(&new.id, Some((&crate::paired::local_node_id(), &home.id)));
     l.tells();
     let back = r.job(&j.id);
     assert!(back.far.is_none() && back.chat == home.id && back.state == DONE, "{back:?}");
@@ -448,7 +448,7 @@ fn nobody_reads_or_steers_another_computers_jobs() {
     let board = |dev: Option<&str>| chat_relay::api_get("/api/chat-relay/jobs", "/api/chat-relay/jobs?wait=0", dev);
     let has = |v: &Value| v.items("machines").any(|m| m.items("jobs").any(|x| x["job"] == j.id.as_str()));
     assert!(has(&board(None)) && !has(&board(Some("third-pc"))), "a computer is told of its own Bots' jobs only");
-    let own = crate::memory::local_node_id();
+    let own = crate::paired::local_node_id();
     let send = |dev: &str| chat_relay::api_post("/api/chat-relay/command", &json!({"machine": l.id, "payload": {"action": "job_send", "from_chat": format!("{own}~{}", r.chat), "chat_id": raw(&j), "message": "Stop."}}), Some(dev));
     assert_eq!(send("third-pc")["ok"], false);
     assert_eq!(r.said_to(&raw(&j)), ["Do Mine."]);
@@ -524,7 +524,7 @@ fn a_finished_job_whose_chat_moves_on_is_no_news() {
     assert!(r.job(&j.id).checked);
     let home = agents::new_agent(Some("claude"));
     home.set_project(&r.project);
-    chat_moved(&raw(&j), Some((&crate::memory::local_node_id(), &home.id)));
+    chat_moved(&raw(&j), Some((&crate::paired::local_node_id(), &home.id)));
     l.tells();
     let now = r.job(&j.id);
     assert!(now.far.is_none() && now.checked && !now.news && now.state == DONE, "{now:?}");

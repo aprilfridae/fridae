@@ -418,7 +418,7 @@ pub fn run(agent_id: &str, why: Why) -> Option<Value> {
     if !fixed.is_empty() {
         extra = format!("{extra}\nAlso loaded, but these come with Fridae and cannot be patched (save a note instead): {}", fixed.join(", ")).trim().into();
     }
-    let about = crate::memory::read_about_you(&PATHS.home);
+    let about = crate::notes::read_about_you(&PATHS.home);
     let rules_all = fs::read_to_string(crate::notes::all_dir(&PATHS.home).join("House rules.md")).unwrap_or_default();
     let rules_game = project.as_deref().and_then(|p| fs::read_to_string(projects::notes_dir(&PATHS.home, p).join("House rules.md")).ok()).unwrap_or_default();
     let rules = [("For everything", rules_all), ("For this project", rules_game)].iter()

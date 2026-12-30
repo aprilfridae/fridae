@@ -828,7 +828,7 @@ pub fn app_secrets() -> Vec<PathBuf> {
         for name in ["server-hooks.json", "chat-secrets.json", "managers.json", "bots.json", "grok.json", "server-agents.json", "task-queue.json", "chat-relay", "shorts-connections.json", "elevenlabs.json"] {
             push(private_dir().join(name));
         }
-        push(crate::memory::store_dir());
+        push(private_dir().join("memory"));
     } else {
         push(private_dir());
     }
@@ -3438,7 +3438,7 @@ mod tests {
         if cfg!(target_os = "macos") {
             assert!(secrets.contains(&hook_file), "macOS names the private secret files individually (OpenCode's data folder stays readable)");
             assert!(!secrets.contains(&priv_dir), "macOS must not deny the whole private dir, which holds OpenCode's own data folder");
-            assert!(secrets.contains(&crate::memory::store_dir()));
+            assert!(secrets.contains(&private_dir().join("memory")));
         } else {
             assert!(secrets.contains(&priv_dir), "app_secrets must include private_dir()");
         }

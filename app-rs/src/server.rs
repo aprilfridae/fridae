@@ -592,7 +592,6 @@ fn view(path: &str, url: &str) -> Option<Value> {
         "/api/remote/machines" => crate::remote_client::api_machines(),
         "/api/mentions" => mentions(&qp(url, "path")),
         "/api/chat-usage" => usage::chat_total(&qp(url, "chat")),
-        "/api/notes" => crate::notes::info(&qp(url, "path")),
         "/api/chat-page" => {
             let offset = |key| q_opt(key).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
             agents::get(&qp(url, "chat"))
@@ -613,11 +612,6 @@ fn view(path: &str, url: &str) -> Option<Value> {
         "/api/skill-list" => {
             let project = qp(url, "path");
             json!({"skills": crate::skills::names(Some(project.as_str()).filter(|p| !p.is_empty() && projects::known(p)))})
-        }
-        "/api/memory" => {
-            let (kind, project, q) = (q_opt("kind"), q_opt("project"), q_opt("q"));
-            let limit = number(url, "limit").unwrap_or(20);
-            crate::memory::api_get(kind.as_deref(), project.as_deref(), q.as_deref(), rc::query_param(url, "include_guides") == Some("1"), limit)
         }
         "/api/github/status" => crate::github::status(q_opt("project").as_deref()),
         "/api/agy-swarm" => crate::agy_helpers::swarm_api(&qp(url, "chat")),
@@ -645,10 +639,6 @@ fn learning_get(path: &str, url: &str) -> Option<Value> {
             let mut v = paths::learning_settings();
             v["defaults"] = crate::learning::review::defaults();
             v
-        }
-        "/api/about-you" => {
-            let text = crate::memory::read_about_you(&PATHS.home);
-            json!({"text": text, "used": text.chars().count(), "cap": agents::ABOUT_YOU_CAP})
         }
         "/api/learning/history" => {
             let limit = number(url, "limit").unwrap_or(50).clamp(1, 500).to_string();
@@ -755,16 +745,6 @@ fn learning_undo_cli(id: &str) -> Value {
 /// `POST /api/learning/...`.
 fn learning_post(path: &str, body: &Value) -> Option<Value> {
     Some(match path {
-        "/api/about-you" => {
-            let text = body.text("text");
-            match crate::memory::write_about_you(text) {
-                Ok(mem_res) => {
-                    let _ = learning_cli(&["learn", "profile", "--json"], Some(&json!({"text": text}).to_string()));
-                    mem_res
-                }
-                Err(why) => json!({"ok": false, "why": why, "error": why}),
-            }
-        }
         "/api/learning/undo" => learning_undo_cli(body.text("id")),
         "/api/skills/cleanup" => {
             let key = body.text("key");
@@ -891,7 +871,7 @@ fn synthesize_patterns(body: &Value) -> Value {
         .filter_map(|e| fs::read_to_string(e.path()).ok())
         .map(|t| clamp_chars(&t, 400)).collect();
     let reflections = ag.as_ref().map(|a| a.reflections.clone()).unwrap_or_default();
-    let prompt = crate::learning::synthesis::build_synthesis_prompt(&crate::memory::read_about_you(&PATHS.home), &crate::learning::synthesis::read_change_history_tail_in(&crate::categories::knowledge(&PATHS.home), 80), &recent_notes, ag.as_ref().map(|a| a.name.as_str()), &reflections);
+    let prompt = crate::learning::synthesis::build_synthesis_prompt(&crate::notes::read_about_you(&PATHS.home), &crate::learning::synthesis::read_change_history_tail_in(&crate::categories::knowledge(&PATHS.home), 80), &recent_notes, ag.as_ref().map(|a| a.name.as_str()), &reflections);
     let base = agents::Writer { ai: paths::default_ai(), account: 1, account_name: None, model: None, session: None, folder: None };
     let Some(writer) = crate::learning::review::reviewer_writer(&base) else { return err_json("No reviewer model is configured for synthesis.") };
     match crate::learning::review::ask_fast(&writer, &prompt, secs(45)) {
@@ -924,8 +904,6 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/user-theme" => crate::user_theme::handle_post(body),
         "/api/user-file" => crate::memory_files::preferences(body),
         "/api/user-file-owner" => crate::memory_files::canonical(body),
-        "/api/memory" => crate::memory::api_post(body),
-        "/api/memory/sync" => crate::memory::sync::handle_sync_post(crate::memory::MemoryStore::shared(), body),
         "/api/skills" => crate::skills::api_post(body),
         "/api/promo" => promo::act(body),
         "/api/promo-engine" => promo::engine(body),
@@ -1400,7 +1378,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
             "remove_cli" => crate::agy_fast::remove_cli_plugin(),
             _ => crate::agy_fast::status(),
         },
-        p if p.starts_with("/api/learning/") || matches!(p, "/api/about-you" | "/api/skills/cleanup" | "/api/chat/answer") => {
+        p if p.starts_with("/api/learning/") || matches!(p, "/api/skills/cleanup" | "/api/chat/answer") => {
             if p == "/api/learning/synthesize" { synthesize_patterns(body) } else { return learning_post(p, body) }
         }
         "/api/remote/discover" | "/api/remote/pair" | "/api/remote/ask" | "/api/remote/ask-wait" | "/api/remote/forget" => crate::remote_client::api_post(path, body),
@@ -2336,13 +2314,14 @@ mod tests {
             assert!(!learning_entry_id_ok(bad), "{bad}");
         }
         assert!(learning_get("/api/learning/nothing", "/api/learning/nothing").is_none());
-        let resp = get("/api/about-you", "/api/about-you");
-        let mut buf = Vec::new();
-        let mut reader = resp.into_reader();
-        std::io::Read::read_to_end(&mut reader, &mut buf).unwrap();
-        let v: Value = serde_json::from_slice(&buf).unwrap();
-        assert_eq!(v["cap"], crate::agents::ABOUT_YOU_CAP);
-        assert!(v["text"].is_string() && v["used"].is_u64());
+    }
+
+    #[test]
+    fn old_memory_clients_cannot_query_or_change_archived_notes() {
+        for path in ["/api/memory", "/api/memory/sync", "/api/about-you", "/api/notes"] {
+            assert_eq!(get(path, path).status_code().0, 404, "{path}");
+            assert_eq!(post(path, json!({"action":"delete","id":"rule/global"})).status_code().0, 404, "{path}");
+        }
     }
 
     #[test]
