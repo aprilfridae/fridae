@@ -17,9 +17,9 @@ const SETTABLE: [(&str, &str, &str, bool); 5] = [
 ];
 
 /// What no tool can change, in Setup's words (the user changes these in Setup).
-const NEVER_SETTABLE: [&str; 10] = [
+const NEVER_SETTABLE: [&str; 9] = [
     "Gemini API key", "programs agents may run", "Use API keys from my environment", "Studio plugin link", "list of games",
-    "Experts table", "Knowledge index", "OpenCode's model", "Second accounts", "Let my other computers connect",
+    "Experts table", "OpenCode's model", "Second accounts", "Let my other computers connect",
 ];
 
 pub fn defs() -> Vec<ToolDef> {

@@ -159,9 +159,18 @@ fn current(dir: &Path, jobs: &[&Job]) -> Result {
     Ok(())
 }
 
+// random_hex takes 64-bit rounds. Keep room for Git metadata under MAX_PATH.
+fn scratch_name() -> String { format!("fr-c-{}", paths::random_hex(2)) }
+
+#[test]
+fn short_scratch_name_leaves_space_for_windows_git_paths() {
+    assert!(scratch_name().len() <= 40);
+    assert_ne!(scratch_name(), scratch_name());
+}
+
 pub(super) fn check(dir: &Path, onto: &str, jobs: &[&Job]) -> Result<Value> {
     current(dir, jobs)?;
-    let path = env::temp_dir().join(format!("fridae-combined-{}", paths::random_hex(12)));
+    let path = env::temp_dir().join(scratch_name());
     fs::create_dir(&path).map_err(|e| e.to_string())?;
     let scratch = Scratch(path);
     let dest = &scratch.0;

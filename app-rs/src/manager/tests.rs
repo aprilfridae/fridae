@@ -874,7 +874,7 @@ fn a_manager_is_told_how_to_hand_out_and_nothing_of_doing() {
     let r = Rig::new("lock-words");
     for ai in ["claude", "chatgpt", "gemini", "cursor", "opencode"] {
         let said = lock::instructions(&r.chat, ai, Some("/work/lava"));
-        assert!(said.contains("YOU ARE THIS PROJECT'S MANAGER") && said.contains("The project's folder is /work/lava.") && said.contains("rbx_vault") && !said.contains('{'), "{said}");
+        assert!(said.contains("YOU ARE THIS PROJECT'S MANAGER") && said.contains("The project's folder is /work/lava.") && said.contains("memory_file") && !said.contains("rbx_vault") && !said.contains("USER.md") && !said.contains('{'), "{said}");
         for not in ["worktree_swarm", "execute_code", "rbx_image", "every shell command", "STATUS: CONTINUE          "] { assert!(!said.contains(not), "{ai}: {not}"); }
         assert_eq!(said.contains("You have no shell, and with it neither files nor the web"), ai == "chatgpt");
     }
@@ -1522,4 +1522,22 @@ fn combined_checks_use_pinned_commits_and_leave_the_checkout_alone() {
     assert_eq!(fs::read_to_string(dir.join("mine")).unwrap(), "untouched");
     git(&["commit", "--allow-empty", "-qm", "moved base"]);
     assert_ne!(overview(&r.project)["pullGroups"][0]["combined"]["state"], "passed");
+}
+
+#[test]
+fn recording_a_decision_links_only_affected_work_and_never_releases_it() {
+    let _s=serial();
+    let r=Rig::new("job-decisions");
+    let a=r.start("API",&[]);
+    let b=r.start("Client",&[&a.id]);
+    let c=r.start("Other",&[]);
+    decision(&a.chat,"card-one","answered");
+    decision(&a.chat,"card-one","answered");
+    let v=r.m().json();
+    let jobs=&v["jobs"];
+    assert_eq!(jobs[0]["decisions"].as_array().unwrap().len(),1);
+    assert_eq!(jobs[0]["decisions"][0]["after"],json!([b.id]));
+    assert_eq!(jobs[0]["checked"],false);
+    assert!(r.job(&c.id).decisions.is_empty());
+    assert_eq!(r.job(&b.id).state,WAITING);
 }

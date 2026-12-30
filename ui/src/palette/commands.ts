@@ -7,7 +7,6 @@ import { match, type Cmd } from "./keys";
 import { openPalette, pal, closePalette } from "./state";
 import { findOpen } from "../chat/finder";
 import { changesToggle } from "../changes/state";
-import { noteFindOpen, ovMode, setMode } from "../overview/mode";
 import { exportChat } from "../chat/convo";
 import { lastProject } from "../app/lastProject";
 import { back, forward } from "../sidebar/history";
@@ -39,7 +38,6 @@ export function run(cmd: Cmd, n?: number) {
   if (cmd === "forward") return forward();
   if (cmd === "find") {
     if (H.view === "chat" && H.current) { leaveWindows(); findOpen(); }
-    else if (store.get().nav.view === "all") { if (ovMode.get() !== "knowledge") setMode("knowledge"); noteFindOpen(); }
     return;
   }
   if (cmd === "changes") { if (H.view === "chat") { leaveWindows(); changesToggle(); } return; }

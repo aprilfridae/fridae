@@ -71,8 +71,8 @@ export const wayTip = (way: string) => {
 const COMMANDS: [string, string, string?][] = [
   ["/swarm", "Run the AI's own swarm (Antigravity's /swarm); its workers and board show beside the chat"],
   ["/goal", "Work autonomously and verify with real tests/checks until done"],
-  ["/remember", "Save a tidbit, fact, preference, or decision to permanent memory"],
-  ["/recall", "Search permanent memory, notes, and past chats"],
+  ["/remember", "Save a decision or preference to a Markdown file"],
+  ["/recall", "Read your project, preference or job notes"],
   ["/plan", "Inspect the codebase and draft a step-by-step plan before editing"],
   ["/review", "Run an adversarial correctness & security critic review"],
   ["/skills", "Browse & install Hermes-compatible SKILL.md skills"],
@@ -120,12 +120,10 @@ function slashHits(p: any): Hit[] {
   }
   const at = mentionAt();
   if (!at) return [];
-  const { files, notes } = mentionsFor(project), q = at.q;
+  const { files } = mentionsFor(project), q = at.q;
   const dirOf = (f: string) => { const i = f.lastIndexOf("/"); return i < 0 ? "" : f.slice(0, i + 1); };
   const fileHits = files.map((f) => ({ f, s: fuzzy(q, f) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s).slice(0, q ? 24 : 10)
     .map(({ f }): Hit => ({ key: "f:" + f, code: f.slice(f.lastIndexOf("/") + 1), what: dirOf(f) || "In the project's folder", group: "Files", tip: f, pick: () => putMention(at.from, f) }));
-  const noteHits = notes.map((n) => ({ n, s: fuzzy(q, n.title) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s).slice(0, q ? 12 : 6)
-    .map(({ n }): Hit => ({ key: "n:" + n.path, code: n.title, what: n.category ? "Note in " + n.category : "Note", group: "Knowledge notes", note: true, tip: n.path, pick: () => putMention(at.from, n.path) }));
   // Other chats: picking one puts its link in the message, which the AI can open and read (chat_read).
   const st = store.get(), seen = new Set<string>([p?.id || ""]);
   const chats = [...st.chats.filter((c) => isChat(c) && c.started).map((c) => ({ id: c.id, name: c.name, when: c.when || 0, project: c.project })),
@@ -133,7 +131,7 @@ function slashHits(p: any): Hit[] {
     .filter((c) => c.id && c.name && !seen.has(c.id) && !!seen.add(c.id));
   const chatHits = chats.map((c) => ({ c, s: q ? fuzzy(q, c.name) : (c.project === project ? 1 : 0) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s || b.c.when - a.c.when).slice(0, q ? 8 : 4)
     .map(({ c }): Hit => ({ key: "c:" + c.id, code: c.name, what: shortAgo(c.when) ? "Chat · " + shortAgo(c.when) : "Chat", group: "Chats", note: true, tip: "Puts a link to this chat in your message, so the AI can read it", pick: () => putChatLink(at.from, c.id, c.name) }));
-  return fileHits.concat( chatHits, noteHits).slice(0, MOST);
+  return fileHits.concat(chatHits).slice(0, MOST);
 }
 
 /** The stash as a list in the same popup as commands and mentions: picking one puts it back in the box. */
@@ -763,7 +761,7 @@ export function Dock() {
           </div>
         </Sprout>
         <Sprout open={hits.length > 0} id="slash-wrap" kind={SLASH.test(text()) ? "slash" : "at"}>
-          <div class="slash on" role="listbox" aria-label={slash.stash ? "Stashed prompts" : SLASH.test(text()) ? "Commands and skills" : "Files and notes"} onMouseDown={(ev) => ev.preventDefault()}>
+          <div class="slash on" role="listbox" aria-label={slash.stash ? "Stashed prompts" : SLASH.test(text()) ? "Commands and skills" : "Files and chats"} onMouseDown={(ev) => ev.preventDefault()}>
             <div class="sl-list" ref={slashList}>
               <div class="slide-hi" ref={slashPill} aria-hidden="true" />
               {hits.map((h, i) => (

@@ -27,7 +27,7 @@ ROBLOX_TOOLS = frozenset({
 PROJECT_TOOLS = frozenset({"rbx_codemap", "rbx_board"})
 SHORTS_TOOLS = frozenset({"rbx_promo"})
 # all a project's manager has: it hands work out and does none (app-rs/src/manager/lock.rs)
-MANAGER_TOOLS = frozenset({"rbx_vault", "rbx_board", "rbx_skill", "rbx_codemap"})
+MANAGER_TOOLS = frozenset({"rbx_board", "rbx_skill", "rbx_codemap"})
 PREFACE = (
     "> How to read this guide from an MCP client: tool names such as `execute_luau`, `screen_capture` or\n"
     "> `open_cloud_invoke` belong to the Roblox Studio MCP server. Where it says to run `rbx.py <command>`, you can\n"
@@ -51,13 +51,13 @@ _CAPTURED = None
 
 def _general_instructions():
     if rbxpaths.is_manager():
-        return ("rbxkit: Fridae tools. rbx_vault searches/saves persistent notes and profile; rbx_skill lists/loads skills; "
+        return ("rbxkit: Fridae tools. rbx_skill lists/loads skills; "
                 "rbx_codemap maps project code; rbx_board tracks todo/doing/needs/done cards.")
     proj = os.environ.get("RBXKIT_PROJECT", "").strip()
     extra = (" rbx_codemap maps project code before grep/reads; rbx_board tracks todo/doing/needs/done cards."
              if proj or "RBXKIT_PROJECT" not in os.environ else "")
     shorts = " rbx_promo creates vertical Shorts and Caramel-2/Kokoro voiceovers." if shorts_on() else ""
-    return ("rbxkit: Fridae tools. rbx_vault searches/saves persistent notes and profile; rbx_skill lists/loads skills; "
+    return ("rbxkit: Fridae tools. rbx_skill lists/loads skills; "
             "rbx_image creates/crops images; rbx_video inspects video." + shorts + extra)
 
 def roblox_on():
@@ -279,7 +279,7 @@ def _guide_extras(topic):
         text += "\n\nThis guide's folder is %s" % folder.replace("\\", "/")
         if files:
             text += "; read its files from there: " + ", ".join(files)
-        text += ("\n\n(From LihFolk Vault V2 by LihFolk, CC BY 4.0. Search the full vault with rbx_vault. Where a step "
+        text += ("\n\n(From LihFolk Vault V2 by LihFolk, CC BY 4.0. Where a step "
                  "names a slash command or agent from the LihFolk plugin, do that step yourself.)")
     return text
 
@@ -329,7 +329,7 @@ def _guide_outline(topic, raw):
             body += "\n\nRules sections you must read (rbx_guide `section`): " + " · ".join(listed)
     return (body + "\n\n## Sections of this guide\n\n" + "\n".join("- " + l for l in lines)
             + "\n\n(Outline of a %s guide: its opening, its rules and its sections. Read the sections the task needs: "
-            "rbx_guide topic `%s` with `section` set to heading words, or search with rbx_vault (shelf guides). "
+            "rbx_guide topic `%s` with `section` set to heading words. "
             "`whole: true` returns all of it.)" % (rbxvault.size_text(len(raw.encode("utf-8"))), topic))
 
 def _guide_section(topic, heading):
@@ -688,7 +688,6 @@ def _mod_tool(mod_name, default_action):
     return lambda a: _direct(__import__(mod_name).run, default_action(a) if callable(default_action) else (a.get("action") or default_action), a)
 
 PROJECT_ACTIONS = ("info", "export_scripts", "checkpoint", "changes", "restore_scripts")
-LEDGER_VAULT_ACTIONS = ("note", "forget", "rule_edit")
 t_market = _mod_tool("rbxmarket", lambda a: a.get("action") or ("details" if a.get("universe_ids") else "search"))
 t_research = _mod_tool("rbxresearch", "snapshot")
 t_board = _mod_tool("rbxboard", "list")
@@ -712,47 +711,6 @@ def t_economy(a):
         return result("Give 'config': one object describing the economy (income, upgrades, ...) or the drop table "
                       '(mode "drops", items). Call with example true to see both shapes.', False)
     return _direct(rbxeconomy.run, cfg)
-
-def t_vault(a):
-    import rbxvault
-    action = a.get("action") or "search"
-    if action == "profile":
-        return _vault_profile(a)
-    if action not in LEDGER_VAULT_ACTIONS:
-        return _direct(rbxvault.run, action, a)
-    import rbxlearn, rbxnotes
-    with rbxlearn.watching([(rbxnotes, "_atomic_write")]) as seen:
-        if action == "forget":
-            gone = _forget_target(rbxnotes, a)
-            if gone:
-                seen[os.path.abspath(gone)] = rbxlearn._read(gone)
-        res = _direct(rbxvault.run, action, a)
-    return _recorded(res, seen)
-
-def _vault_profile(a):
-    import rbxlearn, rbxnotes
-    if rbxnotes.is_helper():
-        return result("Only a chat the user is talking to can edit About you; tell your Lead instead.", False)
-    ops = a.get("ops")
-    if not isinstance(ops, list) or not ops:
-        return result("profile needs 'ops': a list of {op: 'add'|'replace'|'remove', old?, text?}.", False)
-    by, chat = rbxlearn.ai_by()
-    try:
-        out = rbxnotes.profile_ops(ops, by=by, chat=chat)
-    except (KitError, OSError, ValueError) as e:
-        return result(str(e), False)
-    if not out["ok"]:
-        return result(out.get("why") or "Could not update About you.", False)
-    msg = "About you updated (%d/%s characters)." % (out["used"], f"{out['cap']:,}")
-    return result(msg + (rbxlearn.flagged_text(out["flag"]) if out.get("flag") else ""), True, False)
-
-def _forget_target(rbxnotes, a):
-    try:
-        project, want = rbxnotes.project_dir(), " ".join(str(a.get("title") or "").split()).casefold()
-        hit = [p for t, p in rbxnotes.note_files(rbxnotes.folder(rbxnotes.scope_arg(a, project), project)) if t.casefold() == want]
-        return hit[0] if want and len(hit) == 1 else None
-    except (KitError, OSError):
-        return None
 
 def _recorded(res, seen):
     try:
@@ -1403,8 +1361,8 @@ TOOLS = [
     ("rbx_guide",
      "Read rbxkit guides that must be read in full (always 'workflow'), or one section of a guide. A guide over 12 KB "
      "comes as its opening plus a list of its sections with sizes (except workflow, studio, critic, producer, game-bible, "
-     "which always come whole): then ask for the sections the task needs with `section`. For anything else, look it up "
-     "with rbx_vault (shelf guides) and read only the sections that apply. One answer holds about 30 KB at most for a "
+     "which always come whole): then ask for the sections the task needs with `section`. "
+     "One answer holds about 30 KB at most for a "
      "helper agent (120 KB for a chat): topics left out are named. With no arguments, lists the topics. Guides are skills: "
      "this is rbx_skill action 'load' under its old name.",
      schema({"topics": _a("Guide names: workflow, playtest, ui-design, ui-helpers, ui-audit, sim-ui, vfx, vfx-basics, tester, web-to-roblox, "
@@ -1434,32 +1392,6 @@ TOOLS = [
              "whole": _b("load: true returns large skills in full instead of their outline"),
              "outline": _b("load: true returns each skill's outline whatever its size"),
              "path": _s("read: a file inside the skill's folder, as 'load' lists it, such as references/quick-reference.md")}, ["action"]), t_skill),
-    ("rbx_vault",
-     "Search and save persistent memory, notes, rules, profile, and read-only guides: 'search' (query, shelf all|vault|guides|team|game|yours|skills, k), 'read' (title, heading, shelf), 'sections', 'list', 'api', 'note' (text, title, scope game|all, rule, category, replace, supersedes, force), 'notes', 'forget', 'rule_edit', 'profile' (ops), 'upkeep'. " + _CATEGORY_HINT,
-     schema({"action": _e(["search", "read", "sections", "list", "api", "note", "notes", "forget", "rule_edit", "profile", "upkeep"]),
-             "ops": _a("profile: batch of changes [{op: 'add'|'replace'|'remove', old?, text?}]",
-                       items=schema({"op": _e(["add", "replace", "remove"]), "old": S, "text": S}, ["op"])),
-             "query": _s("search: the task or bug in plain words"),
-             "shelf": _e(["all", "vault", "guides", "team", "game", "yours", "skills"],
-                         "search/read/sections: where to look; default all (game only when the chat has a game project)"),
-             "text": _s("note: what you were doing, what the user wants instead and why (their words where you can); rule_edit: the rule's new wording, empty to remove it"),
-             "scope": _e(["game", "all"], "note/notes/forget/rule_edit: this game, or everything (default game when the chat has a game project)"),
-             "rule": _b("note: true adds one House rule (only for a standing preference: 'always', 'never', 'from now on')"),
-             "replace": _b("note: true updates the note with exactly this title instead of adding another"),
-             "supersedes": _s("note: the exact title of an older note this one replaces (several: separate with ' | '); it is kept and marked, and ranks below"),
-             "force": _b("note: true files it even when a near-duplicate exists"),
-             "category": _s("note (scope all): the category it belongs in (see the tool's description); a new one in 1 to 4 plain words when none fits"),
-             "old": _s("rule_edit: a few words of the rule to change"),
-             "k": _i("search: results to return, default 5 (3 for shelf vault), at most 8"),
-             "game": _e(["this", "general", "all"], "search: 'this' = only this game's own notes, 'general' = only notes for every game; default all"),
-             "kind": _s("search: only these kinds (comma-separated): rule, lesson, taste, reference, guide"),
-             "source": _s("search: only these sources (comma-separated): lihfolk, user, agent, community, game, fridae"),
-             "since": _s("search: only notes dated on or after this (YYYY, YYYY-MM or YYYY-MM-DD); only notes with a date in their front matter match, undated notes are left out"),
-             "count": _i("search: same as k (older name)"),
-             "title": _s("read/sections: the title from a search result; note: optional title; forget: the note's title"),
-             "heading": _s("read: words from the heading of the one section to read"),
-             "folder": _s("list: a folder like '24 Worked Builds'; empty for the top level"),
-             "names": _s("api: API names separated by spaces")}, ["action"]), t_vault),
     ("rbx_doctor", "Check that Python libraries, Blender and Roblox Studio are found, and say how to fix what is missing.", schema({}), t_doctor),
     ("rbx_studio_snippet",
      "Get ready-made Luau to run in Roblox Studio through the Studio MCP's execute_luau: Emit and Lightning VFX "
