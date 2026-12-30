@@ -397,7 +397,7 @@ requests and print its address.
 | Tool | Does |
 |---|---|
 | `rbx_guide` | The how-to guides: workflow, playtest, ui-design, sim-ui, vfx; one `section`, or an outline of a large guide |
-| `rbx_vault` | One lookup over the Roblox vault, the guides, the team's expert notes and this game's notes (see below) |
+| `memory_file` (Fridae) | Read or update scoped Markdown files for the active checkout, private preferences or the current job |
 | `rbx_codemap` | The project's code map: where something lives, what uses it, what a change may break, which scripts fire and answer a remote (every chat with a project; see "The code map") |
 | `rbx_blender` | Runs Python in headless Blender: model, check for floating parts, render, export, animate |
 | `rbx_texture` | Draws particle textures and flipbook sheets, checks them, previews them in Studio for free |
@@ -1282,8 +1282,7 @@ every call in time and keeps longer work going as a job. The design is
   reason is shared files: two texture calls write one folder's `_check.png`, Blender and a package or an icon read
   and write one model's files, a checkpoint commits the project while another tool writes into it. Only the tools
   in `BESIDE` run beside others, each with its reason there: `rbx_market`, `rbx_research` (they read the web and
-  write no file), `rbx_economy` (a calculation), `rbx_doctor` (looks for programs). `rbx_vault` is not among them:
-  it keeps an index cache in the work folder.
+  write no file), `rbx_economy` (a calculation), `rbx_doctor` (looks for programs).
 - **A job's longest life** (`_job_life`): the tool's own time limit where it has one, plus 20 seconds for the tool
   to say so itself (`rbx_blender`: its `timeout`, 600 by default; the `run_rbx` tools 600; a generated texture
   720; `rbx_doctor` 120), otherwise 15 minutes, and never more than 15 minutes whatever a model asks for
@@ -1357,9 +1356,7 @@ every call in time and keeps longer work going as a job. The design is
 - **Known and left**: A call the AI has cancelled (`notifications/cancelled`) answers nothing and takes no result,
   but its job runs on until collected, its life or the turn's end. A turn's end with a kept process whose tool
   server has died waits the three seconds out (the app cannot tell a dead server from a slow one; only when jobs
-  were outstanding). Every job costs a process start (about 0.09 s from source; `rbx_stage` and `rbx_vault` are
-  called often and stay jobs: a stage's checkpoint may run git for longer than a budget, and the vault writes its
-  index cache). `rbx_promo`'s render thread cannot be ended by Stop, as before. On Windows a job is ended with
+  were outstanding). Every job costs a process start (about 0.09 s from source). `rbx_promo`'s render thread cannot be ended by Stop, as before. On Windows a job is ended with
   `taskkill /T` and there is no watcher (no AI with a budget runs there today). The page shows `rbx_job` as one
   more step ("Waiting for work that takes a while"), not as part of the call it waits for. A tool's result that
   names a picture in a folder with letters outside ASCII is not given its picture (the result writes them as
@@ -2972,7 +2969,7 @@ Rust (`app-rs/src/`):
 Python (`python/`):
 
 - `rbxlearn.py` (`rbx learn …`): the change ledger, undo, the safety scan, About you and the pending queue. Every
-  write to notes, house rules, About you and skills (an AI's `rbx_vault`/`rbx_skill` call, the reviewer, the cleanup
+  write to notes, house rules, About you and skills (an AI’s `rbx_skill` call, the reviewer, the cleanup
   or the user in Settings) is one ledger line. Subcommands: `history`, `undo`, `archive`, `restore`, `scan`, `profile`,
   `apply`, `propose`, `pending`, `decide`. Undo puts the earlier body back (or moves a made file to `.trash`) only
   while the file still holds what the change left.
@@ -3033,44 +3030,11 @@ temp home from `tests/_paths.py`, Rust uses temp dirs).
 
 ## How agents find knowledge
 
-Agents look things up rather than load whole guides (a live run once pulled 62 KB of guides in one call).
-`rbx_vault` is the one lookup; its engine is `rbxvault.py`. It searches five **shelves**, and nothing is copied:
-everything lives in one Obsidian vault, `vault/` (plain Markdown; `vault/Start Here.md` explains its layout).
+Use `memory_file` in Fridae for explicit reads and writes. The project file is PROJECT.md in the active
+checkout. USER.md is private, and job progress belongs to the current job. Never copy private notes into a
+repository. The toolkit no longer provides a personal vault tool. Old data stays available for backup and recovery.
 
-| Shelf | What | Ranked by | Cache |
-|---|---|---|---|
-| `vault` | the Roblox guides (LihFolk's notes and Fridae's), `<home>/Knowledge/Roblox`, downloaded from the Fridae vault | note (BM25F over title, tags, TL;DR, headings, body, symptoms), as before | `work/cache/lihfolk-vault-index.json` |
-| `guides` | every Markdown guide in `rbxkit_mcp.KIT_GUIDES`, plus each guide folder's `references/*.md` | section | `work/cache/knowledge-sections-index.json` |
-| `team` | `vault/Fridae/Team/*.md`; a game's `.fridae/team/experts/` copies replace them | section | same (the game's copies are read on the fly) |
-| `game` | the game's `PROJECT.md`, an older `.fridae/lessons.md`, and its notes (a Roblox game's `Knowledge/Roblox/Games/<Game>/`, any other project's `.fridae/notes/`), only when `RBXKIT_PROJECT` is set | section | never cached |
-| `yours` | the user's notes for everything: their own notes in Knowledge's category folders, at any depth (not `Skills/`, not `Roblox/Games/`, not what the app copied in or the vault gave), with `House rules.md` and `studio-lessons.md` at its top; with or without a project | section | never cached |
-
-A section is a `##` or `###` heading with its own text (`#` lines inside code fences do not count); the text before
-the first heading is the `(opening)` section, and a file with no headings is one `(whole file)` section. A cache is
-rebuilt when its list of files or any file's modification time or size changes (`roster.json` included), and
-written whole (a temporary file, then a rename). Cold build on a Mac: about 0.3 s
-for the guides and team sections, about 2.6 s for the vault (the same as before).
-
-The tool:
-
-- `search` (`query`, `shelf`: all|vault|guides|team|game|yours, default all; `k` or `count`, default 5, 3 for the vault
-  alone, at most 8). On `all`, the best hit of each shelf that matches well comes first, then the rest by score.
-  Results are labelled by shelf, with a 2-3 line snippet, the section's size, and the exact
-  `read` arguments. `shelf: vault` answers exactly as the vault always did (with symptom lines).
-- `read` (`title`, `heading` words, optional `shelf`) returns one section, at most 12 KB; a larger section returns
-  its first part and lists its sub-headings. No heading lists the sections. `sections` (`title`) lists headings
-  with sizes. `list` and `api` are unchanged.
-
-The app no longer carries the Roblox guides: `rbxvault.KB` is `<home>/Knowledge/Roblox`, filled by the Knowledge
-vault's Download. Until then a `search` over `all` or `vault` gives the other shelves' results and ends with
-`rbxvault.NOT_DOWNLOADED` ("The Roblox guides are not downloaded yet: ask the user to press Download in Setup, Skills,
-Knowledge vault."), which is how the Lead and every agent learn it; `list` and a `read` on the vault refuse with the
-same sentence. The API snapshot `api` and the keyword search read (`roblox_api.json`, `api_overrides.json`) and
-`roblox_facts_2026.json` are the code's own data and stay in the app, in `vault/Fridae/Data` (`rbxvault.API_DIR`).
-Tests that need real guide notes call `tests.guides.use_guides()`: the checkout's `vault/Roblox` while it is there,
-then the checkout's `Knowledge/Roblox`, then `FRIDAE_TEST_GUIDES`, or they are skipped.
-
-`rbx_guide` stays for what must be read in full. A guide over 12 KB comes as its outline unless it is on
+Use `rbx_skill` to list, search or load named skills. For Roblox, call `rbx_guide` without arguments to list topics. A guide over 12 KB comes as its outline unless it is on
 `ALWAYS_WHOLE` in `rbxkit_mcp.py` or the call passes `whole: true`; `outline: true` asks for the outline of any guide
 (several topics in one call). An outline is the front-matter description, the opening (everything before the first
 `##`, cut at about 1.5 KB), every rules section in full (a heading matching `RULES_HEADING`: rules, do not, don't,
@@ -3080,7 +3044,7 @@ Code skill names (`GUIDE_ALIASES`, e.g. `roblox-ui-design` for `ui-design`).
 
 Expert files (`vault/Fridae/Team/<id>.md`) and `routing.txt` say which guides are that job's rules, loaded whole
 (`workflow` for everyone working in the place; `critic` for security, `game-bible` for the designer, `promo` for the
-promo maker); the rest are asked for as outlines in one call, then searched and read by section.
+promo maker); the rest are asked for as outlines in one call, then read by section.
 
 **What is always whole, and why.** Rules an agent must always follow are never left to search. They live in:
 
@@ -3089,58 +3053,19 @@ promo maker); the rest are asked for as outlines in one call, then searched and 
 - the always-whole guides: `workflow`, `studio`, `critic`, `producer`, `game-bible` (and any guide under 12 KB,
   which always comes whole anyway).
 
-Everything else in the guides is craft knowledge that is fine to find by search. When you add a rule that must
+Everything else in the guides is craft knowledge that is available by section. When you add a rule that must
 always apply, put it in one of those places, never only in a large guide or a vault note.
 
 **Adding a guide so it is found.** Guides are skills: add a folder `<name>/` holding `SKILL.md` to the `Skills/`
 folder of its category in the vault (`vault/<Category>/Skills/`, found on the disk by `rbxskills.kit_roots` and
 `skills.rs kit_roots`), and it is the guide `<name>` (`rbxkit_mcp.KIT_GUIDES` lists
-the kit's skills and `GUIDE_FILES` the guides that are files; the roster and the guides shelf key on it, while a load
+the kit's skills and `GUIDE_FILES` the guides that are files; the roster uses those names, while a load
 resolves the name in the library at call time, so a user's or project's skill of the same name is served instead; its
 `name` is its folder's name, and old names are aliases in `GUIDE_ALIASES`). A guide named in `install.CORE_GUIDE_NAMES`
 (wherever its category puts it) is also installed as a Claude Code skill by `install.py`. `rbx_skill load` and `rbx_guide` serve it the same way. Give
 it the skill front matter (`name`, `description`, `examples`, `applies`, and `owner`/`core` where they apply; see
-`rbxskills.meta`) with a `description`
-(it is searched with every section of that guide), a `#` title, and `##`/`###` headings that say what each part is
-for in plain words ("Saving player data", not "Notes"): headings weigh most in the ranking. Put long material in
-`references/*.md` beside it; those are indexed too. Name it in `routing.txt` and in the expert files that need it.
-
-**Measuring.** `.venv/bin/python tests/knowledge_bench.py` prints, for six fixed tasks and for both kinds of agent,
-the characters taken in the old way (the whole guides the old routing.txt or expert file named) against the new
-way, measured from the tools' own answers: an ordinary chat loads `workflow` whole, runs one search and reads the top
-three sections; an expert loads its rule guides whole, asks for its other guides' outlines in one call, then does the
-same search and reads. `tests/test_knowledge.py` checks that each task finds an expected guide in its top five.
-
-**The user's notes** (`rbxnotes.py`). When the user steers an agent, the agent saves a note with `rbx_vault`
-action `note` (`text` at most 1,500 characters, optional `title`, `scope` game|all, default game when the chat has a
-project; `by` is `RBXKIT_AGENT_NAME`). Notes live with the user's data, never in the shipped vault: `<home>/Knowledge/`
-for everything (`rbxpaths.knowledge_dir()`; `HOME_DIR` is the repo folder from source, `Documents/Fridae Studios` in
-the app), filed in a category folder (the agent's `category`, checked by `rbxcategories.file_into`) and the section
-of it that fits (`choose_section`), and for one game its own folder (a Roblox game's `Knowledge/Roblox/Games/<Game>/`,
-any other project's `<game>/.fridae/notes/`), one Markdown file each with small front matter (title, when, scope, by,
-kind).
-`rule: true` appends one bullet (at most 240 characters) to that folder's `House rules.md` (at most 2,000 characters;
-when full the agent must use `rule_edit`). `notes` lists, newest first; `forget` moves a note to `<notes>/.trash/`;
-`rule_edit` (`old` fragment, `text` new wording or empty) changes one rule. Titles become safe file names (no
-separators or Windows-reserved names, duplicates get " 2"); every write is atomic and stays inside those folders.
-`rbx_stage lesson` goes through the same code (kind `lesson`). A lesson is what an agent learned, a note what the user
-said: lessons are shown as `[lesson]` in search and never become house rules. Helpers (`RBXKIT_AGENT_ROLE` set) may
-save notes and lessons for the game only; `scope: all`, `rule: true` and `rule_edit` are refused for them. House rules
-writes hold `<notes>/.lock`; the 2,000 cap only stops a file growing (an overfull one can shrink); symlinked entries are
-skipped and a notes folder that resolves elsewhere is refused; `forget` moves only an exact title. On shelf `all` a
-personal note is promoted to the top group only when it shares two of the query's words, or half of them.
-
-House rules are not left to search: `agents.rs` (`house_rules`, `house_rules_block`) appends both `House rules.md`
-files, read fresh every turn, to every agent's system prompt (the Lead and experts too): the user's under "The user's
-house rules (follow these)", the game's under "This game's house rules (from the game's folder)", each capped at
-2,000 characters, with `HOUSE_RULES_LIMIT` (they never override the rules on spending, publishing, uploading,
-deleting, access or shell permissions, nor skip asking) said before and after them. Claude Code gets the block every
-turn; Gemini, ChatGPT and Cursor get standing instructions only when a chat's session starts (OpenCode gets them every turn, as Claude Code does), so a rule added mid-chat reaches
-them from their next new chat. `system.txt` tells agents to search shelves `yours` and `game` before
-design or build work, and to save a note at once when the user corrects them, rejects their work or steers them;
-the Lead's texts say to save one for every Change in Review. Setup, General, Your notes shows the counts and opens the
-folder (`GET /api/notes`, `POST /api/notes-open`, token-protected, known folders only). `docs/house-rules-example.md`
-is an example the user can paste into their own House rules.
+`rbxskills.meta`) with a `description`, a title and descriptive section headings.
+Put long material in `references/*.md` beside it. Name it in `routing.txt` and in the expert files that need it.
 
 **The Knowledge map** (Overview's Knowledge switch; `knowledge_graph.rs`). `GET /api/knowledge-graph` is every note
 on the shelves the Librarian reads, `{notes: [{id, title, group, category, section, sectionKind, kind, shelf, path}],
@@ -3309,12 +3234,10 @@ compatibility and denies its own `skill` tool).
    the vault's base record;
 3. the project's `.agents/skills`, then `.claude/skills` (for that project only).
 
-`rbx_skill` (every AI): `search` (the index service's `skills` shelf, one entry per skill: name, description,
-examples; keyword search when the service is off), `list`, `load` (SKILL.md with `${CLAUDE_SKILL_DIR}` and, for an
-imported plugin skill, `${CLAUDE_PLUGIN_ROOT}` filled in from its `.fridae-source.json`, its folder and files; only
-the app's own guides open with the Roblox Studio `PREFACE`, every other skill with `rbxskills.load_head`'s neutral
-name, origin, base directory and files), `read` (one file inside the skill's folder). `rbx_guide` is an alias of
-`load`. `rbx_vault` hits point at skills ("load with rbx_skill").
+Use `rbx_skill` to search by keyword, list skills, load a named skill or read a file inside its folder.
+A load expands `${CLAUDE_SKILL_DIR}` and, for imported plugins, `${CLAUDE_PLUGIN_ROOT}` using
+`.fridae-source.json`. Built-in guides start with the Studio preface. Other skills show their name,
+origin, base directory and files. The `rbx_guide` tool also loads named guides.
 
 **Import, never a second library** (`import_external`, run by `index` and the CLI's `catalog` at most once a minute,
 under `<library>/.lock`; the app's catalog call on a turn passes `--no-import`, so a turn never waits on an import). The sources are only ever read: Claude Code's `~/.claude/skills` and enabled plugins

@@ -84,7 +84,7 @@ Blind Reviews" and "Escalation and Grandeur Without Clutter".
 | `...\Dataset\vfx\` | review renders per preset (`rN_strip.png`, `review.json`), calibration anchors, wave-1 before/after |
 | `...\VFX\_src\` | `build_textures.py`, `build_textures_wave2.py`, `build_meshes.py` (`-- --only name`), `vfxtex.py`, `preview.py`, `make_sheets.py` |
 
-Vault note : the vault note `07 Lighting VFX and Audio/Slash VFX Recipes - Crescent and Ring` (rbx_vault).
+Vault note : the vault note `07 Lighting VFX and Audio/Slash VFX Recipes - Crescent and Ring`.
 
 ## Setup (once in Studio)
 1. Upload `VFX/Textures/*.png` (skip `mask_*`). Fresh uploads can fail `PreloadAsync` for 20 to 60 s.

@@ -350,7 +350,7 @@ class LongCalls(unittest.TestCase):
         for name, _, _, _ in m.TOOLS:
             if name not in m.BESIDE:
                 self.assertFalse(m._beside(name, {}), name)
-        for name in ("rbx_texture", "rbx_check_images", "rbx_generate_texture", "rbx_blender", "rbx_project", "rbx_icon", "rbx_vfx_package", "rbx_stage", "rbx_vault"):
+        for name in ("rbx_texture", "rbx_check_images", "rbx_generate_texture", "rbx_blender", "rbx_project", "rbx_icon", "rbx_vfx_package", "rbx_stage"):
             self.assertTrue(m._Job(name, {}).queued, name)
 
     @unittest.skipUnless(CAN_DRAW, "needs numpy and Pillow, and the server from source")
