@@ -14,4 +14,5 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 
 ## Decisions
 
+- 2026-12-29 — PR #52 keeps issue links alongside attempt history in both job responses so retries retain tracker context. Verify with manager tests and a pinned UI rebuild.
 - 2026-12-29 — Use short, directly read Markdown files. Keep personal data and backups outside Git. Export before switching readers because the old database and Markdown can hold different information.
