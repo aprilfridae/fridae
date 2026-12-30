@@ -16,13 +16,13 @@ A tutorial has one job: get a brand-new player to **enjoy the core loop once, fu
 
 ## Inputs
 
-- The LihFolk vault (1,300+ Roblox notes) is built into rbxkit: search it with the `rbx_vault` tool (`query`), read one section with `read` + `heading`, list a folder with `list`. Where this guide says the vault note `<path>` (rbx_vault), use `rbx_vault` with that note title or folder.
+- When available, read the referenced LihFolk Markdown files directly in the Roblox folder.
 - Read first, in this order (TL;DR blocks are enough unless you are building that part):
-  1. the vault note `05 UI and UX/Onboarding and FTUE - Tutorials That Keep Players.md` (rbx_vault) (principles, numbers, labels)
-  2. the vault note `10 Game Design and Genres/First-Time User Experience and Onboarding.md` (rbx_vault) (timeline, five tutorial versions of one real game, server state machine)
-  3. the vault note `10 Game Design and Genres/Onboarding by Genre - The First Five Minutes.md` (rbx_vault) (the genre you are building)
-  4. Building steps: the vault note `05 UI and UX/Tutorial Step Design Patterns - Teach by Doing.md` (rbx_vault). Measuring: the vault note `11 Monetization Publishing and Live Ops/Measuring Onboarding - Funnels, Drop-off and A-B Tests.md` (rbx_vault). Devices and accessibility: the vault note `42 Accessibility and Inclusive Design/Onboarding Accessibility and Cross-Device Prompts.md` (rbx_vault).
-  5. How shipped games do it: the vault note `32 Case Studies of Top Roblox Games/` (rbx_vault), the vault note `59 Viral and Trend Game Teardowns/` (rbx_vault), the vault note `60 High-Craft Game Teardowns/` (rbx_vault) (each has a "First 60 seconds" section).
+  1. the vault note `05 UI and UX/Onboarding and FTUE - Tutorials That Keep Players.md` (principles, numbers, labels)
+  2. the vault note `10 Game Design and Genres/First-Time User Experience and Onboarding.md` (timeline, five tutorial versions of one real game, server state machine)
+  3. the vault note `10 Game Design and Genres/Onboarding by Genre - The First Five Minutes.md` (the genre you are building)
+  4. Building steps: the vault note `05 UI and UX/Tutorial Step Design Patterns - Teach by Doing.md`. Measuring: the vault note `11 Monetization Publishing and Live Ops/Measuring Onboarding - Funnels, Drop-off and A-B Tests.md`. Devices and accessibility: the vault note `42 Accessibility and Inclusive Design/Onboarding Accessibility and Cross-Device Prompts.md`.
+  5. How shipped games do it: the vault note `32 Case Studies of Top Roblox Games/`, the vault note `59 Viral and Trend Game Teardowns/`, the vault note `60 High-Craft Game Teardowns/` (each has a "First 60 seconds" section).
 - Module: `src/LihFolkTutorial.luau` (server + client). Example: `examples/` (5-step simulator onboarding). Checklists: `references/ftue-checklist.md`, `references/step-design-patterns.md`.
 - Quality bar: `../quality-score/rubrics/tutorial.md`, minimum **8.5**.
 
