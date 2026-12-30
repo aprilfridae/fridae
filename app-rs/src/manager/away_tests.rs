@@ -282,6 +282,26 @@ fn a_secret_goes_to_that_computer_and_stays_nowhere_else() {
 }
 
 #[test]
+fn paired_request_survives_restart_and_only_its_own_lead_can_replace_it() {
+    let _s = serial();
+    let r = Rig::new("paired-request");
+    let _l = Laptop::new("paired-checkpoint");
+    let lead = format!("bot-pc~{}", r.chat);
+    let ask = json!({"action": "job", "from_chat": lead, "job": "j1", "title": "Package", "message": "Check only Linux", "project_name": projects::name_of(&r.project)});
+    let one = lent::command(&ask).unwrap();
+    let chat = one.text("chatId");
+    chat_started(chat, false);
+    handoff::request(true, "gemini", chat, &Sender::Chat(lead.clone()), ask.text("message"));
+    handoff::request(true, "gemini", chat, &Sender::Chat("other-pc~c1".into()), "Wrong task");
+    lent::restart_for_test();
+    lent::catch_up();
+    let moved = crate::memory_files::outgoing(chat).unwrap().unwrap();
+    assert!(moved.text("text").contains("Request: Check only Linux") && !moved.text("text").contains("Wrong task"));
+    lent::command(&json!({"action": "job_over", "from_chat": lead, "chat_id": chat})).unwrap();
+    drop_chat(&agents::get(chat).unwrap());
+}
+
+#[test]
 fn a_lost_answer_does_not_make_two_chats() {
     let _s = serial();
     let r = Rig::new("far-twice");

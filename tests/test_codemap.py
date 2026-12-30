@@ -363,5 +363,29 @@ class Build(unittest.TestCase):
             shutil.rmtree(out, ignore_errors=True)
 
 
+class ExplicitRequests(unittest.TestCase):
+    def test_valid_request_checks_for_edits_even_with_a_cached_map(self):
+        from unittest.mock import patch
+        import rbxtools as tools
+        with tempfile.TemporaryDirectory() as root:
+            out = os.path.join(root, "cache")
+            os.makedirs(os.path.join(out, "out"))
+            with open(os.path.join(out, "out", "graph.json"), "w") as f:
+                f.write("{}")
+            with patch.dict(os.environ, FRIDAE_CODEMAP=out, RBXKIT_PROJECT=root), \
+                    patch.object(tools, "run_rbx", return_value=(True, "")) as build, \
+                    patch.object(tools, "_rbx") as ask:
+                tools.t_codemap({"action": "path", "name": "one"})
+                tools.t_codemap({"action": "query"})
+                build.assert_not_called()
+                ask.assert_not_called()
+                tools.t_codemap({"action": "report"})
+                build.assert_called_once_with(["codemap", "build", "--project=" + root, "--out=" + out], timeout=300)
+                ask.assert_called_once()
+                build.return_value = (False, "unavailable")
+                tools.t_codemap({"action": "report"})
+                self.assertEqual(ask.call_count, 1, "do not serve stale data as a current result")
+
+
 if __name__ == "__main__":
     unittest.main()

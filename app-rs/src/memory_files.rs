@@ -8,6 +8,56 @@ pub(crate) fn safe(text: &str) -> bool {
     !text.contains('\0') && crate::learning::scan::scan(text).is_empty()
 }
 
+// The installed app holds the per-user startup lock before this runs. A source
+// checkout shares that private directory, but has a different set of projects.
+static PREPARATION_FAILED: AtomicBool = AtomicBool::new(false);
+
+fn has_receipt(root: &Path) -> Result<bool> {
+    let memory = root.join("memory");
+    if !regular(&memory, true)? { return Ok(false); }
+    let Some(raw) = load(&memory.join("markdown-ready.json"))? else { return Ok(false) };
+    let saved: Value = serde_json::from_str(&raw).map_err(|_| "Invalid memory receipt.")?;
+    let id = saved.text("archive");
+    if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        bail!("Invalid archive id.");
+    }
+    let exports = memory.join("exports");
+    let archive = exports.join(id);
+    let manifest = archive.join("manifest.json");
+    if !regular(&exports, true)? || !regular(&archive, true)? || !regular(&manifest, false)?
+        || paths::sha256_file(&manifest).ok().as_deref() != Some(id) {
+        bail!("Missing or damaged memory archive.");
+    }
+    Ok(true)
+}
+
+fn prepare_once(root: &Path, run: impl FnOnce() -> bool) -> Result {
+    if has_receipt(root)? { return Ok(()); }
+    if !run() || !has_receipt(root)? { bail!("Private memory export did not finish."); }
+    Ok(())
+}
+
+pub(crate) fn prepare_installation() {
+    if !paths::packaged() { return; }
+    let result = prepare_once(&paths::private_dir(), || {
+        let mut cmd = paths::cli(&["memory-export", "--prepare"]);
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let Ok(mut child) = cmd.start() else { return false };
+        paths::wait_by(&mut child, Instant::now() + secs(600), || false).is_some_and(|s| s.success())
+    });
+    if let Err(e) = result {
+        PREPARATION_FAILED.store(true, Ordering::Release);
+        eprintln!("{e} Original files retained. Check memory-export --dry-run before retrying.");
+    }
+}
+
+fn local_preferences(root: &Path, args: &Value) -> Result<Value> {
+    if PREPARATION_FAILED.load(Ordering::Acquire) {
+        bail!("Private memory backup incomplete. Original notes are intact. Check memory-export --dry-run and restart after resolving unavailable sources.");
+    }
+    Document::user(root).apply(args)
+}
+
 struct Document {
     path: PathBuf,
     private: bool,
@@ -143,7 +193,7 @@ pub fn for_chat(agent: &agents::Agent, helper: bool, args: &Value) -> Result<Val
 // Only the owner serves this internal endpoint. A desktop never forwards a forwarded request.
 pub fn canonical(args: &Value) -> Value {
     if cfg!(feature = "window") { return err_json("Use the paired server."); }
-    Document::user(&paths::private_dir()).apply(args).unwrap_or_else(err_json)
+    local_preferences(&paths::private_dir(), args).unwrap_or_else(err_json)
 }
 
 pub fn preferences(args: &Value) -> Value { user(args).unwrap_or_else(err_json) }
@@ -163,8 +213,7 @@ fn offline(cache: &Value, id: &str, fp: &str, args: &Value) -> Result<Value> {
 fn user(args: &Value) -> Result<Value> {
     use crate::remote_client as remote;
     let root = paths::private_dir();
-    let local = Document::user(&root);
-    if !cfg!(feature = "window") || cfg!(test) { return local.apply(args); }
+    if !cfg!(feature = "window") || cfg!(test) { return local_preferences(&root, args); }
 
     // Serialize cache updates so an earlier read cannot finish after a newer write.
     static SYNC: Mutex<()> = Mutex::new(());
@@ -180,7 +229,7 @@ fn user(args: &Value) -> Result<Value> {
         Some(m) => m.text("id").to_string(),
         None => match crate::paired::primary_server_peer() {
             Some(server) => server.id,
-            None if cache.is_null() => return local.apply(args),
+            None if cache.is_null() => return local_preferences(&root, args),
             None => return Err("Pair your preferences server again.".into()),
         }
     };
@@ -249,6 +298,30 @@ mod tests {
         let p = paths::test_dir(&paths::random_hex(12));
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn startup_requires_both_success_and_a_verified_receipt() {
+        let root = root();
+        let memory = root.join("memory");
+        let receipt = memory.join("markdown-ready.json");
+        let bytes = b"test manifest";
+        let id = paths::sha256(bytes);
+        let dir = memory.join("exports").join(&id);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(prepare_once(&root, || false).is_err());
+        assert!(prepare_once(&root, || true).is_err(), "a successful process alone cannot approve cutover");
+        let publish = || {
+            fs::write(dir.join("manifest.json"), bytes).unwrap();
+            fs::write(&receipt, json!({"archive":id,"preferences":"created"}).to_string()).unwrap();
+            true
+        };
+        prepare_once(&root, publish).unwrap();
+        prepare_once(&root, || panic!("already prepared")).unwrap();
+        fs::write(dir.join("manifest.json"), b"changed").unwrap();
+        assert!(prepare_once(&root, || panic!("do not replace a damaged archive")).is_err());
+        fs::write(&receipt, r#"{"archive":"../outside"}"#).unwrap();
+        assert!(prepare_once(&root, || panic!("invalid receipt")).is_err());
     }
 
     #[test]
