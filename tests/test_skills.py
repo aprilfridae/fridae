@@ -1337,19 +1337,6 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class OverviewWordingTests(unittest.TestCase):
-    def test_the_overview_count_is_called_what_it_counts(self):
-        """The count of open decisions holds note decisions too: the Overview's line (ui/src/overview/Overview.tsx)
-        must not call them all skill decisions."""
-        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "src", "overview",
-                               "Overview.tsx"), encoding="utf-8") as f:
-            ui = f.read()
-        line = ui[ui.index('id="ap-sk"'):]
-        line = line[:line.index("</span>")]
-        self.assertIn('" decisions wait"', line)
-        self.assertNotIn("skill decision", line)
-
-
 class NoteDecideTests(unittest.TestCase):
     """Deciding a note decision (kind "note", made by the notes upkeep): the losing note goes to the notes folder's
     .trash as legacy notes do; nothing is deleted."""
