@@ -172,11 +172,11 @@ pub(crate) fn key_of(know: &Path, path: &Path) -> Option<String> {
     (!parts.is_empty() && parts.iter().all(|p| !p.is_empty() && p != "..")).then(|| parts.join("/"))
 }
 
-fn scan_ledger_creates(know: &Path, skill_only: bool, mut visit: impl FnMut(String, &Value)) {
+fn scan_ledger_creates(know: &Path, mut visit: impl FnMut(String, &Value)) {
     let text = fs::read_to_string(know.join(LEARN_DIR).join("ledger.jsonl")).unwrap_or_default();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        if v["action"] != "create" || (skill_only && v["kind"] != "skill") { continue; }
+        if v["action"] != "create" || v["kind"] != "skill" { continue; }
         if let Some(path) = v.str("path")
             && let Some(key) = key_of(know, Path::new(path))
         {
@@ -187,7 +187,7 @@ fn scan_ledger_creates(know: &Path, skill_only: bool, mut visit: impl FnMut(Stri
 
 fn made_and_chats_from_ledger(know: &Path) -> (HashMap<String, (String, f64)>, HashMap<String, String>) {
     let (mut made, mut chats) = (HashMap::new(), HashMap::new());
-    scan_ledger_creates(know, true, |key, v| {
+    scan_ledger_creates(know, |key, v| {
         if let Some(by) = v.str("by") {
             made.entry(key.clone()).or_insert_with(|| (made_by_of(by), v.float("at")));
         }
@@ -196,20 +196,6 @@ fn made_and_chats_from_ledger(know: &Path) -> (HashMap<String, (String, f64)>, H
         }
     });
     (made, chats)
-}
-
-pub(crate) fn learned_in(know: &Path) -> (HashMap<String, String>, BTreeMap<String, Item>) {
-    let mut made = HashMap::new();
-    scan_ledger_creates(know, false, |key, v| {
-        if let Some(by) = v.str("by") {
-            made.entry(key).or_insert_with(|| made_by_of(by));
-        }
-    });
-    (made, load_in(know).skills)
-}
-
-pub(crate) fn learned_files(know: &Path) -> [PathBuf; 2] {
-    [know.join(LEARN_DIR).join("ledger.jsonl"), file_in(know)]
 }
 
 pub(crate) fn knowledge() -> PathBuf { crate::categories::knowledge(&paths::PATHS.home) }
