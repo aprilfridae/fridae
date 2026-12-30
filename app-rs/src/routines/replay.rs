@@ -53,16 +53,19 @@ pub(super) fn lookup(r: &Routine, run_id: &str) -> Result<String> {
     if !available(r, run) {
         bail!("No compatible saved input for this run. A fresh run uses current data.")
     }
+    // Keep historical inputs, but omit instructions to write live checkpoints
+    // from both the Markdown prompt and snapshots saved before the switch.
+    let report = "Report the result without updating the live routine.";
+    let prompt = run.input.as_ref().unwrap().prompt
+        .replacen(&format!("{HOW_IT_REPORTS} Routine id {}", r.id), report, 1)
+        .replacen(crate::agents::JOB_NOTES_PROMPT, "Verify the current PROJECT.md without changing job notes.", 1)
+        .replacen(&format!("{HOW_IT_REPORTS} What the next run must know, save with the tool cronjob, action note (id {}).", r.id), report, 1);
     Ok(format!(
         "[Replay of {} from {} (Unix seconds), trigger {}]\nUse these historical inputs. Verify the live checkout and prior effects first. Do not repeat completed actions, send external notifications or change routine notes.\n\n{}",
         run.id,
         run.started_at,
         run.trigger,
-        run.input.as_ref().unwrap().prompt.replacen(
-            &format!("{HOW_IT_REPORTS} (id {}).", r.id),
-            "Report the result without updating the live routine.",
-            1
-        )
+        prompt
     ))
 }
 
@@ -168,6 +171,11 @@ mod tests {
             assert!(replay.contains(fact), "{replay}");
         }
         assert!(!replay.contains("action note"));
+        assert!(!replay.contains(crate::agents::JOB_NOTES_PROMPT));
+        assert!(replay.contains("Report the result without updating the live routine."));
+        let legacy = format!("{HOW_IT_REPORTS} What the next run must know, save with the tool cronjob, action note (id {}).", r.id);
+        r.runs[0].input.as_mut().unwrap().prompt = legacy;
+        assert!(!lookup(&r, "run-first").unwrap().contains("action note"));
         assert!(!replay.contains("Different task") && !replay.contains("later"));
         r.project = Some("another checkout".into());
         assert!(lookup(&r, "run-first").is_err());
