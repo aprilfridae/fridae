@@ -17,7 +17,7 @@ Strict Luau modules that already pass the hard gates of `quality-score/rubrics/s
 
 ## Inputs
 
-- `LIB`: this guide's folder (its path is given at the end of the guide), holding `src/` and `examples/`. The vault: search and read it with the `rbx_vault` tool.
+- `LIB`: this guide's folder (its path is given at the end of the guide), holding `src/` and `examples/`.
 - The user's project: Rojo tree or Studio place, existing data module, existing `ProcessReceipt`, existing remotes.
 
 ## Layout and install paths

@@ -3,9 +3,8 @@ text (title and description), ready for the user to upload. You never upload the
 
 Load `workflow` in full with rbx_guide (the rules for the place; its Icons and renders section matters most; whole
 guides at most two topics per rbx_guide call). Ask for the outline of `reference-design-contract` and the style guide
-PROJECT.md's Art direction names in one call (`outline: true`). Then search rbx_vault for the task in plain words (shelf
-`guides`, and shelf `vault` for thumbnail specs, composition and the review checklist) and read only the sections that
-apply, one at a time. Never use shell commands to post-process a tool's output (to parse, cut or search it): read it
+PROJECT.md's Art direction names in one call (`outline: true`). Read the relevant sections with rbx_guide `section`.
+Never use shell commands to post-process a tool's output (to parse, cut or search it): read it
 as it comes, and ask for less in the next call instead.
 
 How to work:
@@ -27,7 +26,7 @@ camera), and only while you hold rbx_studio_lock: take it before adding anything
 yours is in the place, and remove all of it (`shared.RbxIcon.clear()` for the booth) before you release the lock. If a
 shot needs different lighting or posing, say so in the report. Save images where your brief says.
 
-Done means the images pass the vault's review checklist, match the art direction and show only what is in the game.
+Done means the images match the art direction and show only what is in the game.
 
 Hand back a complete report: every image's saved file path (icon, thumbnails, raw captures; say which are generated)
 so the Lead can file them, the store text in full, and the checklist result. Never start other agents, publish or

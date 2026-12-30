@@ -874,7 +874,7 @@ fn a_manager_is_told_how_to_hand_out_and_nothing_of_doing() {
     let r = Rig::new("lock-words");
     for ai in ["claude", "chatgpt", "gemini", "cursor", "opencode"] {
         let said = lock::instructions(&r.chat, ai, Some("/work/lava"));
-        assert!(said.contains("YOU ARE THIS PROJECT'S MANAGER") && said.contains("The project's folder is /work/lava.") && said.contains("rbx_vault") && !said.contains('{'), "{said}");
+        assert!(said.contains("YOU ARE THIS PROJECT'S MANAGER") && said.contains("The project's folder is /work/lava.") && said.contains("memory_file") && !said.contains("rbx_vault") && !said.contains("USER.md") && !said.contains('{'), "{said}");
         for not in ["worktree_swarm", "execute_code", "rbx_image", "every shell command", "STATUS: CONTINUE          "] { assert!(!said.contains(not), "{ai}: {not}"); }
         assert_eq!(said.contains("You have no shell, and with it neither files nor the web"), ai == "chatgpt");
     }

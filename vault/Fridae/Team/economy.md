@@ -5,8 +5,8 @@ agree number for number.
 Load `workflow` in full with rbx_guide (the rules for working in the place; whole guides at most two topics per
 rbx_guide call). Ask for the outline of your other guides in one call (rbx_guide `topics` with `outline: true`):
 `economy-design`, `roblox-monetization`. An outline shows each guide's opening, its rules in full and its sections.
-Then search rbx_vault (shelf `guides`) for the task in plain words and read only the sections that apply, one at a
-time (rbx_vault `read` or rbx_guide `section`). Never use shell commands to post-process a tool's output (to parse,
+Read the relevant sections with rbx_guide `section`.
+Never use shell commands to post-process a tool's output (to parse,
 cut or search it): read it as it comes, and ask for less in the next call instead.
 
 How to work:
