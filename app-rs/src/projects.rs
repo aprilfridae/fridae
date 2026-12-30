@@ -124,12 +124,6 @@ pub fn bible_path(dir: &Path) -> Option<PathBuf> {
     [BIBLE, OLD_BIBLE].iter().map(|n| dir.join(n)).find(|p| p.is_file())
 }
 
-pub fn adopt_bible(dir: &Path) -> bool {
-    let (old, new) = (dir.join(OLD_BIBLE), dir.join(BIBLE));
-    let exact = fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.file_name() == OLD_BIBLE);
-    exact && old.is_file() && !new.exists() && fs::rename(&old, &new).is_ok()
-}
-
 /// The most of PROJECT.md the app's reader shows (a long-lived project's log runs to hundreds of KB).
 const BIBLE_READ_CAP: u64 = 4 * 1024 * 1024;
 
@@ -416,8 +410,7 @@ pub fn note(path: &str) {
 }
 
 pub fn touch(path: &str) {
-    adopt_bible(Path::new(path));
-    if let Some(name) = describe(path).str("name") { remember(name, path, None); }
+    note(path);
 }
 
 fn set_saved_field(path: &str, field: &str, value: Option<&str>) -> Result<Value> {
@@ -744,7 +737,6 @@ pub fn add_with_git(path: &str, kind: Option<&str>, init_git: bool) -> Result<Va
     check_kind(kind)?;
     let dir = PathBuf::from(path.trim());
     if !dir.is_dir() { bail!("That folder does not exist."); }
-    adopt_bible(&dir);
     let note = if init_git { start_repo(&dir, false) } else { String::new() };
     let path = dir.shown();
     let name = describe(&path).owned("name").unwrap_or_else(|| paths::base_name(&path));
@@ -810,7 +802,7 @@ pub fn open(path: &str, what: &str) -> bool {
     if !what.is_empty() && what != "folder" && what != "bible" {
         return opener(what).is_some_and(|app| dir.is_dir() && open_in(&app, &dir));
     }
-    let target = if what == "bible" { adopt_bible(&dir); bible_path(&dir).unwrap_or_else(|| dir.join(BIBLE)) } else { dir };
+    let target = if what == "bible" { bible_path(&dir).unwrap_or_else(|| dir.join(BIBLE)) } else { dir };
     target.exists() && paths::open_that(target).is_ok()
 }
 
@@ -1502,27 +1494,23 @@ mod tests {
     }
 
     #[test]
-    fn game_md_becomes_project_md_once() {
+    fn visiting_a_project_leaves_game_md_in_place() {
         let root = paths::test_dir("project-bible");
         let (old_only, both, neither) = (root.join("old"), root.join("both"), root.join("neither"));
         for d in [&old_only, &both, &neither] {
             fs::create_dir_all(d).unwrap();
         }
         fs::write(old_only.join("GAME.md"), "# Lake\n\nThe decisions.\n").unwrap();
-        // read as it is until it is renamed
+        touch(&old_only.shown());
+        forget(&old_only.shown());
         assert_eq!(bible_path(&old_only), Some(old_only.join("GAME.md")));
-        assert!(adopt_bible(&old_only));
-        assert!(!old_only.join("GAME.md").exists());
-        assert_eq!(fs::read_to_string(old_only.join("PROJECT.md")).unwrap(), "# Lake\n\nThe decisions.\n", "the content is kept");
-        assert_eq!(bible_path(&old_only), Some(old_only.join("PROJECT.md")));
-        assert!(!adopt_bible(&old_only), "nothing left to rename");
+        assert_eq!(fs::read_to_string(old_only.join("GAME.md")).unwrap(), "# Lake\n\nThe decisions.\n");
+        assert!(!old_only.join("PROJECT.md").exists());
         // both: both stay, PROJECT.md is the one read
         fs::write(both.join("GAME.md"), "old").unwrap();
         fs::write(both.join("PROJECT.md"), "new").unwrap();
-        assert!(!adopt_bible(&both));
         assert_eq!(fs::read_to_string(both.join("GAME.md")).unwrap(), "old");
         assert_eq!(bible_path(&both), Some(both.join("PROJECT.md")));
-        assert!(!adopt_bible(&neither));
         assert_eq!(bible_path(&neither), None);
     }
 
