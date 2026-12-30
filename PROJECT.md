@@ -19,6 +19,9 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 - 2026-12-29 — Resolve notes from the active chat and carry a job checkpoint on handoff. Bind offline preferences to the paired server. Create USER.md only after verified export and only for unambiguous explicit global rules, so a conflict or old profile cannot silently become a preference.
 - 2026-12-30 — Verify a private snapshot on the first installed start before restoring chats or cleaning worktrees. A source checkout must explicitly target the installation because both share one private directory.
 - 2026-12-29 — Remove vector search and per-turn suggestions. Leave downloaded caches and original notes alone so a rollback never depends on recreating them.
+- 2026-12-29 — Retire automatic learning and skill upkeep. Keep explicit skill creation, undo, archive restore and job verification independent so a normal turn cannot trigger a memory review.
+- 2026-12-30 — Test crash recovery with children that signal readiness and compare their live identities. Verify with the headless process tests so differences in command spelling cannot mask ledger failures.
+- 2026-12-30 — Pass the current process ID into the orphan filter so tests can cover a matching ID without depending on which ID the runner assigned.
 - 2026-12-29 — Tell chats where to read scoped Markdown at task start and handoff. Keep profiles, personal rules and legacy job notes out of prompts. Pass only selected upstream results so independent jobs cannot inherit earlier private notes.
 - 2026-12-30 — Retire the legacy vault MCP entry point after the Markdown command switch. Reject stale calls from resumed clients and keep named guide and skill reads available.
 - 2026-12-29 — Keep attempt metadata and supervision decisions together in manager and lent-job reports so callers can inspect both.

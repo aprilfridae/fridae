@@ -2,12 +2,11 @@
 import { api } from "../api";
 import { cell } from "../store";
 import { post } from "../util";
-import { resolvePage, shown, whenOpened, whenShown } from "./state";
+import { resolvePage, whenOpened, whenShown } from "./state";
 
 export const changed = cell(0);
 const paint = () => changed.poke();
 export const skillsWaiting = cell(0);
-const visible = () => shown("skills", "knowledge");
 
 export const sk = {
   data: null as any, err: "", busy: false,
@@ -17,7 +16,7 @@ export const sk = {
   done: new Map<string, { said: string; d: any }>(),
   cardErr: new Map<string, string>(),
 };
-let skLoading: Promise<void> | null = null, skAgain = false, skAt = 0, skPollT = 0, skPollUntil = 0;
+let skLoading: Promise<void> | null = null, skAgain = false, skAt = 0;
 
 export const SK_OWNER: Record<string, string> = { app: "fridae's own", shipped: "Shipped with fridae", community: "Community", user: "Yours" };
 export const SK_APPLIES: Record<string, string> = { game: "Roblox games", plain: "Projects", both: "Any project" };
@@ -57,8 +56,6 @@ const skFold = (d: any, said: string) => sk.done.set(d.id, { said, d });
 function skPainted() {
   const n = skOpen().length;
   if (skillsWaiting.get() !== n) skillsWaiting.set(n);
-  clearTimeout(skPollT);
-  if (skOpen().some((d) => !d.recommendation) && Date.now() < skPollUntil) skPollT = setTimeout(() => { if (visible()) loadSkills(); }, 15000) as unknown as number;
   paint();
 }
 export async function skDecide(d: any, choice: string) {
@@ -116,11 +113,10 @@ export async function skCheckNotes() {
   sk.notesNote = added ? `${added} new ${added === 1 ? "question" : "questions"} about your notes, below.`
     : open ? `Nothing new. ${open} ${open === 1 ? "question" : "questions"} about your notes still ${open === 1 ? "waits" : "wait"} below.`
     : "Your notes look fine: nothing says the same twice or disagrees.";
-  skPollUntil = Date.now() + 180000;
   paint(); loadSkills();
 }
 export async function loadSkills(fresh?: boolean) {
-  if (fresh) { sk.done.clear(); skPollUntil = Date.now() + 180000; sk.importNote = ""; sk.notesNote = ""; sk.allErr = ""; }
+  if (fresh) { sk.done.clear(); sk.importNote = ""; sk.notesNote = ""; sk.allErr = ""; }
   if (skLoading) { skAgain = true; return skLoading; }
   skLoading = (async () => {
     do {

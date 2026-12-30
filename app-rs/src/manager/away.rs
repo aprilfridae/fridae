@@ -299,6 +299,7 @@ pub(super) fn hear_one(seat: &str, lead: &str, j: &Job, r: &Value) {
         thread::spawn(move || stop(&x, &lead));
         return;
     }
+    if accepted && state == DONE { let _ = combined::start(seat, &j.id, "", true); }
     // it went on to yet another computer, or came here
     if accepted && let Some((to, chat)) = split_qualified(r.text("moved")) && let Some(job) = of_project(seat).and_then(|m| m.jobs.into_iter().find(|x| x.id == j.id)) {
         let_go(&job, lead);

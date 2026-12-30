@@ -50,6 +50,7 @@ mod fridae_lock;
 mod jobs;
 mod librarian;
 mod learning;
+mod small_model;
 mod limits;
 mod live;
 mod media;
