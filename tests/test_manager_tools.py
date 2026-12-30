@@ -8,7 +8,7 @@ import rbxkit_mcp
 import rbxnotes
 import rbxpaths
 
-ITS = {"rbx_vault", "rbx_board", "rbx_skill", "rbx_codemap"}
+ITS = {"rbx_board", "rbx_skill", "rbx_codemap"}
 
 
 def ask(role, method, **params):
@@ -18,7 +18,7 @@ def ask(role, method, **params):
 
 
 class ManagerTests(unittest.TestCase):
-    def test_it_is_shown_four_tools_also_in_a_roblox_project(self):
+    def test_it_is_shown_three_tools_also_in_a_roblox_project(self):
         self.assertEqual({t["name"] for t in ask("manager", "tools/list")["result"]["tools"]}, ITS)
         self.assertLess(ITS, {t["name"] for t in ask("", "tools/list")["result"]["tools"]})
 

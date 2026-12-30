@@ -48,10 +48,6 @@ const PRE_CHECK_OUTPUT_CAP: usize = 64 * 1024;
 const PRE_CHECK_PROMPT_CAP: usize = 4 * 1024;
 /// Maximum number of upstream routines chained via `context_from`.
 const MAX_CONTEXT_FROM: usize = 8;
-/// Maximum Notepad bytes pulled from a single upstream routine.
-const UPSTREAM_NOTEPAD_CAP: usize = 4 * 1024;
-/// Maximum combined Notepad bytes pulled across all upstream routines.
-const UPSTREAM_TOTAL_CAP: usize = 12 * 1024;
 /// Inactivity watchdog timeout (seconds): stop stalled routine runs that produce no activity for 10 minutes.
 const INACTIVITY_TIMEOUT_SECS: f64 = 600.0;
 /// A pipeline stage's `verify_cmd` is typically a project's full test suite, which takes far longer than a pre-check:
@@ -1577,7 +1573,7 @@ pub fn compose_prompt(r: &Routine) -> String {
 }
 
 /// What a run is told of its last message and of the runs after it.
-const HOW_IT_REPORTS: &str = "[How this run ends: your last message is all that is passed on, so it holds what came of the work. Only when there is nothing at all to tell, it is these two words and no others: NOTHING NEW] What the next run must know, save with the tool cronjob, action note";
+const HOW_IT_REPORTS: &str = "[How this run ends: your last message is all that is passed on, so it holds what came of the work. Only when there is nothing at all to tell, it is these two words and no others: NOTHING NEW]";
 
 /// Whether a run found nothing worth telling. (Its AI may end with the line that says how it stands.)
 pub fn nothing_new(reply: &str) -> bool {
@@ -1599,7 +1595,7 @@ pub fn compose_prompt_with_context(
     pre_check: Option<&PreCheckResult>,
     worktree_info: Option<(&str, bool)>,
 ) -> String {
-    let mut sections = vec![format!("[Scheduled Routine: {}]", r.name), format!("{HOW_IT_REPORTS} (id {}).", r.id)];
+    let mut sections = vec![format!("[Scheduled Routine: {}]", r.name), format!("{HOW_IT_REPORTS} Routine id {}", r.id)];
     if !r.skills.is_empty() {
         let list = r.skills.iter().map(|s| format!("`/{s}`")).joined(", ");
         sections.push(format!("Use these skills for this run: {list}."));
@@ -1608,31 +1604,12 @@ pub fn compose_prompt_with_context(
         let how = if preserved { "continuing with changes preserved from a prior run" } else { "fresh checkout from HEAD" };
         sections.push(format!("[Isolated Git Worktree: branch `{branch}` ({how}; your edits will not touch the main working tree)]"));
     }
-    if !r.notepad.is_empty() {
-        let mut lines = vec!["[Routine Notepad — persistent context across runs]".to_string()];
-        lines.extend(r.notepad.iter().map(|(k, v)| format!("{k}: {v}")));
-        sections.push(lines.join("\n"));
-    }
-    if !r.context_from.is_empty() && !all.is_empty() {
-        let mut total_bytes = 0usize;
-        for up_id in &r.context_from {
-            if total_bytes >= UPSTREAM_TOTAL_CAP { break; }
-            let Some(up) = all.iter().find(|x| x.id == *up_id && x.id != r.id) else { continue };
+    sections.push(crate::agents::JOB_NOTES_PROMPT.to_string());
+    for up_id in r.context_from.iter().take(MAX_CONTEXT_FROM) {
+        let Some(up) = all.iter().find(|x| x.id == *up_id && x.id != r.id) else { continue };
+        if let Some(sum) = up.runs.iter().find(|run| run.replay_of.is_none()).and_then(|l| l.summary.as_deref().or(l.error.as_deref())) {
             let hdr = format!("[Upstream Routine Context: {} (last: {})]", up.name, up.last_status.as_deref().unwrap_or("ready"));
-            let mut body = Vec::new();
-            if let Some(sum) = up.runs.iter().find(|run| run.replay_of.is_none()).and_then(|l| l.summary.as_deref().or(l.error.as_deref())) {
-                body.push(format!("Latest run: {}", clamp_chars(sum, 500)));
-            }
-            let mut up_bytes = 0usize;
-            for (k, v) in &up.notepad {
-                let entry_len = k.len() + v.len() + 2;
-                if up_bytes + entry_len <= UPSTREAM_NOTEPAD_CAP && total_bytes + up_bytes + entry_len <= UPSTREAM_TOTAL_CAP {
-                    body.push(format!("{k}: {v}"));
-                    up_bytes += entry_len;
-                }
-            }
-            total_bytes += up_bytes;
-            if !body.is_empty() { sections.push(frame_untrusted(&hdr, "upstream_routine", &body.join("\n"))); }
+            sections.push(frame_untrusted(&hdr, "upstream_routine", &format!("Latest run: {}", clamp_chars(sum, 500))));
         }
     }
     if let Some(pc) = pre_check {
@@ -2480,7 +2457,7 @@ fn dispatch_input(id: &str, trigger: &str, extra_prompt: Option<String>, replay_
             if budget_hit {
                 let clean_partial = clean_snip(&a.routine_outcome().1);
                 let msg = if clean_partial.is_empty() {
-                    format!("Reached {max_run_mins}-minute run budget; state checkpointed to Notepad.")
+                    format!("Reached the {max_run_mins}-minute run budget.")
                 } else {
                     format!("Reached {max_run_mins}-minute run budget ({clean_partial})")
                 };
@@ -2827,10 +2804,11 @@ mod tests {
         assert_eq!(reloaded[0].running_chat_id, None);
         assert_eq!(reloaded[0].last_status.as_deref(), Some("stopped"));
 
-        // Prompt composition includes skills & notepad
+        // A run knows where its job notes are but receives no legacy notepad.
         let prompt = compose_prompt(&list[0]);
         assert!(prompt.contains("`/workflow`"));
-        assert!(prompt.contains("cursor: sha123"));
+        assert!(!prompt.contains("sha123"));
+        assert!(prompt.contains("memory_file") && prompt.contains("scope job"));
         assert!(prompt.contains("Check status."));
 
         let _ = fs::remove_dir_all(&tmp);
@@ -3010,6 +2988,13 @@ mod tests {
             ..Default::default()
         });
 
+        list[0].push_run(RunRecord {
+            id: "r2".into(),
+            replay_of: Some("r1".into()),
+            summary: Some("Historical replay output".into()),
+            ..Default::default()
+        });
+
         // Missing upstream rejected
         assert!(mutate_in(
             &mut list,
@@ -3051,7 +3036,8 @@ mod tests {
         assert!(prompt.contains("[Isolated Git Worktree: branch `fridae/routine-rt1`"));
         assert!(prompt.contains("[Upstream Routine Context: Upstream Scout (last: ok)]"));
         assert!(prompt.contains("Found 2 lint issues in parser."));
-        assert!(prompt.contains("cursor: abc123"));
+        assert!(!prompt.contains("abc123"));
+        assert!(!prompt.contains("Historical replay output"));
 
         // Deleting upstream prunes downstream context_from
         mutate_in(&mut list, "delete", &json!({"id": up_id}), 160.0).unwrap();
@@ -3511,7 +3497,7 @@ mod tests {
     fn a_run_is_told_how_it_ends_and_whose_notes_it_keeps() {
         let r = Routine { id: "rt-n".into(), name: "Look".into(), prompt: "Look at it.".into(), ..Default::default() };
         let p = compose_prompt(&r);
-        assert!(p.starts_with("[Scheduled Routine: Look]") && p.contains("NOTHING NEW") && p.contains("action note (id rt-n)") && p.ends_with("Look at it."), "{p}");
+        assert!(p.starts_with("[Scheduled Routine: Look]") && p.contains("NOTHING NEW") && p.contains("Routine id rt-n") && p.contains("scope job") && !p.contains("action note") && p.ends_with("Look at it."), "{p}");
         assert_eq!(Schedule::from_json(&json!("constantly")).unwrap(), Schedule::Interval { every_minutes: 1 });
     }
 

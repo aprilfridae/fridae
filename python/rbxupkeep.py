@@ -319,8 +319,7 @@ def report_text(notes, found, now, seconds, games):
     out = ["# Vault upkeep %s" % day, "",
            "Scanned %d notes (%s) in %.1f s. This report only lists what to look at: no note was changed."
            % (len(notes), ", ".join("%s: %d" % kv for kv in sorted(per.items())) or "none", seconds),
-           "To act on one: file the note that holds with rbx_vault 'note' and supersedes naming the outdated one "
-           "(it stays, ranked below), update a note with replace: true, or move one to the trash with 'forget'.", ""]
+           "Record current project decisions in PROJECT.md and explicit personal preferences in private USER.md.", ""]
     def section(title, rows):
         out.extend(["## %s (%d)" % (title, len(rows)), ""])
         for lines in rows[:REPORT_MAX]: out.extend(lines)
