@@ -317,6 +317,7 @@ fn first_kept(tries: Vec<Try>, limits: &Limits, stop: &dyn Fn() -> bool, startin
             Some(Ok((text, usage))) => {
                 let kept = keep(&text);
                 if !kept.is_empty() {
+                    let usage = usage.with_model(Some(t.model.clone()));
                     out.summary = Some(Summary { text: kept, ai: t.ai, account: t.account, model: t.model, usage });
                     return out;
                 }
@@ -529,7 +530,7 @@ fn claude_writes(exe: &Path, account: Option<String>, prompt: String, limit: Dur
     let folder = folder();
     let _ = fs::create_dir_all(&folder);
     let cmd = claude_command(exe, account.as_deref(), &folder, Some(CLAUDE_MODEL)).ok_or("The account's folder is not there.")?;
-    own_writes(cmd, prompt, limit, cancel, &claude_answer)
+    own_writes(cmd, prompt, limit, cancel, &claude_answer).map(|(text, u)| (text, u.with_model(Some(CLAUDE_MODEL.to_string()))))
 }
 
 #[cfg(test)]
@@ -673,7 +674,7 @@ mod tests {
         }
     }
 
-    const QUICK: Limits = Limits { all: Duration::from_millis(500), one: Duration::from_millis(200), reserve: Duration::from_millis(150) };
+    const QUICK: Limits = Limits { all: Duration::from_millis(2000), one: Duration::from_millis(800), reserve: Duration::from_millis(600) };
     // The fall-back races below ask "does the writer that answers first win?", not "how fast is this machine".
     // On a shared runner a thread can start hundreds of milliseconds late, so give those two cases room: the
     // slow writers are still far slower than `one`, and the fast one still wins, whatever the scheduler does.
@@ -829,7 +830,7 @@ mod tests {
         };
         let out = first_written(tries("claude", (3, Some("claude-2-third")), "the text", &means, &QUICK), &QUICK, &NEVER, &QUIET);
         assert_eq!(out.summary.map(|s| (s.text, s.ai, s.account)), Some(("- done".to_string(), "claude", 3)));
-        assert_eq!(*seen.lock().unwrap(), [format!("{} <- the text", MODELS[0]), "/bin/claude account Some(\"claude-2-third\") 200ms <- the text".to_string()], "the fall-back is told the account by its name");
+        assert_eq!(*seen.lock().unwrap(), [format!("{} <- the text", MODELS[0]), format!("/bin/claude account Some(\"claude-2-third\") {:?} <- the text", QUICK.one.min(QUICK.all))], "the fall-back is told the account by its name");
         // the names the chat's step shows
         assert_eq!(writer_name("opencode", MODELS[0]), "DeepSeek 4.1 Flash");
         assert_eq!(writer_name("opencode", MODELS[1]), "GLM 5.3 Flash");

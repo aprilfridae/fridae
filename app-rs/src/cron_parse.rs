@@ -8,6 +8,7 @@
 //! - 5-field cron expressions: `"0 9 * * *"`, `"*/15 * * * *"`, `"0 2 * * 1-5"`, `"0 9 * * MON-FRI"`
 //! - ISO-8601 one-shot timestamps: `"2026-12-10T09:00:00"`, `"2026-12-10T09:00:00Z"`, `"2026-12-10 14:30"`
 //! - Manual: `"manual"`
+//! - Started from outside: `"webhook"`
 
 use serde::{Deserialize, Serialize};
 
@@ -103,9 +104,12 @@ pub fn parse_schedule_str(raw: &str, now_epoch: f64) -> Result<Schedule> {
         return Ok(Schedule::Manual);
     }
     let low = trimmed.to_ascii_lowercase();
+    if low == "webhook" { return Ok(Schedule::Webhook); }
 
     // Shorthand keywords
     match low.as_str() {
+        // (the next round starts within a minute of the one before: one that still runs is never started twice)
+        "constantly" | "nonstop" | "non-stop" | "all the time" | "continuously" | "always" => return Ok(Schedule::Interval { every_minutes: 1 }),
         "hourly" | "every hour" => return Ok(Schedule::Interval { every_minutes: 60 }),
         "daily" | "every day" => return Ok(Schedule::Daily { hour: 9, minute: 0, days: Vec::new() }),
         "weekly" | "every week" => return Ok(Schedule::Weekly { hour: 9, minute: 0, days: vec![1] }),

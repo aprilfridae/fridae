@@ -1,7 +1,7 @@
 import { SearchBar } from "./SearchBar";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "../api";
-import { useStore } from "../store";
+import { store, useStore } from "../store";
 import { host } from "../host";
 import { useTrayMotion } from "./useTrayMotion";
 import { projectBadge, type ProjectBadge } from "./badge";
@@ -21,8 +21,12 @@ import {
 import { askDelete } from "./DeleteProject";
 import { apps, loadApps, openIn } from "../project/apps";
 import { openProject } from "../project/strip";
+import { draftMarks, NEW } from "../chat/draftMarks";
 import { isHome, machineOf, nameOf, troubleOf } from "../remote/route";
 import { solid, stroke } from "../ui/icons";
+import { managerOf } from "../manager/model";
+import { canBots, bots } from "../settings/bots";
+import { openManager } from "../manager/ProjectManager";
 import { halt, listen, noSlash, quiet, valOf } from "../util";
 
 export type ProjectGroup = {
@@ -62,6 +66,15 @@ export function groupProjects(projects: any[], machines: any[]): ProjectGroup[] 
   return out;
 }
 
+/** The project a new Bot is for: the one the sidebar shows, or with all of them shown the one of the open chat. Of its copies
+ *  it is where the project's Bot is, else the one here, else one that can be reached. "" when there is none. */
+export function botProject(): string {
+  const st = store.get(), groups = groupProjects(st.projects, st.machines), key = resolveActiveScope(projectScope.get(), groups, st.nav.proj);
+  const g = key === ALL_PROJECTS ? groups.find((x) => !!st.nav.proj && x.paths.includes(st.nav.proj)) : groups.find((x) => x.key === key);
+  const paths = g?.paths || [], up = (p: string) => !machineOf(p) || !!st.machines.find((m) => m.id === machineOf(p))?.online;
+  return paths.map((p) => managerOf(p)?.project).find((p) => p && up(p)) || paths.find((p) => !machineOf(p)) || paths.find(up) || "";
+}
+
 export function resolveActiveScope(scope: string, groups: ProjectGroup[], navProj: string | null): string {
   if (scope === ALL_PROJECTS) return ALL_PROJECTS;
   if (scope && groups.some((g) => g.key === scope)) return scope;
@@ -82,6 +95,7 @@ export function newChatBehavior(projectCount: number, activeGroup: ProjectGroup 
 const FOLDER_PATH = "M1.8 4.2A1.4 1.4 0 0 1 3.2 2.8h3l1.3 1.4h5.3a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4z";
 const FolderIcon = stroke(15, 16, 1.35, FOLDER_PATH);
 const ComposeIcon = stroke(14, 16, 1.35, <><path d="M7.5 2.5H3.8A1.5 1.5 0 0 0 2.3 4v8.2a1.5 1.5 0 0 0 1.5 1.5H12a1.5 1.5 0 0 0 1.5-1.5V8.5" /><path d="M11.6 2.1a1.2 1.2 0 0 1 1.7 1.7L7.8 9.3 5.7 9.8l.5-2.1z" /></>);
+const ManagerIcon = stroke(14, 16, 1.35, <><circle cx="3.4" cy="8" r="1.7" /><circle cx="12.6" cy="3.6" r="1.4" /><circle cx="12.6" cy="8" r="1.4" /><circle cx="12.6" cy="12.4" r="1.4" /><path d="M5.1 8h6.1M4.8 7l6.5-3M4.8 9l6.5 3" /></>);
 const PlusIcon = stroke(12, 14, 1.6, "M7 2.5v9M2.5 7h9");
 const MoreIcon = solid(13, 12, <><circle cx="2" cy="6" r="1.1" /><circle cx="6" cy="6" r="1.1" /><circle cx="10" cy="6" r="1.1" /></>);
 const BackIcon = stroke(14, 16, 1.6, "M10 3.5 5.5 8 10 12.5");
@@ -109,6 +123,7 @@ export function ProjectBar() {
   const tray = sidebarTray.use();
   const actionPath = actionProjectPath.use();
   const popOpenCompat = projectSwitcherOpen.use();
+  const drafts = draftMarks.use();
 
   const [projFilter, setProjFilter] = useState("");
   const { renderedTray, trayWrapRef, trayInnerRef, trayRef } = useTrayMotion(tray, (inner) => {
@@ -263,7 +278,10 @@ export function ProjectBar() {
     else await host.projectRenamed(path, clean);
   };
 
-  const newLabel = activeGroup ? `New chat in ${activeGroup.name}` : !projects.length ? "Create a project" : "New chat";
+  /* a new chat something was typed for and not sent: on the button of the project in view, and in the list of all */
+  const hasDraft = (g: ProjectGroup) => g.paths.some((path) => drafts.has(NEW + path));
+  const newDraft = activeGroup ? hasDraft(activeGroup) : groups.some(hasDraft);
+  const newLabel = (activeGroup ? `New chat in ${activeGroup.name}` : !projects.length ? "Create a project" : "New chat") + (newDraft ? " (has a draft)" : "");
 
   // Render active tray body (kept mounted while closing until spring finishes)
   let trayBody: any = null;
@@ -364,6 +382,11 @@ export function ProjectBar() {
           <button type="button" class="pa-act" data-open-main="" onClick={() => openChatDraft(path)}>
             {ComposeIcon}<span>New chat</span>
           </button>
+          {(managerOf(path) || (!machineOf(path) && canBots(bots.get()))) && (
+            <button type="button" class="pa-act" onClick={() => { closeSidebarTray(); void openManager(path); }}>
+              {ManagerIcon}<span>{managerOf(path) ? "Open its Bot" : "Give it a Bot"}</span>
+            </button>
+          )}
         </div>
 
         <div class="pa-sec">
@@ -433,6 +456,7 @@ export function ProjectBar() {
             >
               <ProjectBadgeMark badge={g.badge} size="xs" />
               <span class="nc-proj-name">{g.name}</span>
+              {hasDraft(g) && <span class="t3-draft">Draft</span>}
             </button>
           ))}
         </div>
@@ -501,6 +525,7 @@ export function ProjectBar() {
                 onClick={toggleNewChat}
               >
                 {ComposeIcon}
+                {newDraft && <span class="sb-draft" aria-hidden="true" />}
               </button>
             </div>
           </SearchBar>

@@ -3,7 +3,7 @@ import contextlib, errno, json, os, re, threading, time, unicodedata
 import rbxpaths
 from rbxpaths import KitError, project_dir
 
-NOTE_CAP, RULE_CAP, RULES_FILE_CAP = 1500, 240, 2000
+NOTE_CAP, RULE_CAP, RULES_FILE_CAP = 1500, 240, 6000
 RULES_NAME, ABOUT_NAME, LESSONS_NAME = "House rules.md", "About you.md", "studio-lessons.md"
 ABOUT_CAP, ABOUT_LINE_CAP, TITLE_MAX, NOTES_DEPTH = 1500, 200, 80, 6
 TRASH, SIDECAR, LOCK_WAIT, LOCK_STALE = ".trash", "superseded.json", 5.0, 10.0
@@ -545,7 +545,7 @@ def list_notes(scope=None, project=None):
     return sorted(out, key=lambda x: x[0], reverse=True)
 
 # ------------------------------------------------------------------ rbx_vault actions
-def is_helper(): return bool((os.environ.get("RBXKIT_AGENT_ROLE") or "").strip())
+def is_helper(): return bool((os.environ.get("RBXKIT_AGENT_ROLE") or "").strip()) and not rbxpaths.is_manager()
 def _flag(v): return v is True or str(v).lower() == "true"
 
 def check_helper(scope, rule=False):

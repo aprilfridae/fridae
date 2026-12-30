@@ -271,3 +271,54 @@ test("an interrupted earlier reply stops streaming before insertion", async () =
     globalThis.fetch = original;
   }
 });
+
+const turnOfPane = (p: any) => tlOf(p).rows.filter((r) => r.k === "turn").at(-1)!;
+
+test("the clock goes on from where the turn is when the page loads inside it, and a resend does not restart it", () => {
+  const p = setupPane("c-clock");
+  p.busy = false;
+  event(p, { id: 1, agent: p.id, kind: "busy", value: true, elapsed: 90 });
+  const from = p.since;
+  assert.ok(Math.abs(Date.now() - from - 90_000) < 2000);
+  event(p, { id: 2, agent: p.id, kind: "busy", value: true });
+  assert.equal(p.since, from);
+});
+
+test("a chat needs the user while a question or an app card is open", () => {
+  const p = setupPane("c-ask");
+  const say = (e: any) => event(p, { id: 1, agent: p.id, ...e });
+  say({ kind: "question", card: "q", question: "Which?", state: "open" });
+  say({ kind: "appcard", card: "k", title: "Allow?" });
+  assert.equal(p.asking, true);
+  say({ kind: "question", card: "q", question: "Which?", state: "answered" });
+  assert.equal(p.asking, true);
+  say({ kind: "appcard_done", card: "k", outcome: "allowed" });
+  assert.equal(p.asking, false);
+});
+
+test("a card in a chat from an earlier run is over, but one from outside waits for its answer", () => {
+  const p = setupPane("c-cards"), say = (e: any) => event(p, { id: 1, agent: p.id, ...e });
+  p.replay = true;
+  say({ kind: "appcard", card: "old", title: "Remove project" });
+  assert.equal(p.asking, false);
+  say({ kind: "appcard", card: "bot", title: "Remove project", outside: true });
+  assert.equal(p.asking, true);
+  say({ kind: "appcard_done", card: "bot", outcome: "declined" });
+  assert.equal(p.asking, false);
+});
+
+test("what came of a run reads as its name and result, also in an older chat's line", () => {
+  const p = setupPane("c-result");
+  for (const text of ["[Cronjob: Nightly tests (ok)]\nAll 214 pass", "Backup did not work: disk is full"]) event(p, { kind: "job_result", text });
+  assert.deepEqual(tlOf(p).rows.filter((x: any) => x.text).map((x: any) => x.text), ["Nightly tests: All 214 pass", "Backup did not work: disk is full"]);
+});
+
+test("a Grok question stays inert text data, separate from prose and job cards", () => {
+  const p = setupPane();
+  const grok = { agent: "demo", steps: [{ prompt: "Pick", options: ["A"], multi: false, custom: false }] };
+  event(p, { kind: "text", text: "Pick" });
+  event(p, { kind: "text", text: "Pick", grok });
+  const parts = tlOf(p).rows.find(row => row.k === "turn")!.parts;
+  assert.deepEqual(parts.map(pt => pt.k), ["prose", "grok"]);
+  assert.deepEqual(parts[1].card, grok);
+});

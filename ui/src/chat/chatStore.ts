@@ -15,6 +15,7 @@ import { store } from "../store";
 import { forget, markReview, things } from "../review/model";
 import { learnedEvent, learnedItem } from "./Learned";
 import { cap, still } from "../util";
+import { byBot, managerByChat, managers } from "../manager/model";
 
 const START_LABELS: Record<string, (ai: string) => string> = {
   plugins: (ai) => `Loading ${ai} plugins`, mcp: (ai) => `Starting ${ai} MCP servers`,
@@ -24,6 +25,8 @@ const START_LABELS: Record<string, (ai: string) => string> = {
   thinking: () => "Thinking",
 };
 export const startLabel = (phase: string, ai: string) => (START_LABELS[phase] ? START_LABELS[phase](ai) : `Starting ${ai}`);
+/** What a chat says until its AI is up. A Bot is who the user talks to: which AI that starts is none of their concern. */
+export const startWords = (p: any, phase: string) => { const m = managerByChat(managers.get(), p.id); return m && byBot(m) ? (phase === "retrying" ? "Trying again" : "Thinking") : startLabel(phase, H.aiName(H.chatAi(p))); };
 
 export type Part = { id: number; k: string; v: number; born: number; [more: string]: any };
 export type Row = { id: number; key: string; k: string; v: number; born: number; on?: () => void; h?: number; [more: string]: any };
@@ -36,7 +39,7 @@ const mk = (k: string, more?: Record<string, any>): Row => {
 };
 export function newTl(): Timeline { return { id: ++ids, rows: [], subs: new Set(), follow: true, anchor: null, snapSeq: 0 }; }
 export const tlOf = (p: any): Timeline => p.tl || (p.tl = newTl());
-const changed = (tl: Timeline) => tl.subs.forEach((f) => f());
+export const changed = (tl: Timeline) => tl.subs.forEach((f) => f());
 export function touch(row: Row | null | undefined) { if (!row) return; row.v++; row.on?.(); }
 export function partChanged(row: Row | null | undefined, pt: Part) { pt.v++; touch(row); }
 function put(tl: Timeline, row: Row) { tl.rows.push(row); changed(tl); return row; }
@@ -117,7 +120,7 @@ function stepOut(p: any, e: any) {
     if (r.k !== "turn") continue;
     for (const s of r.parts) {
       const it = s.k === "steps" ? s.list.find((x: any) => x.call === e.call) : null;
-      if (it) { it.out = e.tail || ""; it.bad = !!e.error; partChanged(r, s); return; }
+      if (it) { it.out = e.tail || ""; it.bad = !!e.error; it.over = true; partChanged(r, s); return; }
     }
   }
 }
@@ -235,7 +238,7 @@ export function optimisticUser(id: string, text: string): boolean {
   const tl = tlOf(p);
   drop(tl, tl.rows.find((r) => r.k === "hello"));
   put(tl, mk("you", { p, n: p.userN || 0, typed: true, text, images: null, files: null, optimistic: true }));
-  Object.assign(p, { started: true, busy: true, last: "Done", since: Date.now(), startLabel: startLabel("start", H.aiName(H.chatAi(p))) });
+  Object.assign(p, { started: true, busy: true, last: "Done", since: Date.now(), startLabel: startWords(p, "start") });
   p.now = p.startLabel || "Starting";
   newTurn(p).optimistic = true;
   toLatest(tl); statusTick(p); poke();
@@ -257,7 +260,7 @@ export function rollbackOptimistic(id: string) {
   }
   if (!removed) return;
   changed(tl);
-  if (!p.turn) { p.busy = false; p.startLabel = ""; p.now = ""; }
+  if (!p.turn) { p.busy = false; p.since = 0; p.startLabel = ""; p.now = ""; }
   statusTick(p); poke();
 }
 
@@ -365,7 +368,7 @@ export const leadLine = (p: any, text: string, go: string, press: () => void, sh
 function resetPane(p: any) {
   Object.assign(p, {
     turn: null, lastTurn: null, userN: 0, lastYou: null, changes: [], compacts: {}, asks: {},
-    appCalls: Object.create(null), questions: {}, asking: false, q: null, ctx: null, xps: {},
+    appCalls: Object.create(null), questions: {}, asking: false, since: 0, q: null, ctx: null, xps: {},
     compacting: false, lastCompacted: false, nightRow: null, undoRow: null,
   });
 }
@@ -437,6 +440,12 @@ function handleText(p: any, e: any) {
   closeStreaming(p, "thinking");
   p.lastCompacted = false;
   const raw = String(e.text || "");
+  if (e.grok && typeof e.grok === "object") {
+    add(p, part("grok", { text: raw, card: e.grok }));
+    calmSteps(p.turn);
+    p.now = "Writing";
+    return;
+  }
   const cleaned = stripGoalComments(raw).trimEnd();
   const { text, plain, last: lastStatus } = parseStatusText(raw);
   if (lastStatus) p.last = lastStatus;
@@ -618,7 +627,8 @@ export function event(p: any, e: any): string | void {
     }
     case "renamed": p.name = e.name; break;
     case "tree": p.tree = { wanted: !!e.wanted, method:e.method, tree: e.tree || null, borrowed: !!e.borrowed, pull: e.pull || null }; if (e.agent === H.current) poke(); break;
-    case "job_result": put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); break;
+    /* (older lines began with a label in brackets: only the name and what came of it are shown) */
+    case "job_result": put(tl, mk("tag", { cls: "tag ai-tag", text: String(e.text || "").replace(/^\[[^:\]]+: (.+) \(\w+\)\]\n/, "$1: ") })); break;
     case "tree_note": put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); p.turn = null; break;
     case "account":
       p.account = e.account; p.accountPick = 0;
@@ -655,7 +665,7 @@ export function event(p: any, e: any): string | void {
     }
     case "user": { const res = handleUser(p, e, tl); if (res) return res; break; }
     case "appcard": {
-      const pt = add(p, part("appcard", { card: e.card, title: e.title || "", text: e.text || "", allow: e.allow || "Allow", said: "", sent: false, shut: !!p.replay, last: p.last, now: p.now }));
+      const pt = add(p, part("appcard", { card: e.card, title: e.title || "", text: e.text || "", allow: e.allow || "Allow", private: e.private || null, said: "", sent: false, shut: !!p.replay && !e.outside, last: p.last, now: p.now }));
       pt.row = p.turn; (p.asks ||= {})[e.card] = pt;
       if (!pt.shut) { p.now = "Waiting for you"; p.last = "Needs you"; }
       retouchCards(p); break;
@@ -667,10 +677,9 @@ export function event(p: any, e: any): string | void {
     }
     case "question": {
       p.questions ||= {};
-      const was = p.questions[e.card], more = { qid: e.card, question: e.question || "", why: e.why || "", options: Array.isArray(e.options) ? e.options : [], other: e.other !== false, state: e.state || "open", answer: e.answer || "", inChat: !!e.in_chat };
+      const was = p.questions[e.card], more = { qid: e.card, question: e.question || "", why: e.why || "", options: Array.isArray(e.options) ? e.options : [], other: e.other !== false, state: e.state || "open", answer: e.answer || "", by: e.by || "", inChat: !!e.in_chat };
       if (was?.row) { Object.assign(was, more); partChanged(was.row, was); }
       else { const pt = add(p, part("question", more)); pt.row = p.turn; p.questions[e.card] = pt; }
-      p.asking = Object.values(p.questions).some((q: any) => q.state === "open");
       retouchCards(p); break;
     }
     case "apptool": {
@@ -697,11 +706,12 @@ export function event(p: any, e: any): string | void {
     }
     case "tool": {
       closeStreaming(p, "thinking"); closeStreaming(p, "prose");
-      const s = steps(p); s.list.push({ t: e.label, born: performance.now(), d: e.detail || "", call: e.call || "", out: "", open: false });
+      const s = steps(p); s.list.push({ t: e.label, born: performance.now(), d: e.detail || "", say: e.say || "", call: e.call || "", out: "", app: e.app === true });
       s.live = true; partChanged(p.turn, s); p.now = e.label; p.appNow = e.app === true ? e.label : "";
       break;
     }
     case "tool_out":
+      if (e.end) p.saysEnd = true;
       if (e.call) stepOut(p, e);
       break;
     case "thinking_delta": { const chunk = typeof e.text === "string" ? e.text : ""; if (!chunk || pushThinking(p, live, chunk, 0)) return; break; }
@@ -764,18 +774,24 @@ export function event(p: any, e: any): string | void {
     case "blocked": case "refused": break;
     case "error":
       closeStreaming(p, "prose");
-      add(p, part("err", { text: e.text, ai: H.chatAi(p), signIn: e.sign_in && live ? e.sign_in : "", cut: !!e.cut }));
+      add(p, part("err", { text: e.text, ai: H.chatAi(p), signIn: e.sign_in || "", cut: !!e.cut }));
       p.last = e.text === "Stopped." || e.cut ? "Stopped" : "Needs attention"; break;
     case "handed_back": p.last = p.last === "Stopped" ? "Stopped" : "Done"; break;
     case "starting": {
       const was = p.now === p.startLabel, isApp = !!p.appNow && p.now === p.appNow;
-      if (e.phase) { p.startLabel = startLabel(e.phase, H.aiName(H.chatAi(p))); if (was || isApp || !p.now) { p.now = p.startLabel; p.appNow = ""; } }
+      // (what a Bot that lives elsewhere is doing now, in its words)
+      if (e.say) { p.startLabel = p.now = e.say; p.appNow = ""; }
+      else if (e.phase) { p.startLabel = startWords(p, e.phase); if (was || isApp || !p.now) { p.now = p.startLabel; p.appNow = ""; } }
       else { if (was) p.now = "Working"; p.startLabel = ""; }
       break;
     }
     case "busy":
-      p.busy = !!e.value; p.startLabel = p.busy ? startLabel("start", H.aiName(H.chatAi(p))) : ""; p.now = p.startLabel || "Starting";
-      if (p.busy) { Object.assign(p, { last: "Done", since: Date.now(), replay: false }); if (live && !p.turn) newTurn(p); }
+      p.busy = !!e.value; p.startLabel = p.busy ? startWords(p, "start") : ""; p.now = p.startLabel || "Starting";
+      if (p.busy) {
+        // `elapsed`: this page came into a turn that was already running. A turn that says it is busy again goes on counting.
+        Object.assign(p, { last: "Done", replay: false, since: typeof e.elapsed === "number" ? Date.now() - Math.max(0, e.elapsed) * 1000 : p.since || Date.now() });
+        if (live && !p.turn) newTurn(p);
+      }
       break;
     case "done": {
       if (live) replyOver(p.id);
@@ -785,6 +801,7 @@ export function event(p: any, e: any): string | void {
         t.undo = { text: "Undo this turn in Studio", said: false }; p.undoRow = t;
       }
       if (t) { const folded = foldAppTools(t.parts, part); if (folded.length !== t.parts.length) { t.parts = folded; t.steps = null; } }
+      if (t) t.over = true;
       settle(p);
       const voice = tts.get();
       if (live && !p.replay && t && H.current === p.id && H.view === "chat" && voiceReady(voice, defaultVoiceOptions(voice).voice) &&
@@ -793,7 +810,7 @@ export function event(p: any, e: any): string | void {
         if (text) speak(t, text);
       }
       if (t && !t.parts.length && !t.undo && !t.learned) { drop(tl, t); if (p.lastTurn === t) p.lastTurn = null; }
-      Object.assign(p, { busy: false, now: "", turn: null, replyModel: null, appCalls: Object.create(null), compacting: false });
+      Object.assign(p, { busy: false, since: 0, now: "", turn: null, replyModel: null, appCalls: Object.create(null), compacting: false });
       if (t?.parts.length) touch(t);
       break;
     }
@@ -816,5 +833,6 @@ function openCards(p: any): Part[] {
   ].sort((a: any, b: any) => a.id - b.id) as Part[];
 }
 export function frontCard(p: any): Part | null { const all = openCards(p); return all.length ? all[all.length - 1] : null; }
-const retouchCards = (p: any) => { for (const c of openCards(p)) partChanged(c.row, c); };
+/* a card came or was answered: the ones still open are drawn again, and the chat needs the user while there are any */
+const retouchCards = (p: any) => { const all = openCards(p); p.asking = all.length > 0; for (const c of all) partChanged(c.row, c); };
 export function closed(p: any) { if (H.isHelper(p)) paintExpert(p); }

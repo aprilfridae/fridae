@@ -1,3 +1,4 @@
+import { ProjectManager } from "../manager/ProjectManager";
 import { installs } from "../settings/catalog";
 import { Switch } from "../ui/Switch";
 /* Project strip in the chat pull bar. The sidebar can also open an icon chooser for another project. */
@@ -13,6 +14,7 @@ import { apps, filesName, openIn } from "./apps";
 import { openProjectDoc } from "./projectDoc";
 import { bare, machineOf } from "../remote/route";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
+import { askDelete } from "../sidebar/DeleteProject";
 import { imageFileToIconDataUrl, PresetGlyph, PROJECT_COLORS, PROJECT_ICON_PRESETS, ProjectBadgeMark } from "../ui/projectIcon";
 import { Segmented } from "../ui/Segmented";
 import { stroke } from "../ui/icons";
@@ -20,7 +22,6 @@ import "./project.css";
 import "./panels.css";
 
 const Issues = later(() => import("./Issues").then((m) => m.Issues));
-const ProjectScripts = later(() => import("./ProjectScripts").then((m) => m.ProjectScripts));
 
 const IcoClose = stroke(15, 24, 1.6, "M18 6 6 18M6 6l12 12");
 const IcoFolder = stroke(14, 24, 1.5, "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z");
@@ -210,20 +211,14 @@ export function ProjectStrip() {
   const openWith = apps.use();
   const local = installs.use();
   const projectsList = useStore("projects");
-  const navChat = useStore((s) => s.nav.chat);
-  const chats = useStore("chats");
   const bodyRef = useRef<HTMLDivElement>(null);
 
   const pr: Project = projOf(p.path) || { path: p.path, name: p.name };
   const plugins=pr.machine ? {shorts:pr.plugin_access?.shorts===false?"off":"on",roblox:pr.plugin_access?.roblox===false?"off":"on"} : local;
-  const chatRow = navChat ? chats.find((c) => c.id === navChat) : null;
-  const scriptChatId = chatRow && pr.path && (chatRow.project === pr.path || bare(chatRow.project) === bare(pr.path)) ? chatRow.id : undefined;
   const plain = !isGame(pr);
   const found = pr.kind_set === false && !plain;
 
   const badge = projectBadgeFor(projectsList, pr.path, pr.name || p.name);
-  const no = useRef<HTMLButtonElement>(null);
-  const del = useRef<HTMLButtonElement>(null);
 
   const kind = async (k: string) => {
     const r = await api("/api/project", { action: "kind", path: p.path, kind: k });
@@ -232,32 +227,6 @@ export function ProjectStrip() {
       return;
     }
     await host.loadProjects();
-  };
-
-  const ask = (on: boolean) => {
-    set({ del: on, delOut: on ? "" : pd.get().delOut });
-    setTimeout(() => (on ? no : del).current?.focus(), 0);
-  };
-
-  const remove = async (trash: boolean) => {
-    const path = p.path;
-    const name = pr.name || p.name;
-    set({ delBusy: true });
-    let r: any;
-    try {
-      r = await api("/api/project", { action: "delete", path, trash });
-    } catch (e) {
-      r = { ok: false, error: "The app did not answer" };
-    }
-    set({ delBusy: false });
-    if (!r.ok) {
-      set({ delOut: r.error || "That did not work" });
-      return;
-    }
-    set({ del: false });
-    closeProject();
-    await host.projectDeleted(path);
-    host.sayTop((name || "The project") + (trash ? " is in the Trash." : " is no longer in fridae. Its folder is untouched."));
   };
 
   const copyPath = async () => {
@@ -270,7 +239,8 @@ export function ProjectStrip() {
     } catch {}
   };
 
-  if (showIssues) return <Issues key={p.path} project={p.path} back={() => setShowIssues(false)} />;
+  // (the same box as the settings': what measures the panel goes on watching it)
+  if (showIssues) return <div class="sky-panel project-strip issues" ref={bodyRef} role="region" aria-label="Project issues"><Issues key={p.path} project={p.path} back={() => setShowIssues(false)} /></div>;
   const toggleIconPicker = () => {
     const next = !p.iconOpen;
     set({ iconOpen: next, iconErr: "" });
@@ -375,41 +345,19 @@ export function ProjectStrip() {
             }} />
           </div>}
       </div>
+      <ProjectManager key={"pm" + p.path} project={p.path} />
       <div class="ps-settings"><div class="ps-line"><span class="ps-label">Issue tracking</span><span class="grow" /><button class="pd-btn sm" id="project-issues" onClick={() => setShowIssues(true)}>Issues ›</button></div></div>
-      <ProjectScripts project={p.path} chatId={scriptChatId} />
       <div class="ps-settings">
           <div class="ps-line">
-            <div id="pd-del-start" hidden={p.del}>
-              <button type="button" class="pd-danger-bar" id="pd-del" ref={del} onClick={() => ask(true)}>
+            <div id="pd-del-start">
+              <button type="button" class="pd-danger-bar" id="pd-del" onClick={() => askDelete(p.path)}>
                 <span class="pd-danger-l">
                   {IcoTrash}
-                  <span>Remove project</span>
+                  <span>Delete project…</span>
                 </span>
               </button>
             </div>
           </div>
-          <section class="pd-danger-open" id="pd-del-ask" hidden={!p.del}>
-            <div class="pd-danger-title">
-              {IcoTrash}
-              <span>Remove project</span>
-            </div>
-            <p class="pd-danger-copy">Remove it from fridae and keep its files, or move its folder to the Trash. Existing chats stay in your history.</p>
-            <div class="pd-danger-acts">
-              <button type="button" class="pd-btn sm" id="pd-del-list" disabled={p.delBusy} onClick={() => void remove(false)}>
-                Remove from fridae
-              </button>
-              <button type="button" class="pd-btn sm danger-fill" id="pd-del-trash" disabled={p.delBusy} onClick={() => void remove(true)}>
-                Move to Trash
-              </button>
-              <button type="button" class="pd-btn sm quiet" id="pd-del-no" ref={no} onClick={() => ask(false)}>
-                Cancel
-              </button>
-            </div>
-          </section>
-
-          <p class="sub" id="pd-del-out" hidden={!p.delOut}>
-            {p.delOut}
-          </p>
           {p.out && <p role="alert">{p.out}</p>}
       </div>
     </div>

@@ -7,7 +7,7 @@ import { store } from "../store";
 import { halt } from "../util";
 import { make } from "../ui/dom";
 
-export const OUTCOME: Record<string, string> = { allowed: "allowed", declined: "declined", cancelled: "closed", timed_out: "timed out" };
+export const OUTCOME: Record<string, string> = { allowed: "allowed", given: "saved privately", declined: "declined", cancelled: "closed", timed_out: "timed out" };
 export type Link = { kind: "chat" | "project"; id: string; title: string };
 const ID = /^[\w.~-]{1,120}$/;
 

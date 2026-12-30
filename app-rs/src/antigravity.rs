@@ -266,8 +266,29 @@ pub fn model_name(id: &str) -> String {
     with_lists(|lists| lists.values().flatten().find(|(known, _)| known == id).map(|(_, name)| name.clone())).unwrap_or_else(|| id.to_string())
 }
 
-/// Writes `.agents/{mcp_config,hooks}.json` and builds CLI arguments for one `agy` turn.
-pub fn turn_args(workspace: &Path, servers: &Value, conversation: Option<&str>, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
+/// The agent a project's manager runs as on Gemini, and the folder of the settings it has there (`manager_files`).
+pub const MANAGER: &str = "fridae-manager";
+const MANAGER_AGENT: &str = "---\nname: fridae-manager\ndescription: A project's manager in Fridae. It reads, answers and hands work out to other chats. Fridae writes this file.\nmainAgent: true\nsubagent: false\ntools: [read_file, search_web]\n---\nYou are a project's manager in Fridae. You read, answer and hand work out through your tool servers. Follow the standing instructions at the start of the conversation.\n";
+/// What it is refused whatever it runs as.
+const MANAGER_DENIED: [&str; 3] = ["write_file(*)", "command(*)", "execute_url(*)"];
+
+/// Writes what limits a manager's agy, before each start of one. `data` is agy's folder (`antigravity-cli`).
+///
+/// Two things, since neither is enough: agy edits files in the workspace without asking anyone, so the gate (`acp::decide`)
+/// never hears of it. As an agent of its own it has no tool for that. But agy goes on as its usual agent, with every tool,
+/// when it does not find the one it was told to be, and a conversation stays with the agent it began with. So it also gets
+/// settings of its own, the user's with these denies, which hold for whatever runs in that process.
+pub fn manager_files(data: &Path) -> io::Result<()> {
+    let agent = data.join("agents").join(format!("{MANAGER}.md"));
+    if fs::read_to_string(&agent).ok().as_deref() != Some(MANAGER_AGENT) { paths::write_atomic_file(&agent, MANAGER_AGENT.as_bytes(), false)?; }
+    let mut settings = read_json_obj(&data.join("settings.json"));
+    settings["permissions"] = json!({"allow": [], "deny": MANAGER_DENIED});
+    paths::write_atomic_file(&data.join(MANAGER).join("settings.json"), serde_json::to_string_pretty(&settings).unwrap_or_default().as_bytes(), true)
+}
+
+/// Writes `.agents/{mcp_config,hooks}.json` and builds CLI arguments for one `agy` turn. A project's `manager` may only do
+/// what is allowed by name: without `--dangerously-skip-permissions` such a run refuses the rest.
+pub fn turn_args(workspace: &Path, servers: &Value, conversation: Option<&str>, model: Option<&str>, effort: Option<&str>, manager: bool) -> Vec<String> {
     write_servers(workspace, servers);
     write_hooks(workspace, servers["rbxkit"]["env"].text("RBXKIT_AGENT_ID"));
     let mut allowed: Vec<String> = servers.as_object().map(|s| s.keys().map(|n| format!("mcp({n}/*)")).collect()).unwrap_or_default();
@@ -278,8 +299,10 @@ pub fn turn_args(workspace: &Path, servers: &Value, conversation: Option<&str>, 
     if servers[crate::agy_fast::SERVER_NAME].is_object() {
         deny.push("mcp(fast/*)".into());
     }
+    if manager { deny.extend(MANAGER_DENIED.map(String::from)); }
     let mut args: Vec<String> = ["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "accept-edits", "--settings"].map(str::to_string).to_vec();
-    args.extend([json!({"permissions": {"allow": allowed, "deny": deny}}).to_string(), "--dangerously-skip-permissions".to_string()]);
+    args.extend([json!({"permissions": {"allow": allowed, "deny": deny}}).to_string()]);
+    args.extend(if manager { vec!["--agent".to_string(), MANAGER.to_string()] } else { vec!["--dangerously-skip-permissions".to_string()] });
     for (flag, value) in [("--conversation", conversation), ("--model", model), ("--effort", effort)] {
         if let Some(v) = value {
             args.extend([flag.to_string(), v.to_string()]);
@@ -619,6 +642,10 @@ pub fn pictures_in(output: &str) -> Vec<String> {
     found
 }
 
+/// Where agy keeps the conversations of an account: an added one's folder, or the user's own.
+pub(crate) fn conversations_of(account: Option<&str>) -> Option<PathBuf> {
+    match account { Some(name) => crate::accounts::folder_of("gemini", name).map(|h| h.join(".gemini").join("antigravity-cli")), None => Some(data_dir()) }
+}
 /// Antigravity's data directory (`<home>/.gemini/antigravity-cli`, isolated in tests).
 pub fn data_dir() -> PathBuf {
     #[cfg(test)]
@@ -685,6 +712,7 @@ pub(crate) fn stream_text_delta(buf: &mut String, flushed: &mut bool, piece: &st
 /// Reads one Antigravity per-message turn's stream-json events.
 #[derive(Default)]
 pub struct Turn {
+    model: Option<String>,
     texts: HashMap<i64, String>,
     shown: HashSet<i64>,
     lead_flushed: HashSet<i64>,
@@ -742,7 +770,10 @@ impl Turn {
         match e.text("event") {
             "init" => {
                 let model = e["init"].str("model").nonempty();
-                if let Some(model) = model { out.push(Out::Model(model.into())); }
+                if let Some(model) = model {
+                    self.model = Some(model.into());
+                    out.push(Out::Model(model.into()));
+                }
             }
             "step_update" => {
                 let index = step["step_index"].as_i64().unwrap_or(-1);
@@ -796,7 +827,7 @@ impl Turn {
             }
             "result" => {
                 let r = &e["result"];
-                out.push(Out::Usage(crate::usage::Turn::from_antigravity(&r["usage"])));
+                out.push(Out::Usage(crate::usage::Turn::from_antigravity(&r["usage"]).with_model(self.model.clone())));
                 let mut left: Vec<(i64, String)> = self.texts.drain().filter(|(_, t)| !t.trim().is_empty()).collect();
                 left.sort_by_key(|(i, _)| *i);
                 for (index, text) in left {
@@ -1125,7 +1156,7 @@ mod tests {
     fn commands_run_and_the_apps_own_files_and_every_secret_stay_refused() {
         let ws = paths::test_dir("agy-args");
         let servers = json!({"rbxkit": {"command": "py"}, "Roblox_Studio": {"command": "studio"}});
-        let args = turn_args(&ws, &servers, Some("c-1"), Some("gemini-3.8-flash-low"), None);
+        let args = turn_args(&ws, &servers, Some("c-1"), Some("gemini-3.8-flash-low"), None, false);
         assert!(args.iter().any(|a| a == "--dangerously-skip-permissions"));
         let s = settings(&args);
         let deny = texts(&s["permissions"]["deny"]);
@@ -1156,11 +1187,39 @@ mod tests {
             let link = paths::test_dir("agy-args-link");
             let _ = fs::remove_file(&link);
             std::os::unix::fs::symlink(&real, &link).unwrap();
-            let deny = texts(&settings(&turn_args(&link, &servers, None, None, None))["permissions"]["deny"]);
+            let deny = texts(&settings(&turn_args(&link, &servers, None, None, None, false))["permissions"]["deny"]);
             for ws in [link.clone(), fs::canonicalize(&real).unwrap()] {
                 assert!(deny.contains(&format!("write_file({})", ws.join(".agents").join("mcp_config.json").display())), "{deny:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_managers_agy_is_an_agent_of_its_own_with_settings_that_deny_the_rest() {
+        let data = paths::test_dir("agy-manager");
+        let _ = fs::remove_dir_all(&data);
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("settings.json"), r#"{"useG1Credits": true, "permissions": {"allow": ["command(*)"], "deny": []}}"#).unwrap();
+        fs::create_dir_all(data.join("agents")).unwrap();
+        fs::write(data.join("agents/fridae-manager.md"), "tools: [run_command]").unwrap();
+        manager_files(&data).unwrap();
+        let agent = fs::read_to_string(data.join("agents/fridae-manager.md")).unwrap();
+        assert!(agent.contains("\nname: fridae-manager\n") && agent.contains("\ntools: [read_file, search_web]\n"), "whatever was there: {agent}");
+        let its = read_json_obj(&data.join(MANAGER).join("settings.json"));
+        assert_eq!(its["permissions"], json!({"allow": [], "deny": ["write_file(*)", "command(*)", "execute_url(*)"]}));
+        assert_eq!(its["useG1Credits"], true, "the rest is the user's");
+        assert_eq!(read_json_obj(&data.join("settings.json"))["permissions"]["allow"][0], "command(*)", "theirs is left as it was");
+        // no folder to write in: it says so, and nothing is started
+        assert!(manager_files(&data.join("settings.json")).is_err());
+        // a run of one message has them as arguments, and may do only what is allowed by name
+        let args = turn_args(&paths::test_dir("agy-manager-ws"), &json!({"rbxkit": {"command": "py"}, "fridae": {"command": "f"}}), Some("c-1"), None, None, true);
+        assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"));
+        assert!(args.windows(2).any(|w| w == ["--agent", MANAGER]));
+        let s = settings(&args);
+        let (mut allow, deny) = (texts(&s["permissions"]["allow"]), texts(&s["permissions"]["deny"]));
+        allow.sort();
+        assert_eq!(allow, ["mcp(fridae/*)", "mcp(rbxkit/*)", "read_file(*)"]);
+        assert!(MANAGER_DENIED.iter().all(|d| deny.contains(&d.to_string())), "{deny:?}");
     }
 
     #[test]
@@ -1170,7 +1229,7 @@ mod tests {
         fs::create_dir_all(ws.join(".agents")).unwrap();
         fs::write(ws.join(".agents").join("hooks.json"), r#"{"mine": {"Stop": []}}"#).unwrap();
         let servers = json!({"rbxkit": {"command": "py", "env": {"RBXKIT_AGENT_ID": "c1abc"}}});
-        turn_args(&ws, &servers, None, None, None);
+        turn_args(&ws, &servers, None, None, None, false);
         let hooks: Value = serde_json::from_str(&fs::read_to_string(ws.join(".agents").join("hooks.json")).unwrap()).unwrap();
         assert_eq!(hooks["mine"], json!({"Stop": []}), "the user's own hook stays");
         let cmd = hooks[HOOK_NAME]["PreInvocation"][0]["command"].as_str().unwrap();
@@ -1178,7 +1237,7 @@ mod tests {
         // a chat without an id gets none, and nothing is written for it
         let other = paths::test_dir("agy-hooks-none");
         let _ = fs::remove_dir_all(&other);
-        turn_args(&other, &json!({"rbxkit": {"command": "py"}}), None, None, None);
+        turn_args(&other, &json!({"rbxkit": {"command": "py"}}), None, None, None, false);
         assert!(!other.join(".agents").join("hooks.json").exists());
     }
 

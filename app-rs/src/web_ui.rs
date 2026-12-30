@@ -155,6 +155,11 @@ impl WebState {
         format!("http://{host}:{}/", self.port)
     }
 
+    /// Its address for others on the network, when it listens to them.
+    pub fn reached_at(&self) -> String {
+        self.base_url(self.local_addrs.iter().find(|a| a.contains('.')).filter(|_| self.bind_host.is_unspecified()).map(String::as_str))
+    }
+
     pub fn login_url(&self, host_override: Option<&str>) -> String {
         format!("{}?t={}", self.base_url(host_override), self.access_token)
     }

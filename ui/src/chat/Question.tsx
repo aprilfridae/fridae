@@ -1,6 +1,6 @@
 import { useRef, useState } from "preact/hooks";
 import { H } from "./host";
-import { fresh, useChatStatusTick, type Part, type Row } from "./chatStore";
+import { fresh, useChatStatusTick, type Part } from "./chatStore";
 import type { ComponentChildren } from "preact";
 import { CardFold, CardWaits } from "./CardFold";
 import "./cards.css";
@@ -8,7 +8,8 @@ import { quiet, valOf } from "../util";
 
 type Opt = { label: string; description?: string };
 
-export function Question({ pt, p, waiting }: { waiting: boolean; pt: Part; row: Row; p: any }) {
+/** `chat`: the one that asks. `p`: its pane, where it is shown in that; elsewhere `foot` says who asks. `by`: another way the answer goes. */
+export function Question({ pt, p, chat = p?.id, foot, by, waiting }: { waiting: boolean; pt: Part; p?: any; chat?: string; foot?: string; by?: (body: Record<string, unknown>) => Promise<any> }) {
   const [busy, setBusy] = useState(false), [err, setErr] = useState(""), [again, setAgain] = useState(false), [text, setText] = useState("");
   const box = useRef<HTMLInputElement>(null);
   useChatStatusTick(p);
@@ -17,7 +18,7 @@ export function Question({ pt, p, waiting }: { waiting: boolean; pt: Part; row: 
   const send = async (body: Record<string, unknown>) => {
     if (busy) return;
     setBusy(true); setErr("");
-    const r = await quiet("/api/chat/answer", { chat: p.id, card: pt.qid, ...body });
+    const r = await (by ? by(body) : quiet("/api/chat/answer", { chat, card: pt.qid, ...body }));
     setBusy(false);
     if (!r?.ok) { setErr(r?.error || "Your answer didn't reach the app. Try again."); return; }
     setAgain(false); setText("");
@@ -29,7 +30,7 @@ export function Question({ pt, p, waiting }: { waiting: boolean; pt: Part; row: 
 
   if (!open) {
     if (pt.state === "skipped") {
-      const idle = !p.busy;
+      const idle = !p?.busy;
       return fold(
         <div class="q-done" role="note">
           <span>Skipped · <b>{pt.question}</b></span>
@@ -40,7 +41,7 @@ export function Question({ pt, p, waiting }: { waiting: boolean; pt: Part; row: 
     }
     return fold(
       <div class="q-done" role="note" title={pt.question}>
-        <span>{pt.inChat ? <>Answered in the chat · <b>{pt.question}</b></> : <>You answered: <b>{pt.answer}</b></>}</span>
+        <span>{pt.inChat ? <>Answered in the chat · <b>{pt.question}</b></> : <>{pt.by || "You"} answered: <b>{pt.answer}</b></>}</span>
       </div>
     );
   }
@@ -69,7 +70,7 @@ export function Question({ pt, p, waiting }: { waiting: boolean; pt: Part; row: 
       </div>
       {err && <p class="q-err" role="alert">{err}</p>}
       <div class="q-foot">
-        <span>{H.aiName(H.chatAi(p))} asks one question at a time</span>
+        <span>{foot || H.aiName(H.chatAi(p)) + " asks one question at a time"}</span>
         {pt.state === "open"
           ? <button type="button" class="linkish" disabled={busy} title="It carries on with its best judgement and says what it assumed" onClick={() => send({ skip: true })}>Not right now</button>
           : <button type="button" class="linkish" disabled={busy} onClick={() => setAgain(false)}>Keep it skipped</button>}

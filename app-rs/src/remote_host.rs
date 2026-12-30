@@ -830,13 +830,14 @@ fn clean_device_path(path: &str) -> String {
 const DEVICE_BLOCKED_ROUTES: &[&str] = &[
     "/api/open-link", "/api/open-url", "/api/reveal", "/api/open", "/api/notes-open", "/api/knowledge-open",
     "/api/pick-files", "/api/copy", "/api/github/open", "/api/export-chat", "/api/user-theme", "/api/web-auth",
-    "/api/web-signout", "/api/chat-import",
+    "/api/web-signout", "/api/chat-import", "/api/project-delete",
 ];
 
 /// Whether a path is remote control's own, which a paired device may not use: managing this host's network access
 /// (`/api/remote/...`) and reaching the computers this one paired with (`/m/...`); the AIs' toolbox (`/mcp`); and
 /// opening a sign-in's link in this computer's browser (`/api/open-link`: only this computer's own page asks that), and
-/// so a link in a chat opened here or a file shown here (`/api/open-url`, `/api/reveal`).
+/// so a link in a chat opened here or a file shown here (`/api/open-url`, `/api/reveal`). Deleting projects on several
+/// computers at once (`/api/project-delete`) is for this one's own page: it reaches the computers this one paired with.
 fn kept_from_devices(path: &str) -> bool {
     if path.contains("//") { return true; }
     let p = clean_device_path(path);

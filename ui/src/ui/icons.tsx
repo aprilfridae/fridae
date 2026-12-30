@@ -14,6 +14,7 @@ export const solid = (size: number, box: number, d: ComponentChildren, name?: st
 );
 export const X = stroke(12, 12, 1.6, "M2 2l8 8M10 2l-8 8");
 export const Lens = stroke(16, 16, 1.5, <><circle cx="7" cy="7" r="4.2" /><path d="M10.2 10.2l3.3 3.3" /></>);
+export const Dots = solid(14, 16, <><circle cx="3.5" cy="8" r="1.25" /><circle cx="8" cy="8" r="1.25" /><circle cx="12.5" cy="8" r="1.25" /></>);
 export const Chevron = stroke(12, 12, 1.5, "M4.5 2.5L8 6l-3.5 3.5");
 export const Check = stroke(10, 12, 2, "M2.5 6.4l2.4 2.4 4.6-5.3");
 export const Arrow = <span class="go">{stroke(12, 12, 1.6, "M3 9l6-6M4.5 3H9v4.5")}</span>;

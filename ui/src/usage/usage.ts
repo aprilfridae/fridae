@@ -22,18 +22,22 @@ export const usageMetric = cell<UsageMetric>(readPref("usage_metric", ["new", "t
 export const setUsageWindow = (d: WindowDays) => { usageWindow.set(d); remember("usage_days", d); };
 export const setUsageMetric = (m: UsageMetric) => { const n: UsageMetric = m === "turns" ? "turns" : "new"; usageMetric.set(n); remember("usage_metric", n); };
 
-const AI_ORDER = ["claude", "gemini", "chatgpt", "cursor", "opencode"];
+const AI_ORDER = ["claude", "gemini", "chatgpt", "cursor", "opencode", "grokbot"];
 export const aiRank = (id: string) => { const i = AI_ORDER.indexOf(id); return i < 0 ? 99 : i; };
 const MAX_DAYS = 30;
 export const usageId = (ai: string) => (ai === "codex" ? "chatgpt" : ai);
+/* OpenCode reports no plan limits, so Accounts leaves out limit bars for it, while Activity still includes its tokens and estimated API cost. */
+export const hasLimitBars = (ai: string) => usageId(ai) !== "opencode";
+export const inStats = (ai: string) => Boolean(usageId(ai));
 export function usageAis(ais: string[], limited: string[], ran: string[]) {
-  return [...new Set([...ais, ...limited, ...ran].map(usageId))].sort((a, b) => aiRank(a) - aiRank(b) || a.localeCompare(b));
+  return [...new Set([...ais, ...limited, ...ran].filter(inStats).map(usageId))].sort((a, b) => aiRank(a) - aiRank(b) || a.localeCompare(b));
 }
 
-export const emptySum = (): Sum => ({ total: 0, input: 0, output: 0, cached: 0, cacheWrite: 0, cost: 0, turns: 0, quiet: 0 });
+export const emptySum = (): Sum => ({ total: 0, input: 0, output: 0, cached: 0, cacheWrite: 0, cost: 0, costed: 0, turns: 0, quiet: 0 });
 const addRec = (a: Sum, x: any) => {
   a.total += x.total || 0; a.input += x.input || 0; a.output += x.output || 0;
-  a.cached += x.cache_read || 0; a.cacheWrite += x.cache_write || 0; a.cost += x.cost || 0;
+  a.cached += x.cache_read || 0; a.cacheWrite += x.cache_write || 0;
+  if (typeof x.cost === "number" && Number.isFinite(x.cost)) { a.cost += x.cost; a.costed += 1; }
   a.turns += 1; if (x.unreported) a.quiet += 1;
 };
 const addTo = (map: Record<string, Sum>, key: string, x: any) => addRec((map[key] ||= emptySum()), x);
@@ -41,7 +45,7 @@ const sumRecs = (list: any[]): Sum => { const a = emptySum(); for (const x of li
 export const newTokens = (s: Sum) => Math.max(0, s.total - s.cached);
 export const metricValue = (s: Sum | undefined, m: UsageMetric) => !s ? 0 : m === "new" ? newTokens(s) : m === "total" ? s.total : m === "turns" ? s.turns : s.cost;
 export const formatMetric = (v: number, m: UsageMetric) =>
-  m === "cost" ? (v > 0 ? "$" + (v >= 100 ? v.toFixed(0) : v.toFixed(2)) : "$0") : m === "turns" ? String(Math.round(v)) : fmtTokens(Math.round(v));
+  m === "cost" ? (v > 0 ? (v < 0.01 ? "<$0.01" : "$" + (v >= 100 ? v.toFixed(0) : v.toFixed(2))) : "$0") : m === "turns" ? String(Math.round(v)) : fmtTokens(Math.round(v));
 
 const turnsText = (n: number) => n + (n === 1 ? " turn" : " turns");
 const said = (id: string, s: Sum) => [
@@ -131,7 +135,7 @@ export function mergeUsageRecords(sources: { machineId: string; usage: any }[]) 
     if (s.usage.first) first = true;
     for (const x of Array.isArray(s.usage.records) ? s.usage.records : []) {
       if (!x || Number(x.t) < since) continue;
-      const ai = usageId(String(x.ai || "")); if (!ai) continue;
+      const ai = usageId(String(x.ai || "")); if (!ai || !inStats(ai)) continue;
       const chatKey = x.chat ? bareChat(x.chat) : "";
       const sig = chatKey ? `${ai}|${chatKey}|${Math.round(Number(x.t) * 10)}|${x.input || 0}|${x.output || 0}|${x.total || 0}` : `${s.machineId}|${ai}|${x.t}|${x.input || 0}|${x.output || 0}|${x.total || 0}|${records.length}`;
       if (seen.has(sig)) continue;

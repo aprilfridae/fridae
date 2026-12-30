@@ -19,6 +19,7 @@ export const NAV: { title: string; pages: Page[] }[] = [
   {title:"Plugins", pages:[market, ...catalog]},
   { title: "System", pages: [
     { id: "computers", name: "Computers & Tools", icon: svg(<><rect x="1.5" y="3" width="8.5" height="6" rx="1" /><path d="M4 12h3.5M5.75 9v3" /><rect x="11.5" y="5.5" width="3" height="7" rx="0.8" /></>), lede: "Paired headless servers and computers, plus Studio, Blender, GitHub, and external tools." },
+    { id: "cleanup", name: "Cleanup", icon: svg(<><path d="M3 4.5h10M5.5 4.5V3a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5M4.5 4.5l.6 8.2a1 1 0 0 0 1 .8h3.8a1 1 0 0 0 1-.8l.6-8.2" /><path d="M6.75 7.5v3.5M9.25 7.5v3.5" /></>), lede: "See how much disk fridae's leftovers use, remove safe caches, and schedule automatic cleanup." },
     { id: "about", name: "About", icon: svg(<><circle cx="8" cy="8" r="5.5" /><path d="M8 7.500V11M8 5v.100" /></>), lede: "Version, updates, troubleshooting diagnostics, and quick-start examples." },
   ] },
 ];

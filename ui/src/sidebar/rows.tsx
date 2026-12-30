@@ -1,17 +1,28 @@
 import { host } from "../host";
+import { useEffect, useState } from "preact/hooks";
 import { memo } from "../ui/memo";
 import { foldSide } from "./ease";
 import { setXpOpen, xpOld } from "./fold";
-import type { ExpertRow, FewRow, MoreRow, SecRow, ThreadCardRow } from "./model";
+import type { DueRow, ExpertRow, FewRow, MoreRow, SecRow, ThreadCardRow } from "./model";
 import { redraw } from "./fold";
 import { setSecOpen, settledAll } from "./org";
 import { settlePress } from "./quick";
 import { AiLogo, AI_NAME } from "../ui/AiLogo";
 import { ProjectBadgeMark } from "../ui/projectIcon";
-import { Stars } from "../chat/Twinkle";
+import { Stars, useTook } from "../chat/Twinkle";
 import { stroke } from "../ui/icons";
+import { BadgeFace } from "../manager/ProjectBotFace";
+import { until, wayTo } from "../manager/model";
+import { useMainColor } from "../ui/mainColor";
+import type { ProjectBadge } from "./badge";
+import { newBot } from "../manager/NewBot";
+import { botProject } from "./ProjectBar";
+import { spell } from "../util";
 
 const WorkAtom = () => <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>;
+/* How long a chat has been working. It counts by itself, so the rest of the row is not drawn again each second. */
+const WorkTime = ({ since }: { since: number }) => <span class="t3-age" title="How long it has been working">{useTook(true, since, spell)}</span>;
+const PLUS = stroke(13, 12, 1.5, "M6 2.2v7.6M2.2 6h7.6");
 const CHEVRON = stroke(9, 9, 1.5, "M3 1.5l3 3-3 3");
 /* a chat on a branch of its own (its worktree): solid dots, like the other row marks */
 const BRANCH = <svg aria-hidden="true" width="11" height="11" viewBox="0 0 16 16"><path d="M4.5 5.2v5.6M11.5 6.8c0 2.7-2.3 3.6-5.6 4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /><g fill="currentColor"><circle cx="4.5" cy="3.6" r="2.2" /><circle cx="4.5" cy="12.4" r="2.2" /><circle cx="11.5" cy="5" r="2.2" /></g></svg>;
@@ -50,9 +61,9 @@ export const MoreRowView = memo(function MoreRowView({ id, text, open, tip }: Om
 });
 
 /** A section's heading (Pinned, Active…) or a group's: the sidebar's own "N earlier" row, with a count. */
-export const SecRowView = memo(function SecRowView({ id, label, n, open, grp, first, tip }: Omit<SecRow, "t" | "key">) {
+export const SecRowView = memo(function SecRowView({ id, label, n, open, grp, first, tip, plus }: Omit<SecRow, "t" | "key">) {
   const key = grp ? id : "s:" + id, dom = grp ? "grp-" + id.slice(2) : "sec-" + id;
-  return (
+  const head = (
     <button
       type="button" class={"s-more s-sec-h" + (grp ? " grp" : "") + (first ? " first" : "")} data-k={"h:" + id}
       aria-controls={dom} aria-expanded={open} title={tip}
@@ -61,6 +72,8 @@ export const SecRowView = memo(function SecRowView({ id, label, n, open, grp, fi
       {CHEVRON}<span class="s-sec-l">{label}</span><span class="s-sec-n">{n}</span>
     </button>
   );
+  if (!plus) return head;
+  return <div class="s-bots-h">{head}<button type="button" class="s-plus" data-k="plus" title="Make another Bot" aria-label="Make another Bot" onClick={() => { const p = botProject(); if (p) newBot(p); else host.sayTop("Open a project first: a Bot belongs to one."); }}>{PLUS}</button></div>;
 });
 
 export const FewRowView = memo(function FewRowView({ n }: Omit<FewRow, "t" | "key">) {
@@ -71,8 +84,28 @@ export const FewRowView = memo(function FewRowView({ n }: Omit<FewRow, "t" | "ke
   );
 });
 
+/** The time in seconds, looked at twice a minute. */
+function useNow(): number {
+  const [now, set] = useState(() => Date.now() / 1000);
+  useEffect(() => { const t = setInterval(() => set(Date.now() / 1000), 30_000); return () => clearInterval(t); }, []);
+  return now;
+}
+const NextUp = ({ name, at }: { name: string; at: number }) => { const now = useNow(); return <>{at > now ? `${name} in ${until(at, now)}` : `${name} now`}</>; };
+/** Around a Bot's face: it fills up until the Bot does its next thing. */
+function Ring({ badge, from, at }: { badge: ProjectBadge; from: number; at: number }) {
+  const way = wayTo(from, at, useNow()), round = 2 * Math.PI * 18.5;
+  return <svg class="bot-ring" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18.5" stroke={useMainColor(badge)} stroke-dasharray={`${(way * round).toFixed(1)} ${round.toFixed(1)}`} transform="rotate(-90 20 20)" /></svg>;
+}
+const TICK = stroke(12, 12, 1.5, "M2.6 6.4l2.3 2.3 4.6-5");
+export const DueRowView = memo(function DueRowView({ name, time, state, first, tip }: Omit<DueRow, "t" | "key">) {
+  return <div class={"s-due" + (first ? " first" : "") + (state === "off" ? " off" : "") + (state === "failed" ? " bad" : "")} title={tip}>
+    <span class="s-due-m" role={state === "next" || state === "off" ? undefined : "img"} aria-label={state === "ran" ? "Ran" : state === "failed" ? "Did not work" : state === "running" ? "Running" : undefined}>{state === "ran" ? TICK : state === "running" ? <WorkAtom /> : state === "failed" ? "!" : null}</span>
+    <span class="s-due-n">{name}</span><span class="s-due-t">{time}</span>
+  </div>;
+});
+
 export const ThreadCardRowView = memo(function ThreadCardRowView({
-  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, wake, sec, act: canAct, branch,
+  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, draft, wake, sec, act: canAct, branch, since, doing, jobs, bot, finished, nextUp, nextAt, nextFrom,
 }: Omit<ThreadCardRow, "t" | "key" | "projectPath" | "updated" | "pinned">) {
   const many = count === 1 ? "expert" : count + " experts";
   const toggleExperts = (ev: Event) => {
@@ -83,16 +116,19 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
     <div class="s-chat t3-card-wrap">
       <button
         type="button"
-        class={"s-row t3-card" + (on ? " on" : "") + (saved ? " saved" : "") + (unread ? " is-unread" : "") + (sec === "settled" || sec === "snoozed" ? " quiet" : "") + (canAct ? " can-act" : "")}
+        class={"s-row t3-card" + (on ? " on" : "") + (saved ? " saved" : "") + (unread ? " is-unread" : "") + (sec === "settled" || sec === "snoozed" ? " quiet" : "") + (canAct ? " can-act" : "") + (bot ? " bot" : "")}
         data-k={"c:" + id} title={tip} aria-current={on ? "page" : undefined}
         onClick={() => (saved ? void host.openSaved(id, "chat") : host.openChat(id))}
       >
+        {bot && <BadgeFace badge={badge} size={32} mood={bot} done={finished} />}
+        {bot && !!nextAt && <Ring badge={badge} from={nextFrom || 0} at={nextAt} />}
         <div class="t3-top">
           <span class="t3-title">{name}</span>
           <span class="t3-meta">
             {asking ? <span class="t3-needs">Needs you</span> : live ? <WorkAtom /> : null}
             {unread && !asking && <span class="s-ind"><span class="s-ask" role="img" aria-label="Unread: it finished while you were elsewhere" /></span>}
-            {wake ? <span class="t3-wake">{CLOCK}<span>{wake}</span></span> : age && !asking && <span class="t3-age">{age}</span>}
+            {draft && <span class="t3-draft">Draft</span>}
+            {wake ? <span class="t3-wake">{CLOCK}<span>{wake}</span></span> : since > 0 ? <WorkTime since={since} /> : age && !asking && !draft && <span class="t3-age">{age}</span>}
           </span>
         </div>
         {canAct && (
@@ -108,11 +144,11 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
         <div class="t3-bot">
           <span class="t3-context">
             <span class="t3-proj">
-              <ProjectBadgeMark badge={badge} />
-              <span class="t3-proj-name">{projectName}</span>
+              {!bot && <ProjectBadgeMark badge={badge} />}
+              <span class={"t3-proj-name" + (doing || jobs || nextUp ? " t3-doing" : "")}>{jobs || doing || (nextUp && nextAt ? <NextUp name={nextUp} at={nextAt} /> : projectName)}</span>
               {branch && <span class="t3-branch" role="img" aria-label={"On its own branch, " + branch} title={branch}>{BRANCH}</span>}
             </span>
-            <span class="t3-host" title={hostName}>{LaptopIcon}<span>{hostName}</span></span>
+            {!doing && !jobs && !nextUp && <span class="t3-host" title={hostName}>{LaptopIcon}<span>{hostName}</span></span>}
           </span>
           <span class="t3-bot-r">
             {count > 0 && (
@@ -127,7 +163,7 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
                 {CHEVRON}<span>{count}</span>
               </span>
             )}
-            <span class="t3-ai" title={AI_NAME[ai] || ai}><AiLogo ai={ai} size={14} /></span>
+            {ai && !bot && <span class="t3-ai" title={AI_NAME[ai] || ai}><AiLogo ai={ai} size={14} /></span>}
           </span>
         </div>
       </button>

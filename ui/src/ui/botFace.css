@@ -1,0 +1,8 @@
+/* The Bots' faces. How they move is in botMotion.ts. */
+/* (`contain`: a moving face never has the page around it laid out again) */
+.bot-face { flex: none; display: block; overflow: visible; contain: size layout style; }
+.bf-dots { image-rendering: pixelated; }
+.bf-glow { opacity: 0.32; transition: opacity 500ms ease; }
+.bot-face.busy .bf-glow, .bot-face.needs .bf-glow { opacity: 0.6; }
+.bot-face.asleep .bf-glow { opacity: 0.08; }
+@media (prefers-reduced-motion: reduce) { .bf-glow { transition: none; } }

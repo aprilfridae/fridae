@@ -470,6 +470,15 @@ pub(crate) fn commit_in(dir: &Path, message: &str) -> Result<bool> {
 }
 
 /// The folder goes, the branch stays: leftovers are committed on it first.
+/// Whether a worktree holds files that Git was told to leave out and that nobody can make again: not a build's, or packages
+/// that are fetched. `release` would delete them without a trace.
+pub fn holds_own_files(tree: &ChatTree) -> bool {
+    const MADE: [&str; 22] = ["node_modules", "target", "dist", "build", "build-out", "out", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".next", ".turbo", ".cache", ".parcel-cache", ".gradle", ".DS_Store", ".claude", ".agents", "coverage", ".fridae"];
+    if !tree.present() || tree.is_jj() { return false; }
+    let (ok, list) = projects::git_in(Path::new(&tree.path), &["status", "--porcelain", "--ignored=matching", "-z"]);
+    !ok || list.split('\0').filter_map(|l| l.strip_prefix("!! ")).any(|p| !p.split('/').any(|part| MADE.contains(&part) || part.ends_with(".pyc") || part.ends_with(".log")))
+}
+
 pub fn release(project: &Path, tree: &ChatTree, chat_name: &str) -> Result {
     // Preserve jj workspaces and unsnapshotted files for review after a chat closes.
     if tree.is_jj(){return Ok(())}
@@ -483,6 +492,16 @@ pub fn release(project: &Path, tree: &ChatTree, chat_name: &str) -> Result {
     let (ok, why) = projects::git_in(&top, &["worktree", "remove", "--force", &tree.path]);
     let _ = projects::git_in(&top, &["worktree", "prune"]);
     if ok || !path.exists() { Ok(()) } else { Err(format!("Git could not remove the chat's worktree: {}", why.trim())) }
+}
+
+/// What is left of a worktree whose project is deleted (`release` keeps one it could not commit, or whose repository is
+/// gone) goes where the project's files go.
+pub(crate) fn throw_away(tree: &ChatTree) {
+    let path = Path::new(&tree.path);
+    if !under_root(path) { return; }
+    if path.is_dir() && let Err(e) = projects::throw_away(path) { eprintln!("[chat_tree] a deleted project's worktree stays: {e}"); }
+    // (the folder of the repository's worktrees, once it is empty)
+    if let Some(all) = path.parent().filter(|p| under_root(p)) { let _ = fs::remove_dir(all); }
 }
 
 /// The worktree has the chat's own branch checked out (not a detached HEAD a stopped rebase or a checkout left, nor
@@ -857,6 +876,22 @@ mod tests {
         assert_eq!(ChatTree::read(&v), None);
         release(&dir.join("game"), &tree, "x").unwrap();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_with_files_that_are_in_no_branch_is_known() {
+        let project = repo("own-files");
+        fs::write(project.join(".gitignore"), "node_modules/\ntarget/\nstems/\n*.log\n").unwrap();
+        assert!(projects::git_in(&project, &["add", "."]).0 && projects::git_in(&project, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "ignore"]).0);
+        let tree = create(&project, "Stems").unwrap();
+        let dir = PathBuf::from(&tree.path);
+        for (d, f) in [("node_modules/a", "index.js"), ("app/target", "x.o"), (".", "run.log")] { fs::create_dir_all(dir.join(d)).unwrap(); fs::write(dir.join(d).join(f), "x").unwrap(); }
+        fs::write(dir.join("new.txt"), "not ignored: it is committed when the folder goes").unwrap();
+        assert!(!holds_own_files(&tree), "what a build made or npm fetched is no loss");
+        fs::create_dir_all(dir.join("stems")).unwrap();
+        fs::write(dir.join("stems/vocal.wav"), "x").unwrap();
+        assert!(holds_own_files(&tree));
+        let _ = release(&project, &tree, "Stems");
     }
 
     #[test]

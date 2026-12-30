@@ -47,7 +47,13 @@ export type InboundWebhook = {
   priority?: TaskPriority;
   hits?: number;
   hit_count?: number;
+  /** the routine it starts instead of a task */ routine_id?: string | null;
+  /** newest first */ deliveries?: WebhookDelivery[];
+  /** runs still to start */ waiting?: number;
 };
+export type WebhookDelivery = { at: number; event: string; id: string; status: string; note?: string | null };
+/** A routine a webhook can start. */
+export type RoutineName = { id: string; name: string; when: string };
 
 export type SiteCredential = {
   id: string;
@@ -64,6 +70,7 @@ export type HooksReply = {
   ok: boolean;
   capable?: boolean;
   inbound?: InboundWebhook[];
+  /** absent from an older computer: its webhooks start tasks only */ routines?: RoutineName[];
   outbound?: OutboundChannel[];
   mcp_servers?: McpIntegration[];
   site_credentials?: SiteCredential[];
@@ -270,7 +277,7 @@ export function uniqueMcpName(base: string, existing: McpIntegration[]): string 
 
 export function ConnectedRow(p: {
   dot: string; icon?: JSX.Element; title: ComponentChildren; subtitle: ComponentChildren;
-  acts: ComponentChildren; feedback?: { ok: boolean; msg: string };
+  acts: ComponentChildren; feedback?: { ok: boolean; msg: string }; below?: ComponentChildren;
 }) {
   return (
     <div class="cn-conn-item">
@@ -281,6 +288,7 @@ export function ConnectedRow(p: {
         <div class="cn-conn-acts">{p.acts}</div>
       </div>
       {p.feedback && <div class={"hk-test-fb " + (p.feedback.ok ? "is-ok" : "is-bad")}>{p.feedback.msg}</div>}
+      {p.below}
     </div>
   );
 }

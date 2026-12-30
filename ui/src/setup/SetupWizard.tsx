@@ -29,7 +29,7 @@ function Workspace({ next, back }: Move) {
       <h1 id="ob-title" tabIndex={-1}>Choose your workspace</h1>
       <p>You can change these options any time in Settings.</p>
       {<div class="ob-row">
-        <div class="ob-grow">{headless ? "This server" : primary ? primary.name : "Your server"}<small>{headless ? "Scheduled chats run on this server." : primary ? "Connected" : "Pair a server now or come back later."}</small></div>
+        <div class="ob-grow">{headless ? "This server" : primary ? primary.name : "Your server"}<small>{headless ? "Your chats run on this server." : primary ? "Connected" : "Pair a server now or come back later."}</small></div>
         <button class="pill" id="ob-srv-pair" onClick={() => openSetup("remote")}>{headless || primary ? "Computers" : "Pair server"}{Chevron}</button>
       </div>}
       <h2>Optional tools</h2>

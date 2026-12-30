@@ -1,5 +1,5 @@
 //! project_list, project_read, project_create, project_update and project_delete (ports of T3's project tools, with
-//! Fridae's card where T3 refuses: below Full auto, and always for removing a project or adding an existing folder).
+//! Fridae's card where T3 refuses: below Full auto, and always for deleting a project or adding an existing folder).
 
 use crate::prelude::*;
 use crate::app_mcp::{
@@ -19,7 +19,7 @@ pub fn defs() -> Vec<ToolDef> {
         tool_def("project_read", "Read a project", "Read one project: its folder, kind and chats.", schema_read, Hints::READ, reads, |_| words("Read", "Reading", "Read", "a project", "Read", "project", "projects"), read),
         tool_def("project_create", "Add a project", "Register a project folder. `createWorkspaceRootIfMissing` creates it; a registered folder is rejected. No `workspaceRoot`: makes a new folder from `title` in your projects folder. A new folder gets a git repository with an empty first commit unless `git` is false; an existing folder in no repository gets one too. Its result confirms it.", schema_create, Hints::WRITE, writes_environment, |_| words("Add", "Adding", "Added", "a project", "Added", "project", "projects"), create),
         tool_def("project_update", "Update a project", "Update one project's settings. Omitted fields are unchanged. Its result confirms it.", schema_update, Hints::WRITE, writes_environment, |_| words("Update", "Updating", "Updated", "a project", "Updated", "project", "projects"), update),
-        tool_def("project_delete", "Remove a project", "Delete one project. Nonempty needs `force: true`. Folder on disk stays. Its result confirms it.", schema_delete, Hints::WRITE, writes_environment, |_| words("Remove", "Removing", "Removed", "a project", "Removed", "project", "projects"), delete),
+        tool_def("project_delete", "Delete a project", "Delete one project: its folder with every file in it, its chats and its Bot. Nonempty needs `force: true`. Its result confirms it.", schema_delete, Hints::WRITE, writes_environment, |_| words("Delete", "Deleting", "Deleted", "a project", "Deleted", "project", "projects"), delete),
     ]
 }
 
@@ -53,6 +53,8 @@ fn item(d: &Value) -> Value {
 
 /// The folder of the project an id names (a project whose folder is gone is not listed, as on the page).
 pub(crate) fn path_of(id: &str) -> Option<String> {
+    // (a project's further Bot is told its own id after a colon: `manager::seat_id`)
+    let id = id.split(':').next().unwrap_or("");
     projects::list().iter().filter_map(|p| p.str("path")).find(|p| project_id(p) == id.trim()).owned()
 }
 
@@ -72,11 +74,11 @@ const SAVED_MOST: usize = 200;
 fn chats_in(path: &str) -> Vec<Value> {
     let mut out: Vec<Value> = agents::agents()
         .iter()
-        .filter(|a| a.project().is_some_and(|p| projects::same(&p, path)))
+        .filter(|a| a.project().is_some_and(|p| projects::same(&p, path)) && !crate::manager::unused(&a.id))
         .map(|a| json!({"chatId": a.id, "title": a.name(), "link": chat_link(&a.id, &a.name()), "open": true}))
         .collect();
     let saved = agents::history();
-    for c in saved.iter().filter(|c| c.str("project").is_some_and(|p| projects::same(p, path))).take(SAVED_MOST) {
+    for c in saved.iter().filter(|c| c.str("project").is_some_and(|p| projects::same(p, path)) && !crate::manager::unused(c.text("id"))).take(SAVED_MOST) {
         let (id, title) = (c.text("id"), c.str("name").unwrap_or("Chat"));
         out.push(json!({"chatId": id, "title": title, "link": chat_link(id, title), "open": false}));
     }
@@ -218,25 +220,34 @@ fn update(call: &Call, args: &Object) -> Outcome {
 }
 
 fn delete(call: &Call, args: &Object) -> Outcome {
-    let path = found(args)?;
+    let id = text(args, "projectId").ok_or_else(|| invalid("Pass projectId."))?;
+    // (also one whose folder is gone, which no list shows)
+    let path = path_of(id).or_else(|| projects::saved_paths().into_iter().find(|p| project_id(p) == id.trim())).ok_or_else(not_found)?;
     let force = opt_bool(args, "force")?.unwrap_or(false);
     let caller = access::writing_caller(call.scope)?;
-    if agents::agents().iter().any(|a| a.id != caller.agent.id && a.project().is_some_and(|p| projects::same(&p, &path)) && a.is_working()) {
-        return Err(fail("thread_not_sendable", "A chat is working in this project. Stop it first."));
-    }
     if !force && !chats_in(&path).is_empty() {
-        return Err(invalid("This project has chats. Pass force: true to remove it anyway; its folder and chats stay."));
+        return Err(invalid("This project has chats. Pass force: true to delete it with them."));
     }
     let name = projects::describe(&path).text("name").to_string();
-    let card = CardSpec { title: "Remove project".into(), text: format!("Take {} off your projects. The folder and its chats stay.", quote(&name)), allow: "Remove it".into() };
+    let card = CardSpec { title: "Delete project".into(), text: format!("Delete {}: its folder with every file in it, its chats and its Bot.", quote(&name)), allow: "Delete it".into() };
     access::environment_gate(call, &caller, card, true)?;
-    // only off the list: the folder and its chats stay (never `projects::delete`)
-    projects::forget(&path);
     let id = project_id(&path);
     call.links(vec![project_chip(&id, &name)]);
-    events::projects_changed();
-    Ok(json!({"projectId": id, "removed": true}))
+    // a chat of the project goes with it, so its turn is let end first: it still tells the user what it did
+    if caller.agent.project().is_some_and(|p| projects::same(&p, &path)) {
+        let me = caller.agent.clone();
+        thread::spawn(move || {
+            let end = Instant::now() + LAST_WORDS;
+            while me.is_working() && Instant::now() < end { sleep(millis(200)); }
+            agents::delete_project(&path);
+        });
+        return Ok(json!({"projectId": id, "deleted": true, "note": "This chat is one of the project's: it is deleted with it as soon as your turn ends. Say so in a sentence and stop."}));
+    }
+    let files = agents::delete_project(&path);
+    Ok(json!({"projectId": id, "deleted": true, "files": files.said()}))
 }
+/// How long a chat that deletes its own project may still talk.
+const LAST_WORDS: Duration = secs(60);
 
 #[cfg(test)]
 mod tests {
@@ -256,10 +267,16 @@ mod tests {
         projects::describe(path)["name"].as_str().unwrap().to_string()
     }
 
+    /// Every project gets a Bot, whose chat these tests do not count.
+    fn without_its_bot(path: &str) {
+        if let Some(m) = crate::manager::of_project(path) { crate::manager::forget(path); crate::agents::remove_agent(&m.chat); }
+    }
+
     #[test]
     fn project_list_and_read() {
         let _serial = serial();
         let (id, path) = registered("list");
+        without_its_bot(&path);
         let a = caller(false);
         let mut all: Vec<Value> = Vec::new();
         let mut cursor = Value::Null;
@@ -287,6 +304,7 @@ mod tests {
     fn project_read_names_the_newest_chats_of_a_long_list() {
         let _serial = serial();
         let (id, path) = registered("many-chats");
+        without_its_bot(&path);
         let a = caller(false);
         let store = crate::chat_db::ChatDb::shared();
         let ids: Vec<String> = (0..205).map(|i| format!("c{i}-many")).collect();
@@ -319,27 +337,38 @@ mod tests {
     }
 
     #[test]
-    fn project_delete_always_asks_and_keeps_the_folder() {
+    fn project_delete_always_asks_and_takes_the_folder_and_the_chats() {
         let _serial = serial();
         let (id, path) = registered("delete");
         let a = caller(true);
-        // a chat in it makes it nonempty
+        // a chat in it makes it nonempty; that it works is no reason to keep the project
         let other = crate::app_mcp::test_chat("claude");
         assert!(other.set_project(&path));
-        let (code, msg) = err(&call(&a, "project_delete", json!({"projectId": id})));
-        assert_eq!((code.as_str(), msg.as_str()), ("invalid_request", "This project has chats. Pass force: true to remove it anyway; its folder and chats stay."));
         other.set_running_for_test(true);
-        assert_eq!(err(&call(&a, "project_delete", json!({"projectId": id, "force": true}))).0, "thread_not_sendable");
-        other.set_running_for_test(false);
+        let (code, msg) = err(&call(&a, "project_delete", json!({"projectId": id})));
+        assert_eq!((code.as_str(), msg.as_str()), ("invalid_request", "This project has chats. Pass force: true to delete it with them."));
+        let card = answer_card(&a, false);
+        assert_eq!(err(&call(&a, "project_delete", json!({"projectId": id, "force": true}))).0, "declined");
+        card.join().unwrap();
+        assert!(projects::known(&path) && std::path::Path::new(&path).is_dir() && other.is_working(), "nothing happens before the yes");
         let card = answer_card(&a, true);
         let got = ok(&call(&a, "project_delete", json!({"projectId": id, "force": true})));
-        assert_eq!(got, json!({"projectId": id, "removed": true}));
+        assert_eq!((got["projectId"].as_str(), got["deleted"].as_bool(), got["files"].as_str()), (Some(id.as_str()), Some(true), Some("Its files are in the Trash for 7 days.")));
         let card = card.join().unwrap();
-        assert_eq!((card["title"].as_str(), card["allow"].as_str()), (Some("Remove project"), Some("Remove it")));
-        assert!(!projects::known(&path));
-        assert!(std::path::Path::new(&path).is_dir(), "the folder stays");
-        crate::app_mcp::drop_chat(&other);
-        crate::app_mcp::drop_chat(&a);
+        assert_eq!((card["title"].as_str(), card["allow"].as_str()), (Some("Delete project"), Some("Delete it")));
+        assert!(!projects::known(&path) && !std::path::Path::new(&path).exists() && crate::agents::get(&other.id).is_none());
+        // one whose folder is gone, asked for by a chat of its own: it goes once that chat's turn is over
+        let (id, path) = registered("delete-own");
+        std::fs::remove_dir_all(&path).unwrap();
+        a.set_running_for_test(false);
+        assert!(a.set_project(&path));
+        a.set_running_for_test(true);
+        let card = answer_card(&a, true);
+        assert_eq!(ok(&call(&a, "project_delete", json!({"projectId": id, "force": true})))["deleted"], true);
+        card.join().unwrap();
+        assert!(projects::known(&path) && crate::agents::get(&a.id).is_some());
+        a.set_running_for_test(false);
+        until("the project and its chat to go", || !projects::known(&path) && crate::agents::get(&a.id).is_none());
     }
 
     #[test]

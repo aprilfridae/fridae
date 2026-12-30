@@ -1,7 +1,7 @@
 """Paths, atomic file I/O, write-confinement, and lock-file helpers for rbxkit."""
 import contextlib, json, os, re, sys, time
 
-VERSION = "3.0.36"
+VERSION = "3.0.40"
 UPDATE_REPO = "aprilfridae/fridae"
 FORMER_REPO = "aprilfridae/fridae-studios"
 UPDATE_PUBKEY = ""
@@ -21,6 +21,10 @@ BIBLE, OLD_BIBLE = "PROJECT.md", "GAME.md"
 STUDIO_HERE = sys.platform in ("win32", "darwin")
 NO_STUDIO_HERE = ("Roblox Studio isn't available on Linux. Everything that doesn't need Studio "
                   "(projects, chats, Rojo files, Blender, textures, promos) still works.")
+
+def is_manager():
+    """Whether this chat is a project's manager's: the user talks to it, and it hands the work out."""
+    return (os.environ.get("RBXKIT_AGENT_ROLE") or "").strip() == "manager"
 
 def plugin_enabled(name, option=None):
     """Read the host's atomic snapshot on each call, including in kept MCP workers."""

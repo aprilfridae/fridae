@@ -15,11 +15,39 @@ fn two_turns() -> Vec<Value> {
 }
 
 #[test]
+fn a_step_that_printed_nothing_is_still_said_to_be_over() {
+    let a = Agent::detached_for_test("c-step-over", None);
+    let line = json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": ""}]}}).to_string() + "\n";
+    a.consume(line.as_bytes(), "claude", &Mutex::new((std::time::Instant::now(), false, false)), || {});
+    let log = a.st.lock().unwrap().log.clone();
+    let out = log.iter().find(|e| e["kind"] == "tool_out").expect("its end");
+    assert_eq!((out["call"].as_str(), out["tail"].as_str(), out["error"].as_bool()), (Some("t1"), Some(""), Some(false)));
+}
+
+#[test]
+fn a_page_that_loads_inside_a_turn_is_told_how_long_it_has_run() {
+    let a = Agent::new("c-clock".into(), "Clock");
+    a.lock().phase = TurnPhase::Running;
+    a.put("busy", json!({"value": true}));
+    a.lock().busy_since -= 90.0;
+    a.put("busy", json!({"value": true}));
+    let events = a.page_snapshot(true)["events"].as_array().unwrap().clone();
+    let busy = events.iter().find(|e| e["kind"] == "busy").unwrap();
+    assert!((90.0..95.0).contains(&busy["elapsed"].as_f64().unwrap()), "a second `busy` goes on counting");
+    a.put_done();
+    assert!(a.busy_for().is_none());
+}
+
+#[test]
 fn a_step_says_what_it_was_asked_and_the_end_of_what_it_printed() {
     assert_eq!(step_detail(&json!({"command": "  git status  ", "description": "x"})).as_deref(), Some("git status"));
     assert_eq!(step_detail(&json!({"file_path": "/a/b.rs"})).as_deref(), Some("/a/b.rs"));
     assert_eq!(step_detail(&json!({"command": ["git", "log"]})).as_deref(), Some("git log"));
     assert_eq!(step_detail(&json!({"todos": []})), None);
+    let said = |input: Value| step_event("Bash", &input, false, None).unwrap()["say"].as_str().map(str::to_string);
+    assert_eq!(said(json!({"command": "cargo test", "description": "Run the tests.\nAll of them"})).as_deref(), Some("Run the tests"));
+    assert_eq!(said(json!({"command": "cargo test"})), None, "only the AI's own words");
+    assert_eq!(said(json!({"command": "ls", "description": "  "})), None);
     assert_eq!(step_detail(&Value::Null), None);
     let long = "x".repeat(STEP_DETAIL_MOST + 50);
     assert_eq!(step_detail(&json!({"command": long})).unwrap().chars().count(), STEP_DETAIL_MOST + 1, "cut, with …");
@@ -482,7 +510,7 @@ fn claudes_and_opencodes_tool_server_gets_no_budget() {
     }
     // Claude's launch hands the entry on as it is, and OpenCode's server is given `send`'s own
     let servers = test_servers(true);
-    let launch = ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None });
+    let launch = ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None, manager: false });
     assert!(!launch.key().contains("RBXKIT_CALL_BUDGET") && !launch.key().contains("FRIDAE_TOOL_JOBS"));
     assert_eq!((crate::caps::call_budget("claude", true), crate::caps::call_budget("opencode", false)), (None, None));
     // and only agents on an AI that cuts calls off are told what "not finished yet" means
@@ -679,10 +707,10 @@ fn only_a_roblox_project_gets_studio_and_the_roblox_tools() {
     let dir = paths::test_dir("servers-roblox");
     fs::create_dir_all(&dir).unwrap();
     let p = dir.display().to_string();
-    assert_eq!(mcp_servers("c-1", "Chat", Some(&p), None)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "0", "an empty folder is not Roblox");
+    assert_eq!(mcp_servers("c-1", "Chat", Some(&p), None, false)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "0", "an empty folder is not Roblox");
     fs::write(dir.join("default.project.json"), "{}").unwrap();
-    assert_eq!(mcp_servers("c-1", "Chat", Some(&p), None)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "1", "a Rojo project is");
-    assert_eq!(mcp_servers("c-1", "Chat", None, None)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "0");
+    assert_eq!(mcp_servers("c-1", "Chat", Some(&p), None, false)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "1", "a Rojo project is");
+    assert_eq!(mcp_servers("c-1", "Chat", None, None, false)["rbxkit"]["env"]["RBXKIT_ROBLOX"], "0");
 }
 
 #[test]
@@ -937,7 +965,7 @@ fn claude_may_not_read_where_a_sign_in_or_a_key_is_kept() {
     assert_eq!(claude_rule("Read", r"C:\Users\a\AppData\Fridae Studios\github", true, true), "Read(//c/Users/a/AppData/Fridae Studios/github/**)");
     // and they reach Claude Code as deny rules (held in bypass mode too)
     let servers = json!({});
-    let s = ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &denied, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None };
+    let s = ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &denied, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None, manager: false };
     let args: Vec<String> = ClaudeLaunch::new(&s).args.iter().map(|a| a.to_string_lossy().to_string()).collect();
     let at = args.iter().position(|a| a == "--disallowedTools").unwrap();
     assert!(args[at..].contains(&claude_rule("Read", &crate::github::folder().display().to_string(), true, cfg!(windows))));
@@ -1067,6 +1095,26 @@ fn a_child_that_ignores_term_and_holds_the_error_output_neither_survives_nor_kee
         thread::sleep(Duration::from_millis(100));
     }
     assert!(gone(pid.trim()), "the child that ignored SIGTERM was killed");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_spent_plan_ends_cursors_turn_while_a_server_it_started_still_runs() {
+    // as measured on 2026-12-26 (Cursor CLI 2026.12.23): the refusal is on its error output at once, and it then stays
+    // for as long as a test server from one of its commands does
+    let _held = paths::ALLOWED_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = Command::new("sh");
+    c.args(["-c", "echo 'ActionRequiredError: Weekly usage limit reached. It resets in 1 day.' >&2; sleep 60 & wait"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    paths::own_group(&mut c);
+    let child = c.start().unwrap();
+    let a = Agent::detached_for_test("spent", None);
+    let tp = a.set_turn_pid_for_test(child.id());
+    let t = std::time::Instant::now();
+    let reader = { let a = a.clone(); thread::spawn(move || a.read(child, "cursor", tp, 0.0)) };
+    while !reader.is_finished() && t.elapsed() < Duration::from_secs(20) { thread::sleep(Duration::from_millis(50)); }
+    assert!(reader.is_finished(), "the turn ended");
+    assert!(a.st.lock().unwrap().phase != TurnPhase::Running, "and the chat is not busy");
+    assert_eq!(a.last_error(), "Weekly usage limit reached. It resets in 1 day.");
 }
 
 #[cfg(unix)]
@@ -1414,14 +1462,14 @@ fn a_chat_moves_to_another_computer_whole_and_is_put_away_here() {
     }
     assert_eq!(b.name(), "Moving: castle gates");
 
-    moved_away(&old, "").expect("put away");
+    moved_away(&old, "", None).expect("put away");
     assert!(get(&old).is_none(), "closed where it was");
     assert!(crate::chat_db::ChatDb::shared().exists_in_state(&old, "moved"), "kept, not deleted");
     assert!(!chat_exists(&old));
     assert!(history().iter().all(|c| c["id"] != old.as_str()) && deleted().iter().all(|c| c["id"] != old.as_str()), "and in neither list");
     // moved on again once its id is free there: the same id, so it keeps its place in the list
     let out = move_out(&id, "").unwrap();
-    moved_away(&id, "").unwrap();
+    moved_away(&id, "", None).unwrap();
     assert_eq!(move_in(&out, None, "Desktop", "").unwrap(), id, "the same chat, under its own id");
     assert!(get(&id).is_some());
     remove_agent(&id);
@@ -1473,7 +1521,7 @@ fn a_moving_chat_takes_its_pictures_and_attached_files_along() {
     assert!(note.contains(&att.join(&renamed).display().to_string()) && note.contains(&att.join("mv-test-photo.png").display().to_string()), "{note}");
     drop(st);
     remove_agent(&id);
-    moved_away(&a.id, "").ok();
+    moved_away(&a.id, "", None).ok();
     for f in ["mv-test-photo.png", "mv-test-notes.txt", renamed.as_str()] {
         let _ = fs::remove_file(att.join(f));
     }
@@ -1661,6 +1709,55 @@ fn chat_on_first(id: &str) -> Arc<Agent> {
     st.account = 1;
     drop(st);
     a
+}
+
+// ---------------------------------------------------------------------- a job of a project's Bot that asks the user
+
+/// A turn's end after `text`, as an AI's own process reports it.
+fn turn_ends_with(a: &Arc<Agent>, text: &str) {
+    a.put("text", json!({"text": text}));
+    a.after_turn("claude", TurnEnd { got_result: true, ..TurnEnd::default() }, "", Some((true, 0)), false);
+}
+fn asks_paddle(a: &Agent) {
+    a.put_question(json!({"card": "q1", "question": "Stripe or Paddle?", "options": [{"label": "Stripe"}, {"label": "Paddle"}], "other": true, "state": "open"})).unwrap();
+}
+
+#[test]
+fn a_job_with_an_open_question_is_not_done_whatever_its_last_line_says() {
+    use crate::manager::{NEEDS, WAITING, tests::Rig};
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = Rig::new("asked-done");
+    let a = r.start("Payments", &[]);
+    let b = r.start("Checkout page", &[&a.id]);
+    let chat = get(&a.chat).unwrap();
+    for last in ["I need to know one thing.\nSTATUS: DONE", "I need to know one thing.", "STATUS: NEEDS YOU: something else"] {
+        if chat.open_question().is_none() { asks_paddle(&chat); }
+        turn_ends_with(&chat, last);
+        assert_eq!((r.job(&a.id).state.as_str(), r.job(&a.id).note.as_str()), (NEEDS, "Stripe or Paddle?"), "{last}");
+        // the Bot looks at it and ends its turn: nothing that comes after may start
+        crate::manager::chat_ended(&r.chat, &crate::alerts::Outcome::Done, "It asks you something.");
+        assert!(r.job(&b.id).state == WAITING && !r.job(&a.id).checked, "{last}");
+    }
+    // answered, "done" is done again
+    chat.set_question("q1", "answered", json!({"answer": "Stripe"}));
+    turn_ends_with(&chat, "Stripe is in.\nSTATUS: DONE");
+    assert_eq!(r.job(&a.id).state, crate::manager::DONE);
+}
+
+#[test]
+fn a_job_that_hit_its_plans_limit_says_so() {
+    use crate::manager::{FAILED, tests::Rig};
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = Rig::new("used-up");
+    let j = r.start("Search page", &[]);
+    let chat = get(&j.chat).unwrap();
+    chat.lock().accounts_for_test = Some(crate::accounts::StandIn::default());
+    let mut t = TurnEnd { got_result: true, ..TurnEnd::default() };
+    chat.record_result_failure("claude", "You've hit your weekly limit \u{b7} resets Friday 9am", &mut t);
+    let stopped = chat.turn_over_at("claude", &t);
+    chat.after_turn("claude", t, "", Some((false, 1)), stopped);
+    assert_eq!(r.job(&j.id).state, FAILED, "it does not look busy");
+    assert!(r.job(&j.id).note.contains("weekly limit"), "{}", r.job(&j.id).note);
 }
 
 /// A turn's end as Claude Code reports its plan's limit: a result that is an error, in the tool's own words.
@@ -2181,7 +2278,7 @@ fn a_chat_in_its_own_worktree_works_in_its_copy_until_it_is_deleted_or_moved() {
     assert_eq!(a.work_folder().as_deref(), Some(here.as_str()), "its AI works in the copy");
     assert_eq!(Writer::of(&a.lock()).folder, Some(PathBuf::from(&here)), "Claude runs there and finds its sessions there");
     assert_eq!(a.project().as_deref(), Some(project.as_str()), "and the chat stays in the project: its board, notes and rules");
-    let prompt = a.build_turn_prompt("claude", "", Some(&project), None, None, None, &mut json!({}), Path::new(&here), false);
+    let prompt = a.build_turn_prompt("claude", "", Some(&project), None, None, None, &mut json!({}), Path::new(&here), false, false);
     assert!(prompt.contains(&format!("Its folder is your working directory: {here}")), "{prompt}");
     assert!(prompt.contains("THIS CHAT HAS ITS OWN GIT WORKTREE") && prompt.contains("`fridae/make-the-shop-cheaper`"));
     assert_eq!(a.tree_api("status")["status"]["branch"], "fridae/make-the-shop-cheaper");
@@ -2898,35 +2995,70 @@ fn a_chat_not_started_yet_just_changes_project_and_a_helper_never_moves() {
     assert!(h.move_to_project(&to).is_err());
 }
 
+/// A project of a test in a folder of its own.
+fn project_for(test: &str, name: &str) -> (PathBuf, String) {
+    let dir = paths::test_dir(test).join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notes.txt"), "x").unwrap();
+    let path = dir.display().to_string();
+    crate::projects::add_with_git(&path, Some("plain"), false).unwrap();
+    (dir, path)
+}
+fn chat_in(path: &str) -> Arc<Agent> {
+    let a = new_agent(None);
+    a.st.lock().unwrap().project = Some(path.to_string());
+    a.put("user", json!({"text": "Make a door"}));
+    a
+}
+
 #[test]
-fn deleting_a_project_closes_its_open_chats_as_the_user_would_and_leaves_the_others() {
-    let dir = paths::test_dir("deleted-project").join("Castle");
-    let other_dir = paths::test_dir("deleted-project").join("Lake");
-    for d in [&dir, &other_dir] {
-        std::fs::create_dir_all(d).unwrap();
-    }
-    let (path, other_path) = (dir.display().to_string(), other_dir.display().to_string());
-    crate::projects::add(&path, Some("plain")).unwrap();
-    let chat_in = |p: &str| {
-        let a = new_agent(None);
-        a.st.lock().unwrap().project = Some(p.to_string());
-        a.put("user", json!({"text": "Make a door"}));
-        a
-    };
-    let (one, two, other) = (chat_in(&path), chat_in(&path), chat_in(&other_path));
-    let open = |a: &Arc<Agent>| agents().iter().any(|b| b.id == a.id);
-    // one of its chats working: nothing happens
+fn deleting_a_project_takes_its_chats_and_its_folder_and_leaves_the_others() {
+    let ((dir, path), (other_dir, other_path)) = (project_for("deleted-project", "Castle"), project_for("deleted-project", "Lake"));
+    let (one, two, other, closed) = (chat_in(&path), chat_in(&path), chat_in(&other_path), chat_in(&path));
+    remove_agent(&closed.id);
+    assert!(chat_exists(&closed.id));
+    // one of its chats works, and has more to do: it is stopped, and no reason to keep the project
     one.st.lock().unwrap().phase = TurnPhase::Running;
-    assert!(delete_project(&path, false).is_err());
-    assert!(open(&one) && open(&two));
-    one.st.lock().unwrap().phase = TurnPhase::Idle;
-    // both idle: the project goes, and its two chats close; the other project's chat stays open
-    delete_project(&path, false).unwrap();
-    assert!(!open(&one) && !open(&two) && open(&other));
-    assert!(one.st.lock().unwrap().closed && two.st.lock().unwrap().closed && !other.st.lock().unwrap().closed);
-    // as a chat the user closed: its log is kept among the saved chats
-    assert!(chat_exists(&one.id));
+    one.queue_first("and a window", Ask::default());
+    assert_eq!(delete_project(&path), projects::Files::Week);
+    assert!(!dir.exists() && other_dir.exists() && !projects::known(&path) && projects::known(&other_path));
+    for a in [&one, &two, &closed] {
+        assert!(get(&a.id).is_none() && !chat_exists(&a.id), "gone from the open and the saved ones");
+        assert!(crate::chat_db::ChatDb::shared().list_summaries("deleted", &[], None).iter().any(|c| c["id"] == a.id.as_str()), "as a chat the user deleted: it can be put back");
+    }
+    assert!(get(&other.id).is_some());
+    // again, as a second window or a slow answer would ask: that is no error
+    assert_eq!(delete_project(&path), projects::Files::None);
     remove_agent(&other.id);
+    projects::forget(&other_path);
+}
+
+#[test]
+fn a_project_without_its_folder_is_taken_off_the_list_with_its_chats() {
+    let (dir, path) = project_for("folder-gone", "Moved");
+    let a = chat_in(&path);
+    std::fs::rename(&dir, dir.with_file_name("Elsewhere")).unwrap();
+    let files = delete_project(&path);
+    assert_eq!((files.said().as_str(), files), ("Its folder was not there any more.", projects::Files::None));
+    assert!(!projects::known(&path) && get(&a.id).is_none() && dir.with_file_name("Elsewhere").is_dir());
+}
+
+#[test]
+fn a_deleted_projects_worktrees_go_with_it() {
+    let (dir, path) = project_for("deleted-trees", "Repo");
+    let git = |at: &Path, args: &[&str]| assert!(projects::git_in(at, args).0, "{args:?}");
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "one"]);
+    let mk = |id: &str| crate::chat_tree::create_using(&dir, id, "git").unwrap();
+    let (one, two) = (mk("c1-gone"), mk("c2-gone"));
+    let (a, b) = (chat_in(&path), chat_in(&path));
+    a.st.lock().unwrap().tree = Some(one.clone());
+    b.st.lock().unwrap().tree = Some(two.clone());
+    // one that git no longer knows (its repository was made anew) goes too
+    std::fs::write(Path::new(&two.path).join(".git"), "gitdir: /nowhere").unwrap();
+    assert_eq!(delete_project(&path), projects::Files::Week);
+    assert!(!Path::new(&one.path).exists() && !Path::new(&two.path).exists() && !dir.exists());
 }
 
 #[test]
@@ -2943,8 +3075,43 @@ fn a_turn_that_failed_as_signed_out_carries_the_ai_for_its_sign_in_button() {
     a.put_failure("cursor", "Cursor could not run this message.");
     assert_eq!((last(&a)["text"].as_str(), last(&a).get("sign_in")), (Some("Cursor could not run this message."), None));
     // OpenCode's sign-in is Fridae's own, with its own lines and its own button
-    a.put_failure("opencode", "Fridae's OpenCode is not signed in. Open Setup, Connections, press Sign in, then send your message again.");
+    a.put_failure("opencode", &opencode::explain("Error: Unauthorized", false).unwrap());
+    assert_eq!(last(&a)["sign_in"].as_str(), Some("opencode"));
+    a.put_failure("opencode", "OpenCode stopped with an error.");
     assert_eq!(last(&a).get("sign_in"), None);
+    // ChatGPT's, whichever way Codex says it, never sends anyone to a terminal
+    for said in [codex::explain("Not logged in").unwrap(), "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header", "Your access token could not be refreshed. Please log out and sign in again."] {
+        a.put_failure("chatgpt", said);
+        assert_eq!((last(&a)["text"].as_str(), last(&a)["sign_in"].as_str()), (Some("ChatGPT is not signed in. Sign in, then send your message again."), Some("chatgpt")), "{said}");
+    }
+    remove_agent(&a.id);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sign_in_that_ran_out_starts_again_on_one_press() {
+    use crate::signin;
+    let _one = signin::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // the tool still has the old sign-in on its disk and calls that signed in; the service has just refused it
+    let here = signin::Answer { known: signin::Known::In(Some("me@example.com".into())), ..Default::default() };
+    *signin::STAND_IN.lock().unwrap() = Some(signin::StandIn { status: [("claude", here)].into(), login: Some("sleep 60".into()), ..Default::default() });
+    signin::forget("claude");
+    signin::check("claude", true);
+    let state = || signin::login_state("claude");
+    let until = Instant::now() + Duration::from_secs(10);
+    while state()["state"] != "in" && Instant::now() < until { sleep(millis(20)); }
+    assert_eq!(signin::login_start("claude", false, false)["confirm"], true, "a sign-in that works is asked about first");
+    let a = new_agent(Some("claude"));
+    a.put_failure("claude", "Not logged in \u{b7} Please run /login");
+    assert_eq!(state()["expired"], true, "the page can say so: {}", state());
+    let started = signin::login_start("claude", false, false);
+    assert_eq!((started["ok"].as_bool(), started["login"]["state"].as_str()), (Some(true), Some("waiting")), "{started}");
+    signin::shut_down();
+    // a turn that goes well again (signed in from a terminal, say) takes it back
+    signin::turn_went_well("claude");
+    assert_eq!(state().get("expired"), None);
+    signin::forget("claude");
+    *signin::STAND_IN.lock().unwrap() = None;
     remove_agent(&a.id);
 }
 
@@ -2980,7 +3147,7 @@ fn with_toolbox<T>(url: &str, f: impl FnOnce() -> T) -> T {
 
 fn toolbox_claude_launch() -> ClaudeLaunch {
     let servers = json!({"rbxkit": {"command": "python", "args": ["mcp.py"]}});
-    ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None })
+    ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None, manager: false })
 }
 
 /// Windows takes at most 32,767 characters on a command line, and a Studio turn's instructions with the overnight
@@ -3003,7 +3170,7 @@ fn claudes_instructions_go_in_a_file_never_on_the_command_line() {
 }
 
 fn wire(raw: &str, deferred: bool) -> crate::app_mcp::Wire {
-    crate::app_mcp::Wire { url: "http://127.0.0.1:4567/mcp".into(), raw: raw.into(), deferred }
+    crate::app_mcp::Wire { url: "http://127.0.0.1:4567/mcp".into(), raw: raw.into(), deferred, manager: false }
 }
 
 #[test]
@@ -3929,6 +4096,28 @@ fn a_steer_claude_never_read_goes_first_when_its_turn_ends() {
 }
 
 #[test]
+fn a_chat_does_not_go_on_with_the_sign_in_from_before() {
+    // the account's name is this test's own, so no other test's chats are touched
+    let chat = |account: Option<&str>, phase: TurnPhase| {
+        let a = steerable_chat("Kept open");
+        let live = waiting_process();
+        let mut st = a.st.lock().unwrap();
+        (st.live, st.ai, st.account_name, st.phase) = (Some(live), Some("claude".into()), account.map(str::to_string), phase);
+        drop(st);
+        a
+    };
+    let (kept, runs, other) = (chat(Some("claude-2-anew"), TurnPhase::Idle), chat(Some("claude-2-anew"), TurnPhase::Running), chat(Some("claude-2-else"), TurnPhase::Idle));
+    signed_in_again("claude", Some("claude-2-anew"));
+    let has = |a: &Arc<Agent>| a.st.lock().unwrap().live.is_some();
+    assert!(!has(&kept), "its next message starts a process that reads the new sign-in");
+    assert!(has(&runs) && has(&other), "a running turn, and another account's chat, are left alone");
+    for a in [kept, runs, other] {
+        a.st.lock().unwrap().phase = TurnPhase::Idle;
+        remove_agent(&a.id.clone());
+    }
+}
+
+#[test]
 fn a_steer_given_back_keeps_the_options_it_was_sent_with() {
     let a = steerable_chat("Steered with options");
     a.st.lock().unwrap().unread_steers = vec![("s-1".into(), "Use blue".into(), Ask { full: true, model: Some("opus".into()), ..Default::default() })];
@@ -4675,6 +4864,7 @@ fn spent_current_account_switches_proactively_and_chat_rename_keeps_gemini_key()
         home: &dir,
         data_dir: None,
         home_env: None,
+        manager: false,
     });
     assert_eq!(make(&s1).key(), make(&s2).key(), "renaming a chat must keep its kept Gemini ACP process alive");
 }
@@ -4689,7 +4879,7 @@ fn moved_away_roundtrip_and_bus_order_prevent_saved_duplicates() {
 
     let out1 = move_out(&id, "").unwrap();
     let mark = BUS.cursor();
-    moved_away(&id, "").unwrap();
+    moved_away(&id, "", None).unwrap();
     assert!(!chat_exists(&id), "chat must already be moved before agent_removed");
     assert!(history().iter().all(|c| c["id"] != id.as_str()), "history() must not see moved chat");
     let evs = BUS.after(mark, 0.0);
@@ -4699,7 +4889,7 @@ fn moved_away_roundtrip_and_bus_order_prevent_saved_duplicates() {
     let id2 = move_in(&out1, None, "Server", "").unwrap();
     assert_eq!(id2, id);
     let mark2 = BUS.cursor();
-    moved_away(&id2, "").unwrap();
+    moved_away(&id2, "", None).unwrap();
     assert!(!chat_exists(&id2));
     assert!(crate::chat_db::ChatDb::shared().exists_in_state(&id2, "moved"));
     assert!(BUS.after(mark2, 0.0).iter().any(|e| e["kind"] == "agent_removed" && e["agent"] == id2.as_str()));
@@ -4919,4 +5109,260 @@ fn jj_fork_requires_a_separate_workspace_and_hands_over_the_snapshot() {
     assert!(note.contains("jj workspace") && !note.contains("git worktree"));
     assert_eq!(fs::read_to_string(dir.join("file")).unwrap(), "original");
     remove_agent(&a.id);
+}
+
+#[test]
+fn settled_chats_go_for_good_after_their_time_and_no_others() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let store = crate::chat_db::ChatDb::shared();
+    let config = crate::carry::claude_config(None, false).unwrap().join("projects").join("-sweep");
+    fs::create_dir_all(&config).unwrap();
+    let make = |name: &str| {
+        let a = new_agent(Some("claude"));
+        a.rename(name);
+        a.add_user_event_for_test("hello");
+        let s = format!("5e771ed0-0000-4000-8000-{}", paths::random_hex(6));
+        a.lock().session = Some(s.clone());
+        a.save();
+        fs::write(config.join(format!("{s}.jsonl")), "{}").unwrap();
+        (a, s)
+    };
+    let log = |s: &str| config.join(format!("{s}.jsonl")).is_file();
+    let ((old, os), (open, ps), (pinned, ns), (kept, ks), (twin, _)) = (make("old"), make("open"), make("pinned"), make("archived"), make("twin"));
+    // two chats that go on in one conversation: the one that stays needs it
+    twin.lock().session = Some(ps.clone());
+    twin.save();
+    for a in [&old, &pinned, &kept, &twin] { remove_agent(&a.id); }
+    assert!(set_pinned(&pinned.id, true) && store.update_field(&kept.id, "archived", &json!(true)));
+    let day = 86_400.0;
+    assert_eq!(sweep_settled(paths::now_secs() + 400.0 * day, 0), 0, "kept for ever until the user says otherwise");
+    assert!(sweep_settled(paths::now_secs() + 0.9 * day, 1) == 0 && chat_exists(&old.id), "not before its day is over");
+    assert!(sweep_settled(paths::now_secs() + 1.1 * day, 1) >= 2);
+    for a in [&old, &twin] { assert!(!chat_exists(&a.id) && !restore_chat(&a.id), "gone, not among the deleted ones"); }
+    assert!(!log(&os) && log(&ps) && log(&ns) && log(&ks), "its AI's copy goes with it, and nobody else's");
+    assert!(get(&open.id).is_some() && chat_exists(&pinned.id) && chat_exists(&kept.id));
+    for id in [&open.id, &pinned.id, &kept.id] { delete_chat(id); store.purge_chat(id); }
+    let _ = fs::remove_dir_all(&config);
+}
+
+#[test]
+fn restored_open_chats_keep_their_updated_timestamp_instead_of_zero() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let store = crate::chat_db::ChatDb::shared();
+    let make = |name: &str, ts: f64| {
+        let a = new_agent(Some("claude"));
+        a.rename(name);
+        a.add_user_event_for_test("hello");
+        a.save();
+        let id = a.id.clone();
+        remove_agent(&id);
+        let (mut rec, _, _) = store.read_outline(&id).unwrap();
+        rec.updated = ts;
+        store.save_chat(&rec, &[json!({"kind": "user", "text": "hello"})], 0).unwrap();
+        id
+    };
+    let older_id = make("Older open", 1_700_000_100.0);
+    let newer_id = make("Newer open", 1_700_000_900.0);
+
+    let older = open_chat_inner(&older_id, true, true).expect("restore older");
+    let newer = open_chat_inner(&newer_id, true, true).expect("restore newer");
+    assert_eq!(older.last_activity(), 1_700_000_100.0, "restored open chat must not reset updatedAt to 0");
+    assert_eq!(newer.last_activity(), 1_700_000_900.0);
+    assert!(newer.last_activity() > older.last_activity());
+
+    // Also verify reopening a closed chat (restoring = false) preserves its saved timestamp.
+    let reopen_id = make("Reopened", 1_700_000_500.0);
+    let reopened = open_chat(&reopen_id).expect("reopen saved");
+    assert_eq!(reopened.last_activity(), 1_700_000_500.0);
+
+    for id in [&older_id, &newer_id, &reopen_id] { delete_chat(id); store.purge_chat(id); }
+}
+
+#[test]
+fn title_lock_and_auto_title_metadata_survive_reopen() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let store = crate::chat_db::ChatDb::shared();
+
+    // Auto-titled chat stays unlocked and remembers auto_titled + title_turn across restart.
+    let auto_chat = new_agent(Some("claude"));
+    let auto_id = auto_chat.id.clone();
+    auto_chat.add_user_event_for_test("fix the stats overflow glitch");
+    assert!(auto_chat.apply_auto_title("Fix Stats overflow glitch", 2, true));
+    auto_chat.save();
+    remove_agent(&auto_id);
+
+    let restored_auto = open_chat_inner(&auto_id, true, true).expect("restore auto chat");
+    let st_auto = restored_auto.title_state();
+    assert_eq!(restored_auto.name(), "Fix Stats overflow glitch");
+    assert!(st_auto.eligible, "auto-titled chat remains eligible for future updates");
+    assert!(st_auto.auto_titled);
+    assert_eq!(st_auto.title_turn, 2);
+
+    // Manually renamed chat stays locked across restart.
+    assert!(restored_auto.rename("User pinned title"));
+    restored_auto.save();
+    remove_agent(&auto_id);
+
+    let restored_locked = open_chat_inner(&auto_id, true, true).expect("restore locked chat");
+    assert_eq!(restored_locked.name(), "User pinned title");
+    assert!(!restored_locked.title_state().eligible, "manual rename must stay locked after restart");
+    assert!(!restored_locked.apply_auto_title("Should not overwrite", 3, true));
+    assert_eq!(restored_locked.name(), "User pinned title");
+
+    delete_chat(&auto_id);
+    store.purge_chat(&auto_id);
+}
+
+// ------------------------------------------------------------------------------------------ a project's manager
+
+/// One launch of a manager's chat on `ai`, and then one of the same chat once it is an ordinary one again.
+fn as_manager_and_after(ai: &str) -> (Arc<Agent>, LaunchForTest, LaunchForTest) {
+    let r = crate::manager::tests::Rig::new(&format!("launch-{ai}"));
+    let a = get(&r.chat).unwrap();
+    a.st.lock().unwrap().ai = Some(ai.into());
+    let its = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Edit the README yourself")).remove(0);
+    // (as its AI would have said: this is the conversation from now on)
+    { let mut st = a.st.lock().unwrap(); st.phase = TurnPhase::Idle; st.session = Some("s-its".into()); }
+    a.put("text", json!({"text": "Handed out."}));
+    a.put("done", json!({}));
+    crate::manager::turn_off(&r.project);
+    let after = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Now you do it")).remove(0);
+    (a, its, after)
+}
+
+#[test]
+fn a_manager_has_no_hands_on_any_ai_and_gets_them_back_when_it_is_none() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let pair = |args: &[String], a: &str, b: &str| args.windows(2).any(|w| w[0] == a && w[1] == b);
+    for ai in ["claude", "chatgpt", "gemini", "cursor"] {
+        let (a, its, after) = as_manager_and_after(ai);
+        let (on, off) = (&its.3, &after.3);
+        match ai {
+            "claude" => {
+                assert!(pair(on, "--tools", "Read,Glob,Grep,WebSearch,WebFetch"), "{on:?}");
+                let allowed = |args: &[String]| -> Vec<String> { args.iter().skip_while(|x| *x != "--allowedTools").skip(1).take_while(|x| !x.starts_with("--")).cloned().collect() };
+                assert_eq!(allowed(on), ["mcp__fridae", "mcp__rbxkit", "Read", "Glob", "Grep", "WebSearch", "WebFetch"]);
+                assert_eq!(env_of(&its, "ENABLE_CLAUDEAI_MCP_SERVERS"), Some(Some("false".into())));
+                assert!(!off.contains(&"--tools".to_string()) && allowed(off).contains(&"Write".to_string()) && env_of(&after, "ENABLE_CLAUDEAI_MCP_SERVERS").is_none());
+            }
+            "chatgpt" => {
+                assert!(pair(on, "--disable", "shell_tool") && pair(on, "-c", "sandbox_mode=\"read-only\"") && !on.iter().any(|x| x.contains("bypass")), "{on:?}");
+                assert!(!off.contains(&"--disable".to_string()) && off.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
+                let told = |l: &LaunchForTest| l.3.iter().any(|x| x.starts_with("developer_instructions=") && x.contains("worktree_swarm"));
+                assert!(!told(&its) && told(&after));
+            }
+            "gemini" => {
+                assert!(pair(on, "--agent", "fridae-manager") && !on.contains(&"--dangerously-skip-permissions".to_string()), "{on:?}");
+                assert!(!off.contains(&"--agent".to_string()) && off.contains(&"--dangerously-skip-permissions".to_string()));
+            }
+            _ => {
+                let folder = |l: &LaunchForTest| env_of(l, "CURSOR_CONFIG_DIR").flatten().unwrap();
+                assert!(folder(&its).ends_with("config-manager") && folder(&after).ends_with("config"));
+            }
+        }
+        if ai != "cursor" { assert_ne!(its.0, after.0, "{ai}: a process that is kept is not used for the other"); }
+        // what it is told, with every message once more
+        if ai != "claude" { assert!(its.4.contains("YOU ARE THIS PROJECT'S MANAGER") && !its.4.contains("FULL AUTO IS ON"), "{ai}"); }
+        assert!(its.4.contains("Edit the README yourself") && its.4.contains("[You are this project's manager:"), "{ai}: {}", its.4);
+        assert!(!after.4.contains("[You are this project's manager:"), "{ai}: {}", after.4);
+        // it goes on where a conversation can change, and else in a new one that is handed the talk
+        let st = a.st.lock().unwrap();
+        assert_eq!(st.limited, ai == "chatgpt", "{ai}: Codex has heard it once a turn went well");
+        if matches!(ai, "gemini" | "cursor") {
+            assert!(st.session.is_none() && after.4.contains("Handed out.") && after.4.contains("FULL AUTO IS ON"), "{ai}: {}", after.4);
+        } else { assert_eq!(st.session.as_deref(), Some("s-its"), "{ai}"); }
+        if ai == "chatgpt" { assert!(after.4.contains("FULL AUTO IS ON"), "told again: {}", after.4); }
+    }
+}
+
+#[test]
+fn codex_is_told_again_until_a_turn_went_well() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let (a, _, _) = as_manager_and_after("chatgpt");
+    let told = |a: &Arc<Agent>| { a.st.lock().unwrap().phase = TurnPhase::Idle; launches(a, "And this")[0].4.contains("FULL AUTO IS ON") };
+    a.turn_over_at("chatgpt", &TurnEnd { result_error: true, result_text: "no network".into(), ..TurnEnd::default() });
+    assert!(told(&a), "the message with its instructions never got there");
+    a.turn_over_at("chatgpt", &TurnEnd { began: true, ..TurnEnd::default() });
+    assert!(!a.st.lock().unwrap().limited && !told(&a));
+}
+
+/// A chat that becomes a manager is handed to a new conversation: what was said last too when that is by a compaction, and
+/// with a summary of what is too long to go whole.
+#[test]
+fn a_change_of_limits_hands_over_all_that_was_said() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = crate::manager::tests::Rig::new("limits-handover");
+    let a = get(&r.chat).unwrap();
+    a.put("user", json!({"text": "Which port?"}));
+    a.put("text", json!({"text": "Port 4100."}));
+    a.st.lock().unwrap().session = Some("s-was".into());
+    assert!(!a.keep_limits("gemini", true, true));
+    let st = a.st.lock().unwrap();
+    assert!(st.session.is_none() && st.limited && !st.no_message_yet);
+    let said = st.handover.clone().unwrap();
+    assert!(said.contains("Which port?") && said.contains("Port 4100."), "{said}");
+}
+
+#[test]
+fn a_long_chat_that_becomes_a_manager_goes_with_what_its_summary_needs() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = crate::manager::tests::Rig::new("limits-long");
+    let a = get(&r.chat).unwrap();
+    a.st.lock().unwrap().ai = Some("gemini".into());
+    for i in 0..60 { a.put("user", json!({"text": format!("Question {i}")})); a.put("text", json!({"text": "word ".repeat(200)})); }
+    { let mut st = a.st.lock().unwrap(); st.session = Some("s-was".into()); st.phase = TurnPhase::Idle; }
+    launches(&a, "Go on");
+    let (due, handed) = { let st = a.st.lock().unwrap(); (st.compact.is_some(), st.handover.is_some()) };
+    assert!(!due && handed, "its summary was asked for before it went");
+}
+
+/// What a launch gives and what it says go by one answer to whether the chat is a manager's, asked once.
+#[test]
+fn one_launch_is_a_managers_as_a_whole_or_not_at_all() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = crate::manager::tests::Rig::new("limits-once");
+    let a = get(&r.chat).unwrap();
+    // (as when it was switched on just after the launch had asked)
+    let (mut servers, _) = a.servers_for(None, Some(&r.project), None, String::new(), false);
+    assert_eq!(servers["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"], "");
+    assert!(!a.build_turn_prompt("claude", "", Some(&r.project), None, None, None, &mut servers, Path::new(&r.project), false, false).contains("You have no shell"));
+    assert_eq!(with_toolbox("http://127.0.0.1:4567/mcp", || a.toolbox_wire("claude", false)).map(|w| w.manager), Some(false));
+}
+
+/// A manager's list of tool servers has a file of its own: one that could not be written leaves none of an ordinary chat's.
+#[test]
+fn a_managers_server_list_is_not_the_file_of_before() {
+    let any = write_mcp_config("c-list", &json!({"github": {}}), false);
+    let its = write_mcp_config("c-list", &json!({"rbxkit": {}}), true);
+    assert_ne!(any, its);
+    assert_eq!(read_json(&its).unwrap()["mcpServers"], json!({"rbxkit": {}}));
+    // (a folder in its place cannot be written over)
+    fs::remove_file(&its).unwrap();
+    fs::create_dir_all(its.join("x")).unwrap();
+    assert!(read_json(write_mcp_config("c-list", &json!({"rbxkit": {}}), true)).is_none());
+    let _ = (fs::remove_dir_all(&its), fs::remove_file(&any));
+}
+
+#[test]
+fn a_managers_conversation_is_known_as_one_after_a_restart() {
+    let mut st = State { limited: true, ..State::default() };
+    assert_eq!(parse_json(&saved_extra(&st)).unwrap()["limited"], true);
+    st.limited = false;
+    assert!(parse_json(&saved_extra(&st)).unwrap().get("limited").is_none());
+}
+
+#[test]
+fn a_managers_command_goes_as_it_is_and_its_servers_are_ours_alone() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = crate::manager::tests::Rig::new("launch-words");
+    let a = get(&r.chat).unwrap();
+    a.st.lock().unwrap().ai = Some("claude".into());
+    let l = launches(&a, "/context");
+    assert_eq!(l[0].4, "/context");
+    let servers = mcp_servers(&a.id, "x", Some(&r.project), None, true);
+    let names: Vec<&String> = servers.as_object().unwrap().keys().collect();
+    assert_eq!(names, ["rbxkit"], "Fridae's own comes with the launch");
+    assert_eq!(servers["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"], "manager");
+    crate::manager::turn_off(&r.project);
+    assert_eq!(mcp_servers(&a.id, "x", Some(&r.project), None, false)["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"], "");
 }

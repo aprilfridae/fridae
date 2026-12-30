@@ -13,6 +13,7 @@ use serde::Serialize;
 
 use crate::prelude::*;
 use crate::app_mcp::tools::chats::{NOT_IN_VIEW, Part, read_part};
+use crate::remote_client as rcl;
 use crate::{
     agents::{Agent, Ask, Sender},
     app_mcp::{access, chat_link, project_id, run_id},
@@ -162,11 +163,13 @@ struct MachineStream {
     active_polls: usize,
     projects: Vec<Value>,
     chats: BTreeMap<String, StreamedChat>,
+    /// how the jobs stand that Bots on other computers gave it (`manager::lent`); None from an app too old to take any
+    jobs: Option<Vec<Value>>,
 }
 
 impl MachineStream {
     fn new(machine_id: String, machine_name: String, last_seen_ms: u64, last_poll_ms: u64) -> Self {
-        Self { machine_id, machine_name, last_seen_ms, last_poll_ms, active_polls: 0, projects: Vec::new(), chats: BTreeMap::new() }
+        Self { machine_id, machine_name, last_seen_ms, last_poll_ms, active_polls: 0, projects: Vec::new(), chats: BTreeMap::new(), jobs: None }
     }
 
     fn is_online(&self, now: u64) -> bool {
@@ -236,6 +239,7 @@ impl RelayHub {
             let mut ms = MachineStream::new(mid.into(), clean_name(m.str("machine_name").unwrap_or(mid), mid), m.uint("last_seen_ms"), 0);
             ms.projects = m["projects"].as_array().cloned().unwrap_or_default();
             ms.chats = m.items("chats").filter_map(StreamedChat::from_json).map(|sc| (sc.chat_id.clone(), sc)).collect();
+            ms.jobs = m["jobs"].as_array().cloned();
             machines.insert(mid.into(), ms);
         }
         RelayHub {
@@ -247,7 +251,7 @@ impl RelayHub {
 
     fn persist_locked(&self, st: &mut RelayState) {
         if !st.dirty || st.last_persist.elapsed() < PERSIST_MIN_INTERVAL { return; }
-        let machines: Vec<Value> = st.machines.values().map(|m| json!({"machine_id": m.machine_id, "machine_name": m.machine_name, "last_seen_ms": m.last_seen_ms, "projects": m.projects, "chats": m.chats.values().map(StreamedChat::to_json).collect::<Vec<_>>()})).collect();
+        let machines: Vec<Value> = st.machines.values().map(|m| json!({"machine_id": m.machine_id, "machine_name": m.machine_name, "last_seen_ms": m.last_seen_ms, "projects": m.projects, "chats": m.chats.values().map(StreamedChat::to_json).collect::<Vec<_>>(), "jobs": m.jobs.as_ref().map(|j| j.iter().map(without_cards).collect::<Vec<_>>())})).collect();
         let payload = json!({"version": 1, "updated_at": now_ms(), "machines": machines});
         if rc::ensure_private_dir(&self.dir).is_ok() && let Ok(raw) = serde_json::to_string(&payload) {
             let _ = rc::write_private(&self.dir.join(MACHINES_FILE), raw.as_bytes());
@@ -265,8 +269,19 @@ impl RelayHub {
         let entry = st.machines.entry(raw_id.into()).or_insert_with(|| MachineStream::new(raw_id.into(), name.clone(), now, 0));
         (entry.machine_name, entry.last_seen_ms) = (name, now);
         if let Some(projs) = body["projects"].as_array() { entry.projects = projs.iter().take(200).cloned().collect(); }
+        if let Some(jobs) = body["jobs"].as_array() {
+            let mut jobs: Vec<Value> = jobs.iter().take(200).cloned().collect();
+            for j in &mut jobs { crate::app_mcp::keys::global().redact_value(j); }
+            entry.jobs = Some(jobs);
+        }
 
         let (mut seen_open, mut updated) = (Vec::new(), 0usize);
+        // a computer that sent fewer closed chats than it may sent all it has: what is not among them was deleted there
+        let whole = full_sync && body.items("chats").filter(|c| c.flag("closed")).count() < MAX_SAVED_STREAMED;
+        if whole {
+            let sent: HashSet<String> = body.items("chats").filter_map(|c| c.str("chat_id").map(paths::base_name)).collect();
+            entry.chats.retain(|id, _| sent.contains(id));
+        }
         for item in body.items("chats") {
             let Some(cid) = item.str("chat_id").map(paths::base_name).nonempty() else { continue };
             if !item.flag("closed") { seen_open.push(cid.clone()); }
@@ -383,6 +398,40 @@ impl RelayHub {
         }
         chats_out.sort_by(|a, b| b.float("updatedAt").total_cmp(&a.float("updatedAt")));
         json!({"ok": true, "machines": machines_out, "chats": chats_out})
+    }
+
+    /// Tests: a computer that was last heard of long ago, and one that never was.
+    #[cfg(test)]
+    pub(crate) fn long_ago_for_test(&self, machine: &str) { if let Some(m) = self.lock().machines.get_mut(machine) { m.last_poll_ms = 0; } }
+    #[cfg(test)]
+    pub(crate) fn forget_for_test(&self, machine: &str) { self.lock().machines.remove(machine); }
+
+    /// What the user's computers say of the jobs that Bots on `lead` gave them, and which of them can take one. Waits up to
+    /// `wait` for something other than `since` (the `mark` of the answer before). Only for `lead` itself: with the id of a
+    /// card its press can be made.
+    pub fn job_board(&self, lead: &str, since: &str, wait: Duration) -> Value {
+        let (end, own, given) = (Instant::now() + wait, local_node_id(), format!("{lead}{SEP}"));
+        loop {
+            let mut machines = Vec::new();
+            {
+                let (st, now) = (self.lock(), now_ms());
+                for m in st.machines.values().filter(|m| m.machine_id != lead) {
+                    let jobs: Vec<&Value> = m.jobs.iter().flatten().filter(|j| j.text("lead").starts_with(&given)).collect();
+                    machines.push(json!({"id": m.machine_id, "name": m.machine_name, "online": m.is_online(now), "takes": m.jobs.is_some(), "projects": m.projects, "jobs": jobs}));
+                }
+            }
+            if own != lead {
+                let jobs: Vec<Value> = crate::manager::lent::reports().into_iter().filter(|j| j.text("lead").starts_with(&given)).collect();
+                machines.push(json!({"id": own, "name": local_machine_name(), "online": true, "takes": true, "projects": projects_here(), "jobs": jobs}));
+            }
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(&Value::from(machines.clone()).to_string(), &mut h);
+            let mark = format!("{:x}", std::hash::Hasher::finish(&h));
+            let left = end.saturating_duration_since(Instant::now());
+            if mark != since || left.is_zero() { return json!({"ok": true, "mark": mark, "machines": machines}); }
+            // (a computer that drops out says nothing, so this looks again now and then)
+            drop(self.stream_cv.wait_for(self.lock(), left.min(secs(2))));
+        }
     }
 
     /// Reads a streamed chat (or this server's own local chat) in exact `chat_read` output shape.
@@ -529,7 +578,27 @@ fn check_msg_len(msg: &str) -> Result<(), (String, String)> {
     if msg.chars().count() > 120_000 { Err(("invalid_request".into(), "Message exceeds maximum length.".into())) } else { Ok(()) }
 }
 
-/// Executes an incoming relayed agent command (`send` | `launch` | `interrupt`) on THIS computer, tagging
+/// A computer's jobs as they are kept on disk: whoever has the id of an Allow card or a private one can answer it.
+fn without_cards(job: &Value) -> Value {
+    let mut j = job.clone();
+    if let Some(asks) = j["asks"].as_array_mut() { asks.retain(|a| a["kind"] == "question"); }
+    j
+}
+
+fn projects_here() -> Vec<Value> {
+    projects::list().into_iter().filter_map(|p| p.str("path").map(|path| json!({"projectId": project_id(path), "name": p.text("name")}))).collect()
+}
+
+/// The project here that a command names, by its id or else its name.
+pub(crate) fn project_here(payload: &Value) -> Option<String> {
+    let mine = projects::list();
+    payload.str("project_id").and_then(|pid| mine.iter().filter_map(|p| p.owned("path")).find(|path| project_id(path) == pid)).or_else(|| {
+        let name = launch_name(payload)?;
+        mine.iter().find(|p| p.str("name").is_some_and(|n| n.trim().eq_ignore_ascii_case(&name))).and_then(|p| p.str("path")).owned()
+    })
+}
+
+/// Executes an incoming relayed agent command (`send` | `launch` | `interrupt`, or a Bot's `job…`) on THIS computer, tagging
 /// `Sender::Chat(from_chat)`. Every chat runs Full auto (`agents::full_auto`), so there is no mode to compare.
 pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)> {
     let action = payload.text("action").trim();
@@ -564,13 +633,7 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
             if let Some(m) = message {
                 check_msg_len(m)?;
             }
-            let mine = projects::list();
-            let project_path = payload.str("project_id").and_then(|pid| {
-                mine.iter().filter_map(|p| p.owned("path")).find(|path| project_id(path) == pid)
-            }).or_else(|| {
-                let name = launch_name(payload)?;
-                mine.iter().find(|p| p.str("name").is_some_and(|n| n.trim().eq_ignore_ascii_case(&name))).and_then(|p| p.str("path")).owned()
-            });
+            let project_path = project_here(payload);
             let chat = agents::new_agent(ai);
             chat.rename(title);
             if let Some(p) = &project_path {
@@ -596,7 +659,25 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
             notify();
             Ok(json!({"chatId": target.id, "title": target.name(), "runId": current, "status": "interrupt_requested"}))
         }
-        _ => Err(("invalid_request".into(), "Unknown chat relay command.".into())),
+        "organize" => {
+            let id = payload.str("chat_id").map(paths::base_name).nonempty().ok_or_else(|| ("invalid_request".to_string(), "Missing chat_id.".to_string()))?;
+            let how = payload.text("how");
+            let open = agents::get(&id);
+            if open.is_none() && !agents::chat_exists(&id) { return Err(("chat_not_found".into(), format!("No chat \"{id}\" on this computer."))); }
+            if agents::is_protected_standing_chat(&id) { return Err(("capability_denied".into(), "That chat is permanent.".into())); }
+            let title = open.as_ref().map(|a| a.name());
+            let went = match how {
+                "archive" => { agents::remove_agent(&id); true }
+                "unarchive" => open.is_some() || agents::open_chat(&id).is_some(),
+                "delete" => agents::delete_chat(&id),
+                _ => return Err(("invalid_request".into(), "Unknown chat relay command.".into())),
+            };
+            if !went { return Err(("capability_denied".into(), "That did not work on that computer.".into())); }
+            notify();
+            Ok(json!({"chatId": id, "title": title, "closed": how != "unarchive", "deleted": how == "delete"}))
+        }
+        a if a == "job" || a.starts_with("job_") => { let done = crate::manager::lent::command(payload); notify(); done }
+        _ => Err(("invalid_request".into(), "Unknown chat relay command. The app on that computer may need an update.".into())),
     }
 }
 
@@ -675,9 +756,10 @@ fn collect_local_chat_by_id(raw_chat_id: &str) -> Option<StreamedChat> {
 }
 
 fn collect_local_chats(max_saved: usize, include_events: bool) -> Vec<StreamedChat> {
-    let mut out: Vec<StreamedChat> = agents::agents().iter().map(|a| open_agent_to_streamed(a, include_events)).collect();
+    let mut out: Vec<StreamedChat> = agents::agents().iter().filter(|a| !crate::manager::unused(&a.id)).map(|a| open_agent_to_streamed(a, include_events)).collect();
     let open_ids: HashSet<String> = out.iter().map(|c| c.chat_id.clone()).collect();
     let mut saved = agents::history();
+    saved.retain(|c| !crate::manager::unused(c.text("id")));
     saved.sort_by(|a, b| b.float("updated").total_cmp(&a.float("updated")));
     for c in saved.into_iter().take(max_saved) {
         let Some(id) = c.str("id").map(paths::base_name).filter(|s| !s.is_empty() && !open_ids.contains(s)) else { continue };
@@ -818,7 +900,7 @@ pub fn launch_remote_chat(machine_query: &str, title: &str, project_id_opt: Opti
 
 /// The name a launch asks for when it gives no project id.
 fn launch_name(payload: &Value) -> Option<String> {
-    (payload["action"] == "launch" && payload.str("project_id").is_none_or(|p| p.trim().is_empty()))
+    (matches!(payload.text("action"), "launch" | "job") && payload.str("project_id").is_none_or(|p| p.trim().is_empty()))
         .then(|| payload.filled("project_name").owned())
         .flatten()
 }
@@ -838,6 +920,11 @@ pub fn interrupt_remote_chat(machine_id: &str, raw_chat_id: &str, from_chat: &st
     relay_command_from(machine_id, json!({"action": "interrupt", "chat_id": raw_chat_id}), from_chat)
 }
 
+/// Closes, reopens or deletes a chat on another computer.
+pub fn organize_remote_chat(machine_id: &str, raw_chat_id: &str, how: &str, from_chat: &str) -> Result<Value, (String, String)> {
+    relay_command_from(machine_id, json!({"action": "organize", "how": how, "chat_id": raw_chat_id}), from_chat)
+}
+
 /// Waits for a remote `<machine_id>~<chat_id>` chat's streamed run to finish.
 pub fn wait_remote_chat(machine_id: &str, raw_chat_id: &str, run_filter: Option<&str>, timeout: Duration) -> Result<Value, (String, String)> {
     if let Some(peer) = mem_sync::primary_server_peer() {
@@ -850,6 +937,31 @@ pub fn wait_remote_chat(machine_id: &str, raw_chat_id: &str, run_filter: Option<
         return check_relay_reply(v, "chat_not_found", "Could not wait on remote chat.");
     }
     RelayHub::shared().wait_chat(machine_id, raw_chat_id, run_filter, timeout)
+}
+
+/// `RelayHub::job_board` for this computer's own Bots, from the server.
+pub(crate) fn job_board(since: &str, wait: Duration) -> Result<Value> {
+    let Some(peer) = mem_sync::primary_server_peer() else { return Ok(RelayHub::shared().job_board(&local_node_id(), since, wait)) };
+    let path = format!("/api/chat-relay/jobs?since={}&wait={}", encode_query_component(since), wait.as_secs());
+    let ans = rcl::forward_within(rcl::book(), &peer.id, "GET", &path, &[], &[], wait + secs(15));
+    if ans.status != 200 { bail!("Your server \"{}\" cannot be reached now, and work on another computer goes by way of it.", peer.name); }
+    let v: Value = serde_json::from_reader(ans.body).str_err()?;
+    if v["ok"] != true { bail!("fridae on your server \"{}\" is too old to pass on jobs. The user has to update it there.", peer.name); }
+    Ok(v)
+}
+/// A Bot's word to another computer about a job (`manager::lent::command`). `lead`: the Bot's chat.
+pub(crate) fn job_command(machine: &str, payload: Value, lead: &str) -> Result<Value, (String, String)> { relay_command_from(machine, payload, lead) }
+/// What a computer is called, for as long as this one knows it.
+pub(crate) fn name_of(machine: &str) -> String {
+    if machine == local_node_id() { return local_machine_name(); }
+    rcl::book().lock().iter().find(|m| m.id == machine).map(|m| m.name.clone())
+        .or_else(|| RelayHub::shared().lock().machines.get(machine).map(|m| m.machine_name.clone()))
+        .unwrap_or_else(|| "another computer".into())
+}
+/// The jobs this computer does for others stand differently now.
+pub(crate) fn jobs_changed() {
+    notify();
+    RelayHub::shared().stream_cv.notify_all();
 }
 
 fn relay_command(machine_query: &str, payload: Value) -> Result<Value, (String, String)> {
@@ -872,6 +984,10 @@ pub fn api_get(path: &str, url: &str, remote_device: Option<&str>) -> Value {
             let machine = remote_device.nonempty().owned().or_else(|| q("machine")).unwrap_or_default();
             RelayHub::shared().handle_poll(&machine, q("wait").and_then(|v| v.parse::<f64>().ok()).unwrap_or(20.0))
         }
+        "/api/chat-relay/jobs" => {
+            let lead = remote_device.nonempty().owned().or_else(|| q("lead")).unwrap_or_else(local_node_id);
+            RelayHub::shared().job_board(&lead, &q("since").unwrap_or_default(), secs(q("wait").and_then(|v| v.parse().ok()).unwrap_or(0).min(25)))
+        }
         "/api/chat-relay/read" => {
             let mut params = Map::new();
             for key in ["view", "itemId"] { if let Some(v) = q(key) { params.insert(key.into(), json!(v)); } }
@@ -892,6 +1008,10 @@ pub fn api_post(path: &str, body: &Value, remote_device: Option<&str>) -> Value 
             if body.str("action") == Some("wait") {
                 let ms = body["timeout_ms"].as_u64().unwrap_or(30_000).min(45_000);
                 return relay_json(RelayHub::shared().wait_chat(body.text("machine"), body.text("chat_id"), body.str("run_id"), millis(ms)));
+            }
+            // (what may be done about a job goes by whose it is, so nobody speaks for another computer)
+            if body["payload"].text("action").starts_with("job") && let Some(dev) = remote_device.nonempty() && split_qualified(body["payload"].text("from_chat")).is_none_or(|(m, _)| m != dev) {
+                return rc::err_json("That is not this computer's job.");
             }
             let mq = body.text("machine");
             let resolved = RelayHub::shared().resolve_machine(mq).map(|(id, _, _)| id).unwrap_or_else(|| mq.to_string());
@@ -942,6 +1062,7 @@ pub fn watch() {
 #[cfg(all(feature = "window", not(test)))]
 fn stream_loop() {
     let (mut last_peer, mut sent_state): (String, HashMap<String, (usize, u64)>) = (String::new(), HashMap::new());
+    let mut sent_jobs: Vec<Value> = Vec::new();
     let (mutex, cv) = &WAKE;
     loop {
         if let Some(peer) = mem_sync::primary_server_peer() {
@@ -968,10 +1089,11 @@ fn stream_loop() {
             }
             let removed: Vec<String> = sent_state.keys().filter(|k| !seen.contains(*k)).cloned().collect();
             removed.iter().for_each(|r| { sent_state.remove(r); });
-            if full_sync || !batch.is_empty() || !removed.is_empty() {
-                let projs: Vec<Value> = projects::list().into_iter()
-                    .filter_map(|p| p.str("path").map(|path| json!({"projectId": project_id(path), "name": p.text("name")}))).collect();
-                let payload = json!({"machine_id": local_node_id(), "machine_name": local_machine_name(), "full_sync": full_sync, "projects": projs, "chats": batch, "removed": removed});
+            let jobs = crate::manager::lent::reports();
+            if full_sync || !batch.is_empty() || !removed.is_empty() || jobs != sent_jobs || jobs.iter().any(|j| j.items("asks").next().is_some()) {
+                // (what is asked is sent again each time: a server that started anew does not have it written down)
+                let payload = json!({"machine_id": local_node_id(), "machine_name": local_machine_name(), "full_sync": full_sync, "projects": projects_here(), "chats": batch, "removed": removed, "jobs": jobs});
+                sent_jobs = jobs;
                 if mem_sync::remote_post(&peer.id, "/api/chat-relay/push", &payload).and_then(|v| v["ok"].as_bool()) == Some(true) {
                     last_peer = peer.id;
                 } else {
@@ -1155,6 +1277,35 @@ mod tests {
         assert_eq!(res["delivery"], "started");
         assert_eq!(res["link"], "[Remote chat](fridae://chat/peer-pc~c9)");
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_chat_on_another_computer_is_closed_opened_and_deleted() {
+        let a = agents::new_agent(None);
+        a.add_user_event_for_test("hello");
+        a.save();
+        let how = |id: &str, how: &str| execute_local_command(&json!({"action": "organize", "how": how, "chat_id": id}));
+        assert_eq!(how(&a.id, "archive").unwrap()["closed"], true);
+        assert!(agents::get(&a.id).is_none() && agents::chat_exists(&a.id));
+        assert_eq!(how(&a.id, "unarchive").unwrap()["closed"], false);
+        assert!(agents::get(&a.id).is_some());
+        assert_eq!(how(&a.id, "delete").unwrap()["deleted"], true);
+        assert!(agents::get(&a.id).is_none() && !agents::chat_exists(&a.id));
+        assert_eq!(how(&a.id, "delete").unwrap_err().0, "chat_not_found");
+        assert_eq!(how("", "delete").unwrap_err().0, "invalid_request");
+    }
+
+    #[test]
+    fn a_chat_deleted_on_another_computer_leaves_the_list_when_that_connects_again() {
+        let tmp = crate::paths::test_dir("relay-ghosts");
+        let hub = RelayHub::open(&tmp);
+        let chat = |id: &str| json!({"chat_id": id, "title": id, "status": "idle", "closed": false, "updated_at": 1.0, "events": []});
+        hub.handle_push(&json!({"machine_name": "Mac", "full_sync": true, "chats": [chat("c_bot_old"), chat("c_kept")]}), Some("mac-2"));
+        hub.handle_push(&json!({"machine_name": "Mac", "full_sync": true, "chats": [chat("c_bot_new"), chat("c_kept")]}), Some("mac-2"));
+        let v = hub.list_chats(None, None, false);
+        let ids: Vec<&str> = v["chats"].as_array().unwrap().iter().filter_map(|c| c["chatId"].as_str()).collect();
+        assert!(ids.contains(&"mac-2~c_bot_new") && ids.contains(&"mac-2~c_kept") && !ids.contains(&"mac-2~c_bot_old"), "{ids:?}");
         let _ = fs::remove_dir_all(&tmp);
     }
 

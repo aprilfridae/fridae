@@ -81,7 +81,7 @@ class WriteTests(NotesTestCase):
         with self.assertRaises(KitError) as cm:
             self.vault("note", text="game only", scope="game")
         self.assertIn("has no project", str(cm.exception))
-        for n in range(40):
+        for n in range(rbxnotes.RULES_FILE_CAP // 50):
             try:
                 self.vault("note", text="Rule number %d: %s" % (n, "keep it plain " * 4), rule=True)
             except KitError as e:
@@ -263,7 +263,7 @@ class Round3Tests(NotesTestCase):
         notes = self.notes
         os.makedirs(notes)
         with open(os.path.join(notes, rbxnotes.RULES_NAME), "w", encoding="utf-8") as f:
-            f.write("# House rules\n\n" + "".join("- Hand-written rule %d %s\n" % (n, "x" * 60) for n in range(40)))
+            f.write("# House rules\n\n" + "".join("- Hand-written rule %d %s\n" % (n, "x" * (rbxnotes.RULES_FILE_CAP // 40)) for n in range(60)))
         self.assertEqual(self.vault("rule_edit", old="rule 7 ", text="", scope="all"), "House rule removed.")
         self.assertEqual(self.vault("rule_edit", old="rule 8 ", text="Shorter.", scope="all"), "House rule changed.")
         with self.assertRaises(KitError):

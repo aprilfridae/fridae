@@ -11,7 +11,7 @@ import { lib, promoName, promoSrc } from "../promos/lib";
 import { openShort, openShorts } from "../promos/library";
 import { connectionId, connectionReady, platformName, PLATFORMS, type Connection } from "../promos/model";
 import { PlatformIcon } from "../promos/platforms";
-import { DayChart, seriesColor, ShareBar, type Series } from "./Charts";
+import { DayChart, seriesColor, type Series } from "./Charts";
 import { PostFacts } from "./PostFacts";
 import {
   engagement, fmtCount, fmtRate, METRIC_WORD, setSocialMetric, socialMetric, socialPick, socialStats, socialUnavailable,
@@ -96,8 +96,6 @@ export function SocialsBody({ platform, winDays }: { platform: string; winDays: 
   const series: Series[] = all
     ? PLATFORMS.map((p, i) => ({ id: p, name: platformName(p), color: seriesColor(i), values: sum.days.map((d) => d[p]?.[metric] || 0) })).filter((s) => items.some((a) => a.platform === s.id))
     : accounts.map(({ acc }, i) => ({ id: connectionId(acc), name: who(acc), color: seriesColor(i), values: sum.days.map((d) => d[connectionId(acc)]?.[metric] || 0) }));
-  const parts = series.map((s) => ({ id: s.id, name: s.name, color: s.color, value: s.values.reduce((a, b) => a + b, 0) }))
-    .map((p) => ({ ...p, said: count(p.value, metric) })).filter((p) => p.value > 0).sort((a, b) => b.value - a.value);
   const note = !accounts.length ? (all ? "Connect an account to see how your shorts do." : `No ${name} account connected.`)
     : !stats ? (unavailable ? "Stats unavailable. Try refreshing." : "Loading stats…")
     : !sum.all.posts && !sum.all.views ? `Nothing posted in the last ${winDays} days.`
@@ -132,16 +130,8 @@ export function SocialsBody({ platform, winDays }: { platform: string; winDays: 
         </div>}
         <div class="us-chart-wrap">
           <DayChart ats={sum.starts} series={series} k={metric + ":" + platform} note={note || undefined} format={fmtCount} noun={NOUN[metric][1]}
-            quiet="Nothing that day" label={METRIC_WORD[metric] + " each day" + (all ? "" : ", " + name)} />
-          {!note && parts.length > 1 && <>
-            <ShareBar label={METRIC_WORD[metric] + (all ? " by service" : " by account")} parts={parts} />
-            <ul class="us-legend" aria-label={all ? "Filter by service" : "Accounts"}>
-              {parts.map((p) => <li key={p.id}><button type="button" class="us-leg-btn" title={all ? `Show ${p.name} only` : `Show ${p.name}`}
-                onClick={() => (all ? usagePick.set(socialPick(p.id)) : setExpanded((e) => ({ ...e, [p.id]: true })))}>
-                <i class="us-sw" style={{ background: p.color }} aria-hidden="true" /><span>{p.name}</span><em>{fmtCount(p.value)}</em>
-              </button></li>)}
-            </ul>
-          </>}
+            quiet="Nothing that day" label={METRIC_WORD[metric] + " each day" + (all ? "" : ", " + name)}
+            pick={(id) => (all ? usagePick.set(socialPick(id)) : setExpanded((e) => ({ ...e, [id]: true })))} pickTip={(n) => (all ? `Show ${n} only` : `Show ${n}`)} />
         </div>
       </Group>}
       {tops.length > 0 && <Group id="us-sec-shorts" title="Top shorts" act={<button type="button" class="us-sec-link" onClick={() => openShorts("posted")}>All posted</button>}>

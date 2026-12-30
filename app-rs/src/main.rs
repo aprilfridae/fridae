@@ -27,8 +27,10 @@ mod chat_db;
 mod chat_import;
 mod chat_index;
 mod chat_relay;
+mod chat_title;
 mod chat_tree;
 mod civil;
+mod cleanup;
 mod claude_helpers;
 mod claude_live;
 mod codemap;
@@ -41,6 +43,7 @@ mod expert_ai;
 mod github;
 mod issues;
 mod worktree_cleanup;
+mod handoff;
 mod headless;
 mod helper_mirror;
 mod fridae_lock;
@@ -51,6 +54,8 @@ mod learning;
 mod limits;
 mod live;
 mod media;
+mod bots;
+mod manager;
 mod memory;
 mod multi_send;
 mod notes;
@@ -64,6 +69,7 @@ mod signin;
 mod skills;
 mod skill_usage;
 mod paths;
+mod pricing;
 mod prelude;
 mod plugin;
 mod extensions;
@@ -72,6 +78,7 @@ mod plugin_registry;
 mod jj;
 mod procs;
 mod project_copy;
+mod project_delete;
 mod project_scripts;
 mod projects;
 mod promo;
@@ -83,6 +90,7 @@ mod shorts_login;
 mod rag;
 mod stt;
 mod tool_child;
+mod trash;
 mod tts;
 mod remote_client;
 mod remote_common;
@@ -110,6 +118,7 @@ mod usage;
 mod vault_sync;
 #[cfg(test)]
 mod bench_internal;
+mod webhook_routines;
 mod web_ui;
 // Fridae-Setup.exe's entry in Settings → Apps (only Windows has one)
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -190,9 +199,15 @@ fn app_start() -> Option<String> {
         return testing;
     }
     if let Err(err) = chat_db::ChatDb::shared().release_legacy_chats() { eprintln!("Could not migrate saved chats: {err}"); }
+    app_mcp::secrets::start_up();
     agents::restore_open();
     worktree_cleanup::start_watcher();
+    cleanup::start_watcher();
     pulls::start_watcher();
+    manager::start_up();
+    bots::start_up();
+    trash::start_up();
+    project_delete::start_up();
     memory::migrate::ensure_migrated();
     // the knowledge index chosen in Setup (Off / Light / Heavy): its service starts in the background, and is ended
     // on quit (`agents::shut_down` -> `rag::shut_down`)
@@ -263,6 +278,9 @@ fn main() {
         process::exit(headless::enqueue_main(&args[1..]));
     }
     let _ = fs::create_dir_all(&PATHS.work);
+    if args.iter().any(|a| a == "--cleanup-dry-run") {
+        process::exit(cleanup::cli_dry_run(&args[1..]));
+    }
     if args.iter().any(|a| a == "--version") {
         let _ = fs::write(paths::work("version.txt"), VERSION);
         // (and said, for a terminal: a server's headless copy is run from one; Windows' app has no console to say it in)

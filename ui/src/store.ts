@@ -17,13 +17,15 @@ export type Chat = {
   started: boolean; busy: boolean; now: string; last: string; ai: string; runsOn: string; expert: string;
   replay: boolean; persistent?: boolean; agentOwner?: string; asking?: boolean; when: number; xps: XpLink[];
   /** the chat's own worktree branch, when it works in one */ branch?: string;
+  /** when the turn it works on began, 0 while it is free */ since?: number;
+  /** what it is doing now, in plain words; "" while it is free */ doing?: string;
 };
 export type Steps = { n: number; recent: { label: string; t: number }[] };
 export type Member = { id: string; name?: string; role?: string; status?: string; ai?: string; model?: string };
 export type Team = { run: string | null; members: Member[] };
 export type Ai = [string, string, string, string];
 export type FollowUp = "queue" | "steer";
-export type Sum = { total: number; input: number; output: number; cached: number; cacheWrite: number; cost: number; turns: number; quiet: number };
+export type Sum = { total: number; input: number; output: number; cached: number; cacheWrite: number; cost: number; costed: number; turns: number; quiet: number };
 export type UsageDay = { at: number; by: Record<string, Sum> };
 export type Learned = { at: number; kind: string; action: string; by: string };
 export type UsageToday = { all: Sum; first: boolean; rows: [string, Sum, string, string][]; today: Record<string, Sum>; days: UsageDay[]; records: any[]; learned?: Learned[] };
@@ -40,7 +42,7 @@ export type State = {
   saved: { chats: any[]; deleted: any[] }; setupOut: string; scale: number; sideW: number;
   theme: { id: string; mode: string }; followUp: FollowUp;
   nav: Nav; chats: Chat[]; steps: Record<string, Steps>; teams: Record<string, Team>;
-  notConnected: string[] | null; machines: Machine[]; here: string;
+  notConnected: string[] | null; machines: Machine[]; here: string; /** this computer's id, as others name it */ hereId: string;
   wizardPreview: boolean;
 };
 
@@ -52,7 +54,7 @@ let state: State = {
   engine: null, saved: { chats: [], deleted: [] }, setupOut: "", scale: 100, sideW: 260,
   theme: { id: "fridae", mode: "dark" }, followUp: readFollowUp(),
   nav: { view: "chat", proj: null, chat: null, home: null }, chats: [], steps: {}, teams: {},
-  notConnected: null, machines: [], here: "", wizardPreview: false,
+  notConnected: null, machines: [], here: "", hereId: "", wizardPreview: false,
 };
 const subs = new Set<() => void>();
 

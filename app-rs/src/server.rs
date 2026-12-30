@@ -462,7 +462,7 @@ pub(crate) fn status() -> Value {
         },
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
         "busy": any_busy, "max_agents": Value::Null, "slots_used": slots_used, "models": MODELS,
-        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": guarded.gemini, "gemini_api": guarded.gemini_api, "gemini_images": guarded.gemini_images, "compact_idle": paths::compact_idle_in(&cfg), "compact_after": paths::compact_after_in(&cfg), "finished_work": paths::finished_work(), "env_keys": guarded.env_keys, "settings_put_back": guarded.put_back, "alerts": paths::cfg_bool_in(&cfg, crate::alerts::KEY, true), "background_mode": paths::background_mode_on_in(&cfg), "version": VERSION, "update": update::state(), "ui_sync": crate::ui_sync::state(), "commands": guarded.commands, "remote_asks": crate::remote_host::asks_waiting(),
+        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": guarded.gemini, "gemini_api": guarded.gemini_api, "gemini_images": guarded.gemini_images, "compact_idle": paths::compact_idle_in(&cfg), "compact_after": paths::compact_after_in(&cfg), "delete_settled_days": paths::settled_days_in(&cfg), "finished_work": paths::finished_work(), "env_keys": guarded.env_keys, "settings_put_back": guarded.put_back, "alerts": paths::cfg_bool_in(&cfg, crate::alerts::KEY, true), "background_mode": paths::background_mode_on_in(&cfg), "version": VERSION, "update": update::state(), "ui_sync": crate::ui_sync::state(), "commands": guarded.commands, "remote_asks": crate::remote_host::asks_waiting(),
         // a brand-new install: the empty start shows the welcome card (server/first_run.rs)
         "first_run": first_run_open,
         "prompt_suggestions": paths::prompt_suggestions_on_in(&cfg),
@@ -583,7 +583,8 @@ fn view(path: &str, url: &str) -> Option<Value> {
             "since": number(url, "since").unwrap_or(0.0),
             "refresh": rc::query_param(url, "refresh").as_deref() == Some("1"),
         })),
-        "/api/routines" => crate::routines::api_get(),
+        "/api/manager" => crate::manager::api_get(),
+        "/api/bots" => crate::bots::api_get(),
         "/api/agy-fast" => crate::agy_fast::status(),
         "/api/knowledge-graph" => crate::knowledge_graph::graph(),
         "/api/skills" => crate::skills::api_get(),
@@ -594,7 +595,6 @@ fn view(path: &str, url: &str) -> Option<Value> {
         "/api/chat-usage" => usage::chat_total(&qp(url, "chat")),
         "/api/knowledge-note" => crate::knowledge_graph::note(&qp(url, "path")),
         "/api/notes" => crate::notes::info(&qp(url, "path")),
-        "/api/project-scripts" => crate::project_scripts::api_get(&qp(url, "project")),
         "/api/chat-page" => {
             let offset = |key| q_opt(key).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
             agents::get(&qp(url, "chat"))
@@ -607,7 +607,7 @@ fn view(path: &str, url: &str) -> Option<Value> {
             let project = agents::get(&chat).and_then(|a| a.work_folder()).or_else(|| crate::turns::saved_project(&chat));
             crate::turns::api(project.as_deref(), rc::query_param(url, "before").unwrap_or(""), rc::query_param(url, "after").unwrap_or(""))
         }
-        "/api/projects" => json!({"projects": projects::list(), "official_plugins":crate::extensions::status(), "default_parent": projects::default_parent().shown(), "default_parent_plain": projects::default_parent_plain().shown(), "git": projects::git_installed()}),
+        "/api/projects" => json!({"projects": projects::list(), "leaving": crate::project_delete::leaving(), "official_plugins":crate::extensions::status(), "default_parent": projects::default_parent().shown(), "default_parent_plain": projects::default_parent_plain().shown(), "git": projects::git_installed()}),
         "/api/codemap" => {
             let project = qp(url, "path");
             if project.is_empty() || !paths::on_local_disk(&project) || !projects::known(&project) { json!({"none": true, "ok": false, "error": "Unknown project."}) } else { crate::codemap::view(&project) }
@@ -672,6 +672,7 @@ fn learning_get(path: &str, url: &str) -> Option<Value> {
             }
         }
         "/api/skills/cleanup" => crate::skill_usage::summary(),
+        "/api/cleanup/scan" => crate::cleanup::api_scan(),
         "/api/learning/pending" => match learning_cli(&["learn", "pending", "--json"], None) {
             Some(v @ Value::Array(_)) => json!({"ok": true, "items": v}),
             _ => json!({"ok": false, "items": [], "error": "What waits for your OK could not be read."}),
@@ -921,6 +922,9 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/issues" => crate::issues::handle(body),
         "/api/vault-sync" => crate::vault_sync::handle(body),
         "/api/compact-settings" => paths::set_compact_settings(body),
+        "/api/settled-settings" => { let r = paths::set_settled_days(body); if r["ok"] == true { agents::sweep_settled_soon(); } r }
+        "/api/cleanup/run" => crate::cleanup::api_run(body),
+        "/api/cleanup/settings" => crate::cleanup::api_settings(body),
         "/api/finished-work" => paths::set_finished_work(body),
         "/api/theme-now" => crate::app_mcp::events::report_theme(body),
         "/api/user-theme" => crate::user_theme::handle_post(body),
@@ -936,6 +940,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/shorts/schedule" => crate::shorts_publish::api_post_schedule(body),
         "/api/shorts/stats" => crate::shorts_publish::api_stats(body),
         "/api/project-copy" => crate::project_copy::api(body),
+        "/api/project-delete" => crate::project_delete::api(body),
         "/api/alerts" => crate::alerts::set(body),
         "/api/background-mode" => paths::set_background_mode(body),
         "/api/prompt-suggestions" => paths::set_prompt_suggestions(body),
@@ -960,9 +965,17 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         },
         "/api/tts/elevenlabs" => crate::tts::elevenlabs_post(body),
         "/api/rag/test" => crate::rag::test_query(body),
-        "/api/routines" => crate::routines::api_post(body),
         "/api/marketplace" => crate::skill_marketplace::handle_post(body),
         "/api/learning/settings" => paths::set_learning_settings(body),
+        "/api/grok-cards" => match target {
+            Some(a) => {
+                let mut data = crate::bots::grok::recent_cards(&a.id);
+                crate::app_mcp::keys::global().redact_value(&mut data);
+                a.hide_secrets(&mut data);
+                data
+            }
+            None => gone(),
+        },
         "/api/chat/answer" => crate::app_mcp::tools::ask::answer(body),
         "/api/promo-styles" => promo_tab::styles(),
         "/api/first-run" => first_run::finish(),
@@ -977,6 +990,9 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
                 return Some(err_json(why));
             }
             let agent_key = target.as_ref().map(|a| a.id.as_str()).unwrap_or("");
+            if let Some(id) = body.str("grok_agent") && !crate::bots::grok::answers_here(id, agent_key) {
+                return Some(err_json("This question belongs to another Bot."));
+            }
             crate::orchestrator::RECEIPTS.check_or_record(body.str("client_request_id"), agent_key, "send", || {
                 let text = text_of("text").trim().to_string();
                 let ask = build_ask(body);
@@ -1074,26 +1090,6 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
             let account_num = body.filled("account").and_then(|acct| a.pick_account(acct).ok());
             json!({"ok": true, "agent": a.id, "project": proj_json, "account": account_num, "tree": tree})
         }
-        "/api/project-scripts" => {
-            let mut b = body.clone();
-            if b.str("action") == Some("run")
-                && let Some(chat) = b.str("chat").nonempty()
-                && let Some(agent) = agents::get(chat)
-            {
-                if let Some(folder) = agent.work_folder() {
-                    b["cwd"] = json!(folder);
-                }
-                if let Some(tree) = agent.tree() {
-                    b["branch"] = json!(tree.branch);
-                }
-                if b.str("project").is_none_or(|p| p.trim().is_empty())
-                    && let Some(project) = agent.project()
-                {
-                    b["project"] = json!(project);
-                }
-            }
-            crate::project_scripts::api_post(&b)
-        },
         "/api/project" => {
             let path = text_of("path");
             let done = |r: Result<Value>| match r {
@@ -1134,7 +1130,9 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
                 "read" => projects::read_bible(&path),
                 "apps" => json!({"ok": true, "apps": projects::open_with()}),
                 "forget" => { projects::forget(&path); ok_json() }
-                "delete" => ok_err(agents::delete_project(&path, flag("trash"))),
+                // (the files go too; only a page from before that, where the user chose to keep them, says otherwise)
+                "delete" if body["trash"] == false => { projects::forget(&path); crate::app_mcp::events::projects_changed(); ok_json() }
+                "delete" => crate::project_delete::here(&path),
                 _ => err_json("Unknown action."),
             }
         }
@@ -1232,6 +1230,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         })),
         "/api/unqueue" => ok_if(target.as_ref().is_some_and(|a| a.unqueue(&text_of("qid")))),
         "/api/app-card" => ok_if(crate::app_mcp::card::answer(&text_of("agent"), &text_of("card"), text_of("answer") == "allow")),
+        "/api/app-secret" => ok_err(crate::app_mcp::card::give(&text_of("agent"), &text_of("card"), &body["values"])),
         "/api/board" => {
             let project = text_of("path");
             if project.is_empty() || !paths::on_local_disk(&project) || !projects::known(&project) {
@@ -1259,6 +1258,8 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         // (a refused command's card once offered to run it one time; in Full auto there is never one)
         "/api/run-once" => ok_if(false),
         "/api/pulls" => crate::pulls::api(body),
+        "/api/manager" => crate::manager::api_post(body),
+        "/api/bots" => crate::bots::api_post(body),
         "/api/git" => projects::git(&text_of("path"), &text_of("action"), body),
         "/api/pick-files" => json!({"paths": promo::pick_files(&text_of("kind"))}),
         "/api/copy" => ok_if(textures::set_clipboard_text(&text_of("text"))),
@@ -1308,6 +1309,10 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
             }
             json!({"ok": true, "ui_sync": crate::ui_sync::state()})
         }
+        "/api/warm" => {
+            if let Some(a) = agents::get(&text_of("agent")).filter(|a| crate::manager::is_manager(&a.id)) { a.warm(body.str("model"), body.str("effort")); }
+            ok_json()
+        }
         "/api/open-chat" => {
             let recent = body["recent"] == true;
             let agent = agents::open_chat_inner(&text_of("id"), false, recent);
@@ -1339,8 +1344,8 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
                     chat["from"] = rc::identity()["name"].clone();
                     json!({"chat": chat})
                 }),
-                "in" => agents::move_in(&body["chat"], body.str("project"), rc::identity().text("name"), &mv).map(|agent| json!({"agent": agent})),
-                "away" => agents::moved_away(&id, &mv).map(|()| json!({})),
+                "in" => agents::move_in(&body["chat"], body.str("project"), rc::identity().text("name"), &mv).map(|agent| json!({"agent": agent, "machine": rc::identity()["id"]})),
+                "away" => agents::moved_away(&id, &mv, body.str("to").zip(body.str("chat"))).map(|()| json!({})),
                 _ => Err("Unknown action.".to_string()),
             };
             match answer {
@@ -1427,7 +1432,8 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
             if is_headless_web() {
                 json!({"ok": false, "headless": true})
             } else {
-                ok_if(web_link(&text_of("url")) && paths::open_that(text_of("url")).is_ok())
+                let url = text_of("url");
+                ok_if((web_link(&url) || grok_agent_link(&url)) && paths::open_that(url).is_ok())
             }
         }
         "/api/rewind" => match (target, body["n"].as_u64()) {
@@ -1508,6 +1514,16 @@ fn may_reveal_in(path: &str, roots: &[PathBuf]) -> bool {
     roots.iter().filter(|r| !r.as_os_str().is_empty()).filter_map(|r| r.canonicalize().ok()).any(|r| real.starts_with(r))
 }
 
+// Only the fixed Grok conversation action. No arbitrary protocol handlers.
+fn grok_agent_link(url: &str) -> bool {
+    url.strip_prefix("grokbot://app/v1/agent?id=").is_some_and(|id| {
+        id.len() == 36 && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+    })
+}
+
 fn web_link(url: &str) -> bool {
     let u = url.trim();
     u.len() < 4096 && u == url && u.strip_prefix("https://").or_else(|| u.strip_prefix("http://")).is_some_and(|r| !r.is_empty() && !r.starts_with('/')) && !u.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"')
@@ -1542,22 +1558,26 @@ fn handle_webhook(req: &mut Request, hook_id: &str, web: Option<&crate::web_ui::
     if let Some(ws) = web && !ws.host_allowed(head_str(req, "Host")) {
         return with_web_headers(forbidden());
     }
-    let peer = peer_rate_key(req);
+    let peer = crate::server_hooks::webhook_rate_key(hook_id, &peer_rate_key(req));
     if !crate::server_hooks::check_webhook_rate(&peer) {
         return wrap(refuse(429, "Too many webhook attempts. Wait a few minutes and try again."));
     }
     let mut raw = Vec::new();
     let _ = req.as_reader().take(crate::server_hooks::MAX_RAW_WEBHOOK_BYTES as u64 + 1).read_to_end(&mut raw);
     if raw.len() > crate::server_hooks::MAX_RAW_WEBHOOK_BYTES {
-        return wrap(refuse(413, "Webhook payload exceeds 256 KB limit."));
+        return wrap(refuse(413, "Webhook payload too large (max 4 MB)."));
     }
     let event_hdr = ["X-GitHub-Event", "X-Hook-Event", "X-Event"].into_iter().map(|h| head_str(req, h)).find(|v| !v.is_empty()).unwrap_or("");
+    // (what each calls the delivery, the same when it is sent again; GitHub, Gitea, GitLab, Standard Webhooks, Svix, Shopify)
+    let delivery_hdr = ["X-GitHub-Delivery", "X-Gitea-Delivery", "Idempotency-Key", "X-Gitlab-Event-UUID", "Webhook-Id", "Svix-Id", "X-Shopify-Webhook-Id", "X-Hook-Delivery"]
+        .into_iter().map(|h| head_str(req, h)).find(|v| !v.trim().is_empty()).unwrap_or("");
     let (status, val) = crate::server_hooks::handle_inbound_webhook(
         hook_id,
         head_str(req, "Authorization"),
         head_str(req, "X-Hook-Secret"),
         head_str(req, "X-Hub-Signature-256"),
         event_hdr,
+        delivery_hdr,
         &raw,
     );
     if matches!(status, 401 | 403 | 404) {
@@ -1892,6 +1912,12 @@ pub fn begin_shutdown() {
 
 pub fn local() -> Option<(u16, String)> { LOCAL.get().cloned() }
 
+/// Where a path of this server is reached from another computer, else on this one.
+pub fn address_of(path: &str) -> Option<String> {
+    if let Some(ws) = WEB.get() { return Some(format!("{}{path}", ws.reached_at().trim_end_matches('/'))); }
+    local().map(|(port, _)| format!("http://127.0.0.1:{port}{path}"))
+}
+
 /// Fixed-size worker pool for fast HTTP requests, avoiding per-request OS thread creation & glibc arena churn.
 struct HttpPool {
     queue: Arc<(Mutex<VecDeque<Box<dyn FnOnce() + Send>>>, Condvar)>,
@@ -1942,6 +1968,7 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/remote/events/stream"
             | "/api/events"
             | "/api/chat-relay/poll"
+            | "/api/chat-relay/jobs"
             | "/mcp"
             | "/api/git"
             | "/api/marketplace"
@@ -1955,6 +1982,7 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/chat-import"
             | "/api/chat-tree"
             | "/api/pulls"
+            | "/api/manager"
             | "/api/issues"
             | "/api/vault-sync"
             | "/api/official-plugins"
@@ -2166,6 +2194,9 @@ mod tests {
 
     #[test]
     fn only_web_pages_open_in_the_browser() {
+        let bot = "grokbot://app/v1/agent?id=11111111-2222-3333-4444-555555555555";
+        assert!(grok_agent_link(bot) && !web_link(bot));
+        assert!(!grok_agent_link(&format!("{bot}&action=open")) && !grok_agent_link("grokbot://app/v1/agent?id=.."));
         assert!(web_link("https://github.com/aprilfridae/fridae") && web_link("http://localhost:5173/x?y=1"));
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "https://", "https:///x", " https://a.b", "https://a.b c", "/Users/x", "ftp://a.b", "https://a.b\n"] {
             assert!(!web_link(bad), "{bad}");
@@ -2310,6 +2341,40 @@ mod tests {
         let v: Value = serde_json::from_slice(&buf).unwrap();
         assert_eq!(v["cap"], crate::agents::ABOUT_YOU_CAP);
         assert!(v["text"].is_string() && v["used"].is_u64());
+    }
+
+    #[test]
+    fn github_starts_a_routine_over_http_and_its_second_try_does_not() {
+        let server = Arc::new(Server::http("127.0.0.1:0").unwrap());
+        let port = server.server_addr().to_ip().unwrap().port();
+        let s = server.clone();
+        thread::spawn(move || while let Ok(req) = s.recv() { handle_with_web(req, "page-token", None, false); });
+
+        let job = crate::routines::api_post(&json!({"action": "create", "name": "Over HTTP", "schedule": "webhook", "no_agent": true, "script": "echo ran", "notify": false, "deliver": "local"}))["routines"][0].text("id").to_string();
+        let hook = crate::server_hooks::handle_post(&json!({"action": "create_inbound", "name": "GitHub", "routine_id": job, "filters": ["event = pull_request", "action = opened"]}));
+        let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).proxy(None).build().into();
+        let send = |key: &str, delivery: &str, body: &str| {
+            let sig = format!("sha256={}", rc::hex(&crate::server_hooks::hmac_sha256(key.as_bytes(), body.as_bytes())));
+            let r = agent.post(&format!("http://127.0.0.1:{port}{}", hook["hook"].text("endpoint"))).header("X-GitHub-Event", "pull_request").header("X-GitHub-Delivery", delivery).header("X-Hub-Signature-256", &sig).header("Content-Type", "application/json").send(body).unwrap();
+            let code = r.status().as_u16();
+            (code, serde_json::from_str::<Value>(&r.into_body().read_to_string().unwrap()).unwrap()["status"].clone())
+        };
+        let key = hook.text("secret");
+        assert_eq!(send("wrong", "g-1", r#"{"action":"opened"}"#), (401, Value::Null));
+        assert_eq!(send(key, "g-1", r#"{"action":"opened"}"#), (200, json!("queued")));
+        assert_eq!(send(key, "g-1", r#"{"action":"opened"}"#), (200, json!("duplicate")));
+        assert_eq!(send(key, "g-2", r#"{"action":"closed"}"#), (200, json!("filtered")));
+        // a push of many commits is no small one, and GitHub does not try again by itself
+        let long = |bytes: usize| format!(r#"{{"action":"opened","commits":"{}"}}"#, "x".repeat(bytes));
+        assert_eq!(send(key, "g-3", &long(3_000_000)), (200, json!("queued")));
+        assert_eq!(send(key, "g-4", &long(crate::server_hooks::MAX_RAW_WEBHOOK_BYTES)).0, 413);
+
+        let all = crate::server_hooks::list_json();
+        let shown = all.items("inbound").find(|h| h["id"] == hook["hook"]["id"]).unwrap();
+        assert_eq!((shown["waiting"].clone(), shown.items("deliveries").map(|d| d.text("status")).collect::<Vec<_>>()), (json!(2), vec!["queued", "filtered", "duplicate", "queued"]));
+        assert!(!all.to_string().contains(key) && all.items("routines").any(|r| r["id"] == job.as_str() && r["name"] == "Over HTTP"));
+        crate::routines::api_post(&json!({"action": "delete", "id": job}));
+        server.unblock();
     }
 
     #[test]

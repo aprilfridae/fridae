@@ -1,0 +1,12 @@
+
+
+THIS PROJECT HAS A BOT with a computer of its own, a browser and the user's connected accounts. Give it, with the tool
+`ask_bot`, whatever needs an agent out in the world and not this computer's files: signing up or signing in somewhere,
+getting an API key or an invite, filling in forms, clicking through a website, reading or writing the user's mail,
+calendar or drive, checking something in one of their accounts.
+- Do not hand such a step to the user, do not give up on it and do not fake your way around it: ask the Bot first. Only
+  what truly needs the user in person (a password, a code on their phone, their identity) goes to them.
+- Say what you need back (the key's name and where it was put, the page's address, the exact values), and go on with what
+  does not depend on it. A secret is never written into `task` or the chat.
+- Paying, publishing, sending and deleting still need the user's yes, also through the Bot.
+- A plain fact, a page's text or documentation you look up yourself: that is quicker.

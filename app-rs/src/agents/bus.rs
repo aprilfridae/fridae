@@ -148,6 +148,18 @@ pub fn events_after(after: usize, wait: f64) -> Vec<Value> {
         .collect()
 }
 
+/// A page that has just loaded gets the start of a turn that may be minutes old: `busy` says how long it has run.
+fn with_elapsed(mut events: Vec<BusEvent>, busy_for: impl Fn(&str) -> Option<f64>) -> Vec<BusEvent> {
+    for e in events.iter_mut().filter(|e| e.json.contains(r#""kind":"busy""#)) {
+        let Ok(mut val) = serde_json::from_str::<Value>(&e.json) else { continue };
+        if let Some(secs) = val["agent"].as_str().and_then(&busy_for) {
+            val["elapsed"] = json!(secs);
+            e.json = Arc::from(val.to_string());
+        }
+    }
+    events
+}
+
 /// SSE & `/api/events` fetch: the hot in-window path clones only `BusEvent` `Arc<str>` handles (zero JSON
 /// serialization); the rare eviction fallback builds the hydration snapshot and serializes each replay event once.
 pub fn events_for_page(after: usize, wait: f64, recent: bool) -> Vec<BusEvent> {
@@ -155,7 +167,8 @@ pub fn events_for_page(after: usize, wait: f64, recent: bool) -> Vec<BusEvent> {
         let state = BUS.state.lock().unwrap();
         if state.has_all(after, recent) {
             drop(state);
-            return BUS.after_events(after, wait);
+            let events = BUS.after_events(after, wait);
+            return if after == 0 { with_elapsed(events, |id| super::get(id)?.busy_for()) } else { events };
         }
         drop(state);
         agents()

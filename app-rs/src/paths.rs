@@ -824,7 +824,7 @@ pub fn app_secrets() -> Vec<PathBuf> {
         // On macOS the private dir is ~/Library/Application Support/Fridae Studios, which also holds OpenCode's
         // store (and its spilled tool output the model is told to read) and added-account state. Deny the private
         // secrets there one by one instead of the whole folder, so OpenCode can still read its own data folder.
-        for name in ["server-hooks.json", "server-agents.json", "task-queue.json", "chat-relay", "shorts-connections.json", "elevenlabs.json"] {
+        for name in ["server-hooks.json", "chat-secrets.json", "managers.json", "bots.json", "grok.json", "server-agents.json", "task-queue.json", "chat-relay", "shorts-connections.json", "elevenlabs.json"] {
             push(private_dir().join(name));
         }
         push(crate::memory::store_dir());
@@ -2271,6 +2271,16 @@ fn compact_after_saved(v: Option<&Value>) -> Option<u64> {
 
 fn compact_after_of(v: Option<&Value>) -> Option<u64> {
     v.and_then(Value::as_u64).filter(|n| COMPACT_AFTER_RANGE.contains(n))
+}
+
+/// How many days a settled chat is kept before it goes for good; 0 for ever, as it is until somebody says otherwise.
+pub fn settled_days() -> u64 { settled_days_in(&load_config_arc()) }
+pub(crate) fn settled_days_in(cfg: &Object) -> u64 { cfg.get("delete_settled_days").and_then(Value::as_u64).filter(|d| SETTLED_DAYS.contains(d)).unwrap_or(0) }
+const SETTLED_DAYS: [u64; 4] = [0, 1, 7, 30];
+pub fn set_settled_days(body: &Value) -> Value {
+    let Some(days) = body["days"].as_u64().filter(|d| SETTLED_DAYS.contains(d)) else { return err_json("Pick when settled chats are deleted: never, after a day, a week or a month.") };
+    update_config(|cfg| { cfg.set("delete_settled_days", json!(days)); });
+    json!({"ok": true, "delete_settled_days": settled_days()})
 }
 
 pub fn set_compact_settings(body: &Value) -> Value {

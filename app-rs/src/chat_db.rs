@@ -1067,6 +1067,11 @@ impl ChatDb {
         self.look(|conn| rows(conn, &format!("SELECT {SELECT_CHAT_COLS} FROM chats WHERE tree_json IS NOT NULL ORDER BY updated DESC"), [], row_to_record))
     }
 
+    /// Metadata rows for every saved chat across all states (used by the read-only cleanup scanner).
+    pub fn all_chat_records(&self) -> Vec<ChatRecord> {
+        self.look(|conn| rows(conn, &format!("SELECT {SELECT_CHAT_COLS} FROM chats ORDER BY updated DESC"), [], row_to_record))
+    }
+
     /// Drops a chat's stale worktree pointer after that worktree was cleaned up (any chat state).
     /// `again`: the chat's next message gets a fresh worktree (one that worked in its lead's doesn't ask for its own).
     pub fn clear_tree_pointer(&self, chat_id: &str, expected: &str, again: bool) -> bool {
@@ -1195,6 +1200,12 @@ impl ChatDb {
         self.look(|conn| query_summaries_locked(conn, state, &open_set, archived))
     }
 
+    /// The saved chats of the projects that `which` picks, all of them (`list_summaries` stops at the newest).
+    pub fn in_projects(&self, which: impl Fn(&str) -> bool) -> Vec<String> {
+        let all = self.look(|conn| rows(conn, "SELECT id, project FROM chats WHERE state = 'active' AND persistent = 0 AND project IS NOT NULL", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))));
+        all.into_iter().filter(|(_, p)| which(p)).map(|(id, _)| id).collect()
+    }
+
     #[cfg(test)]
     pub fn list_split_summaries(&self, open: &[String]) -> (Vec<Value>, Vec<Value>) {
         let (active, archived, _) = self.list_history_bundle(open);
@@ -1252,6 +1263,22 @@ impl ChatDb {
 
     /// Permanently deletes a chat (and cascades its `chat_events` and `chat_fts` rows).
     pub fn purge_chat(&self, chat_id: &str) -> bool { self.change(chat_id, drop_chat_tx) }
+    /// The settled chats nothing has happened in since `before`: saved, not open, not pinned, not put in the archive by hand,
+    /// and no agent's or helper's.
+    pub fn settled_before(&self, before: f64) -> Vec<String> {
+        self.look(|conn| rows(conn, "SELECT id FROM chats WHERE state = 'active' AND updated < ?1 AND pinned = 0 AND archived = 0 AND persistent = 0 AND parent IS NULL AND team IS NULL AND COALESCE(agent_owner, '') = '' AND id NOT IN (SELECT chat_id FROM open_chats) ORDER BY updated", [before], |r| r.get(0)))
+    }
+    /// Whether another chat goes on in the same conversation of an AI.
+    pub fn session_shared(&self, chat_id: &str, session: &str) -> bool {
+        self.look(|conn| conn.query_row("SELECT EXISTS(SELECT 1 FROM chats WHERE session = ?1 AND id <> ?2)", params![session, chat_id], |r| r.get(0)).str_err())
+    }
+    /// Purges a chat, saved or deleted, that nobody wrote in and nothing was said in. One with anything to read stays.
+    pub fn purge_empty(&self, chat_id: &str) -> bool {
+        self.change(chat_id, |tx, id| {
+            let held: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM chats WHERE id = ?1 AND user_count > 0) OR EXISTS(SELECT 1 FROM chat_events WHERE chat_id = ?1 AND json_extract(payload_json, '$.kind') IN ('user', 'text', 'job_result'))", [id], |r| r.get(0)).str_err()?;
+            if held { Ok(0) } else { drop_chat_tx(tx, id) }
+        })
+    }
 
     /// Purges expired saved non-persistent helper chats (plus any legacy `.json` files for them).
     pub fn purge_saved_helpers(&self, open: &[String], now: f64, max_age_secs: f64, gemini_helper_role: &str) -> Vec<String> {

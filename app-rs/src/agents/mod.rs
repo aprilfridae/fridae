@@ -525,6 +525,20 @@ fn notify_turn_idle() {
 const NEXT_STEP: &str = "Carry on with the next step.";
 const TURN_FAILED: &str = "The last turn failed. Find out what went wrong, fix or work around it, then carry on.";
 
+/// Cursor says at once that a plan is spent, but then does not quit while something a command of its started (a test
+/// server) still runs: the chat looked busy for as long as that lived. So its word is taken, and the process ended.
+fn watch_refused(tp: &TurnProc, said: &Mutex<VecDeque<u8>>) {
+    let step = millis(if cfg!(test) { 100 } else { 1000 });
+    while !tp.done.get() {
+        tp.wait_slice(step, || tp.done.get());
+        if !paths::tail_text(said).lines().any(|l| l.trim_start().starts_with("ActionRequiredError")) { continue; }
+        // (it usually quits by itself right after)
+        tp.wait_slice(step * 3, || tp.done.get());
+        if !tp.done.get() { tp.end(); }
+        return;
+    }
+}
+
 #[cfg(test)]
 fn usage_limit(msg: &str) -> bool {
     let low = msg.to_lowercase();
@@ -716,6 +730,19 @@ pub fn account_removed(ai: &str, name: &str) {
     }
 }
 
+/// Lets go of what chats kept open on an account that was signed in anew: a kept process holds the sign-in it began
+/// with, and would say "not signed in" to the next message. A turn that runs is left to end by itself.
+pub fn signed_in_again(ai: &str, account: Option<&str>) {
+    for a in agents() {
+        let live = {
+            let mut st = a.lock();
+            let on_it = st.account_name.as_deref() == account && st.ai.clone().unwrap_or_else(paths::default_ai) == ai;
+            if on_it && !not_free(&st) { take_live(&mut st) } else { None }
+        };
+        spawn_close(live);
+    }
+}
+
 const REMOVE_WAIT: Duration = if cfg!(test) { millis(300) } else { secs(8) };
 
 fn account_for_spent(was: u8, here: Option<u8>, signed_out: bool, cur_spent: bool, has_conversation: bool, slots: &[bool], reset_to: Option<u8>, pinned: bool, best: u8) -> u8 {
@@ -805,6 +832,10 @@ enum TurnPhase {
 struct State {
     name: String,
     named: bool,
+    title_locked: bool,
+    auto_titled: bool,
+    title_turn: usize,
+    last_title_at: f64,
     saved_at: f64,
     last_used: f64,
     purged: bool,
@@ -824,7 +855,13 @@ struct State {
     closed: bool,
     log: log::Log,
     session: Option<String>,
+    /// `session` was made with a manager's limits (`Agent::keep_limits`)
+    limited: bool,
+    /// what `limited` is once Codex has the message that says so
+    telling: Option<bool>,
     last_turn_ai: Option<String>,
+    turn_model: Option<String>,
+    reported_model: Option<String>,
     last_session_seen: Option<String>,
     last_now_hash: Option<u64>,
     last_switches_hash: Option<u64>,
@@ -874,6 +911,8 @@ struct State {
     account_at: f64,
     account_pinned: bool,
     turn_started: f64,
+    /// When the page was told the chat is busy (0 while it is not): how long the turn has run, in a snapshot.
+    busy_since: f64,
     log_seq: u64,
     autopilot_left: u32,
     last_ask: Ask,
@@ -909,6 +948,10 @@ struct State {
     start_seen: Vec<Option<&'static str>>,
     handover_summary: Option<Stored>,
     near_window: Option<(String, u8, Option<String>)>,
+    /// the next message's process, already started
+    ahead: Option<Ahead>,
+    /// an account is picked for an AI that is started ahead of its message
+    no_message_yet: bool,
     ahead_cancel: Option<Arc<AtomicBool>>,
     ahead_gen: u64,
     ahead_tries: Option<(String, u8)>,
@@ -1118,7 +1161,7 @@ thread_local! {
     static SHUTTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn set_shutting(on: bool) {
+pub(crate) fn set_shutting(on: bool) {
     #[cfg(not(test))]
     SHUTTING.set(on);
     #[cfg(test)]
@@ -1190,6 +1233,36 @@ fn state_in_use(st: &State) -> bool {
         || st.compact_then.is_some()
         // (one that has ended stays on the list until the chat's next turn: it holds nothing any more)
         || st.retiring.iter().any(|l| !l.reaped())
+}
+
+pub(crate) struct OpenChatSnapshot {
+    pub id: String,
+    pub session: Option<String>,
+    pub project: Option<String>,
+    pub tree_path: Option<String>,
+}
+
+pub(crate) fn open_chat_snapshots() -> Vec<OpenChatSnapshot> {
+    let mut out = Vec::new();
+    for a in agents() {
+        let st = a.lock();
+        out.push(OpenChatSnapshot {
+            id: a.id.clone(),
+            session: st.session.clone(),
+            project: st.project.clone(),
+            tree_path: st.tree.as_ref().map(|t| t.path.clone()),
+        });
+    }
+    for a in lock(&CLOSING).clone() {
+        let st = a.lock_unpoisoned();
+        out.push(OpenChatSnapshot {
+            id: a.id.clone(),
+            session: st.session.clone(),
+            project: st.project.clone(),
+            tree_path: st.tree.as_ref().map(|t| t.path.clone()),
+        });
+    }
+    out
 }
 
 pub(crate) fn open_tree_snapshots() -> Vec<OpenTreeSnapshot> {
@@ -1372,6 +1445,7 @@ fn typed_by_user(e: &Value) -> bool { is_user(e) && e["auto"] != true && e["app"
 
 const FORK_KEEPS: &[&str] = &["user", "text", "images", "error", "tool", "tool_out", "ai", "rollover", "moved", "woke"];
 const STEP_DETAIL_MOST: usize = 400;
+const STEP_SAY_MOST: usize = 120;
 const STEP_TAIL_MOST: usize = 600;
 const STEP_TAIL_LINES: usize = 8;
 
@@ -1385,7 +1459,23 @@ fn step_detail(input: &Value) -> Option<String> {
         Value::Array(words) if !words.is_empty() && words.iter().all(Value::is_string) => Some(words.iter().filter_map(Value::as_str).joined(" ")),
         _ => None,
     })?;
-    Some(crate::app_mcp::tools::cut(&crate::compact::mask(&text), STEP_DETAIL_MOST))
+    Some(cut_short(&text, STEP_DETAIL_MOST))
+}
+
+/// What a step is for in the AI's own words, when it gives some: the page shows them in place of a bare command.
+fn step_say(input: &Value) -> Option<String> {
+    let said = ["description", "toolSummary"].iter().find_map(|k| input.str(k).nonblank())?;
+    let line = said.trim().lines().next()?.trim_end_matches('.').trim();
+    Some(cut_short(line, STEP_SAY_MOST)).filter(|s| !s.is_empty())
+}
+
+/// Masked and at most `max` characters, never through a value from a private card: half of one is not known for what it is.
+fn cut_short(text: &str, max: usize) -> String {
+    let text = crate::compact::mask(&crate::app_mcp::secrets::clean(text));
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}…", &text[..crate::app_mcp::secrets::cuts(&text, at).0]),
+        None => text,
+    }
 }
 
 pub fn step_event(name: &str, input: &Value, studio: bool, call: Option<&str>) -> Option<Value> {
@@ -1398,6 +1488,9 @@ pub fn step_event(name: &str, input: &Value, studio: bool, call: Option<&str>) -
     let mut ev = if studio { json!({"label": label, "studio": true, "t": paths::now_secs()}) } else { json!({"label": label}) };
     if let Some(d) = step_detail(input) {
         ev["detail"] = json!(d);
+    }
+    if let Some(s) = step_say(input) {
+        ev["say"] = json!(s);
     }
     if let Some(c) = call.nonempty() {
         ev["call"] = json!(c);
@@ -1418,7 +1511,7 @@ fn output_tail(content: &Value) -> Option<String> {
         Value::Array(parts) => parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p.str("text")).joined("\n"),
         _ => return None,
     };
-    let text = text.trim_end();
+    let text = crate::app_mcp::secrets::clean(text.trim_end());
     if text.trim().is_empty() {
         return None;
     }
@@ -1702,7 +1795,8 @@ fn handover_text(log: &[Value], from: &str, cap: usize) -> String {
 }
 
 fn handover_before_last_user(st: &mut State, from: &str, only_if_none: bool) -> bool {
-    let upto = st.log.last_user();
+    // (when an AI is started ahead there is no new message yet: all of it was said before)
+    let upto = if st.no_message_yet { st.log.len() } else { st.log.last_user() };
     let had = st.log[..upto].iter().any(|e| is_user(e) || e["kind"] == "text");
     if had && (!only_if_none || st.handover.is_none()) {
         hand_over(st, upto, from, true);
@@ -2127,7 +2221,8 @@ pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, canc
         // (Fridae's own OpenCode server, as the chat's turns run on; a chat on OpenCode's default: its plan's first model)
         let model = w.model.clone().or_else(|| opencode::writers().into_iter().next()).ok_or("OpenCode has no model to write with.")?;
         // given up when `limit` has passed, as the other AIs' runs are (`signin::run_fed`)
-        return within(limit, cancel, |gave_up| opencode::write_only_for(profile.as_deref(), &model, text, gave_up)).map(|x| (x.text, x.usage));
+        return within(limit, cancel, |gave_up| opencode::write_only_for(profile.as_deref(), &model, text, gave_up))
+            .map(|x| (x.text, x.usage.with_model(Some(model))));
     }
     let exe = paths::find_ai(&w.ai).ok_or("The AI is not installed.")?;
     // (Cursor's own settings folder for the run, removed when it is over)
@@ -2140,7 +2235,8 @@ pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, canc
                 None => crate::compact::claude_command(&exe, name, &folder, model),
             };
             let cmd = cmd.ok_or("The account's folder is not there.")?;
-            return crate::compact::own_writes(cmd, text.to_string(), limit, cancel, &crate::compact::claude_answer);
+            return crate::compact::own_writes(cmd, text.to_string(), limit, cancel, &crate::compact::claude_answer)
+                .map(|(t, u)| (t, u.with_model(w.model.clone())));
         }
         "gemini" => {
             let mut cmd = Command::new(&exe);
@@ -2175,7 +2271,8 @@ pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, canc
             if !accounts::env_of(&mut cmd, &w.ai, name) {
                 bail!("The account's folder is not there.");
             }
-            return crate::compact::own_writes(cmd, text.to_string(), limit, cancel, &codex::aside_reply);
+            return crate::compact::own_writes(cmd, text.to_string(), limit, cancel, &codex::aside_reply)
+                .map(|(t, u)| (t, u.with_model(w.model.clone())));
         }
         _ => bail!("This AI cannot be run without its tools."),
     };
@@ -2184,7 +2281,9 @@ pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, canc
         bail!("The account's folder is not there.");
     }
     let ai = w.ai.clone();
+    let fallback_model = w.model.clone();
     crate::compact::own_writes(cmd, input, limit, cancel, &move |out| printed_reply(&ai, out))
+        .map(|(t, u)| (t, u.with_model(fallback_model)))
 }
 
 enum OtherParser {
@@ -2236,12 +2335,13 @@ fn within<T>(limit: Duration, cancel: &AtomicBool, run: impl FnOnce(&AtomicBool)
 
 fn printed_reply(kind: &str, printed: &str) -> Result<(String, usage::Turn)> {
     let mut parser = OtherParser::new(kind, None);
-    let (mut text, mut used, mut failed) = (Vec::new(), usage::Turn::default(), None);
+    let (mut text, mut used, mut model, mut failed) = (Vec::new(), usage::Turn::default(), None, None);
     for line in printed.lines() {
         let Ok(e) = serde_json::from_str::<Value>(line) else { continue };
         for o in parser.feed(&e) {
             match o {
                 Out::Text(t) => text.push(t),
+                Out::Model(m) if !crate::pricing::is_placeholder_model(&m) => model = Some(m),
                 Out::Usage(u) => used = u,
                 Out::Failed(why) | Out::Error(why) => failed = Some(why),
                 _ => {}
@@ -2250,7 +2350,7 @@ fn printed_reply(kind: &str, printed: &str) -> Result<(String, usage::Turn)> {
     }
     match failed {
         Some(why) if text.is_empty() => Err(why),
-        _ => Ok((text.join("\n\n"), used)),
+        _ => Ok((text.join("\n\n"), used.with_model(model))),
     }
 }
 
@@ -2350,6 +2450,18 @@ fn saved_extra(st: &State) -> String {
     }
     if not_free(st) {
         extra.insert("turn_open".into(), json!(true));
+    }
+    if st.title_locked {
+        extra.insert("title_locked".into(), json!(true));
+    }
+    if st.auto_titled {
+        extra.insert("auto_titled".into(), json!(true));
+    }
+    if st.title_turn > 0 {
+        extra.insert("title_turn".into(), json!(st.title_turn));
+    }
+    if st.limited {
+        extra.insert("limited".into(), json!(true));
     }
     Value::Object(extra).to_string()
 }
@@ -2468,6 +2580,7 @@ struct ClaudeLaunch {
     auto_compact: Option<u64>,
     model: Option<String>,
     effort: Option<String>,
+    manager: bool,
 }
 
 struct ClaudeLiveState {
@@ -2545,7 +2658,12 @@ struct ClaudeSettings<'a> {
     keys_on: bool,
     config_dir: Option<&'a Path>,
     settings: Option<&'a str>,
+    /// a project's manager's (`manager::lock`)
+    manager: bool,
 }
+
+/// All a manager has of Claude Code's own tools. (`--allowedTools` alone takes none away: nothing is asked for here.)
+const MANAGER_CLAUDE_TOOLS: [&str; 5] = ["Read", "Glob", "Grep", "WebSearch", "WebFetch"];
 
 impl ClaudeLaunch {
     fn new(s: &ClaudeSettings) -> ClaudeLaunch {
@@ -2554,13 +2672,18 @@ impl ClaudeLaunch {
             .map(OsString::from)
             .collect();
         args.push(s.mcp_config.into());
-        args.extend(["--allowedTools", "mcp__rbxkit", "mcp__Roblox_Studio", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch"].into_iter().map(OsString::from));
+        if s.manager {
+            args.extend(["--tools".into(), MANAGER_CLAUDE_TOOLS.join(",").into(), "--allowedTools".into(), "mcp__rbxkit".into()]);
+            args.extend(MANAGER_CLAUDE_TOOLS.map(OsString::from));
+        } else {
+            args.extend(["--allowedTools", "mcp__rbxkit", "mcp__Roblox_Studio", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch"].into_iter().map(OsString::from));
+        }
         if s.servers[crate::agy_fast::SERVER_NAME].is_object()
             && let Some(at) = args.iter().position(|a| a == "--allowedTools")
         {
             args.insert(at + 1, format!("mcp__{}", crate::agy_fast::SERVER_NAME).into());
         }
-        args.extend(s.allowed.iter().flat_map(|p| [format!("Bash({p}:*)"), format!("PowerShell({p}:*)")]).map(Into::into));
+        args.extend(s.allowed.iter().filter(|_| !s.manager).flat_map(|p| [format!("Bash({p}:*)"), format!("PowerShell({p}:*)")]).map(Into::into));
         args.push("--disallowedTools".into());
         args.extend(s.denied.iter().map(Into::into));
         args.extend(["--permission-mode", "bypassPermissions", "--append-system-prompt-file"].into_iter().map(OsString::from));
@@ -2588,6 +2711,7 @@ impl ClaudeLaunch {
             auto_compact: None,
             model: s.model.owned(),
             effort: s.effort.owned(),
+            manager: s.manager,
         }
     }
 
@@ -2630,6 +2754,10 @@ impl ClaudeLaunch {
         if let Some(k) = &self.mcp_key {
             cmd.env("FRIDAE_MCP_KEY", k);
         }
+        if self.manager {
+            // the connectors of the user's Claude account
+            cmd.env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+        }
         if let Some(n) = self.auto_compact {
             cmd.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", n.to_string());
         }
@@ -2660,6 +2788,50 @@ impl ClaudeLaunch {
 
 /// One turn of a kept AI: the chat, its process, that process' part in this turn, the message, what the watch of the
 /// turn goes by, and whether it is the process' first.
+#[allow(clippy::too_many_arguments)]
+fn codex_launch(exe: PathBuf, servers: Value, prompt: String, body: String, workspace: PathBuf, toolbox: Option<crate::app_mcp::Wire>, model: Option<&str>, effort: Option<&str>, codex_home: Option<PathBuf>, images: Vec<PathBuf>, manager: bool) -> CodexLaunch {
+    CodexLaunch { exe, workspace, servers, model: model.owned(), effort: effort.owned(), toolbox, images, keys_on: paths::env_keys_on(), allowed: paths::allowed_commands(), codex_home, prompt, body, manager }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cursor_launch(chat: &str, exe: PathBuf, mut servers: Value, prompt: String, body: String, workspace: PathBuf, toolbox: Option<crate::app_mcp::Wire>, project: Option<&str>, model: Option<&str>, second_dir: Option<&Path>, manager: bool) -> CursorLaunch {
+    crate::jobs::set(&mut servers, crate::caps::call_budget("cursor", false), Some(&crate::jobs::file(chat)));
+    let mut folders = cursor::folders_for(second_dir);
+    if manager { folders = cursor::manager_folders(folders); }
+    CursorLaunch { exe, workspace, servers, toolbox, prompt, body, project: project.nonempty().owned(), model: model.owned(), folders }
+}
+
+/// A process per message that was started before its message: it waits for it on its stdin.
+struct Ahead { key: String, child: Child, at: Instant }
+impl Ahead {
+    fn key(cmd: &Command) -> String { format!("{:?} {:?} {:?} {:?}", cmd.get_program(), cmd.get_args().collect::<Vec<_>>(), cmd.get_current_dir(), cmd.get_envs().collect::<Vec<_>>()) }
+    fn start(mut cmd: Command, kind: &str) -> Option<Ahead> {
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        configure_child_cmd(&mut cmd, kind);
+        let key = Ahead::key(&cmd);
+        let child = cmd.start().ok()?;
+        crate::procs::record(kind, child.id());
+        Some(Ahead { key, child, at: Instant::now() })
+    }
+    /// The process, when it is the one this message needs and still waits.
+    fn fits(mut self, cmd: &Command) -> Option<Child> {
+        if self.key == Ahead::key(cmd) && self.at.elapsed() < AHEAD_KEEP && matches!(self.child.try_wait(), Ok(None)) { return Some(self.child); }
+        self.end();
+        None
+    }
+    fn end(mut self) { thread::spawn(move || { paths::end_trees(&[self.child.id()]); let _ = self.child.wait(); }); }
+}
+const AHEAD_KEEP: Duration = secs(20 * 60);
+
+/// What a turn is told by its switches.
+fn switches_for(selftest: bool, gemini: bool, overnight: bool) -> String {
+    [(selftest, SELF_TEST_PROMPT), (gemini, GEMINI_PROMPT), (true, AUTOPILOT_PROMPT), (overnight, OVERNIGHT_PROMPT), (true, FULL_PROMPT)]
+        .iter().filter(|(on, _)| *on).map(|(_, t)| *t).collect::<String>().replace("{work}", &PATHS.work.shown())
+}
+
+/// A manager's: it hands work out, so nothing of how work is done.
+fn manager_switches(overnight: bool) -> String { if overnight { OVERNIGHT_PROMPT.to_string() } else { String::new() } }
+
 #[derive(Clone, Copy)]
 struct Run<'a> {
     a: &'a Arc<Agent>,
@@ -2676,6 +2848,8 @@ trait Kept: Clone + Send + 'static {
     fn start(&self, session: Option<&str>, key: String) -> io::Result<Arc<Live>>;
     fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String);
     fn turn(&self, run: Run<'_>) -> TurnEnd;
+    /// Opens the conversation on a process that has just started, before there is a message for it.
+    fn open(&self, _a: &Agent, _live: &Arc<Live>, _session: Option<&str>) -> bool { true }
     fn alone(&self) -> bool { false }
     #[cfg(test)]
     fn kept_command_for_test(&self) -> Option<Command> { None }
@@ -2726,7 +2900,8 @@ impl Kept for ClaudeLaunch {
 
     fn turn(&self, run: Run<'_>) -> TurnEnd {
         let Run { a, live, tp, text, last, first } = run;
-        if !first && let Some(cs) = live.state().and_then(|s| s.downcast::<ClaudeLiveState>().ok()) {
+        // (also before its first turn: one that was started ahead may have another model by now)
+        if let Some(cs) = live.state().and_then(|s| s.downcast::<ClaudeLiveState>().ok()) {
             let mut active_m = lock(&cs.model);
             if self.model != *active_m && let Some(m) = self.model.as_deref() && live.set_model(m) {
                 *active_m = self.model.clone();
@@ -2775,6 +2950,8 @@ struct CodexLaunch {
     codex_home: Option<PathBuf>,
     prompt: String,
     body: String,
+    /// a project's manager's (`manager::lock`)
+    manager: bool,
 }
 
 impl CodexLaunch {
@@ -2782,13 +2959,17 @@ impl CodexLaunch {
         let tb = self.toolbox.as_ref().map(|w| (&w.url, w.deferred));
         json!([
             self.exe, self.workspace, normalize_servers_for_key(&self.servers),
-            tb, self.keys_on, self.allowed, self.codex_home
+            tb, self.keys_on, self.allowed, self.codex_home, self.manager
         ])
         .to_string()
     }
 }
 
 impl CodexLaunch {
+    fn spec(&self) -> crate::codex_live::Spec {
+        crate::codex_live::Spec { workspace: self.workspace.clone(), model: self.model.clone(), effort: self.effort.clone(), codex_home: self.codex_home.clone(), manager: self.manager }
+    }
+    fn limits(&self) -> Option<codex::Limits<'_>> { self.manager.then(|| codex::Limits { home: self.codex_home.as_deref() }) }
     fn homes(&self, cmd: &mut Command) {
         configure_child_cmd(cmd, "chatgpt");
         if let Some(dir) = &self.codex_home { accounts::codex_home(cmd, dir); }
@@ -2800,7 +2981,7 @@ impl Kept for CodexLaunch {
     fn key(&self) -> String { CodexLaunch::key(self) }
 
     fn start(&self, _session: Option<&str>, key: String) -> io::Result<Arc<Live>> {
-        let mut cmd = codex::app_server_command(&self.exe, &self.workspace, &self.servers, self.toolbox.as_ref());
+        let mut cmd = codex::app_server_command(&self.exe, &self.workspace, &self.servers, self.toolbox.as_ref(), self.limits().as_ref())?;
         self.homes(&mut cmd);
         let live = Live::start_as(cmd, key, "chatgpt", crate::codex_live::stray)?;
         live.set_state(Arc::new(crate::codex_live::CodexState::default()));
@@ -2817,21 +2998,19 @@ impl Kept for CodexLaunch {
             self.effort.as_deref(),
             self.toolbox.as_ref(),
             &self.images,
+            self.limits().as_ref(),
         );
         self.homes(&mut cmd);
         (cmd, text.to_string())
     }
 
+    fn open(&self, _a: &Agent, live: &Arc<Live>, session: Option<&str>) -> bool { crate::codex_live::open(live, &self.spec(), session) }
+
     fn turn(&self, run: Run<'_>) -> TurnEnd {
         let Run { a, live, tp, text, last, first } = run;
         let resume = a.lock().session.clone();
         let fresh = resume.as_deref().map(|_| fresh_start(a, "ChatGPT", &self.prompt, &self.body));
-        let spec = crate::codex_live::Spec {
-            workspace: self.workspace.clone(),
-            model: self.model.clone(),
-            effort: self.effort.clone(),
-            codex_home: self.codex_home.clone(),
-        };
+        let spec = self.spec();
         let mut host = AcpHost { a, tp, last, t: TurnEnd::default(), renote: first.then_some((live.owner, live.pid)) };
         let end = crate::codex_live::turn(live, &spec, resume.as_deref(), text, fresh.as_deref(), &self.images, &mut host);
         if !end.rejected_steers.is_empty() {
@@ -2881,6 +3060,8 @@ struct GeminiSettings<'a> {
     home: &'a Path,
     data_dir: Option<&'a Path>,
     home_env: Option<&'a Path>,
+    /// a project's manager's (`manager::lock`)
+    manager: bool,
 }
 
 impl GeminiLaunch {
@@ -2894,6 +3075,7 @@ impl GeminiLaunch {
             secrets: paths::app_secrets(),
             agent_dir: s.data_dir.map(Path::to_path_buf).unwrap_or_else(|| s.home.join(".gemini")).join("antigravity-cli"),
             images: s.guarded.get("gemini_images").and_then(Value::as_bool).unwrap_or(true),
+            manager: s.manager,
         };
         let mut servers = s.servers.clone();
         if let (Some(file), true) = (s.pictures, servers["rbxkit"].is_object()) {
@@ -2930,6 +3112,9 @@ impl GeminiLaunch {
         if let Some(d) = &self.data_dir {
             cmd.arg("--gemini-dir").arg(d);
         }
+        if self.spec.rules.manager {
+            cmd.args(["--agent", antigravity::MANAGER, "--cli_dir_name", antigravity::MANAGER]);
+        }
         cmd.current_dir(&self.spec.cwd);
         configure_child_cmd(&mut cmd, "gemini");
         sanitize_gemini_shell(&mut cmd);
@@ -2953,7 +3138,7 @@ impl GeminiLaunch {
         json!([
             self.exe, os_args_lossy(&self.first), self.data_dir, self.home, self.own_home, self.spec.cwd,
             normalize_servers_for_key(&self.spec.servers), r.agent_id, r.servers, r.agent_dir,
-            self.spec.pictures, self.keys_on, self.guarded, toolbox_print(&self.spec)
+            self.spec.pictures, self.keys_on, self.guarded, toolbox_print(&self.spec), r.manager
         ])
         .to_string()
     }
@@ -3104,6 +3289,8 @@ impl Kept for GeminiLaunch {
                 spawn_close(Some(live));
             }
         }
+        // (a manager's agy without these would have every tool: then it is not started at all)
+        if self.spec.rules.manager { antigravity::manager_files(&self.spec.rules.agent_dir)?; }
         Live::start_as(self.command(), key, "gemini", crate::acp::stray)
     }
 
@@ -3120,8 +3307,10 @@ impl Kept for GeminiLaunch {
         if s.toolbox.is_some() {
             servers[crate::app_mcp::SERVER_NAME] = crate::app_mcp::bridge_entry();
         }
+        // (its limits are in the arguments as well)
+        if s.rules.manager && cfg!(not(test)) && let Err(e) = antigravity::manager_files(&s.rules.agent_dir) { eprintln!("[manager] Gemini's agent file: {e}"); }
         let mut cmd = Command::new(&self.exe);
-        cmd.args(&self.first).args(antigravity::turn_args(&s.cwd, &servers, session, s.model.as_deref(), s.effort.as_deref()));
+        cmd.args(&self.first).args(antigravity::turn_args(&s.cwd, &servers, session, s.model.as_deref(), s.effort.as_deref(), s.rules.manager));
         cmd.current_dir(&s.cwd);
         configure_child_cmd(&mut cmd, "gemini");
         sanitize_gemini_shell(&mut cmd);
@@ -3148,6 +3337,14 @@ impl Kept for GeminiLaunch {
         }
         (t.ended, t.unfit, t.background_left) = (end.ended, end.unfit, end.background);
         t
+    }
+
+    fn open(&self, a: &Agent, live: &Arc<Live>, session: Option<&str>) -> bool {
+        let list_was = antigravity::unwrite_servers(&self.spec.cwd, &self.spec.servers);
+        antigravity::write_hooks(&self.spec.cwd, &a.id);
+        let ok = crate::acp::open(live, &self.spec, session);
+        if let Some(was) = list_was { antigravity::rewrite_list(&self.spec.cwd, &was); }
+        ok
     }
 
     fn alone(&self) -> bool { true }
@@ -3177,7 +3374,7 @@ struct CursorLaunch {
 const CURSOR_HANDED_OVER: &str = "This chat's Cursor conversation was on a kept connection, which this message cannot use. It carries on in a new Cursor conversation that was handed the chat so far as text (the user's messages and Cursor's replies, without tool steps).";
 
 impl CursorLaunch {
-    fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String) {
+    fn per_turn(&self, session: Option<&str>, text: &str) -> Result<(Command, String)> {
         let mut servers = self.servers.clone();
         let own = crate::app_mcp::SERVER_NAME;
         if let Some(list) = servers.as_object_mut() {
@@ -3188,9 +3385,14 @@ impl CursorLaunch {
             entry["env"] = json!({"FRIDAE_MCP_ENDPOINT": "${env:FRIDAE_MCP_ENDPOINT}", "FRIDAE_MCP_AUTHORIZATION": "${env:FRIDAE_MCP_AUTHORIZATION}"});
             servers[own] = entry;
         }
-        let mut cmd = cursor::command(&self.exe, &self.workspace, &servers, session, self.model.as_deref(), self.project.as_deref(), &PATHS.kit, &self.folders);
+        let mut cmd = cursor::command(&self.exe, &self.workspace, &servers, session, self.model.as_deref(), self.project.as_deref(), &PATHS.kit, &self.folders)?;
         let text = toolbox_on_process(&mut cmd, self.toolbox.as_ref(), session, text);
-        (cmd, text)
+        Ok((cmd, text))
+    }
+
+    /// The same for a turn, which says why it does not start.
+    fn go(&self, a: &Agent, session: Option<&str>, text: &str) -> Option<(Command, String)> {
+        self.per_turn(session, text).map_err(|e| a.put_error(&format!("Fridae could not write this manager's limits for Cursor, so it did not send the message: {e}"))).ok()
     }
 
     /// The chat's next turn; a conversation from when Cursor's process was kept open is handed over to a new one.
@@ -3200,7 +3402,7 @@ impl CursorLaunch {
             let session = st.session.clone();
             if !session.as_deref().is_some_and(|s| cursor::kept_chat_in(&self.folders.0, s)) {
                 drop(st);
-                return Some(self.per_turn(session.as_deref(), text));
+                return self.go(a, session.as_deref(), text);
             }
             st.session = None;
             handover_before_last_user(&mut st, "Cursor", true)
@@ -3212,7 +3414,7 @@ impl CursorLaunch {
         if had {
             a.put_error(CURSOR_HANDED_OVER);
         }
-        Some(self.per_turn(None, &text))
+        self.go(a, None, &text)
     }
 }
 
@@ -3230,7 +3432,7 @@ fn toolbox_on_process(cmd: &mut Command, wire: Option<&crate::app_mcp::Wire>, se
     for (k, v) in w.bridge_env() {
         cmd.env(k, v);
     }
-    if session.is_some() { text.to_string() } else { crate::app_mcp::instructions::prompt_prefix_for(text, w.deferred) }
+    if session.is_some() { text.to_string() } else { crate::app_mcp::instructions::prompt_prefix_for(text, w.deferred, w.manager) }
 }
 
 fn toolbox_print(spec: &crate::acp::Spec) -> Value {
@@ -3292,12 +3494,14 @@ pub(crate) fn keep_lives() {
     }
     ONCE.call_once(|| {
         thread::spawn(|| {
+            let (up, mut swept) = (Instant::now(), Instant::now());
             loop {
                 sleep(secs(15));
                 if shutting() {
                     return;
                 }
                 close_idle_lives(agents(), claude_live::IDLE, claude_live::KEEP);
+                for a in agents_and_closing() { let old = { let mut st = a.lock(); if st.closed || st.ahead.as_ref().is_some_and(|p| p.at.elapsed() > AHEAD_KEEP) { st.ahead.take() } else { None } }; if let Some(p) = old { p.end(); } }
                 idle_compactions(agents(), &paths::compact_idle(), paths::now_secs(), |a| a.compact("idle").is_ok());
                 let now = paths::now_secs();
                 let open_list = agents();
@@ -3307,6 +3511,8 @@ pub(crate) fn keep_lives() {
                 if p_disk > 0 && p_open == 0 {
                     BUS.put("history_changed", json!({}));
                 }
+                // (once an hour; the first time a while after the start, when every open chat is open again)
+                if up.elapsed() > secs(300) && (SWEEP.swap(false, Ordering::Relaxed) || swept.elapsed() > secs(3600)) { swept = Instant::now(); sweep_settled(now, paths::settled_days()); }
             }
         });
     });
@@ -3389,6 +3595,7 @@ fn patch_question_card(card: &mut Value, state: &str, extra: &Value, strip_kind:
         }
         obj.remove("answer");
         obj.remove("in_chat");
+        obj.remove("by");
         for (k, v) in extra.as_object().into_iter().flatten() {
             obj.insert(k.clone(), v.clone());
         }
@@ -3502,6 +3709,8 @@ impl Agent {
     /// Whether this is a chat the user started and sees in the sidebar's own lists: not a helper or expert, not a
     /// standing chat, not one an agent owns.
     pub fn is_ordinary(&self) -> bool { ordinary(&self.lock()) }
+    /// Whether anyone has written in it.
+    pub(crate) fn has_talk(&self) -> bool { self.lock().log.user_count() > 0 }
 
     /// Change how the sidebar sorts this chat (see `Org`); true when anything changed. The page is told, the caller saves.
     fn org_change(&self, change: impl FnOnce(&mut State)) -> bool { org_edit(&self.id, &mut self.lock(), change) }
@@ -3527,11 +3736,18 @@ impl Agent {
     /// The chat needs the user, or the user came back to it: it is no longer snoozed.
     fn org_wake(&self) -> bool { self.org_change(|st| st.org.snooze_until = 0.0) }
 
+    /// How many seconds the turn has run, for a page that loads inside it. Time passed, not a time of day: the page may
+    /// be on another computer, whose clock can differ.
+    fn busy_for(&self) -> Option<f64> {
+        let since = self.lock().busy_since;
+        (since > 0.0).then(|| ((paths::now_secs() - since).max(0.0) * 10.0).round() / 10.0)
+    }
+
     /// A busy chat's open turn in a snapshot: `busy`, then where its start is (or that it is past it), so a page that
     /// loads mid-turn says "Working", not the start label, for a turn long past it (or a helper mirrored from Claude
     /// Code or Gemini).
     fn push_turn_open(&self, out: &mut Vec<Value>, start_phase: Option<&'static str>) {
-        out.push(json!({"agent": self.id, "kind": "busy", "value": true}));
+        out.push(json!({"agent": self.id, "kind": "busy", "value": true, "elapsed": self.busy_for()}));
         out.push(json!({"agent": self.id, "kind": "starting", "phase": start_phase}));
     }
 
@@ -3779,6 +3995,10 @@ impl Agent {
         self.lock().log.iter().rev().find(|e| is_user(e)).cloned()
     }
 
+    /// What went to its AI, message by message.
+    #[cfg(test)]
+    pub fn went_for_test(&self) -> Vec<String> { self.lock().went_for_test.clone() }
+
     #[cfg(test)]
     pub fn last_user_text_for_test(&self) -> Option<String> {
         self.lock().log.iter().rev().find(|e| is_user(e)).and_then(|e| e["text"].as_str()).map(str::to_string)
@@ -3794,7 +4014,7 @@ impl Agent {
     /// The instructions its AI would start its next turn with.
     #[cfg(test)]
     pub fn prompt_for_test(&self, project: &str) -> String {
-        self.build_turn_prompt("claude", "", Some(project), self.role().as_deref(), None, None, &mut json!({}), Path::new(project), false)
+        self.build_turn_prompt("claude", "", Some(project), self.role().as_deref(), None, None, &mut json!({}), Path::new(project), false, crate::manager::lock::locked(&self.id))
     }
 
     pub fn parent(&self) -> Option<String> { self.lock().parent.clone() }
@@ -4177,6 +4397,19 @@ impl Agent {
         if text.is_empty() { join_kind_text(slice, "error") } else { text }
     }
 
+    /// The last thing its AI wrote in the last turn, without what it said on the way there.
+    pub fn last_said(&self) -> String {
+        let st = self.lock();
+        st.log.last_turn().iter().rev().find(|e| e["kind"] == "text" && !e.text("text").trim().is_empty()).map(|e| e.text("text").to_string()).unwrap_or_default()
+    }
+
+    /// What the last turn stopped on, in the words of who refused it.
+    pub fn last_error(&self) -> String {
+        let st = self.lock();
+        let said = st.log.last_turn().iter().rev().find(|e| e["kind"] == "error").map(|e| e.text("text").to_string()).unwrap_or_default();
+        said.rsplit("Error: ").next().unwrap_or("").trim().to_string()
+    }
+
     pub fn routine_outcome(&self) -> (&'static str, String) {
         let st = self.lock();
         let slice = st.log.last_turn();
@@ -4268,6 +4501,8 @@ impl Agent {
             let mut st = chat.lock();
             st.name = named.clone();
             st.named = true;
+            st.auto_titled = true;
+            st.title_turn = kept.iter().filter(|e| e["kind"] == "user" && e["auto"] != true).count();
             st.model = model;
             st.log = kept.clone().into();
             hand_over(&mut st, kept.len(), ai_label(&ai), true);
@@ -4534,9 +4769,22 @@ impl Agent {
         self.put_then("done", json!({}), take_held)
     }
 
+    pub(crate) fn hide_secrets(&self, data: &mut Value) {
+        let parent = self.lock().parent.clone();
+        crate::app_mcp::secrets::hide(&self.id, parent.as_deref(), data);
+    }
+
     fn put_then<R>(&self, kind: &str, mut data: Value, then: impl FnOnce(&mut State) -> R) -> R {
-        self.flush_deltas();
+        self.flush_deltas_but(None, matches!(kind, "text" | "thinking" | "done" | "error"));
+        // the turn's clock: it starts with the first `busy` (a resend inside the turn says it again)
+        if kind == "done" {
+            self.lock().busy_since = 0.0;
+        } else if kind == "busy" && data["value"] == true {
+            let mut st = self.lock();
+            if st.busy_since <= 0.0 { st.busy_since = paths::now_secs(); }
+        }
         crate::app_mcp::keys::global().redact_value(&mut data);
+        self.hide_secrets(&mut data);
         if kind == "text" && data.is_object() && data.get("pics").is_none() {
             let ws = self.work_folder().map(PathBuf::from).unwrap_or_else(|| {
                 let kind = self.ai();
@@ -4548,11 +4796,12 @@ impl Agent {
             }
         }
         let sender = sender_of(&data);
+        let by_user = (kind == "user" && sender == Sender::You).then(|| data.text("text").to_string());
         let mut ev = match data {
             Value::Object(m) => m,
             _ => Map::new(),
         };
-        let persist = !matches!(kind, "agent_new" | "agent_removed" | "busy" | "queued" | "starting" | "btw" | "suggest" | "tree" | "project_scripts");
+        let persist = !matches!(kind, "agent_new" | "agent_removed" | "busy" | "queued" | "starting" | "btw" | "suggest" | "tree");
         let bus_id = if persist {
             let mut shown = ev.clone();
             shown.set("agent", json!(self.id));
@@ -4598,6 +4847,9 @@ impl Agent {
         if became_idle {
             notify_turn_idle();
         }
+        // (nothing of this chat is held here: the managers are held while they look at chats)
+        if matches!(kind, "question" | "appcard" | "appcard_done") { crate::manager::asks_changed(&self.id); }
+        if let Some(text) = by_user { crate::manager::user_wrote(&self.id, &text); }
         let save_sync = || {
             self.save();
             if first_user {
@@ -4641,21 +4893,41 @@ impl Agent {
         }
         let mut data = json!({"text": chunk});
         crate::app_mcp::keys::global().redact_value(&mut data);
+        self.hide_secrets(&mut data);
         let mut shown = data.as_object().cloned().unwrap_or_default();
         shown.set("agent", json!(self.id));
         BUS.put_id(kind, Value::Object(shown))
     }
 
-    pub(crate) fn flush_deltas(&self) {
+    #[cfg(test)]
+    pub(crate) fn flush_deltas(&self) { self.flush_deltas_but(None, true) }
+
+    /// What may be the start of a value from a private card waits for the rest of it, or half of one would be shown before it is
+    /// known for what it is. `thinks`: which of the two is being written (else the one there is). `over`: no more of it comes; then
+    /// such a start is left out, unless it is only a letter or two, since the whole text follows by itself.
+    fn flush_deltas_but(&self, thinks: Option<bool>, over: bool) {
         let (text, thinking) = {
             let mut db = lock(&self.delta_buf);
             if db.text.is_empty() && db.thinking.is_empty() {
                 return;
             }
             db.last_flush = Some(Instant::now());
-            (mem::take(&mut db.text), mem::take(&mut db.thinking))
+            let (mut text, mut thinking) = (mem::take(&mut db.text), mem::take(&mut db.thinking));
+            let (piece, left) = if thinks.unwrap_or(text.is_empty()) { (&mut thinking, &mut db.thinking) } else { (&mut text, &mut db.text) };
+            if !over { *left = piece.split_off(piece.len() - crate::app_mcp::secrets::begun(&self.id, piece)); }
+            (text, thinking)
         };
-        let max_bus = self.emit_delta("thinking_delta", thinking).max(self.emit_delta("text_delta", text));
+        let ready = |t: String| {
+            if !over || t.is_empty() { return t; }
+            let mut v = json!(t);
+            crate::app_mcp::keys::global().redact_value(&mut v);
+            self.hide_secrets(&mut v);
+            let mut t = v.as_str().unwrap_or_default().to_string();
+            let held = crate::app_mcp::secrets::begun(&self.id, &t);
+            if held > 3 { t.truncate(t.len() - held); }
+            t
+        };
+        let max_bus = self.emit_delta("thinking_delta", ready(thinking)).max(self.emit_delta("text_delta", ready(text)));
         if max_bus > 0 {
             Self::touch_bus(&mut self.lock(), max_bus);
         }
@@ -4666,7 +4938,7 @@ impl Agent {
     fn flush_deltas_when_due(&self) {
         let due = lock(&self.delta_buf).due();
         if due {
-            self.flush_deltas();
+            self.flush_deltas_but(None, false);
         } else {
             arm_delta_flush(&self.id);
         }
@@ -4687,7 +4959,7 @@ impl Agent {
             other_nonempty || timed_out || dst.len() >= DELTA_COALESCE_BYTES || get(&self.id).is_none()
         };
         if flush_now {
-            self.flush_deltas();
+            self.flush_deltas_but(Some(is_thinking), false);
         } else {
             arm_delta_flush(&self.id);
         }
@@ -4708,6 +4980,7 @@ impl Agent {
         self.starting(None);
         let mut data = json!({"text": text});
         crate::app_mcp::keys::global().redact_value(&mut data);
+        self.hide_secrets(&mut data);
         let piece = data.str("text").unwrap_or(text).to_string();
         {
             let mut st = self.lock();
@@ -4719,7 +4992,7 @@ impl Agent {
     }
 
     pub(crate) fn put_thinking_tokens(&self, tokens: u64) {
-        self.flush_deltas();
+        self.flush_deltas_but(None, false);
         self.starting(None);
         let bus_id = BUS.put_id("thinking_meta", json!({"agent": self.id, "tokens": tokens}));
         Self::touch_bus(&mut self.lock(), bus_id);
@@ -4797,18 +5070,19 @@ impl Agent {
     }
 
     pub fn save(&self) {
+        // (asked before this chat is held: the managers are held while they look at chats)
+        let of_a_bot = crate::manager::is_manager(&self.id);
         let (rec, closed) = {
             let st = self.lock();
             let user_count = st.log.user_count();
-            if st.purged || st.role.as_deref() == Some(GEMINI_HELPER) || (!st.persistent && user_count == 0) {
+            if st.purged || st.role.as_deref() == Some(GEMINI_HELPER) || (!st.persistent && !of_a_bot && user_count == 0) {
                 return;
             }
-            let queued = saved_queue(&st.queue);
-            let queued_json = if queued.is_empty() {
-                "[]".to_string()
-            } else {
-                serde_json::to_string(&queued).unwrap_or_else(|_| "[]".into())
-            };
+            let mut queued = json!(saved_queue(&st.queue));
+            // (another chat's AI may have written what waits here)
+            crate::app_mcp::keys::global().redact_value(&mut queued);
+            crate::app_mcp::secrets::hide(&self.id, st.parent.as_deref(), &mut queued);
+            let queued_json = queued.to_string();
             let handover_summary_json = st
                 .handover_summary
                 .as_ref()
@@ -4910,10 +5184,57 @@ impl Agent {
         {
             let mut st = self.lock();
             st.named = true;
+            st.title_locked = true;
             st.name = name;
         }
         self.put("renamed", json!({"name": self.name()}));
         true
+    }
+
+    pub(crate) fn title_state(&self) -> crate::chat_title::TitleState {
+        let st = self.lock();
+        crate::chat_title::TitleState {
+            eligible: ordinary(&st) && !st.title_locked && !st.closed && !st.purged,
+            name: st.name.clone(),
+            auto_titled: st.auto_titled,
+            title_turn: st.title_turn,
+            last_title_at: st.last_title_at,
+            project: st.project.clone(),
+            writer: Writer::of(&st),
+        }
+    }
+
+    pub(crate) fn mark_title_attempt(&self) {
+        self.lock().last_title_at = paths::now_secs();
+    }
+
+    pub(crate) fn apply_auto_title(&self, title: &str, turn: usize, changed: bool) -> bool {
+        let emitted = {
+            let mut st = self.lock();
+            if st.title_locked || st.closed || st.purged || !ordinary(&st) {
+                return false;
+            }
+            st.auto_titled = true;
+            st.title_turn = st.title_turn.max(turn);
+            if !changed {
+                None
+            } else {
+                let clean = clamp_chars(&title.split_whitespace().joined(" "), crate::chat_title::TITLE_MAX);
+                if clean.is_empty() || clean.eq_ignore_ascii_case(&st.name) {
+                    None
+                } else {
+                    st.named = true;
+                    st.name = clean.clone();
+                    Some(clean)
+                }
+            }
+        };
+        if let Some(name) = emitted {
+            self.put("renamed", json!({"name": name}));
+            true
+        } else {
+            false
+        }
     }
 
     pub fn ask(self: &Arc<Self>, text: &str, ask: &Ask) {
@@ -5288,12 +5609,14 @@ impl Agent {
         if turn.is_empty() {
             return;
         }
-        let (account, account_name) = {
+        let ai = self.ai();
+        let (account, account_name, reported_model, turn_model) = {
             let st = self.lock();
-            (st.account, st.account_name.clone())
+            (st.account, st.account_name.clone(), st.reported_model.clone(), st.turn_model.clone())
         };
-        usage::record(&self.ai(), (account, account_name.as_deref()), &self.id, self.project().as_deref(), turn, session);
-        self.put("usage", turn.json());
+        let turn = turn.clone().with_model(reported_model).with_model(turn_model);
+        usage::record(&ai, (account, account_name.as_deref()), &self.id, self.project().as_deref(), &turn, session);
+        self.put("usage", turn.resolved_json(&ai));
     }
 
     fn put_context(&self) {
@@ -5441,7 +5764,7 @@ impl Agent {
                 false
             } else {
                 st.named = true;
-                st.name = clamp_chars(&title, 34);
+                st.name = crate::chat_title::clamp_word_boundary(&title, 34);
                 true
             }
         };
@@ -5459,6 +5782,7 @@ impl Agent {
             return;
         }
         self.name_from(format!("Texture: {what}"));
+        self.lock().title_locked = true;
         self.put("busy", json!({"value": true}));
         self.put("tool", json!({"label": "Making the texture"}));
         self.lock().phase = TurnPhase::Making;
@@ -5521,7 +5845,7 @@ impl Agent {
         self.send_claimed(text, ask, false);
     }
 
-    fn stop_requested(&self) -> bool {
+    pub(crate) fn stop_requested(&self) -> bool {
         let st = self.lock();
         st.halted || st.closed || (st.phase == TurnPhase::Running && st.stopped) || shutting()
     }
@@ -5570,7 +5894,14 @@ impl Agent {
         servers: &mut Value,
         workspace: &Path,
         has_session: bool,
+        manager: bool,
     ) -> String {
+        if manager {
+            // what else a chat is told is of doing the work: it would contradict what a manager is told
+            if kind != "claude" { let _ = fs::create_dir_all(workspace); }
+            let here = project.and(self.work_folder()).filter(|h| Path::new(h).is_dir());
+            return crate::manager::lock::instructions(&self.id, kind, here.as_deref().or(project)) + switches + &about_you_part(&PATHS.home) + &house_rules(&PATHS.home, project);
+        }
         let mut prompt = SYSTEM_PROMPT.to_string() + switches;
         let roblox = roblox_for(&self.id, project);
         // the folder the AI works in: the project's folder in the chat's worktree when it has one
@@ -5598,6 +5929,8 @@ impl Agent {
             prompt += &format!("\n\n{t}");
         }
         prompt += &team_prompt(self, roblox);
+        prompt += &crate::manager::prompt(&self.id);
+        if project.is_some() && !self.is_subagent() { prompt += crate::bots::for_chats(&self.id); }
         if role.is_none() {
             prompt += FEATURES_PROMPT;
         }
@@ -5718,6 +6051,7 @@ impl Agent {
             self.org_turn_ended(true);
             self.put_error(why);
             self.put_done();
+            crate::manager::chat_failed(&self.id, why);
         };
         self.lock().resend_due = false;
         let text: &str = resent.as_ref().map(|(raw, _)| raw.as_str()).unwrap_or(text);
@@ -5741,6 +6075,8 @@ impl Agent {
             st.claude_requested = None;
         }
         self.put("busy", json!({"value": true}));
+        if fresh { crate::manager::chat_started(&self.id, sender_for(ask) == Sender::You); }
+        if fresh { crate::bots::chat_started(&self.id, text); }
         if let Some(p) = self.project().filter(|_| fresh) {
             let task = (!silent).then(|| board::gist(text, 90));
             let note = (!silent).then_some("");
@@ -5752,6 +6088,11 @@ impl Agent {
             }
         }
         let (model_owned, model_note) = self.resolve_turn_model(asked_model, helper, compacting.is_some());
+        {
+            let mut st = self.lock();
+            st.turn_model = model_owned.clone();
+            st.reported_model = None;
+        }
         let model = model_owned.as_deref();
         let effort_owned = normalize_effort(&self.ai(), model, ask.effort.as_deref());
         let effort = effort_owned.as_deref();
@@ -5770,6 +6111,10 @@ impl Agent {
                     "att": infos.iter().map(|i| i.name.clone()).collect::<Vec<_>>(),
                 }),
             );
+            if fresh && !silent {
+                let att_labels: Vec<String> = infos.iter().map(|i| i.label.clone()).collect();
+                crate::chat_title::on_first_message(self, &raw, &att_labels);
+            }
         }
         if self.role().as_deref() == Some(SWARM_ROLE) {
             // Never follow the ordinary chat fallback into the shared checkout on a retry.
@@ -5826,6 +6171,7 @@ impl Agent {
             let studio = plugin::connected() && roblox_for(&self.id, project.as_deref());
             self.put("night", json!({"start": start, "commit": commit, "project": here, "studio": studio}));
         }
+        if fresh { text += &crate::manager::news_for(&self.id); }
         let notes = if !fresh { Vec::new() } else { mem::take(&mut self.lock().notes) };
         if !notes.is_empty() {
             text += &format!("\n\n[{}]", notes.join("\n"));
@@ -5869,6 +6215,10 @@ impl Agent {
             self.lock().sent = Some((raw, text.clone(), sent));
         }
         let kind = self.ai();
+        if compacting.is_none() && let Some(project) = crate::bots::runs_chat(&self.id) {
+            return self.bot_turn(project, text);
+        }
+        crate::bots::answers_else(&self.id);
         #[cfg(test)]
         {
             if self.before_it_goes_for(&kind, model).is_none() {
@@ -5888,7 +6238,7 @@ impl Agent {
                 "gemini" => "This chat is set to Gemini, but Google's Antigravity command-line tool (agy) was not found. Install it from https://antigravity.google, run `agy` once to sign in, then reopen Fridae.",
                 "cursor" => "This chat is set to Cursor, but the Cursor Agent command-line tool (cursor-agent) was not found. Install it from https://cursor.com/cli, run `cursor-agent login` once in a terminal, then reopen Fridae.",
                 "opencode" => "This chat is set to OpenCode, but OpenCode's command-line tool (opencode) was not found. Install it from https://opencode.ai, then reopen Fridae. Fridae signs in to it on its own (Setup, Connections).",
-                "chatgpt" => "This chat is set to ChatGPT, but OpenAI's command-line tool (codex) was not found. Install it (npm install -g @openai/codex), run `codex login` once, then reopen Fridae.",
+                "chatgpt" => "This chat is set to ChatGPT, but OpenAI's command-line tool (codex) was not found. Install it and sign in under Setup, Connections.",
                 _ => "This chat is set to Claude, but Claude Code is not installed. Install it from https://claude.com/claude-code, sign in once, then reopen Fridae. Or pick another AI in the message box.",
             };
             if compacting.is_none() {
@@ -5925,18 +6275,19 @@ impl Agent {
             }
             self.put("account", json!({"account": 1}));
         }
+        let manager = crate::manager::lock::locked(&self.id);
+        // (a compaction is no message to it: what it is to hear goes with the next one)
+        let tell_again = !(compacting.is_some() && kind == "chatgpt") && self.keep_limits(&kind, manager, compacting.is_some());
         if compacting.is_some() && { let st = self.lock(); st.session.is_none() || st.handover.is_some() } {
             return self.end_compact_turn(false, Some(COMPACT_EMPTY.to_string()));
         }
+        // (what a change of limits hands over may be too long to go whole; `before_it_goes_for` has been past already)
+        if !self.compact_handover(&kind) { return self.stopped_before_start(); }
         text = expand_feature_command(&text);
+        if manager && compacting.is_none() && !text.trim_start().starts_with('/') { text += crate::manager::lock::REMINDER; }
         let body = text.clone();
         text = with_handover(&self.lock(), &text);
-        let switches = [(selftest, SELF_TEST_PROMPT), (gemini, GEMINI_PROMPT), (true, AUTOPILOT_PROMPT), (ask.overnight, OVERNIGHT_PROMPT), (true, FULL_PROMPT)]
-            .iter()
-            .filter(|(on, _)| *on)
-            .map(|(_, t)| *t)
-            .collect::<String>()
-            .replace("{work}", &PATHS.work.shown());
+        let switches = if manager { manager_switches(ask.overnight) } else { switches_for(selftest, gemini, ask.overnight) };
         // `project` is the project the chat is in (its board, notes and rules); `here` is the folder its AI works in,
         // the project's folder in the chat's worktree when it has one
         let (project, here, role, expert_text, session, last_turn_ai, last_session_seen, last_now_hash, last_switches_hash) = {
@@ -5961,22 +6312,15 @@ impl Agent {
         }
         // Project-writing tools must see the same checkout as the worker's shell.
         let tool_folder = if role.as_deref() == Some(SWARM_ROLE) || self.tree().is_some_and(|t|t.is_jj()) { here.as_deref() } else { project.as_deref() };
-        let mut servers = mcp_servers(&self.id, &self.name(), tool_folder, role.as_deref());
-        // Use the chat's registered project for ownership and opt-in, even in a worker checkout.
-        let shorts = crate::promo_tab::access(project.as_deref());
-        configure_shorts(&mut servers, project.as_deref(), shorts);
-        let mut switches = switches + &shorts.instructions();
-        if project.as_deref().is_some_and(projects::is_game) {
-            switches.push_str(if crate::extensions::option("studioPlay") {"\nInclude screenshots with Studio playtest results when available."}else{"\nSkip automatic playtest screenshots unless requested."});
-        }
-        let toolbox = self.toolbox_wire(&kind);
+        let (mut servers, switches) = self.servers_for(tool_folder, project.as_deref(), role.as_deref(), switches, manager);
+        let toolbox = self.toolbox_wire(&kind, manager);
         crate::app_mcp::keys::global().touch(&self.id);
         let workspace = match (kind.as_str(), &here) {
             ("cursor", _) => cursor::workspace(&self.id),
             (_, Some(p)) => PathBuf::from(p),
             (_, None) => paths::work(&kind).join(&self.id),
         };
-        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert_text.as_deref(), second_dir.as_deref(), &mut servers, &workspace, session.is_some());
+        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert_text.as_deref(), second_dir.as_deref(), &mut servers, &workspace, session.is_some(), manager);
         // from here on the AI's own folder: a worktree chat's AI reads and writes its copy, never the project's folder
         let project = here;
         let can_reuse_turn = session.is_some() && last_turn_ai.as_deref() == Some(kind.as_str()) && (last_session_seen.is_none() || last_session_seen.as_deref() == session.as_deref());
@@ -5986,6 +6330,7 @@ impl Agent {
             text = match &session {
                 _ if kind == "opencode" || compacting.is_some() => text,
                 None => antigravity::with_instructions(&prompt, &text),
+                Some(_) if tell_again => antigravity::with_instructions(&prompt, &text),
                 Some(_) if send_switches => antigravity::with_instructions(&switches, &text),
                 Some(_) => text,
             };
@@ -6024,103 +6369,31 @@ impl Agent {
                 }
                 start_running(&mut st, None, None);
             }
-            let spec = opencode::Spec {
-                agent_id: self.id.clone(),
-                title: format!("Fridae · {}", self.name()),
-                location: workspace,
-                servers,
-                session,
-                model: model.owned(),
-                instructions: if toolbox.is_some() { format!("{prompt}{}", crate::app_mcp::instructions::system_text()) } else { prompt },
-                text,
-                toolbox,
-            };
+            let spec = self.opencode_spec(servers, prompt, workspace, toolbox, model, session, text, manager);
             let me = self.clone();
             thread::spawn(move || me.read_opencode(spec, second_dir));
             return;
         }
         self.lock().hook_workspace = (kind == "gemini").then(|| workspace.clone());
-        let pictures = PATHS.work.join("tool-pictures").join(format!("{}.jsonl", paths::base_name(&self.id)));
-        let jobs = crate::jobs::file(&self.id);
         match kind.as_str() {
             "gemini" => {
-                let agy_home = second_dir.clone().or_else(agy_home);
-                if agy_home.is_some() {
-                    servers["rbxkit"]["env"]["HOME"] = json!(paths::home_dir().shown());
-                    if cfg!(windows) {
-                        servers["rbxkit"]["env"]["USERPROFILE"] = json!(paths::home_dir().shown());
-                    }
-                }
-                if second_dir.is_some() {
-                    for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
-                        if let Some(v) = env::var(k).ok().nonempty() {
-                            servers["rbxkit"]["env"][k] = json!(v);
-                        }
-                    }
-                }
-                let (mut protected, mut hidden_in) = (Vec::new(), Vec::new());
-                for place in paths::never_written(&paths::home_dir(), &[opencode::own_store()]) {
-                    match place {
-                        paths::NoWrite::Place(p) => protected.push(p),
-                        paths::NoWrite::HiddenIn(h) => hidden_in.push(h),
-                    }
-                }
-                if let Some(h) = &agy_home {
-                    hidden_in.push(h.clone());
-                    protected.push(h.join("Library"));
-                }
-                let mut launch = GeminiLaunch::new(&GeminiSettings {
-                    exe: &exe, agent_id: &self.id, workspace: &workspace, servers: &servers, model, effort,
-                    protected: &protected, hidden_in: &hidden_in,
-                    pictures: Some(&pictures), jobs: Some(&jobs),
-                    guarded: &paths::guarded_settings(), keys_on: paths::env_keys_on(),
-                    home: &agy_home.clone().unwrap_or_else(paths::home_dir),
-                    data_dir: agy_dir().filter(|_| second_dir.is_none()).as_deref(), home_env: second_dir.as_deref(),
-                });
-                launch.own_home = agy_home.filter(|_| second_dir.is_none());
-                (launch.prompt, launch.body) = (prompt, body);
-                launch.toolbox(toolbox.as_ref());
+                let launch = self.gemini_launch(&exe, servers, prompt, body, &workspace, toolbox.as_ref(), model, effort, second_dir.as_deref(), manager);
                 self.kept_turn(&launch, &text);
             }
             "chatgpt" => {
                 let images: Vec<PathBuf> = infos.iter().filter(|i| i.kind == "image").map(|i| PathBuf::from(&i.read)).collect();
-                let launch = CodexLaunch {
-                    exe,
-                    workspace,
-                    servers,
-                    model: model.owned(),
-                    effort: effort.owned(),
-                    toolbox,
-                    images,
-                    keys_on: paths::env_keys_on(),
-                    allowed: paths::allowed_commands(),
-                    codex_home: second_dir,
-                    prompt,
-                    body,
-                };
+                let launch = codex_launch(exe, servers, prompt, body, workspace, toolbox, model, effort, second_dir, images, manager);
                 self.kept_turn(&launch, &text);
             }
             "cursor" => {
-                crate::jobs::set(&mut servers, crate::caps::call_budget("cursor", false), Some(&jobs));
-                let launch = CursorLaunch {
-                    exe, workspace, servers, toolbox, prompt, body,
-                    project: project.nonempty(), model: model.owned(), folders: cursor::folders_for(second_dir.as_deref()),
-                };
+                let launch = cursor_launch(&self.id, exe, servers, prompt, body, workspace, toolbox, project.as_deref(), model, second_dir.as_deref(), manager);
                 #[cfg(test)]
                 if LAUNCHES_FOR_TEST.with(|l| l.borrow().is_some()) {
-                    return self.noted_for_test(String::new(), None, launch.per_turn(None, &text));
+                    return self.noted_for_test(String::new(), None, launch.per_turn(None, &text).unwrap());
                 }
                 self.own_turn("cursor", true, || launch.next(self, &text));
             }
             _ => {
-                if claude_home().is_some() {
-                    servers["rbxkit"]["env"]["HOME"] = json!(paths::home_dir().shown());
-                }
-                let mut prompt = prompt;
-                if let Some(w) = &toolbox {
-                    servers[crate::app_mcp::SERVER_NAME] = claude_toolbox_entry(w);
-                    prompt += &crate::app_mcp::instructions::system_text();
-                }
                 let missing_transcript = if ask.compact.is_some() {
                     None
                 } else {
@@ -6137,16 +6410,7 @@ impl Agent {
                         text = format!("{}\n\n{text}", same_ai_handover(&history));
                     }
                 }
-                let mut launch = ClaudeLaunch::new(&ClaudeSettings {
-                    exe: &exe, mcp_config: &write_mcp_config(&self.id, &servers), servers: &servers,
-                    allowed: &paths::allowed_commands(), denied: &claude_denied(),
-                    prompt: &prompt, prompt_file: &write_prompt_file(&self.id, &prompt),
-                    kit: &PATHS.kit, project: project.as_deref(), model, effort, work: &PATHS.work,
-                    keys_on: paths::env_keys_on(), config_dir: second_dir.as_deref(),
-                    settings: crate::steer::claude_settings(&self.id).as_deref(),
-                });
-                launch.toolbox(toolbox.as_ref());
-                launch.auto_compact = paths::compact_after();
+                let launch = self.claude_launch(&exe, servers, prompt, toolbox.as_ref(), project.as_deref(), model, effort, second_dir.as_deref(), manager);
                 self.kept_turn(&launch, &text);
             }
         }
@@ -6241,6 +6505,7 @@ impl Agent {
         if !stopped {
             self.org_turn_ended(true);
         }
+        if stopped { crate::manager::chat_ended(&self.id, &crate::alerts::Outcome::Stopped, ""); } else { crate::manager::chat_failed(&self.id, reason); }
         self.put_error(reason);
         let held = if stopped {
             self.put_then("done", json!({}), |st| (!st.moving && !st.closed && !shutting()).then(|| take_held(st))).unwrap_or_default()
@@ -6268,7 +6533,8 @@ impl Agent {
         configure_child_cmd(&mut cmd, kind);
         let own_list = (kind == "gemini").then(|| cmd.get_current_dir().map(|ws| (ws.to_path_buf(), antigravity::list_now(ws)))).flatten();
         let started = paths::now_secs();
-        let mut child = match cmd.start() {
+        let ahead = self.lock().ahead.take().and_then(|a| a.fits(&cmd));
+        let mut child = match ahead.map_or_else(|| cmd.start(), Ok) {
             Ok(c) => c,
             Err(e) => {
                 {
@@ -6314,6 +6580,220 @@ impl Agent {
         #[cfg(test)]
         let wanted = wanted || self.lock().kept_asked;
         crate::caps::of(&ai).live && wanted && !per_turn_forced(&ai) && self.lock().live_fails < LIVE_FAILS
+    }
+
+    /// The chat became a project's manager, or is none any more, and its conversation was made as the other. Gemini keeps a
+    /// conversation with the tools it began with, and Cursor keeps a manager's in another folder: there the chat goes on in
+    /// a new one, handed what was said. Codex takes its limits from the process and hears its instructions once: true when
+    /// it is to hear them again, which it is until a turn went well. (Claude and OpenCode are given both each time.)
+    /// `no_message`: the chat's last message is no new one (an AI started ahead, a compaction), so it is handed over too.
+    fn keep_limits(&self, kind: &str, manager: bool, no_message: bool) -> bool {
+        let left = {
+            let mut st = self.lock();
+            if st.limited == manager { return false; }
+            if kind == "chatgpt" && st.session.is_some() {
+                st.telling = Some(manager);
+                return true;
+            }
+            st.limited = manager;
+            if st.session.is_none() || !matches!(kind, "gemini" | "cursor") { return false; }
+            let was = mem::replace(&mut st.no_message_yet, no_message);
+            handover_before_last_user(&mut st, ai_label(kind), true);
+            st.no_message_yet = was;
+            st.session = None;
+            take_live(&mut st)
+        };
+        spawn_close(left);
+        self.save();
+        false
+    }
+
+    /// The tools a turn's AI has, and `switches` with what belongs to them.
+    fn servers_for(&self, tool_folder: Option<&str>, project: Option<&str>, role: Option<&str>, switches: String, manager: bool) -> (Value, String) {
+        let mut servers = mcp_servers(&self.id, &self.name(), tool_folder, role, manager);
+        // Use the chat's registered project for ownership and opt-in, even in a worker checkout.
+        let shorts = crate::promo_tab::access(project);
+        configure_shorts(&mut servers, project, shorts);
+        let mut switches = switches + &shorts.instructions();
+        if project.is_some_and(projects::is_game) {
+            switches.push_str(if crate::extensions::option("studioPlay") {"\nInclude screenshots with Studio playtest results when available."}else{"\nSkip automatic playtest screenshots unless requested."});
+        }
+        (servers, switches)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn claude_launch(&self, exe: &Path, mut servers: Value, mut prompt: String, toolbox: Option<&crate::app_mcp::Wire>, folder: Option<&str>, model: Option<&str>, effort: Option<&str>, config_dir: Option<&Path>, manager: bool) -> ClaudeLaunch {
+        if claude_home().is_some() {
+            servers["rbxkit"]["env"]["HOME"] = json!(paths::home_dir().shown());
+        }
+        if let Some(w) = toolbox {
+            servers[crate::app_mcp::SERVER_NAME] = claude_toolbox_entry(w);
+            prompt += &crate::app_mcp::instructions::system_text(w.manager);
+        }
+        let mut launch = ClaudeLaunch::new(&ClaudeSettings {
+            exe, mcp_config: &write_mcp_config(&self.id, &servers, manager), servers: &servers,
+            allowed: &paths::allowed_commands(), denied: &claude_denied(),
+            prompt: &prompt, prompt_file: &write_prompt_file(&self.id, &prompt),
+            kit: &PATHS.kit, project: folder, model, effort, work: &PATHS.work,
+            keys_on: paths::env_keys_on(), config_dir,
+            settings: crate::steer::claude_settings(&self.id).as_deref(), manager,
+        });
+        launch.toolbox(toolbox);
+        launch.auto_compact = paths::compact_after();
+        launch
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn gemini_launch(&self, exe: &Path, mut servers: Value, prompt: String, body: String, workspace: &Path, toolbox: Option<&crate::app_mcp::Wire>, model: Option<&str>, effort: Option<&str>, second_dir: Option<&Path>, manager: bool) -> GeminiLaunch {
+        let pictures = PATHS.work.join("tool-pictures").join(format!("{}.jsonl", paths::base_name(&self.id)));
+        let jobs = crate::jobs::file(&self.id);
+        let agy_home = second_dir.map(Path::to_path_buf).or_else(agy_home);
+        if agy_home.is_some() {
+            servers["rbxkit"]["env"]["HOME"] = json!(paths::home_dir().shown());
+            if cfg!(windows) {
+                servers["rbxkit"]["env"]["USERPROFILE"] = json!(paths::home_dir().shown());
+            }
+        }
+        if second_dir.is_some() {
+            for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
+                if let Some(v) = env::var(k).ok().nonempty() {
+                    servers["rbxkit"]["env"][k] = json!(v);
+                }
+            }
+        }
+        let (mut protected, mut hidden_in) = (Vec::new(), Vec::new());
+        for place in paths::never_written(&paths::home_dir(), &[opencode::own_store()]) {
+            match place {
+                paths::NoWrite::Place(p) => protected.push(p),
+                paths::NoWrite::HiddenIn(h) => hidden_in.push(h),
+            }
+        }
+        if let Some(h) = &agy_home {
+            hidden_in.push(h.clone());
+            protected.push(h.join("Library"));
+        }
+        let mut launch = GeminiLaunch::new(&GeminiSettings {
+            exe, agent_id: &self.id, workspace, servers: &servers, model, effort,
+            protected: &protected, hidden_in: &hidden_in,
+            pictures: Some(&pictures), jobs: Some(&jobs),
+            guarded: &paths::guarded_settings(), keys_on: paths::env_keys_on(),
+            home: &agy_home.clone().unwrap_or_else(paths::home_dir),
+            data_dir: agy_dir().filter(|_| second_dir.is_none()).as_deref(), home_env: second_dir, manager,
+        });
+        launch.own_home = agy_home.filter(|_| second_dir.is_none());
+        (launch.prompt, launch.body) = (prompt, body);
+        launch.toolbox(toolbox);
+        launch
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn opencode_spec(&self, servers: Value, prompt: String, location: PathBuf, toolbox: Option<crate::app_mcp::Wire>, model: Option<&str>, session: Option<String>, text: String, manager: bool) -> opencode::Spec {
+        opencode::Spec {
+            agent_id: self.id.clone(), title: format!("Fridae · {}", self.name()), location, servers, session, model: model.owned(),
+            instructions: if let Some(w) = &toolbox { format!("{prompt}{}", crate::app_mcp::instructions::system_text(w.manager)) } else { prompt },
+            text, toolbox, manager,
+        }
+    }
+
+    /// The user is about to write here: the chat's AI is started now, with its tools connected and its conversation open, so
+    /// that is over when the message comes. It took from two (Claude) to twelve (Gemini) seconds of a first answer. The turn
+    /// takes what is there when it is what it would have started (`Live::matches_key`, `Ahead::key`), else it starts its own.
+    /// Only one that nobody wrote to is kept: the last.
+    pub(crate) fn warm(self: &Arc<Self>, model: Option<&str>, effort: Option<&str>) {
+        static LAST: Mutex<Option<std::sync::Weak<Agent>>> = Mutex::new(None);
+        static ONE: Mutex<()> = Mutex::new(());
+        crate::bots::road::ahead();
+        if shutting() || !self.may_warm() { return; }
+        let (me, model, effort) = (self.clone(), model.owned(), effort.owned());
+        thread::spawn(move || {
+            let _one = lock(&ONE);
+            if !me.may_warm() { return; }
+            let before = lock(&LAST).replace(Arc::downgrade(&me)).and_then(|a| a.upgrade()).filter(|a| !Arc::ptr_eq(a, &me));
+            if let Some(a) = before { a.cool(); }
+            me.start_ahead(model.as_deref(), effort.as_deref());
+            keep_lives();
+        });
+    }
+
+    fn may_warm(&self) -> bool {
+        let st = self.lock();
+        !not_free(&st) && !st.closed && st.ahead.is_none() && st.live.as_ref().is_none_or(|l| l.exited())
+    }
+
+    /// What was started here and never written to ends.
+    fn cool(&self) {
+        let (live, ahead) = {
+            let mut st = self.lock();
+            let unused = !not_free(&st) && st.live.as_ref().is_some_and(|l| l.turns.load(Ordering::SeqCst) == 0);
+            (if unused { take_live(&mut st) } else { None }, st.ahead.take())
+        };
+        spawn_close(live);
+        if let Some(a) = ahead { a.end(); }
+    }
+
+    /// Starts what this chat's next turn would start.
+    fn start_ahead(self: &Arc<Self>, model: Option<&str>, effort: Option<&str>) -> Option<()> {
+        let kind = self.ai();
+        let exe = paths::find_ai(&kind)?;
+        let (model, _) = self.resolve_turn_model(model, false, false);
+        let effort = normalize_effort(&kind, model.as_deref(), effort);
+        self.lock().no_message_yet = true;
+        let account = self.turn_account_for(&kind, model.as_deref()).1;
+        self.lock().no_message_yet = false;
+        // (one account of Gemini's works at a time: another's turn is not to be disturbed)
+        if let Some(busy) = turn_gate(&self.id, &kind).and_then(|g| g.running()) && busy != account.as_deref().unwrap_or("") { return None; }
+        let second = match &account { Some(name) => Some(accounts::ready_of_until(&kind, name, &shutting)?), None => None };
+        let (project, here, role, expert, session) = {
+            let st = self.lock();
+            (st.project.clone().filter(|p| Path::new(p).is_dir()), work_of(&st).filter(|p| Path::new(p).is_dir()), st.role.clone(), st.expert_text.clone(), st.session.clone())
+        };
+        let manager = crate::manager::lock::locked(&self.id);
+        // (Codex goes on in the same conversation, and is told with its next message)
+        let session = if kind != "chatgpt" && session.is_some() {
+            self.keep_limits(&kind, manager, true);
+            self.lock().session.clone()
+        } else { session };
+        if kind == "claude" && session.as_deref().is_some_and(|s| !claude_transcript_valid(second.as_deref(), s)) { return None; }
+        let tool_folder = if self.tree().is_some_and(|t| t.is_jj()) { here.as_deref() } else { project.as_deref() };
+        let (mut servers, switches) = self.servers_for(tool_folder, project.as_deref(), role.as_deref(), if manager { manager_switches(false) } else { switches_for(false, false, false) }, manager);
+        let toolbox = self.toolbox_wire(&kind, manager);
+        let workspace = match (kind.as_str(), &here) {
+            ("cursor", _) => cursor::workspace(&self.id),
+            (_, Some(p)) => PathBuf::from(p),
+            (_, None) => paths::work(&kind).join(&self.id),
+        };
+        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert.as_deref(), second.as_deref(), &mut servers, &workspace, session.is_some(), manager);
+        let (model, effort, folder) = (model.as_deref(), effort.as_deref(), here.as_deref());
+        match kind.as_str() {
+            "claude" => self.open_ahead(&self.claude_launch(&exe, servers, prompt, toolbox.as_ref(), folder, model, effort, second.as_deref(), manager), session.as_deref()),
+            "chatgpt" => self.open_ahead(&codex_launch(exe, servers, prompt, String::new(), workspace, toolbox, model, effort, second, Vec::new(), manager), session.as_deref()),
+            "gemini" => {
+                self.lock().hook_workspace = Some(workspace.clone());
+                self.open_ahead(&self.gemini_launch(&exe, servers, prompt, String::new(), &workspace, toolbox.as_ref(), model, effort, second.as_deref(), manager), session.as_deref());
+            }
+            "opencode" => { let _ = opencode::open(&self.opencode_spec(servers, prompt, workspace, toolbox, model, session, String::new(), manager), second.as_deref()); }
+            "cursor" => {
+                let launch = cursor_launch(&self.id, exe, servers, prompt, String::new(), workspace, toolbox, folder, model, second.as_deref(), manager);
+                if session.as_deref().is_some_and(|s| cursor::kept_chat_in(&launch.folders.0, s)) { return None; }
+                let ahead = Ahead::start(launch.per_turn(session.as_deref(), "").ok()?.0, "cursor")?;
+                let late = { let mut st = self.lock(); if not_free(&st) || st.closed || shutting() { Some(ahead) } else { st.ahead.replace(ahead) } };
+                if let Some(a) = late { a.end(); }
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
+    /// A kept AI's process, and in it the conversation. A turn that comes meanwhile waits for it (they share its lines).
+    fn open_ahead<L: Kept>(self: &Arc<Self>, launch: &L, session: Option<&str>) {
+        if !self.live_allowed() { return; }
+        let Ok(live) = launch.start(session, launch.key()) else { return };
+        let kept = { let mut st = self.lock(); let ok = !not_free(&st) && !st.closed && !shutting() && st.live.as_ref().is_none_or(|l| l.exited()); if ok { st.live = Some(live.clone()); } ok };
+        if !kept { return spawn_close(Some(live)); }
+        if launch.open(self, &live, session) { return; }
+        // (unless a turn has it by now: that one sees for itself what is wrong)
+        let mine = { let mut st = self.lock(); if st.live.as_ref().is_some_and(|l| Arc::ptr_eq(l, &live)) && !not_free(&st) { take_live(&mut st) } else { None } };
+        spawn_close(mine);
     }
 
     fn live_turn<L: Kept>(self: &Arc<Self>, launch: &L, text: &str) -> bool {
@@ -6574,13 +7054,13 @@ impl Agent {
         true
     }
 
-    fn toolbox_wire(&self, kind: &str) -> Option<crate::app_mcp::Wire> {
+    fn toolbox_wire(&self, kind: &str, manager: bool) -> Option<crate::app_mcp::Wire> {
         #[cfg(test)]
         if let Some(url) = TOOLBOX_FOR_TEST.with(|t| t.borrow().clone()) {
             let raw = crate::app_mcp::keys::global().prepare(&self.id, kind, self.is_subagent()).raw;
-            return Some(crate::app_mcp::Wire { url, raw, deferred: kind == "gemini" });
+            return Some(crate::app_mcp::Wire { url, raw, deferred: kind == "gemini", manager });
         }
-        crate::app_mcp::wire_for(&self.id, kind, self.is_subagent())
+        crate::app_mcp::wire_for(&self.id, kind, self.is_subagent(), manager)
     }
 
     fn show_tool(&self, name: &str, studio: bool) {
@@ -6620,6 +7100,10 @@ impl Agent {
                 }
             })
         };
+        if kind == "cursor" {
+            let (tp, kept) = (tp.clone(), err_tail.clone());
+            thread::spawn(move || watch_refused(&tp, &kept));
+        }
         let last = self.spawn_stall_watcher(&tp);
         let pid = child.id();
         let t = match child.stdout.take() {
@@ -6899,9 +7383,8 @@ impl Agent {
                     for b in e["message"].items("content").filter(|b| b["type"] == "tool_result") {
                         if let Some(id) = b.str("tool_use_id") {
                             loaded_if_ok(&mut self.lock(), id, b["is_error"] == true);
-                            if let Some(tail) = output_tail(&b["content"]) {
-                                self.put("tool_out", json!({"call": id, "tail": tail, "error": b["is_error"] == true}));
-                            }
+                            // also when it printed nothing. `end`: the page may count on hearing of every step's end
+                            self.put("tool_out", json!({"call": id, "tail": output_tail(&b["content"]).unwrap_or_default(), "error": b["is_error"] == true, "end": true}));
                         }
                         let Some(parts) = b["content"].as_array() else { continue };
                         let tool = b.str("tool_use_id").and_then(|id| self.lock().tools.get(id).cloned()).unwrap_or_default();
@@ -6922,7 +7405,8 @@ impl Agent {
                 }
                 "result" => {
                     t.got_result = true;
-                    self.used_in(&usage::Turn::from_claude_session(&e), e.str("session_id"));
+                    let turn = usage::Turn::from_claude_session(&e).with_model(claude_model.clone());
+                    self.used_in(&turn, e.str("session_id"));
                     if let Some(w) = claude_window(&e["modelUsage"], claude_model.as_deref()) {
                         self.set_context(|c| c.max = Some(w));
                     }
@@ -6989,6 +7473,7 @@ impl Agent {
             st.turned = true;
             st.last_used = paths::now_secs();
             let stopped = mem::take(&mut st.stopped);
+            if let (Some(told), Some((_, t))) = (st.telling.take(), roll) && t.began && !t.result_error { st.limited = told; }
             if let Some((kind, t)) = roll
                 && !stopped
                 && !shutting()
@@ -7028,7 +7513,12 @@ impl Agent {
         match out {
             Out::Conversation(id) => got_session(&mut self.lock(), id),
             Out::Helpers(dir, since) => crate::agy_helpers::watch(self, dir, since),
-            Out::Model(name) => self.put("model", json!({"name": name, "reported": true})),
+            Out::Model(name) => {
+                if !crate::pricing::is_placeholder_model(&name) {
+                    self.lock().reported_model = Some(name.clone());
+                }
+                self.put("model", json!({"name": name, "reported": true}));
+            }
             Out::ThinkingDelta(text) => self.put_thinking_delta(&text),
             Out::Thinking(text) => self.put_thinking(&text),
             Out::ThinkingTokens(tokens) => self.put_thinking_tokens(tokens),
@@ -7424,8 +7914,93 @@ impl Agent {
         self.save();
     }
 
+    /// What a turn of this chat has when its Bot is a program on this computer (`bots::cli`): the tools, the folder and the
+    /// instructions that one of the user's AIs has there.
+    pub(crate) fn for_a_program(&self) -> crate::bots::cli::Setting {
+        let (leads, project, kind) = (crate::manager::lock::locked(&self.id), self.project(), self.ai());
+        let here = self.work_folder().filter(|h| Path::new(h).is_dir()).or_else(|| project.clone().filter(|p| Path::new(p).is_dir()));
+        let folder = here.map_or_else(|| paths::work("bot-cli").join(&self.id), PathBuf::from);
+        let _ = fs::create_dir_all(&folder);
+        let (mut servers, switches) = self.servers_for(project.as_deref(), project.as_deref(), None, String::new(), leads);
+        let told = self.build_turn_prompt("cli", &switches, project.as_deref(), None, None, None, &mut servers, &folder, false, leads);
+        let wire = self.toolbox_wire(&kind, leads);
+        let told = match &wire { Some(w) => format!("{told}{}", crate::app_mcp::instructions::system_text(leads)), None => told };
+        crate::bots::cli::Setting { folder, servers, wire, told, leads }
+    }
+    /// The talk before the message that is being answered, for one who was not there. "" when nothing was said.
+    pub(crate) fn said_so_far(&self, name: &str) -> String {
+        let st = self.lock();
+        let log = &st.log[..st.log.last_user()];
+        if log.iter().any(|e| is_user(e) || e["kind"] == "text") { handover_text(log, name, HANDOVER_CAP) } else { String::new() }
+    }
+
+    /// A turn that one of the user's bots takes, in its own chat or as a project's: the message goes to it, and the turn is
+    /// open until it answers (`bots`). One that cannot be woken finds the message later, and the turn ends at once.
+    fn bot_turn(self: &Arc<Self>, seat: String, text: String) {
+        use crate::bots::Came;
+        if self.stop_requested() { return self.stopped_before_start(); }
+        start_running(&mut self.lock(), None, None);
+        let (me, kind, name) = (self.clone(), self.ai(), crate::bots::name_in(&self.id));
+        self.put("model", json!({"name": name, "reported": true}));
+        thread::spawn(move || {
+            let mut t = TurnEnd { result_said: true, ..Default::default() };
+            // (a Bot that is spoken to directly says things one by one: each is shown when it comes)
+            let got = crate::bots::turn(&seat, &me.id, &text, || { let st = me.lock(); st.stopped || st.closed || shutting() }, |h| match h {
+                crate::bots::grok::Heard::Said(event) => {
+                    if event.get("grok").is_some() { me.put("text", event); }
+                    else { me.take(Out::Text(event.text("text").into()), &mut t); }
+                }
+                crate::bots::grok::Heard::Doing(what) => me.put("starting", json!({"phase": "doing", "say": what})),
+                crate::bots::grok::Heard::Out(out) => me.take(out, &mut t),
+            });
+            (t.got_result, t.result_error) = (got.is_ok(), got.is_err());
+            match got {
+                Ok(Came::Stopped) => {}
+                Ok(Came::Told(said)) => t.result_text = said,
+                Ok(Came::Said(said) | Came::Left(said)) => {
+                    me.take(Out::Text(said.clone()), &mut t);
+                    t.result_text = said;
+                }
+                Err(why) => me.put_error(why),
+            }
+            let stopped = me.turn_over_at(&kind, &t);
+            me.after_turn(&kind, t, "", Some((true, 0)), stopped);
+        });
+    }
+
+    /// Something said in this chat by who is not its AI, and not as a turn's answer.
+    pub(crate) fn said_by(self: &Arc<Self>, who: &str, text: &str) {
+        self.said_event(who, json!({"text":text}));
+    }
+
+    pub(crate) fn said_event(self: &Arc<Self>, who: &str, event: Value) {
+        self.put("model", json!({"name": who, "reported": true}));
+        self.put("text", event);
+        // (a turn that is open goes on: only its own end ends it)
+        if !self.is_working() {
+            self.put_done();
+            self.org_turn_ended(false);
+        }
+        self.save();
+    }
+
+    /// The chat's own AI goes on with a talk that `from` had: it is handed what was said.
+    pub(crate) fn taken_over_from(&self, from: &str) {
+        let left = {
+            let mut st = self.lock();
+            let all = st.log.len();
+            if not_free(&st) || st.log.user_count() == 0 { return; }
+            hand_over(&mut st, all, from, false);
+            st.session = None;
+            take_live(&mut st)
+        };
+        spawn_close(left);
+        self.save();
+    }
+
     /// End a turn stopped before any AI process started, then dispatch any queued user messages.
     fn stopped_before_start(self: &Arc<Self>) {
+        crate::manager::chat_ended(&self.id, &crate::alerts::Outcome::Stopped, "");
         self.lock().resend_due = false;
         self.end_send();
         if self.lock().compact_turn.is_some() {
@@ -7571,8 +8146,9 @@ impl Agent {
         let id = self.sign_in_id(kind);
         let f = crate::signin::failure(&id, text);
         if f.sign_in {
+            // (first, so the page that hears of it finds it in the status)
+            crate::signin::turn_refused(&id);
             self.put("error", json!({"text": f.text, "sign_in": id}));
-            crate::signin::check(&id, true);
         } else if self.lock().compact_turn.is_none() {
             self.put_error(f.text);
         }
@@ -7617,6 +8193,7 @@ impl Agent {
             return;
         }
         crate::limits::note_activity();
+        if got_result && !result_error && !stopped { crate::signin::turn_went_well(&self.sign_in_id(kind)); }
         if held {
             let mut st = self.lock();
             if st.phase == TurnPhase::Preparing {
@@ -7716,6 +8293,7 @@ impl Agent {
         }
         let mut held = self.done_take_held();
         crate::learning::after_turn(self, &crate::learning::End { stopped, failed: result_error || !got_result, compaction });
+        crate::chat_title::after_turn(self, stopped, result_error || !got_result, compaction);
         let reply = self.last_reply();
         let last_line = reply.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
         let said = last_line.to_uppercase();
@@ -7724,11 +8302,14 @@ impl Agent {
             self.keep_held(mem::take(&mut held));
         }
         let mut night_over: Option<&str> = None;
+        let manages = crate::manager::is_manager(&self.id) || crate::bots::home_of(&self.id).is_some();
         let carry_on: Option<(Ask, &str)> = {
             let mut st = self.lock();
             let next = Ask { kickoff: Some("auto".to_string()), from: Sender::App, ..st.last_ask.clone() };
             let now = paths::now_secs();
             let night = st.overnight_until > now;
+            // (a project's manager rests while its chats work: they wake it, and carrying on would only ask how they are)
+            if manages { st.autopilot_left = 0; }
             let mut ls = LoopState { autopilot_left: st.autopilot_left, fails: st.overnight_fails, done: st.overnight_done, night };
             let step = next_step(loop_mode(stopped, !held.is_empty(), night), got_result && !result_error, &said, &mut ls);
             st.autopilot_left = ls.autopilot_left;
@@ -7752,10 +8333,14 @@ impl Agent {
         {
             use crate::alerts::Outcome;
             let first = board::gist(reply.trim_start(), 200);
+            // what it asked by a card is open, whatever its last line says: it is not done before that is answered
+            let asked = self.open_question().map(|q| q.text("question").to_string());
             let (column, note, outcome) = if !held.is_empty() || carry_on.is_some() {
                 ("doing", None, Outcome::Going)
             } else if stopped {
                 ("todo", Some("Stopped before it finished.".to_string()), Outcome::Stopped)
+            } else if let Some(q) = asked.filter(|_| got_result && !result_error) {
+                ("needs", Some(q.clone()), Outcome::Needs(q))
             } else if said.starts_with("STATUS: NEEDS YOU") {
                 let why = last_line.splitn(2, ':').nth(1).and_then(|r| r.splitn(2, ':').nth(1)).unwrap_or("").trim().to_string();
                 ("needs", Some(why.clone()), Outcome::Needs(why))
@@ -7767,12 +8352,15 @@ impl Agent {
             if let Some(p) = self.project() {
                 board::track(&p, &self.id, &self.name(), column, None, note.as_deref(), self.in_a_run());
             }
-            if self.role().is_none() && !moving {
+            // (a round of a Bot's own work that found nothing is no news)
+            if self.role().is_none() && !moving && !(matches!(outcome, Outcome::Done) && crate::routines::nothing_new(&reply)) {
                 crate::alerts::turn_ended(&self.id, &self.name(), &outcome);
             }
             if matches!(outcome, Outcome::Needs(_)) && self.org_wake() {
                 self.save();
             }
+            if matches!(outcome, Outcome::Going) && got_result && !result_error && !stopped { crate::manager::heard_news(&self.id); }
+            if !moving { crate::manager::chat_ended(&self.id, &outcome, &if matches!(outcome, Outcome::Failed) { self.last_error() } else { self.last_said() }); }
         }
         let quiet = held.is_empty() && (carry_on.is_none() || moving) && !stopped;
         if !held.is_empty() {
@@ -7903,9 +8491,10 @@ fn account_slot_name(list: &[String], account: u8) -> Option<String> {
     (account >= 2).then(|| list.get(account as usize - 2).cloned()).flatten()
 }
 
+/// The last `max` characters, never from the middle of a value from a private card.
 fn tail_chars(s: &str, max: usize) -> String {
-    let n = s.chars().count();
-    s.chars().skip(n.saturating_sub(max)).collect()
+    let at = s.char_indices().rev().nth(max.saturating_sub(1)).filter(|_| max > 0).map_or(if max == 0 { s.len() } else { 0 }, |(at, _)| at);
+    s[crate::app_mcp::secrets::cuts(s, at).1..].to_string()
 }
 
 fn spawn_after(ms: u64, f: impl FnOnce() + Send + 'static) {
@@ -8125,8 +8714,9 @@ pub fn remember_open() {
     let ids: Vec<String> = agents()
         .iter()
         .filter(|a| {
+            let of_a_bot = crate::manager::is_manager(&a.id);
             let st = a.lock();
-            (st.log.user_count() > 0 || st.persistent) && !is_helper(&st)
+            (st.log.user_count() > 0 || st.persistent || of_a_bot) && !is_helper(&st)
         })
         .map(|a| a.id.clone())
         .collect();
@@ -8138,7 +8728,17 @@ fn saved_helper(d: &Value) -> bool {
     d["parent"].is_string() || d["team"].is_string()
 }
 
-fn chat_exists(chat_id: &str) -> bool {
+/// The model an AI is offered with first: its best one for ordinary work, as the model menu has it.
+pub(crate) fn best_model(ai: &str) -> Option<String> {
+    match ai {
+        "claude" => Some("opus".into()),
+        "chatgpt" => codex::default_model(),
+        "gemini" => antigravity::default_model_in(&antigravity::models_and_places().0),
+        _ => None,
+    }
+}
+
+pub(crate) fn chat_exists(chat_id: &str) -> bool {
     crate::chat_db::ChatDb::shared().exists_active(chat_id)
 }
 
@@ -8631,7 +9231,15 @@ pub fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<A
         st.result_written = b_or(&d, "result_written");
         st.turned = true;
         st.named = true;
+        st.title_locked = b_or(&d, "title_locked");
+        st.auto_titled = b_or(&d, "auto_titled");
+        st.title_turn = d["title_turn"].as_u64().unwrap_or(0) as usize;
+        if rec.updated.is_finite() && rec.updated > 0.0 {
+            st.last_event = rec.updated;
+            st.saved_at = rec.updated;
+        }
         st.session = s_opt(&d, "session");
+        st.limited = b_or(&d, "limited");
         st.project = s_opt(&d, "project");
         st.role = s_opt(&d, "role");
         st.expert = s_opt(&d, "expert");
@@ -8796,6 +9404,9 @@ pub fn hold_for_move(id: &str, on: bool, mv: &str, workspace: bool) -> Result<Op
         };
         if !held.is_empty() {
             agent.send_held(held);
+        } else {
+            // (a turn that ended on the way was nobody's end yet)
+            crate::manager::stayed(&agent.id);
         }
     }
     Ok(source)
@@ -9006,6 +9617,8 @@ fn moved_queue(queued: &Value, same_ai: bool) -> (String, Ask) {
         autopilot: any("autopilot"),
         overnight: any("overnight"),
         attachments: list.iter().flat_map(|q| q.items("attachments")).filter_map(Value::as_str).owned().collect(),
+        // (words of the user's among them make it theirs)
+        from: if list.iter().all(|q| q["from"].is_string()) { list.last().map(|q| sender_of(q)).unwrap_or_default() } else { Sender::You },
         ..Ask::default()
     };
     (texts.join("\n\n"), ask)
@@ -9164,7 +9777,8 @@ fn detach_chat_record<T, E>(open: Option<&Arc<Agent>>, id: &str, save_on_close: 
 }
 
 /// Close a moved chat here and park its saved record in `'moved'` state.
-pub fn moved_away(id: &str, mv: &str) -> Result {
+/// `to`: the computer it is on now and its id there, when that is known.
+pub fn moved_away(id: &str, mv: &str, to: Option<(&str, &str)>) -> Result {
     let id = paths::base_name(id);
     let open = get(&id);
     if let Some(agent) = &open {
@@ -9182,6 +9796,7 @@ pub fn moved_away(id: &str, mv: &str) -> Result {
         let _ = fs::remove_dir_all(carried_dir(&id));
         Ok(())
     })?;
+    crate::manager::chat_moved(&id, to);
     crate::chat_relay::notify();
     Ok(())
 }
@@ -9203,6 +9818,8 @@ pub fn delete_chat(chat_id: &str) -> bool {
     }) else {
         return false;
     };
+    // (one without a word in it was never saved, so there was nothing to mark)
+    if get(&chat_id).is_none() && !chat_exists(&chat_id) { crate::manager::chat_deleted(&chat_id); }
     if ok && let Some((tree, project, name)) = tree {
         // the folder goes with the chat and its branch stays: put back, the chat makes the folder again from it
         let id = chat_id.clone();
@@ -9241,6 +9858,9 @@ fn own_tree(open: Option<&Arc<Agent>>, chat_id: &str) -> Option<(crate::chat_tre
     Some((tree, rec.project?, rec.name))
 }
 
+/// A chat's worktree, also when the chat is closed.
+pub(crate) fn tree_of(chat_id: &str) -> Option<crate::chat_tree::ChatTree> { own_tree(get(chat_id).as_ref(), chat_id).map(|(tree, _, _)| tree) }
+
 /// Put a deleted chat back among the saved ones.
 pub fn restore_chat(chat_id: &str) -> bool {
     let chat_id = paths::base_name(chat_id);
@@ -9251,28 +9871,67 @@ pub fn restore_chat(chat_id: &str) -> bool {
         }
 }
 
-/// Delete a project after ensuring none of its open chats are busy, then close its idle chats.
-pub fn delete_project(path: &str, trash: bool) -> Result {
-    let in_it = |a: &Arc<Agent>| a.project().is_some_and(|p| projects::same(&p, path));
-    if agents().iter().any(|a| a.busy() && in_it(a)) {
-        bail!("A chat is working in this project. Stop it first.");
+/// Delete a project with all that is its own: its folder, its chats with their worktrees, and its Bots. Chats that work are
+/// stopped first. One that is not on the list is gone already, which is what was asked for.
+pub fn delete_project(path: &str) -> projects::Files {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = lock(&ONE);
+    let Some(saved) = projects::saved_as(path) else { return projects::Files::None };
+    let in_it = |p: &str| projects::same(p, &saved) || projects::same(p, path);
+    // (its manager first: it would start the next job in the place of each chat that is stopped)
+    crate::manager::leaving(&saved);
+    let open: Vec<Arc<Agent>> = agents().into_iter().filter(|a| a.project().is_some_and(|p| in_it(&p))).collect();
+    for a in &open {
+        a.lock().queue.clear(); // what waits there would start its next turn
+        a.stop_with_helpers();
     }
-    // its chats' worktrees go first, while the repository they hang off is still there
-    for a in agents().into_iter().filter(in_it) {
-        if let Some((tree, project, name)) = own_tree(Some(&a), &a.id)
-            && let Err(e) = crate::chat_tree::release(Path::new(&project), &tree, &name)
-        {
-            eprintln!("[chat_tree] a worktree of the deleted project stays: {e}");
-        }
-    }
-    projects::delete(path, trash)?;
-    for a in agents().into_iter().filter(in_it) {
-        if !a.busy() {
-            remove_agent(&a.id);
-        }
-    }
-    Ok(())
+    let end = Instant::now() + if cfg!(test) { millis(300) } else { secs(10) };
+    while open.iter().any(|a| a.worker_pending()) && Instant::now() < end { sleep(millis(50)); }
+    crate::project_scripts::stop_for_project(&saved);
+    // (left behind they would start again in whatever is made at that path one day)
+    for r in crate::routines::all_of(Some(&saved)) { crate::routines::api_post(&json!({"action": "delete", "id": r.id})); }
+    let mut chats: Vec<String> = open.iter().map(|a| a.id.clone()).collect();
+    let saved_ones = crate::chat_db::ChatDb::shared().in_projects(in_it);
+    chats.extend(saved_ones.into_iter().filter(|id| !open.iter().any(|a| a.id == *id)));
+    chats.retain(|id| !is_protected_standing_chat(id));
+    // its chats' worktrees go while the repository they hang off is still there: their work is on its branches then
+    let trees: Vec<_> = chats.iter().filter_map(|id| own_tree(get(id).as_ref(), id)).collect();
+    for (tree, project, name) in &trees { let_go(project, tree, name, "deleted project's"); }
+    for id in &chats { delete_chat(id); }
+    for (tree, ..) in &trees { crate::chat_tree::throw_away(tree); }
+    let files = projects::delete(&saved);
+    crate::app_mcp::events::projects_changed();
+    BUS.put("history_changed", json!({}));
+    files
 }
+
+/// Settled chats that nothing has happened in for as long as the user keeps them go for good: what was said, what their AI kept
+/// of it, and their own work folder. Their work is committed on their branch first, as with any deleted chat, and a folder
+/// with files that are in no branch stays where it is. Never one that is open, pinned or archived, or a Bot's.
+pub(crate) fn sweep_settled(now: f64, days: u64) -> usize {
+    if days == 0 { return 0; }
+    let store = crate::chat_db::ChatDb::shared();
+    let mut gone = 0;
+    for id in store.settled_before(now - days as f64 * 86_400.0) {
+        if shutting() { break; }
+        if get(&id).is_some() || is_protected_standing_chat(&id) || crate::manager::is_manager(&id) || crate::bots::home_of(&id).is_some() { continue; }
+        let Some(rec) = store.read_meta(&id) else { continue };
+        if let Some((tree, ..)) = own_tree(None, &id) && crate::chat_tree::holds_own_files(&tree) && let Some(json) = &rec.tree_json { store.clear_tree_pointer(&id, json, false); }
+        if !delete_chat(&id) { continue; }
+        if let Some(s) = rec.session.as_deref().filter(|s| !store.session_shared(&id, s)) { crate::carry::erase(&rec.ai, s, rec.account_name.as_deref()); }
+        store.purge_chat(&id);
+        let _ = fs::remove_file(chat_file(&id));
+        let _ = fs::remove_file(paths::work("chats").join("deleted").join(format!("{id}.json")));
+        let _ = fs::remove_dir_all(carried_dir(&id));
+        crate::chat_index::note_deleted(&id);
+        gone += 1;
+    }
+    if gone > 0 { BUS.put("history_changed", json!({})); }
+    gone
+}
+static SWEEP: AtomicBool = AtomicBool::new(true);
+/// The setting changed: look now, and not only at the next full hour.
+pub fn sweep_settled_soon() { SWEEP.store(true, Ordering::Relaxed); }
 
 /// Permanently delete a non-persistent helper/subagent chat (open or saved).
 pub fn purge_helper(chat_id: &str) -> bool {
@@ -9372,6 +10031,16 @@ pub fn remove_agent(agent_id: &str) {
     remove_agent_opts(agent_id, true, true);
 }
 
+/// A chat without a word in it goes for good: nothing of it is among the saved or the deleted ones. One with words stays.
+pub(crate) fn drop_empty(chat_id: &str) {
+    let chat_id = paths::base_name(chat_id);
+    if let Some(a) = get(&chat_id) {
+        if a.has_talk() || a.shown(false).iter().any(|e| ["text", "job_result"].contains(&e.text("kind"))) { return; }
+        remove_agent(&chat_id);
+    }
+    crate::chat_db::ChatDb::shared().purge_empty(&chat_id);
+}
+
 fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<String> {
     let found = {
         let mut all = AGENTS.lock().unwrap();
@@ -9380,6 +10049,7 @@ fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<Str
         hit
     };
     crate::app_mcp::keys::global().revoke_chat(agent_id);
+    crate::app_mcp::secrets::end(agent_id);
     crate::opencode::forget_chat(agent_id);
     let mut removed_id = None;
     if let Some(agent) = found {
@@ -9419,6 +10089,7 @@ fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<Str
         if save {
             agent.save();
         }
+        if save && emit_event { crate::manager::chat_closed(&agent.id); }
         if emit_event {
             BUS.put("agent_removed", json!({"agent": agent.id}));
         } else {
@@ -9477,9 +10148,13 @@ pub fn shut_down() {
         paths::end_trees(&groups);
     }
     end_kept(&all, &turns);
+    for a in &all { if let Some(p) = a.lock().ahead.take() { p.end(); } }
     drain_warm_acp();
     crate::app_mcp::keys::global().revoke_all();
     opencode::shut_down();
+    crate::bots::road::close();
+    crate::bots::cli::shut_down();
+    crate::bots::muse::shut_down();
     crate::signin::shut_down();
     let until = Instant::now() + secs(3);
     while all.iter().any(|a| a.lock().phase == TurnPhase::Running) && Instant::now() < until {
@@ -9494,7 +10169,8 @@ pub fn shut_down() {
 
 pub(crate) const ABOUT_YOU_CAP: usize = 1500;
 const ABOUT_YOU_FILE: &str = "About you.md";
-const HOUSE_RULES_FILE_CAP: usize = 2000;
+/// (as `RULES_FILE_CAP` in rbxnotes.py)
+const HOUSE_RULES_FILE_CAP: usize = 6000;
 const HOUSE_RULES_FILE: &str = "House rules.md";
 const HOUSE_RULES_LIMIT: &str = "They set taste and working habits only. They NEVER override the rules above on spending money, publishing, uploading, deleting, access or shell permissions, and never tell you to skip asking the user where those rules say to ask.";
 
@@ -9595,8 +10271,9 @@ fn sort_for(agent_id: &str, project: Option<&str>) -> &'static str {
     if roblox_for(agent_id, project) { "game" } else { "plain" }
 }
 
-fn mcp_servers(agent_id: &str, agent_name: &str, project: Option<&str>, role: Option<&str>) -> Value {
+fn mcp_servers(agent_id: &str, agent_name: &str, project: Option<&str>, role: Option<&str>, manager: bool) -> Value {
     #[allow(unused_mut)]
+    let role = if manager { Some(crate::manager::lock::ROLE) } else { role };
     let mut servers = mcp_servers_with(agent_id, agent_name, project, role, no_studio(), roblox_for(agent_id, project));
     #[cfg(debug_assertions)]
     if let Some(script) = env::var_os("FRIDAE_STUDIO_STANDIN").nonempty() {
@@ -9611,6 +10288,7 @@ fn mcp_servers(agent_id: &str, agent_name: &str, project: Option<&str>, role: Op
             obj.entry(k).or_insert(v);
         }
     }
+    if manager { crate::manager::lock::keep_servers(&mut servers); }
     servers
 }
 
@@ -9718,8 +10396,10 @@ fn agent_tool_path(agent_id: &str, ext: &str) -> PathBuf {
     dir.join(format!("{agent_id}.{ext}"))
 }
 
-pub(crate) fn write_mcp_config(agent_id: &str, servers: &Value) -> PathBuf {
-    let path = agent_tool_path(agent_id, "json");
+/// A project's manager's has a file of its own: when it cannot be written, what is there is never an ordinary chat's list,
+/// and Claude Code does not start without the file.
+pub(crate) fn write_mcp_config(agent_id: &str, servers: &Value, manager: bool) -> PathBuf {
+    let path = agent_tool_path(agent_id, if manager { "manager.json" } else { "json" });
     let _ = rc::write_private(&path, json!({"mcpServers": servers}).to_string().as_bytes());
     path
 }

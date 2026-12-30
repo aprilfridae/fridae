@@ -1,21 +1,28 @@
+import { Asks } from "../manager/Asks";
+import { Jobs } from "../manager/Jobs";
+import { bots, homeOf } from "../settings/bots";
+import { byBot, managerByChat, managers } from "../manager/model";
 import { AiLogo } from "../ui/AiLogo";
-import { CopyBtn } from "../ui/controls";
+import { ProjectBotFace } from "../manager/ProjectBotFace";
+import { Press } from "../ui/controls";
 import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
-import { noticeOf, openLink, pressOpenCode, pressSignIn, pressSignInAt } from "../ai";
+import { pressAt, signInView } from "../ai";
+import { SignInSteps } from "../ui/SignInSteps";
 import { MAC } from "../palette/keys";
 import { store, useStore } from "../store";
 import { isChat } from "../sidebar/model";
 import { H } from "./host";
 import { busyKey, canSteer } from "./busySend";
 import { poke, useTick } from "./chatStore";
+import { doingOf } from "./doing";
 import { keep } from "./keep";
 import {
-  C, EFFORT_NAMES, SLASH, resolveRowPick, clampEffort, effortLevelsFor, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy,
+  C, drafts, draftKey, keepDrafts, EFFORT_NAMES, SLASH, resolveRowPick, clampEffort, effortLevelsFor, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy,
   mentionAt, mentionsFor, modelOf, modelParts, modelRows, pickRow, pickerChat, projectOf, putChatLink, putMention, removeAtt, rowOf,
   note, send, setGeminiMode, setSelfTest, setText, skillsFor, steerOldestQueued, switchAi, tellPick, text, togglePop,
-  typed, wayName, type ModelRow,
+  typed, wayName, type ModelRow, warmBot,
 } from "./compose";
 import { FileTile } from "./Rows";
 import { relayout, scrollFromBar } from "./Timeline";
@@ -36,12 +43,12 @@ import { BtwCard, closeBtw, openBtw } from "./Btw";
 import { jumpToQuoteSource } from "./SelectionBar";
 import { formatQuotesForMessage, quotesOf, removeQuote, setQuoteComment, type ReplyQuote } from "./quotes";
 import { codePointCount, isInlinePasteShortcut, isSideChatDraft, pastedTextFile, pastedTextNotice, planTextPaste } from "./largePaste";
-import { acceptSuggestion, dismissSuggestion, recallKey, stashDraft, stashed, suggestionOf, takeStashed } from "./assist";
+import { acceptSuggestion, dismissSuggestion, dropRecall, recallKey, stashDraft, stashed, suggestionOf, takeStashed } from "./assist";
 import { shortAgo } from "../sidebar/badge";
 import { VoiceBar, VoiceDraft } from "./VoiceBar";
 import { ComposerActions, DraftMic } from "./ComposerActions";
 import { V, cancelVoice } from "./voiceNote";
-import { openRoutines, openSetup } from "../windows";
+import { openSetup } from "../windows";
 import { speakReplyIfWanted, stopVoice, toggleVoice, toggleVoiceMode, toggleVoiceSpeak, voice } from "./voice";
 import { ShortsChips, StyleMenu, VoiceMenu } from "./ShortsMenus";
 import { solid, stroke } from "../ui/icons";
@@ -68,7 +75,6 @@ const COMMANDS: [string, string, string?][] = [
   ["/recall", "Search permanent memory, notes, and past chats"],
   ["/plan", "Inspect the codebase and draft a step-by-step plan before editing"],
   ["/review", "Run an adversarial correctness & security critic review"],
-  ["/cron", "Schedule work and manage jobs in this chat"],
   ["/skills", "Browse & install Hermes-compatible SKILL.md skills"],
   ["/learn", "Save what this chat taught fridae"],
   ["/learn <folder or link>", "Turn docs or code into one skill", "/learn "],
@@ -81,7 +87,7 @@ const GAME_COMMANDS: [string, string, string?][] = [
   ["/particle", "A white shape on clear, for particle effects"],
   ["/decal", "A coloured picture on clear: a crack, a stain, a sign"],
 ];
-const WHOLE = new Set(["/compact", "/learn", "/cron", "/skills", "/voice"]);
+const WHOLE = new Set(["/compact", "/learn", "/skills", "/voice"]);
 const PICTURE = new Set(["/texture", "/particle", "/decal"]);
 const slash = { on: false, sel: 0, stash: false }, MOST = 40;
 type Hit = { key: string; code: string; what: string; group: string; tip?: string; note?: boolean; pick(): void };
@@ -90,15 +96,13 @@ function slashHits(p: any): Hit[] {
   const v = text(), project = projectOf(p);
   if (SLASH.test(v)) {
     const q = v.slice(1).toLowerCase(), ai = H.chatAi(p), game = !!project && H.isGameProj(project);
-    const baseCmds = COMMANDS.filter(([cmd]) => cmd !== "/cron" || p);
-    const allCmds = game ? baseCmds.concat(GAME_COMMANDS) : baseCmds;
+    const allCmds = game ? COMMANDS.concat(GAME_COMMANDS) : COMMANDS;
     const cmds: Hit[] = allCmds
       .filter((c) => c[0].startsWith(v.toLowerCase()) || (!!c[2] && v.length > 1 && c[2].startsWith(v.toLowerCase())))
       .map(([cmd, what, put]) => ({
         key: cmd, code: cmd, group: "Commands",
         what: cmd === "/skills" ? "Browse & manage your skills" : PICTURE.has(cmd) ? what + ". Then say what it shows." : what,
         pick: () => {
-          if (cmd === "/cron") { setText("", false); closePops(); openRoutines(); return; }
           if (cmd === "/skills") { setText("", false); openSetup("skills"); return; }
           if (cmd === "/btw") { setText("", false); closePops(); openBtw(p); return; }
           if (cmd === "/voice") { setText("", false); closePops(); toggleVoice(); return; }
@@ -155,22 +159,11 @@ function ExpertBar({ h }: { h: any }) {
 
 let presses = 0;
 function Notice({ ai }: { ai: string }) {
-  const m = boxMachine(), status = m ? boxStatus()?.ai : H.status?.ai, s = status ? noticeOf(ai, m ? status : undefined) : null;
-  const login = ai === "opencode" ? status?.opencode?.login : status?.sign_in?.[ai]?.login;
-  const code = login?.state === "waiting" && login?.code ? String(login.code) : "";
-  const text = s && code ? "On the sign-in page, enter this code:" : s?.text || "";
-  return <div class="notice" id="model-notice">{s && <span class="nt" key={presses + s.text}><span>{text}</span>{code && <><span class="wg-code">{code}</span><CopyBtn text={code} label="Copy code" /></>}{s.buttons.map(([label, action]) => <NoticeButton machine={m} url={login?.url} ai={ai} label={label} action={action} />)}</span>}</div>;
-}
-function NoticeButton({ machine, url, ai, label, action }: { machine: string; url: string; ai: string; label: string; action: string }) {
-  const [off, setOff] = useState(false);
-  const press = async () => {
-    setOff(true); presses++;
-    try {
-      if (machine) { await (action === "open" ? openLink(url) : pressSignInAt(machine, ai, action)); await readStatus(machine, true); }
-      else await (ai === "opencode" ? pressOpenCode(action) : pressSignIn(ai, action));
-    } finally { setOff(false); }
-  };
-  return <button class="pill sm" disabled={off} onClick={press}>{label}</button>;
+  const m = boxMachine(), status = m ? boxStatus()?.ai : H.status?.ai;
+  const v = status?.installed?.[ai] ? signInView(m, ai, status) : null;
+  const press = async (action: string) => { presses++; await pressAt(m, ai, action); if (m) await readStatus(m, true); };
+  return <div class="notice" id="model-notice">{v && (v.waiting ? <SignInSteps m={m} id={ai} login={v.login} cancel={() => press("cancel")} />
+    : v.text && <span class="nt" key={presses + v.text}><span>{v.text}</span>{v.buttons.map(([label, action]) => <Press onPress={() => press(action)}>{label}</Press>)}</span>)}</div>;
 }
 
 function choiceFor(p: any) {
@@ -423,9 +416,11 @@ function QuotesTray({ quotes }: { quotes: ReplyQuote[] }) {
 export function Dock() {
   useTick();
   const followUp = useStore("followUp"), p = H.agents.get(H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
-  const v = voice.use();
+  const v = voice.use(), runs = managerByChat(managers.use(), p?.id || ""), home = homeOf(bots.use(), p?.id || ""), botRuns = home ? home.name : runs && byBot(runs) && runs.ready && runs.there ? runs.bot?.name || "Bot" : "";
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
   const inlinePaste = useRef(false);
+  // a Bot's chat that is looked at for a moment is likely to be written to
+  useEffect(() => { if (!runs || busy) return; const t = setTimeout(() => warmBot(H.agents.get(H.current)), 350); return () => clearTimeout(t); }, [p?.id, !!runs, busy]);
   const wasBusyRef = useRef<{ id: string; busy: boolean }>({ id: "", busy: false });
 
   useEffect(() => {
@@ -458,19 +453,9 @@ export function Dock() {
   }, [p?.id, busy, v.speak]);
 
   useLayoutEffect(() => {
-    const field = C.box = box.current!, liveKey = "fridae_live_draft";
-    try {
-      const raw = sessionStorage.getItem(liveKey) || localStorage.getItem(liveKey);
-      if (raw && !field.value) {
-        sessionStorage.removeItem(liveKey);
-        localStorage.removeItem(liveKey);
-        const d = JSON.parse(raw);
-        if (d && typeof d.v === "string" && (!d.at || Date.now() - d.at < 120_000)) {
-          field.value = d.v;
-          if (typeof d.s === "number" && typeof d.e === "number") field.setSelectionRange(d.s, d.e);
-        }
-      }
-    } catch {}
+    const field = box.current!, release = drafts.mount(draftKey(), field);
+    slash.on = slash.stash = false;
+    closePops();
     // Rewrap the draft when the mic, other actions or viewport change the available width.
     let lastWidth = 0, lastDockH = -1, fitFrame = 0;
     const d = dock.current!, ro = new ResizeObserver((entries) => {
@@ -497,8 +482,15 @@ export function Dock() {
     const off = listen(document, "click", out);
     return () => {
       cancelAnimationFrame(fitFrame); ro.disconnect(); off();
-      C.box = null;
+      closePops(); release();
     };
+  }, []);
+  // Another chat came to the front: the box holds that chat's draft now, at that draft's height and with no list open.
+  const shownDraft = C.box ? drafts.key : "";
+  useLayoutEffect(() => { slash.on = slash.stash = false; dropRecall(); fit(); }, [shownDraft]);
+  useEffect(() => {
+    const off = listen(window, "pagehide", keepDrafts);
+    return () => { off(); keepDrafts(); };
   }, []);
   useEffect(() => { const m = C.pop === "model" && byId("model-menu"); if (m) showRow(m.querySelector(".mlist"), m.querySelector('.mlist [aria-selected="true"]')); }, [C.pop]);
 
@@ -535,7 +527,7 @@ export function Dock() {
   const copying = !p && isDraftCopying();
   const uploading = C.pending.some(a => !a.name && !a.failed);
   let now = null;
-  if (busy) now = p.now && p.now === p.startLabel ? <span class="now starting"><AiLogo ai={ai} size={14} /><span class="starting-label">{p.now}</span></span> : <span class="now">{p.now || "Starting"}</span>;
+  if (busy) now = (botRuns || (runs && byBot(runs))) && p.now === p.startLabel ? <span class="now">{p.now}</span> : p.now && p.now === p.startLabel ? <span class="now starting"><AiLogo ai={ai} size={14} /><span class="starting-label">{p.now}</span></span> : <span class="now">{doingOf(p).now}</span>;
   else if (copying) now = <span class="now">{draftCopyLine()}</span>;
   else if (st.plugin?.connected && st.plugin.selection?.count && H.isGameProj(p ? p.project : H.curProj)) {
     const it = st.plugin.selection.items || [], first = it[0] ? `${it[0].path.split(".").pop()} (${it[0].class})` : "";
@@ -565,7 +557,7 @@ export function Dock() {
     if (e.key === "Enter" && e.repeat && !e.shiftKey && !e.isComposing) { e.preventDefault(); return; }
     if (slash.on && hits.length && !e.isComposing) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); slash.sel = (slash.sel + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length; poke(); return; }
-      if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickSlash(hits[slash.sel]); return; }
+      if (e.key === "Enter" || (e.key === "Tab" && !e.ctrlKey)) { e.preventDefault(); pickSlash(hits[slash.sel]); return; }
       if (e.key === "Escape") { halt(e); slash.on = false; slash.stash = false; poke(); return; }
     }
     if (e.key === "Escape" && closeBtw(p)) { halt(e); return; }
@@ -621,7 +613,7 @@ export function Dock() {
     if (which === "add") return (
       <div class="menu" id="add-menu" role="menu" aria-label="Add files">
         <button class="opt" id="attach" role="menuitem" onClick={() => { chose(); file.current!.click(); }}><span class="tick" /><span><b>Attach files</b></span></button>
-        <button class="opt" id="add-clips" role="menuitem" disabled={!!boxMachine()} onClick={async () => { chose(); const r = await api("/api/pick-files", { kind: "clips" }); if (C.box) addClips(r.paths || []); }}><span class="tick" /><span><b>Video clips</b><small>{boxMachine() ? `Only for chats on this ${HERE}.` : "Used where they are, not copied."}</small></span></button>
+        <button class="opt" id="add-clips" role="menuitem" disabled={!!boxMachine()} onClick={async () => { chose(); const to = draftKey(), r = await api("/api/pick-files", { kind: "clips" }); if (!C.box || !r.paths?.length) return; if (to === draftKey()) addClips(r.paths); else note("Chat changed. Pick the clips again."); }}><span class="tick" /><span><b>Video clips</b><small>{boxMachine() ? `Only for chats on this ${HERE}.` : "Used where they are, not copied."}</small></span></button>
       </div>
     );
     if (which === "machine") return <MachineMenu p={p} />;
@@ -641,6 +633,8 @@ export function Dock() {
   return (
     <div class="dock" ref={dock}>
       <ExpertBar h={p} />
+      {!helper && p?.id && <Asks key={p.id} chat={p.id} />}
+      {!helper && p?.id && <Jobs chat={p.id} />}
       <div class="composer" hidden={helper}>
         <div class="cm-glass" aria-hidden="true" />
         <div class="c-bar" onWheel={scrollFromBar}>
@@ -648,6 +642,7 @@ export function Dock() {
             <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title={`Add images, documents or video clips. You can also paste them or drop them on the window. Long text becomes a .txt file; ${MAC ? "⌘⇧V" : "Ctrl+Shift+V"} pastes it inline.`} onClick={pop("add")}>{stroke(16, 16, 1.5, "M8 3.5v9M3.5 8h9")}</button></span>
             <MachineChip p={p} />
             <TreeChip p={p} />
+            {botRuns ? <span class="pick"><span class="chip" id="model" title={runs ? "This Bot picks its own model. Change who runs it in the project's panel." : "It answers here, and picks its own model."}>{runs?.bot && <ProjectBotFace bot={runs.bot.name} size={20} />}{botRuns}</span></span> : (
             <span class="pick">
               <button class="chip" id="model" aria-haspopup="dialog" aria-expanded={C.pop === "model"} aria-controls={C.pop === "model" ? "settings-panel" : undefined} onClick={pop("model")}
                 title={multiActive
@@ -665,6 +660,7 @@ export function Dock() {
                 )}
               </button>
             </span>
+            )}
             {shortsProj && <ShortsChips project={shortsProj} />}
             <span class="pick">
               <button class="chip" id="mode" aria-haspopup="menu" aria-expanded={C.pop === "mode"} aria-controls={C.pop === "mode" ? "mode-menu" : undefined} onClick={pop("mode")}
@@ -673,7 +669,7 @@ export function Dock() {
               </button>
             </span>
           </span>
-          <span id="now" title={busy ? p.now || "" : ""}>{now}</span>
+          <span id="now" title={busy ? doingOf(p).tip : ""}>{now}</span>
           <CompactWake p={p} />
         </div>
         <div class={"atts" + (C.pending.length ? " has" : "")} id="atts">
@@ -713,7 +709,7 @@ export function Dock() {
           {vn.on && <VoiceDraft v={vn} />}
           <textarea id="box" ref={box} rows={1} autofocus
             aria-label={btwActive ? "Ask a side question" : undefined}
-            placeholder={btwActive ? (p.btw.draftQuote ? "Ask about the highlighted text…" : "Ask a side question…") : sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : "Ask anything."}
+            placeholder={btwActive ? (p.btw.draftQuote ? "Ask about the highlighted text…" : "Ask a side question…") : sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : runs ? "Tell it what you need done." : "Ask anything."}
             aria-description={!btwActive && sug ? `Suggested next message: ${sug}. Press Tab to use it.` : undefined}
             onInput={() => { slash.on = true; slash.stash = false; slash.sel = 0; typed(); }}
             onKeyUp={(e) => { if (e.key === "v" || e.key === "V") inlinePaste.current = false; if (slash.on && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) typed(); }}

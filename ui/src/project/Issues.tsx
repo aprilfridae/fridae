@@ -2,7 +2,10 @@ import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { at, bare, machineOf } from "../remote/route";
 import { Segmented } from "../ui/Segmented";
+import { stroke } from "../ui/icons";
 import "./issues.css";
+
+const Back = stroke(14, 14, 1.6, "M8.6 3.2 4.8 7l3.8 3.8");
 
 const names = { github:"GitHub", gitlab:"GitLab", linear:"Linear", jira:"Jira" };
 type Provider = keyof typeof names;
@@ -11,13 +14,15 @@ type State = {id:string;name:string};
 
 export function Issues({project,back}:{project:string;back:()=>void}) {
   const [provider, pick] = useState<Provider>("github");
-  return <section class="sky-panel project-strip issues" aria-label="Project issues">
-    <button class="pd-btn quiet sm" onClick={back}>‹ Project settings</button>
-    <h2>Issues</h2>
-    <Segmented label="Issue tracker" value={provider} onPick={pick}
-      options={(Object.keys(names) as Provider[]).map(value=>({value,label:names[value]}))} />
+  return <>
+    <div class="is-head">
+      <button type="button" class="pd-btn quiet sm is-back" aria-label="Back to the project" title="Back to the project" onClick={back}>{Back}</button>
+      <h2>Issues</h2>
+      <Segmented label="Issue tracker" value={provider} onPick={pick}
+        options={(Object.keys(names) as Provider[]).map(value=>({value,label:names[value]}))} />
+    </div>
     <Tracker key={JSON.stringify([project,provider])} provider={provider} project={project}/>
-  </section>;
+  </>;
 }
 
 function Tracker({project,provider}:{project:string;provider:Provider}) {
@@ -50,15 +55,20 @@ function Tracker({project,provider}:{project:string;provider:Provider}) {
   async function refresh(q=query) {apply(await request("list",{query:q}));}
   useEffect(()=>{void run(async()=>{
     const info=await request("settings");
+    // (signed in to GitHub, and the project says which repository: there is nothing to ask)
+    if(!info.connection&&info.signedIn&&info.hint) {
+      const result=await request("connect",{scope:info.hint}).catch(()=>null);
+      if(result) {setSettings({...info,connection:result.connection});apply(result);return;}
+    }
     setSettings(info);
     if(info.connection)await refresh();
     else setMode("settings");
   });},[]);
   const button="pd-btn sm";
-  return <div class="issues-body" aria-busy={busy}>
+  return <div class={"issues-body"+(busy&&settings?" busy":"")} aria-busy={busy}>
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
-    {busy && <small role="status">Working…</small>}
+    {busy && !settings && <small role="status">Loading…</small>}
     {!settings ? !busy && <button class={button} onClick={()=>void run(async()=>{
       const info=await request("settings");setSettings(info);if(info.connection)await refresh();else setMode("settings");
     })}>Retry</button> : mode==="settings" ?
@@ -83,17 +93,16 @@ function Tracker({project,provider}:{project:string;provider:Provider}) {
         </div>
       </form>
     : mode==="list" ? <>
-      <div class="issues-row"><button class={button+" quiet"} onClick={()=>navigate("settings")}>{connection?.scope} · Manage</button>
-        <button class={button} disabled={busy} onClick={()=>navigate("create")}>New issue</button></div>
       <form class="issues-row" onSubmit={e=>{e.preventDefault();void run(()=>refresh());}}>
-        <input class="field" type="search" value={query} placeholder="Search issues" aria-label="Search issues" onInput={e=>search(e.currentTarget.value)}/>
-        <button disabled={busy} class={button}>{query?"Search":"Refresh"}</button>
+        <input class="field" type="search" value={query} placeholder={`Search ${connection?.scope||"issues"}`} aria-label="Search issues" onInput={e=>search(e.currentTarget.value)}/>
+        <button type="button" class={button} disabled={busy} onClick={()=>navigate("create")}>New issue</button>
+        <button type="button" class={button+" quiet"} title={`Connected to ${connection?.scope}`} onClick={()=>navigate("settings")}>Change</button>
       </form>
-      {!busy&&!error&&!rows.length&&<small>No issues found.</small>}
-      <div>{rows.map(row=><button key={row.id} class="issue-item" disabled={busy} onClick={()=>{
+      {!busy&&!error&&!rows.length&&<p class="is-none">{query?"Nothing matches.":"No open issues."}</p>}
+      <div class="is-list">{rows.map(row=><button key={row.id} class="issue-item" disabled={busy} onClick={()=>{
          select(row);navigate("detail");
          if(jira){setStates([]);void run(async()=>setStates((await request("status",{id:row.id})).states||[]));}
-      }}><small>{row.key}</small><span>{row.title}</span><small>{row.state}</small></button>)}</div>
+      }}><small>{row.key}</small><span>{row.title}</span><small class="is-state">{row.state}</small></button>)}</div>
     </> : <>
       <button class={button+" quiet"} disabled={busy} onClick={()=>navigate("list")}>‹ {connection?.scope}</button>
       {mode==="create" ? <form onSubmit={e=>{e.preventDefault();const fields=Object.fromEntries(new FormData(e.currentTarget));

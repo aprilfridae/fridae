@@ -8,6 +8,8 @@ import { noteWhen, pageStart, shrink, xpOld, xpOpen, xpTab, xpWhen } from "./fol
 import { projectBadge, shortAgo, type ProjectBadge } from "./badge";
 import { ALL_PROJECTS } from "./scope";
 import { groupProjects, projectBadgeFor, resolveActiveScope } from "./ProjectBar";
+import type { Mood } from "../ui/BotFace";
+import { byBot, countJobs, dueLine, lineOf, dueOf, moodOf, type Due, type Manager } from "../manager/model";
 import { SECTIONS, SETTLED_FIRST, orgOf, secOpen, settledAll, settling, snoozedNow, wakeLabel, type SecId } from "./org";
 
 export const BOXES: [string, string][] = [["game", "Games"], ["program", "Programs"], ["website", "Websites"]];
@@ -19,6 +21,9 @@ export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "revie
   defaultAi: string;
   scope?: string;
   query?: string;
+  /** chats with an unsent message (chat/draftMarks.ts) */ drafts?: ReadonlySet<string>;
+  /** the projects' managers, by project (manager/model.ts) */ managers?: Record<string, Manager>; /** what they have running by the clock */ due?: Record<string, Due[]>;
+  /** the chats of the user's bots themselves (settings/bots.ts) */ homes?: ReadonlySet<string>; /** whether there may be Bots here at all */ bots?: boolean;
 };
 
 export const isChat = (p: Chat) => !p.helper && !p.persistent && !p.agentOwner;
@@ -85,19 +90,28 @@ export type ThreadCardRow = {
   on: boolean; live: boolean; saved: boolean; count: number; open: boolean; active: boolean;
   tip: string; ai: string; pinned: boolean; asking: boolean; updated: number;
   /** finished while you were elsewhere */ unread: boolean;
+  /** something typed there was not sent */ draft: boolean;
   /** when a snoozed chat comes back, as words; else "" */ wake: string;
   sec: SecId;
-  /** Settle is available for open chats on this computer */ act: boolean;
+  /** Settle is there for every open chat, whichever computer it is on */ act: boolean;
   /** the chat's own worktree branch, when it works in one; else "" */ branch: string;
+  /** when the turn it works on began; 0 while it is free, or waits for the user */ since: number;
+  /** what it is doing now, in plain words; "" while it is free, or waits for the user */ doing: string;
+  /** the project's manager: how its jobs stand, in words ("" = none open); undefined for every other chat */ jobs?: string;
+  /** a Bot answers here, not one of the AIs: how it is */ bot?: Mood; /** what it does next by the clock, and when it did that last */ nextUp?: string; nextAt?: number; nextFrom?: number;
+  /** the jobs it has finished */ finished?: number;
 };
 /** A section's or a group's heading: folds what is under it. */
-export type SecRow = { t: "sec"; key: string; id: string; label: string; n: number; open: boolean; grp: boolean; first: boolean; tip: string };
+export type SecRow = { t: "sec"; key: string; id: string; label: string; n: number; open: boolean; grp: boolean; first: boolean; tip: string; /** another one can be made here */ plus?: boolean };
 /** "N earlier" at the end of Settled. */
 export type FewRow = { t: "few"; key: string; n: number };
-export type Row = ThreadCardRow | ExpertRow | MoreRow | BoxRow | SecRow | FewRow;
+/** One thing a Bot has running by the clock, under the Bot that is open. */
+export type DueRow = { t: "due"; key: string; name: string; time: string; state: "ran" | "failed" | "running" | "next" | "off"; first: boolean; tip: string };
+export type Row = DueRow | ThreadCardRow | ExpertRow | MoreRow | BoxRow | SecRow | FewRow;
 
-const AI_FALLBACK: Record<string, string> = { chatgpt: "ChatGPT", opencode: "OpenCode", gemini: "Gemini", cursor: "Cursor" };
+const AI_FALLBACK: Record<string, string> = { chatgpt: "ChatGPT", opencode: "OpenCode", gemini: "Gemini", cursor: "Cursor", grokbot: "Grok Bot" };
 
+const DUE_MOST = 8;
 export function rowsOf(s: Slice): Row[] {
   const { nav, chats, projects } = s, view = nav.view, rows: Row[] = [];
   const savedChats = (s.saved.chats || []) as any[];
@@ -166,15 +180,17 @@ export function rowsOf(s: Slice): Row[] {
     return false;
   };
 
+  const runs = new Map(Object.values(s.managers || {}).filter((m) => m.chat && !m.twin).map((m) => [m.chat, m]));
+  const twinChats = new Set(Object.values(s.managers || {}).filter((m) => m.twin && !m.used && m.chat).map((m) => m.chat));
   for (const p of chats) {
     if (!isChat(p)) continue;
-    if (!(p.started || p.busy || p.id === front || (!p.own && p.want))) continue;
+    if (!(p.started || p.busy || p.id === front || (!p.own && p.want) || runs.has(p.id) || !!s.homes?.has(p.id))) continue;
     const meta = metaFor(p.project || ""), rawId = bare(p.id);
     const savedMeta = savedById.get(p.id) || savedByBare.get(rawId);
     const cand: CardItem = {
       id: p.id, name: p.name || "New chat", projPath: p.project || "",
-      groupKey: meta.key, projName: meta.name, badge: meta.badge,
-      ts: Math.max(savedMeta?.updated || 0, bornAt(rawId) / 1000), saved: false, pane: p, ai: chatAi(p),
+      groupKey: meta.key, projName: !!s.homes?.has(p.id) ? "All projects" : meta.name, badge: meta.badge,
+      ts: Math.max(savedMeta?.updated || 0, bornAt(rawId) / 1000), saved: false, pane: p, ai: !!s.homes?.has(p.id) ? "" : chatAi(p),
       branch: p.branch || savedMeta?.branch || "",
     };
     const prev = byBare.get(rawId);
@@ -195,33 +211,46 @@ export function rowsOf(s: Slice): Row[] {
 
   const q = (s.query || "").trim().toLowerCase();
   const visible = [...byBare.values()].filter((item) => {
+    if (twinChats.has(item.id)) return false;
     if (activeScope !== ALL_PROJECTS && item.groupKey !== activeScope) return false;
     return !q || `${item.name}\0${item.projName}\0${hostFor(item.id)}`.toLowerCase().includes(q);
   });
   const hidden = new Set(settling.get().ids), now = Date.now() / 1000;
+  const botChats = Object.values(s.managers || {}).filter((m) => m.id && !m.twin).map((m) => m.chat);
   const cardRows = (item: CardItem, sec: SecId): Row[] => {
-    const out: Row[] = [];
+    const out: Row[] = [], runner = runs.get(item.id);
     const p = item.pane, xs = p ? expertsOf(s, p) : [], o = orgOf(s.saved, item.id), hostName = hostFor(item.id);
     const active = xs.some((x) => xpRecent(x, front)), open = xs.length > 0 && !!p && xpOpen(p.id, active);
     const at = xs.filter((x) => x.pane?.busy).length, on = item.id === front;
-    const live = !!p && (p.busy || at > 0), asking = !!p?.asking && !on;
+    const live = !!p && (p.busy || at > 0), asking = !!p?.asking && !on, draft = !on && !!s.drafts?.has(item.id);
     const unread = !!o.unread && !on && sec !== "settled", wake = (sec === "snoozed" || sec === "pinned") && snoozedNow(o, now) ? wakeLabel(o.snooze!) : "";
-    const state = p ? (p.busy ? p.now || "Working" : p.last) : "Settled";
+    const state = p ? (p.busy ? p.doing || p.now || "Working" : p.last) : "Settled";
     const tip = [
-      item.projName, item.name, asking ? "needs you: a question waits for your answer" : "",
-      unread ? "finished while you were elsewhere" : "", wake ? "snoozed until " + wake : "",
+      item.projName, item.name, runner?.status || "", asking ? "needs you: a question waits for your answer" : "",
+      draft ? "has a message you did not send" : "", unread ? "finished while you were elsewhere" : "", wake ? "snoozed until " + wake : "",
       pins.has(item.id) ? "pinned" : "", item.branch ? "on its own branch, " + item.branch : "", aiName(item.ai), state,
       xs.length ? `${xs.length} ${xs.length === 1 ? "expert" : "experts"}${at ? `, ${at} working` : ""}` : "",
       hostName,
     ].filter(Boolean).join(" · ");
 
+    const clock = runner && byBot(runner) ? dueOf(runner, s.due || {}, botChats) : [], upNext = clock.find((d) => d.next && !d.running), open_ = runner ? lineOf(runner, countJobs(runner, chats)) : "";
     out.push({
       t: "card", key: "c:" + item.id, id: item.id, name: item.name,
       projectPath: item.projPath, projectName: item.projName, badge: item.badge,
       hostName, age: shortAgo(item.ts), on, live, saved: item.saved,
       count: xs.length, open, active, tip, ai: item.ai, pinned: pins.has(item.id), asking, updated: item.ts,
-      unread, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent, branch: item.branch,
+      unread, draft, wake, sec, act: !!p && !p.persistent && !runner && !s.homes?.has(item.id), branch: item.branch,
+      since: p?.busy && !p.asking ? p.since || 0 : 0, doing: p?.busy && !p.asking ? p.doing || "" : "",
+      ...(runner && byBot(runner) ? { bot: moodOf(runner, countJobs(runner, chats), !!p?.busy), finished: countJobs(runner, chats).done } : !!s.homes?.has(item.id) ? { bot: p?.busy ? "busy" as const : "calm" as const } : null),
+      ...(runner ? { jobs: open_ || (byBot(runner) ? (p?.busy ? "Working" : "") || (upNext ? "" : runner.role || (runner.bot?.state === "making" ? "Being made" : "Nothing to do")) : "") } : null),
+      ...(upNext ? { nextUp: upNext.name, nextAt: upNext.next!, nextFrom: upNext.last || upNext.made } : null),
     });
+
+    if (on && clock.length) {
+      const lines = clock.map((d) => ({ d, l: dueLine(d, now) })).sort((x, y) => x.l.at - y.l.at), soon = lines.find((x) => x.l.state === "next" && x.d.next);
+      for (const { d, l } of lines.slice(0, DUE_MOST)) out.push({ t: "due", key: "u:" + d.id, name: d.name, time: l.time, state: l.state, first: d.id === soon?.d.id, tip: d.name + " · " + d.when + (l.state === "failed" ? " · it did not work the last time" : "") });
+      if (lines.length > DUE_MOST) out.push({ t: "due", key: "u:more:" + item.id, name: `${lines.length - DUE_MOST} more`, time: "", state: "off", first: false, tip: "Ask the Bot for all of them." });
+    }
 
     if (p && xs.length > 0 && (open || shrink.has("k:" + p.id))) {
       const recent = xs.filter((x) => xpRecent(x, nav.chat)), old = xs.filter((x) => !xpRecent(x, nav.chat));
@@ -252,7 +281,9 @@ export function rowsOf(s: Slice): Row[] {
   const lists: Record<SecId, CardItem[]> = { pinned: [], active: [], working: [], snoozed: [], settled: [] };
   type Group = { key: string; label: string; items: CardItem[]; hand: boolean };
   const gmap = new Map<string, Group>(), loose: CardItem[] = [], grouped: CardItem[] = [];
+  const leads: CardItem[] = [];
   for (const item of visible) {
+    if (runs.has(item.id) || !!s.homes?.has(item.id)) { leads.push(item); continue; }
     if (hidden.has(item.id)) continue;
     const o = orgOf(s.saved, item.id);
     if (!item.pane) lists.settled.push(item);
@@ -282,7 +313,18 @@ export function rowsOf(s: Slice): Row[] {
   for (const g of shownGroups) g.items.sort(byTime);
   shownGroups.sort((a, b) => byTime(a.items[0], b.items[0]));
 
+  /* The Bots come before the chats: they are the ones you talk to. The project's first one leads; with every project shown,
+     those that need the user come first, then those at work. */
+  const load = (x: CardItem) => { const m = runs.get(x.id), n = m && countJobs(m, chats); return n ? (n.needs ? 2 : 0) + (n.working ? 1 : 0) : 0; };
+  const later = (x: CardItem) => +!!runs.get(x.id)?.id;
   let first = true;
+  if (leads.length || (s.bots && activeScope !== ALL_PROJECTS)) {
+    leads.sort(activeScope === ALL_PROJECTS ? (a, b) => load(b) - load(a) || byTime(a, b) : (a, b) => later(a) - later(b) || byTime(a, b));
+    const open = !!q || secOpen("bots"), n = leads.length;
+    rows.push({ t: "sec", key: "h:bots", id: "bots", label: n === 1 ? "Bot" : "Bots", n, open, grp: false, first, tip: `Press to ${open ? "fold" : "show"}.`, plus: !!s.bots });
+    first = false;
+    if (n && (open || shrink.has("s:bots"))) rows.push({ t: "box", key: "s:bots", id: "bots", domId: "sec-bots", cls: "s-fold s-sec", label: "Bots", inert: !open, rows: leads.flatMap((x) => cardRows(x, "active")) });
+  }
   for (const [id, label] of SECTIONS) {
     const items = lists[id], inGroups = id === "active" ? shownGroups.reduce((n, g) => n + g.items.length, 0) : 0;
     const n = items.length + inGroups;

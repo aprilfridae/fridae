@@ -32,7 +32,7 @@ pub fn defs() -> Vec<ToolDef> {
         tool_def("chat_wait", "Wait for a chat", "Wait for a chat's run to finish. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.", schema_wait, READ_IDEM, reads, |_| words("Wait", "Waiting", "Waited", "for a chat", "Waited for", "chat", "chats"), wait),
         tool_def("chat_interrupt", "Stop a chat", "Interrupt a top-level chat's running turn. No `runId`: newest running turn. No effect when idle.", schema_interrupt, Hints::WRITE, writes_threads, |_| words("Stop", "Stopping", "Stopped", "a chat", "Stopped", "chat", "chats"), interrupt),
         tool_def("chat_update", "Rename a chat", "Rename a chat (`action:'rename'` with `title`). Omit `chatId` for this chat. Its project cannot change here.", schema_update, Hints::WRITE, writes_threads, |_| words("Rename", "Renaming", "Renamed", "a chat", "Renamed", "chat", "chats"), update),
-        tool_def("chat_organize", "Organize a chat", "Close (archive) or reopen (unarchive) a chat. Omit `chatId` for this chat. Closing this chat applies at turn end. A closed chat stays in your saved chats.", schema_organize, Hints::WRITE, writes_threads, labels_organize, organize),
+        tool_def("chat_organize", "Organize a chat", "Close (archive), reopen (unarchive) or delete a chat, also one on a paired computer. Omit `chatId` for this chat (never for delete). Closing this chat applies at turn end. A closed chat stays in your saved chats. delete: only when the user asked for it; a Bot's chat takes the Bot with it.", schema_organize, Hints::WRITE, writes_threads, labels_organize, organize),
         tool_def("chat_configure", "Configure a chat", "Read a chat's AI, model, and modes, or set its AI, model, effort, and account with `modelSelection`. Omit `chatId` for this chat. Permission modes stay. Values from `fridae_capabilities`.", schema_configure, Hints::WRITE, access_configure, labels_configure, configure),
         tool_def("chat_queue", "Manage waiting messages", "Manage a chat's queued messages. Omit `chatId` for this chat. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. cancel. Writes fail once the message is no longer queued.", schema_queue, Hints::WRITE, access_queue, labels_queue, queue),
     ]
@@ -98,7 +98,7 @@ fn schema_send() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("message",
 fn schema_wait() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("runId", prop_str("")), ("timeoutMs", prop_int(0, Some(WAIT_MAX_MS as i64), ""))], &["chatId"]) }
 fn schema_interrupt() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("runId", prop_str("")), ("reason", prop_str_max(500, "")), ("stop", prop_bool("")), ("clientRequestId", client_request_id_prop())], &["chatId"]) }
 fn schema_update() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("action", prop_enum(&["rename"], "")), ("title", prop_str_max(60, "")), ("clientRequestId", client_request_id_prop())], &["action", "title"]) }
-fn schema_organize() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("action", prop_enum(&["archive", "unarchive"], ""))], &["action"]) }
+fn schema_organize() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("action", prop_enum(&["archive", "unarchive", "delete"], ""))], &["action"]) }
 fn schema_configure() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("modelSelection", model_selection_prop())], &[]) }
 fn schema_queue() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("action", prop_enum(&["list", "read", "cancel"], "")), ("queuedId", prop_str("")), ("cursor", prop_str("")), ("limit", prop_int(1, Some(100), ""))], &["action"]) }
 
@@ -106,6 +106,7 @@ fn schema_queue() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("action",
 
 fn labels_organize(args: &Object) -> (Labels, Summary) {
     if text(args, "action") == Some("unarchive") { words("Reopen", "Reopening", "Reopened", "a chat", "Reopened", "chat", "chats") }
+    else if text(args, "action") == Some("delete") { words("Delete", "Deleting", "Deleted", "a chat", "Deleted", "chat", "chats") }
     else { words("Close", "Closing", "Closed", "a chat", "Closed", "chat", "chats") }
 }
 
@@ -198,9 +199,9 @@ fn list_inner(call: &Call, args: &Object, cached_remote: bool) -> Outcome {
     let subagents = opt_bool(args, "includeSubagents")?.unwrap_or(false);
     let limit = opt_int(args, "limit", 1, 100)?.unwrap_or(10) as usize;
     let mut chats: Vec<Value> = if machine_filter.is_none() {
-        let mut local: Vec<_> = agents::agents().iter().filter(|a| in_scope(&scope, a.project().as_deref())).map(|a| open_item(a)).collect();
+        let mut local: Vec<_> = agents::agents().iter().filter(|a| in_scope(&scope, a.project().as_deref()) && !crate::manager::unused(&a.id)).map(|a| open_item(a)).collect();
         if statuses.iter().any(|s| s == "closed") {
-            local.extend(agents::history().iter().filter(|c| in_scope(&scope, c.str("project"))).map(|c| saved_item(c, None)));
+            local.extend(agents::history().iter().filter(|c| in_scope(&scope, c.str("project")) && !crate::manager::unused(c.text("id"))).map(|c| saved_item(c, None)));
         }
         local
     } else { Vec::new() };
@@ -340,6 +341,7 @@ fn read(call: &Call, args: &Object) -> Outcome {
     access::read_caller(call.scope)?;
     let id = text(args, "chatId").ok_or_else(|| fail("target_required", "Pass chatId."))?;
     if let Some(res) = relay_remote_chat(call, id, |m, r| crate::chat_relay::read_remote_chat(m, r, args), |o, _| o["chat"].str("title").unwrap_or("Chat").into()) {
+        if let Ok(got) = &res { crate::manager::saw(&call.scope.chat, got); }
         return res;
     }
     let (mut chat, events, closed) = match agents::get(id) {
@@ -370,7 +372,9 @@ fn read(call: &Call, args: &Object) -> Outcome {
     let around = opt_int(args, "around", 0, i64::MAX)?.map(|a| a as usize);
     let radius = opt_int(args, "radius", 1, 50)?.unwrap_or(6) as usize;
     let part = Part { activity: view == "activity", item: text(args, "itemId"), offset: if args.contains_key("itemId") { offset } else { 0 }, limit, max, after, before, around, radius };
-    read_part(&chat, &events, 0, &part).ok_or_else(|| invalid(NOT_IN_VIEW))
+    let got = read_part(&chat, &events, 0, &part).ok_or_else(|| invalid(NOT_IN_VIEW))?;
+    crate::manager::saw(&call.scope.chat, &got);
+    Ok(got)
 }
 
 /// Which items of a chat `chat_read` is asked for, and how much of each.
@@ -438,6 +442,8 @@ fn wait(call: &Call, args: &Object) -> Outcome {
     access::read_caller(call.scope)?;
     let id = text(args, "chatId").ok_or_else(|| fail("target_required", "Pass chatId."))?;
     let ms = wait_ms(args.get("timeoutMs").and_then(Value::as_i64));
+    // A bot's call comes over the internet, where nothing holds a silent one for long
+    let ms = if call.scope.ai == crate::bots::AI { ms.min(45_000) } else { ms };
     let timeout = millis(if cfg!(test) { ms.min(300) } else { ms });
     if let Some(res) = relay_remote_chat(call, id, |m, r| crate::chat_relay::wait_remote_chat(m, r, text(args, "runId"), timeout), |_, r| r.into()) {
         return res;
@@ -633,7 +639,17 @@ fn update(call: &Call, args: &Object) -> Outcome {
 
 fn organize(call: &Call, args: &Object) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
-    let action = opt_choice(args, "action", &["archive", "unarchive"])?.ok_or_else(|| invalid("Pass action: 'archive' or 'unarchive'."))?;
+    let action = opt_choice(args, "action", &["archive", "unarchive", "delete"])?.ok_or_else(|| invalid("Pass action: 'archive', 'unarchive' or 'delete'."))?;
+    if let Some(raw) = text(args, "chatId")
+        && let Some(res) = relay_remote_chat(call, raw, |m, r| crate::chat_relay::organize_remote_chat(m, r, &action, &caller.agent.id), |o, _| o.str("title").unwrap_or("Chat").into())
+    { return res; }
+    if action == "delete" {
+        let id = text(args, "chatId").map(paths::base_name).ok_or_else(|| fail("target_required", "Pass chatId."))?;
+        if id == caller.agent.id { return Err(invalid("A chat cannot delete itself.")); }
+        if agents::get(&id).is_none() && !agents::chat_exists(&id) { return Err(access::chat_not_found(&id)); }
+        if !agents::delete_chat(&id) { return Err(fail("capability_denied", "That chat could not be deleted.")); }
+        return Ok(json!({"chatId": id, "deleted": true}));
+    }
     if action == "unarchive" {
         let id = text(args, "chatId").map(paths::base_name).unwrap_or_else(|| caller.agent.id.clone());
         let chat = match agents::get(&id) {
@@ -1472,5 +1488,47 @@ mod tests {
         crate::chat_db::ChatDb::shared().purge_chat(&id);
         let _ = std::fs::remove_file(crate::paths::work("chats").join(format!("{id}.json")));
         drop_chat(&a);
+    }
+
+    #[test]
+    fn chat_list_keeps_restored_open_chats_in_recency_order_above_older_closed_chats() {
+        let _serial = serial();
+        let dir = project_dir("restore-sort");
+        crate::projects::add(&dir, Some("plain")).unwrap();
+        let pid = crate::app_mcp::project_id(&dir);
+        let store = crate::chat_db::ChatDb::shared();
+        let make = |title: &str, ts: f64| {
+            let c = test_chat("claude");
+            c.set_project(&dir);
+            c.rename(title);
+            c.add_user_event_for_test("hi");
+            c.save();
+            let id = c.id.clone();
+            agents::remove_agent(&id);
+            let (mut rec, _, _) = store.read_outline(&id).unwrap();
+            rec.updated = ts;
+            store.save_chat(&rec, &[json!({"kind": "user", "text": "hi"})], 0).unwrap();
+            id
+        };
+        let closed_mid = make("Closed mid", 1_700_000_500.0);
+        let open_new = make("Restored new", 1_700_000_900.0);
+        let open_old = make("Restored old", 1_700_000_100.0);
+
+        let _r1 = agents::open_chat_inner(&open_new, true, true).unwrap();
+        let _r2 = agents::open_chat_inner(&open_old, true, true).unwrap();
+
+        let a = caller(false);
+        let got = ok(&call(&a, "chat_list", json!({"projectId": pid, "limit": 20})));
+        let ids: Vec<&str> = got["chats"].as_array().unwrap().iter().filter_map(|c| c["chatId"].as_str()).collect();
+        let pos = |id: &str| ids.iter().position(|x| *x == id).expect(id);
+        assert!(pos(&open_new) < pos(&closed_mid), "restored newer open chat must sort before older closed chat: {ids:?}");
+        assert!(pos(&closed_mid) < pos(&open_old), "older closed chat must sort before even older restored open chat: {ids:?}");
+
+        for id in [&open_new, &open_old, &closed_mid] {
+            drop_id(id);
+            store.purge_chat(id);
+        }
+        drop_chat(&a);
+        crate::projects::forget(&dir);
     }
 }

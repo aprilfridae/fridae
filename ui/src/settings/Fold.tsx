@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Chevron } from "../ui/icons";
 import { listen } from "../util";
 
@@ -17,7 +17,8 @@ export function Fold({ id, title, hint, cls, still, onOpenChange, children }: {
       return next;
     });
   };
-  useEffect(() => {
+  // (before the page says it is there: a link to a section in here opens it at once)
+  useLayoutEffect(() => {
     const el = ref.current;
     if (still) toggle(false);
     if (!el || still) return;

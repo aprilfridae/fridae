@@ -93,11 +93,12 @@ pub fn rank(tools: &[Searchable], query: &str, mode: Mode) -> Vec<Value> {
 }
 
 /// Search over the tools a call can name (those tools/list may show). `standing_chat`: the caller is a server
-/// agent's standing chat; ordinary user chats never see the server-only `director_*` tools.
-pub fn search(query: &str, mode: Mode, standing_chat: bool) -> Vec<Value> {
+/// agent's standing chat; ordinary user chats never see the server-only `director_*` tools. `may`: which of them this
+/// chat has (left out before the best are picked, so they take no place).
+pub fn search(query: &str, mode: Mode, standing_chat: bool, may: &dyn Fn(&str) -> bool) -> Vec<Value> {
     let tools: Vec<Searchable> = super::listable()
         .into_iter()
-        .filter(|d| standing_chat || !d.name.starts_with("director_"))
+        .filter(|d| (standing_chat || !d.name.starts_with("director_")) && may(d.name))
         .map(|d| Searchable { name: d.name.to_string(), description: d.description.to_string(), schema: (d.schema)() })
         .collect();
     rank(&tools, query, mode)
@@ -116,7 +117,12 @@ fn search_handler(call: &Call, args: &Object) -> Outcome {
     if query.chars().count() > 500 {
         return Err(invalid("query must be at most 500 characters."));
     }
-    Ok(json!({"tools": search(query, call.exposure, crate::server_agents::is_standing_chat(&call.scope.chat))}))
+    let chat = &call.scope.chat;
+    let mut found = search(query, call.exposure, crate::server_agents::is_standing_chat(chat), &|n| !crate::manager::lock::refuses(chat, n));
+    if !crate::manager::is_manager(chat) { found.retain(|t| ![super::tools::manager::NAME, super::tools::scripts::NAME].iter().any(|n| t["name"] == *n)); }
+    if !crate::bots::lead().is_some() { found.retain(|t| t["name"] != super::tools::ask_bot::NAME); }
+    if crate::manager::is_manager(&call.scope.chat) && !crate::manager::works_itself(&call.scope.chat) { found.retain(|t| t["name"] != super::tools::secret::NAME); }
+    Ok(json!({"tools": found}))
 }
 
 fn call_schema() -> Value {
@@ -341,7 +347,7 @@ mod tests {
     #[test]
     fn search_hides_director_tools_from_ordinary_user_chats() {
         let names = |standing: bool| -> Vec<String> {
-            search("director", Mode::Full, standing).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+            search("director", Mode::Full, standing, &|_| true).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
         };
         assert!(names(false).iter().all(|n| !n.starts_with("director_")), "a user chat must not discover server-only tools");
         let available = crate::app_mcp::listable().iter().filter(|d| d.name.starts_with("director_")).count();

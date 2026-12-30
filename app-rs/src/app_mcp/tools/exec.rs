@@ -23,7 +23,7 @@ const MAX_RPC_LINE_BYTES: usize = 1024 * 1024;
 const MAX_STDOUT_BYTES: usize = 32 * 1024;
 const MAX_STDERR_BYTES: usize = 16 * 1024;
 
-const BLOCKED_INNER_TOOLS: [&str; 4] = ["execute_code", "tool_call", "tool_search", "ask_user"];
+const BLOCKED_INNER_TOOLS: [&str; 5] = ["execute_code", "tool_call", "tool_search", "ask_user", super::secret::NAME];
 
 /// Minimal pure-stdlib Python bootstrap that reads the user script from stdin and exposes
 /// `call()`, `try_call()`, `tools()`, `fridae.<tool>(...)`, and `ToolError`.

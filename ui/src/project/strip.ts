@@ -12,9 +12,6 @@ export const pd = cell({
   path: "",
   name: "Project",
   out: "",
-  del: false,
-  delOut: "",
-  delBusy: false,
   iconOpen: false,
   iconBusy: false,
   iconErr: "",
@@ -22,7 +19,7 @@ export const pd = cell({
 });
 
 export const set = (patch: Partial<ReturnType<typeof pd.get>>) => pd.set({ ...pd.get(), ...patch });
-export const stripOpen = cell<false | "project" | "chat" | "jobs">(false);
+export const stripOpen = cell<false | "project" | "chat">(false);
 const bodyCls = () => document.body.classList;
 
 export function openProject(opts?: { path?: string; pickIcon?: boolean }) {
@@ -40,9 +37,6 @@ export function openProject(opts?: { path?: string; pickIcon?: boolean }) {
     path: pr.path,
     name: pr.name,
     out: "",
-    del: false,
-    delOut: "",
-    delBusy: false,
     iconOpen: !!opts?.pickIcon,
     iconBusy: false,
     iconErr: "",

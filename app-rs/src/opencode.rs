@@ -173,7 +173,9 @@ pub fn load_models() {
             };
             let (auth, ok) = run(&["auth", "list"]);
             if ok {
-                *lock(&SIGNED_IN) = parse_auth_list(&auth);
+                let signed = parse_auth_list(&auth);
+                login_checked(&mut lock(&LOGIN), !signed.is_empty());
+                *lock(&SIGNED_IN) = signed;
                 AUTH_KNOWN.set(true);
             }
             AUTH_TRIED.set(true);
@@ -1035,6 +1037,7 @@ pub fn warm_on_select(ai: Option<&str>) {
 
 /// Drops any warm MCP servers kept for `agent_id` when the chat closes or is deleted.
 pub fn forget_chat(agent_id: &str) {
+    lock(&OPENED).remove(agent_id);
     let prefix = chat_prefix(agent_id);
     let mut removals = Vec::new();
     {
@@ -1455,6 +1458,8 @@ pub struct Spec {
     pub instructions: String,
     pub text: String,
     pub toolbox: Option<crate::app_mcp::Wire>,
+    /// for a project's manager: no shell and no writing (`manager::lock`)
+    pub manager: bool,
 }
 
 /// Terminal outcome of an OpenCode turn beyond streamed `Out` events.
@@ -1612,6 +1617,43 @@ pub fn run_for(spec: &Spec, account_dir: Option<&Path>, mut put: impl FnMut(Out)
     Ended { killed: me.killed.get(), ..ended }
 }
 
+/// Each chat's conversation that was opened before its first message, with the server and folder it is in.
+static OPENED: LazyLock<Mutex<HashMap<String, (u16, PathBuf, String)>>> = LazyLock::new(Default::default);
+/// What is opened ahead for a chat is waited for by its turn, and not done twice.
+fn opening(agent_id: &str) -> Arc<Mutex<()>> {
+    static ALL: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new(Default::default);
+    lock(&ALL).entry(agent_id.to_string()).or_default().clone()
+}
+
+/// Starts OpenCode, connects a chat's tools and opens its conversation before its message is there.
+pub fn open(spec: &Spec, account_dir: Option<&Path>) -> Result {
+    let gate = opening(&spec.agent_id);
+    let _held = lock(&gate);
+    let conn = ensure_for(&account_dir.map(Path::to_path_buf).unwrap_or_else(store))?;
+    sync_mcp_servers(&conn, spec, &mut |_| {});
+    let known = lock(&OPENED).get(&spec.agent_id).is_some_and(|(port, at, _)| *port == conn.port && *at == spec.location);
+    if spec.session.as_deref().nonempty().is_none() && !known {
+        let id = new_session(&conn, spec, &chat_rules(spec))?;
+        lock(&OPENED).insert(spec.agent_id.clone(), (conn.port, spec.location.clone(), id));
+    }
+    Ok(())
+}
+
+fn chat_rules(spec: &Spec) -> Vec<Value> {
+    let mut rules = permissions(&spec.agent_id, &spec.location, &protected(&paths::home_dir()));
+    deny_secrets(&mut rules, &paths::app_secrets(), &spec.location);
+    // (the last rule that matches wins)
+    if spec.manager { push_actions(&mut rules, &["shell", "edit", "external_directory"], "*", "deny"); }
+    rules
+}
+
+fn new_session(conn: &Conn, spec: &Spec, rules: &[Value]) -> Result<String> {
+    let mut body = json!({"title": clamp_chars(&spec.title, 80), "location": {"directory": spec.location}, "permissions": rules});
+    if let Some(m) = spec.model.as_deref().and_then(model_ref) { body["model"] = m; }
+    let v = call_ok(conn, "POST", "/api/session", Some(&body), |s| s == 200, "OpenCode could not start a chat")?;
+    v["data"].str("id").owned().ok_or_else(|| format!("OpenCode could not start a chat (200): {}", said(&v)))
+}
+
 fn fail(err: impl Into<String>) -> Ended { Ended { err: err.into(), ..Ended::default() } }
 fn run_with(spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) -> Ended {
     ensure_for(&me.dir).map_or_else(fail, |conn| turn_on(&conn, spec, me, put))
@@ -1636,7 +1678,8 @@ fn put_session_cfg(conn: &Conn, session: &str, path: &str, body: &Value, label: 
     })
 }
 
-fn sync_mcp_servers(conn: &Conn, spec: &Spec, put: &mut impl FnMut(Out)) {
+/// False when OpenCode may still have one of this chat's from before, or not have one it should.
+fn sync_mcp_servers(conn: &Conn, spec: &Spec, put: &mut impl FnMut(Out)) -> bool {
     let mut extra = users_xdg();
     for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
         if let Some(v) = env::var(k).ok().nonempty() {
@@ -1653,23 +1696,25 @@ fn sync_mcp_servers(conn: &Conn, spec: &Spec, put: &mut impl FnMut(Out)) {
         let put_list = mine.iter().filter(|(n, cfg)| prev.and_then(|m| m.get(n)) != Some(cfg)).map(|(n, c)| (n, c)).collect();
         (del, put_list)
     };
-    let put_outcomes: Vec<(&String, &Value, bool)> = thread::scope(|scope| {
-        for name in &to_delete {
+    let (put_outcomes, gone): (Vec<(&String, &Value, bool)>, Vec<&String>) = thread::scope(|scope| {
+        let deletes: Vec<_> = to_delete.iter().map(|name| {
             let loc_q = &loc_q;
-            scope.spawn(move || { let _ = request(conn, "DELETE", &format!("/api/experimental/mcp/{}{loc_q}", quote(name)), None, secs(10)); });
-        }
+            scope.spawn(move || matches!(request(conn, "DELETE", &format!("/api/experimental/mcp/{}{loc_q}", quote(name)), None, secs(10)), Ok((s, _)) if s < 300 || s == 404).then_some(name))
+        }).collect();
         let handles: Vec<_> = to_put.iter().map(|&(name, cfg)| {
             let loc_q = &loc_q;
             scope.spawn(move || (name, cfg, matches!(call(conn, "PUT", &format!("/api/experimental/mcp/{}{loc_q}", quote(name)), Some(&json!({"config": cfg}))), Ok((s, _)) if s < 300)))
         }).collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        (handles.into_iter().filter_map(|h| h.join().ok()).collect(), deletes.into_iter().filter_map(|h| h.join().ok().flatten()).collect())
     });
     let mut bad = Vec::new();
+    let all_gone = gone.len() == to_delete.len();
     {
         let mut reg = lock(&MCP_REGISTERED);
         let entry = reg.entry((conn.port, loc_key)).or_default();
-        for name in to_delete {
-            entry.remove(&name);
+        // (one that is still there is asked again next time)
+        for name in gone {
+            entry.remove(name);
         }
         for (name, cfg, ok) in put_outcomes {
             if ok {
@@ -1683,6 +1728,7 @@ fn sync_mcp_servers(conn: &Conn, spec: &Spec, put: &mut impl FnMut(Out)) {
     if !bad.is_empty() {
         put(Out::Error(format!("Could not connect to: {}. Open Setup to see what is missing.", bad.join(", "))));
     }
+    all_gone && bad.is_empty()
 }
 
 fn kill_tampered(conn: &Conn, me: &Active, put: &mut impl FnMut(Out)) {
@@ -1700,13 +1746,15 @@ fn turn_steps(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) 
 
 fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) -> Result<Ended> {
     let conn = conn.clone();
-    let mut rules = permissions(&spec.agent_id, &spec.location, &protected(&paths::home_dir()));
-    deny_secrets(&mut rules, &paths::app_secrets(), &spec.location);
+    let gate = opening(&spec.agent_id);
+    let held = lock(&gate);
+    let rules = chat_rules(spec);
     let model = spec.model.as_deref().and_then(model_ref);
     let (mut session, mut created_session) = (None, false);
-    if let Some(id) = spec.session.as_deref().nonempty() {
-        match call(&conn, "PATCH", &session_url(id, ""), Some(&json!({"permissions": rules}))) {
-            Ok((s, _)) if s < 300 => session = Some(id.to_string()),
+    let opened = lock(&OPENED).remove(&spec.agent_id).filter(|(port, at, _)| *port == conn.port && *at == spec.location).map(|(_, _, id)| id);
+    if let Some(id) = spec.session.clone().nonempty().or(opened) {
+        match call(&conn, "PATCH", &session_url(&id, ""), Some(&json!({"permissions": rules}))) {
+            Ok((s, _)) if s < 300 => session = Some(id),
             Ok((404, _)) => {}
             Ok((s, v)) => bail!("OpenCode could not reopen this chat ({s}): {}", said(&v)),
             Err(e) => return Err(e),
@@ -1715,14 +1763,8 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
     let session = match session {
         Some(s) => s,
         None => {
-            let mut body = json!({"title": clamp_chars(&spec.title, 80), "location": {"directory": spec.location}, "permissions": rules});
-            if let Some(m) = &model {
-                body["model"] = m.clone();
-            }
-            let v = call_ok(&conn, "POST", "/api/session", Some(&body), |s| s == 200, "OpenCode could not start a chat")?;
-            let id = v["data"].str("id").ok_or_else(|| format!("OpenCode could not start a chat (200): {}", said(&v)))?;
             created_session = true;
-            id.to_string()
+            new_session(&conn, spec, &rules)?
         }
     };
     let cached_sess = lock(&SESSION_CONFIGURED).get(&(conn.port, session.clone())).cloned();
@@ -1743,11 +1785,14 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
     if cached_sess.as_ref().is_none_or(|(_, eh, _)| *eh != env_hash) {
         put_session_cfg(&conn, &session, &session_url(&session, "/environment"), &json!({"variables": env_vars}), "OpenCode did not take the environment for commands")?;
     }
-    sync_mcp_servers(&conn, spec, put);
+    if !sync_mcp_servers(&conn, spec, put) && spec.manager {
+        bail!("OpenCode did not take this manager's tools as they should be, so Fridae did not send the message. Send it again, or restart Fridae if it goes on.");
+    }
     if cached_sess.as_ref().is_none_or(|(_, _, ih)| *ih != instr_hash) {
         put_session_cfg(&conn, &session, &format!("/api/experimental/session/{}/instructions/entries/{INSTRUCTIONS_KEY}", quote(&session)), &json!({"value": spec.instructions}), "OpenCode did not take the app's instructions")?;
     }
     lock(&SESSION_CONFIGURED).insert((conn.port, session.clone()), (spec.model.clone(), env_hash, instr_hash));
+    drop(held);
     if me.cancelled.get() {
         return Ok(Ended::default());
     }
@@ -2291,7 +2336,10 @@ impl Turn {
         if d.str("sessionID") != Some(session) {
             return step;
         }
-        if let Some(model) = reported_model(&d["model"]) { step.outs.push(Out::Model(model)); }
+        if let Some(model) = reported_model(&d["model"]) {
+            self.model = Some(model.clone());
+            step.outs.push(Out::Model(model));
+        }
         match e.text("type") {
             // Some models reason silently. A step starts even when no reasoning text is exposed.
             "session.step.started" | "session.step.first-token" if !self.saw_model_step => {
@@ -2390,7 +2438,7 @@ impl Turn {
 
     /// Emits final usage, context meter, and `Out::Finished` when the turn completed.
     pub fn finish(&mut self) -> Vec<Out> {
-        let mut usage = mem::take(&mut self.usage);
+        let mut usage = mem::take(&mut self.usage).with_model(self.model.clone());
         if self.cost > 0.0 {
             usage.cost = Some(self.cost);
         }
@@ -2441,6 +2489,9 @@ fn resets_in(err: &Value) -> String {
     if mins < 90 { format!(" It resets in about {mins} minutes.") } else { format!(" It resets in about {} hours.", (mins + 30) / 60) }
 }
 
+/// Message shown when Fridae's OpenCode is not signed in.
+pub const SIGNED_OUT: &str = "OpenCode is not signed in. Sign in, then send your message again.";
+
 /// Plain-language explanation for recognized OpenCode startup/transport errors.
 pub fn explain(err: &str, got_result: bool) -> Option<String> {
     if got_result || err.trim().is_empty() {
@@ -2451,7 +2502,7 @@ pub fn explain(err: &str, got_result: bool) -> Option<String> {
         return Some("Fridae's own OpenCode server refused its password. Quit and reopen Fridae, then send your message again.".into());
     }
     if ["unauthorized", "not authenticated", "no credentials"].iter().any(|k| low.contains(k)) {
-        return Some("Fridae's OpenCode is not signed in. Open Setup, Connections, press Sign in, then send your message again.".into());
+        return Some(SIGNED_OUT.into());
     }
     if low.contains("database") && (low.contains("locked") || low.contains("migration")) {
         let line = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
@@ -2473,13 +2524,19 @@ struct Login {
 
 static LOGIN: Mutex<Login> = Mutex::new(Login { pid: None, state: "", url: String::new(), code: String::new(), message: String::new() });
 
-/// Strips ANSI CSI escape sequences from CLI output.
+/// Strips ANSI colours, cursor moves and hyperlink wrappers from CLI output.
 pub(crate) fn strip_ansi(s: &str) -> String {
     let (mut out, mut chars) = (String::with_capacity(s.len()), s.chars().peekable());
     while let Some(c) = chars.next() {
         if c == '\u{1b}' {
             if chars.next_if_eq(&'[').is_some() {
                 while chars.next().is_some_and(|n| !n.is_ascii_alphabetic()) {}
+            } else if chars.next_if_eq(&']').is_some() {
+                // (a hyperlink's address, or a title: up to its bell, or to an escape and a backslash)
+                while let Some(n) = chars.next() {
+                    if n == '\u{7}' { break; }
+                    if n == '\u{1b}' { chars.next_if_eq(&'\\'); break; }
+                }
             }
         } else {
             out.push(c);
@@ -2503,6 +2560,12 @@ fn device_line(l: &mut Login, pid: u32, line: &str) {
     let (url, code) = login_line(line);
     if let Some(u) = url { l.url = u; }
     if let Some(c) = code { l.code = c; }
+}
+
+/// OpenCode was asked who is signed in after a sign-in that ended well: nobody means it did not work.
+fn login_checked(l: &mut Login, signed_in: bool) {
+    if l.state != "done" { return; }
+    *l = if signed_in { Login::default() } else { Login { state: "failed", message: "it ended, but nobody is signed in".into(), ..Default::default() } };
 }
 
 fn finish_device(l: &mut Login, pid: u32, ok: bool, message: String) -> bool {
@@ -2532,33 +2595,39 @@ pub fn login_start() -> Value {
         child
     };
     let pid = child.id();
+    let why = Arc::new(Mutex::new(String::new()));
     let pipes: [Option<Box<dyn Read + Send>>; 2] = [
         child.stdout.take().map(|p| Box::new(p) as _),
         child.stderr.take().map(|p| Box::new(p) as _),
     ];
     for pipe in pipes.into_iter().flatten() {
-        thread::spawn(move || {
-            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                let mut l = lock(&LOGIN);
-                if l.pid != Some(pid) { break; }
-                device_line(&mut l, pid, &line);
-            }
-        });
+        let why = why.clone();
+        thread::spawn(move || crate::signin::each_line(pipe, |line| {
+            device_line(&mut lock(&LOGIN), pid, line);
+            if let Some(r) = crate::signin::reason(line) { *lock(&why) = r; }
+        }));
     }
     thread::spawn(move || {
-        let until = Instant::now() + secs(600);
+        let began = Instant::now();
+        // A tool that has shown no page by now is not going to: said, in place of "Starting..." for ten minutes.
+        let no_page = || began.elapsed() >= secs(45) && { let l = lock(&LOGIN); l.pid == Some(pid) && l.url.is_empty() };
         // A standalone helper may inherit stdout. Wait for the actual login
         // process, not EOF from every descendant.
-        let (ok, message) = match paths::wait_by(&mut child, until, || false) {
-            Some(s) => (s.success(), "OpenCode did not confirm the sign-in."),
-            None => (false, "The device sign-in timed out."),
+        let (ok, message) = match paths::wait_by(&mut child, began + secs(600), no_page) {
+            Some(s) => {
+                sleep(millis(300)); // (its last words)
+                (s.success(), Some(lock(&why).clone()).nonempty().unwrap_or_else(|| "OpenCode did not confirm it".into()))
+            }
+            None if began.elapsed() < secs(600) => (false, "OpenCode did not give its sign-in page".into()),
+            None => (false, "nobody finished it within 10 minutes".into()),
         };
         procs::forget(pid);
-        if finish_device(&mut lock(&LOGIN), pid, ok, message.to_string()) { login_ended(ok); }
+        let ended = finish_device(&mut lock(&LOGIN), pid, ok, message);
+        if ended { login_ended(ok); }
     });
     for _ in 0..40 {
         sleep(millis(250));
-        let ready = { let l = lock(&LOGIN); !l.url.is_empty() || l.state != "waiting" };
+        let ready = { let l = lock(&LOGIN); (!l.url.is_empty() && !l.code.is_empty()) || l.state != "waiting" };
         if ready {
             break;
         }
@@ -2604,6 +2673,15 @@ mod tests {
         assert_eq!(l.pid, Some(42));
         assert!(finish_device(&mut l, 42, true, String::new()));
         assert!(l.code.is_empty() && l.url.is_empty());
+        // and what OpenCode then says of who is signed in settles it
+        login_checked(&mut l, false);
+        assert_eq!((l.state, l.message.as_str()), ("failed", "it ended, but nobody is signed in"));
+        let mut l = Login { state: "done", ..Default::default() };
+        login_checked(&mut l, true);
+        assert_eq!(l.state, "");
+        let mut l = Login { pid: Some(43), state: "waiting", ..Default::default() };
+        login_checked(&mut l, false);
+        assert_eq!(l.state, "waiting", "one that still waits is left alone");
     }
 
     /// A plain system command for the timed reads (never OpenCode or any AI's program).
@@ -3895,6 +3973,53 @@ mod tests {
     }
 
     #[test]
+    fn a_managers_opencode_reads_and_looks_up_and_changes_nothing() {
+        let location = Path::new("/kit/work");
+        let spec = |manager| Spec { agent_id: "c1".into(), title: "t".into(), location: location.into(), servers: json!({}), session: None, model: None, instructions: String::new(), text: String::new(), toolbox: None, manager };
+        let (its, any) = (chat_rules(&spec(true)), chat_rules(&spec(false)));
+        for (action, on) in [("shell", "git push"), ("shell", "ls"), ("edit", "README.md"), ("edit", "/kit/work/src/a.rs"), ("external_directory", "/tmp/x")] {
+            assert_eq!(decides(&its, action, on), "deny", "{action} {on}");
+            assert_eq!(decides(&any, action, on), "allow", "{action} {on}: another chat's");
+        }
+        assert_eq!(decides(&its, "read", "/kit/work/README.md"), "allow");
+        assert_eq!([decides(&its, "webfetch", "https://a.example"), decides(&its, "websearch", "x")], ["allow", "allow"]);
+        assert_eq!(decides(&its, &format!("{}fridae_project_manager", chat_prefix("c1")), "*"), "allow", "its own tool servers");
+        assert_eq!([decides(&its, "subagent", "*"), decides(&its, "execute", "*")], ["deny", "deny"]);
+    }
+
+    /// A server's tools stay callable until OpenCode has let go of it, so a manager waits for that.
+    #[test]
+    fn a_managers_opencode_does_not_go_on_with_the_servers_of_before() {
+        let says = Arc::new(Mutex::new(500));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let conn = Conn { port: listener.local_addr().unwrap().port(), auth: "Basic x".into() };
+        let (asked, status) = (Arc::new(Mutex::new(Vec::<String>::new())), says.clone());
+        let log = asked.clone();
+        thread::spawn(move || for s in listener.incoming() {
+            let mut r = BufReader::new(s.unwrap());
+            let (mut line, mut len) = (String::new(), 0);
+            r.read_line(&mut line).unwrap();
+            lock(&log).push(line.split_whitespace().next().unwrap_or("").to_string());
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).unwrap() == 0 || h.trim().is_empty() { break; }
+                if let Some(n) = h.to_lowercase().strip_prefix("content-length:") { len = n.trim().parse().unwrap(); }
+            }
+            r.read_exact(&mut vec![0; len]).unwrap();
+            let _ = r.get_mut().write_all(format!("HTTP/1.1 {} x\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}", *lock(&status)).as_bytes());
+        });
+        let spec = Spec { agent_id: "c-sync".into(), title: "t".into(), location: "/kit/work".into(), servers: json!({}), session: None, model: None, instructions: String::new(), text: String::new(), toolbox: None, manager: true };
+        let at = (conn.port, spec.location.shown());
+        lock(&MCP_REGISTERED).insert(at.clone(), HashMap::from([(chat_prefix("c-sync") + "github", json!({}))]));
+        assert!(!sync_mcp_servers(&conn, &spec, &mut |_| {}), "it is still there");
+        assert_eq!(lock(&MCP_REGISTERED)[&at].len(), 1, "so it is asked again");
+        *lock(&says) = 404;
+        assert!(sync_mcp_servers(&conn, &spec, &mut |_| {}), "gone is gone");
+        assert!(lock(&MCP_REGISTERED)[&at].is_empty() && *lock(&asked) == ["DELETE", "DELETE"]);
+        clear_server_caches(conn.port);
+    }
+
+    #[test]
     fn no_opencode_tool_reads_where_a_sign_in_or_a_key_is_kept() {
         let secrets = [PathBuf::from("/s/Fridae Studios/github"), PathBuf::from("/kit/config.json")];
         let location = Path::new("/kit/work");
@@ -4068,7 +4193,7 @@ mod tests {
 
     #[test]
     fn why_a_turn_could_not_run_is_said_plainly() {
-        assert!(explain("Error: Unauthorized", false).unwrap().starts_with("Fridae's OpenCode is not signed in. Open Setup, Connections, press Sign in"));
+        assert!(explain("Error: Unauthorized", false).as_deref() == Some(SIGNED_OUT));
         assert!(explain("Error: Unauthorized", true).is_none());
         assert_eq!(explain("OpenCode is not installed.", false).as_deref(), Some("OpenCode is not installed."));
         assert!(explain("", false).is_none());
@@ -4079,7 +4204,7 @@ mod tests {
 
     #[test]
     fn opencode_remote_server_named_per_chat() {
-        let w = crate::app_mcp::Wire { url: "http://127.0.0.1:5/mcp".into(), raw: "k-oc".into(), deferred: false };
+        let w = crate::app_mcp::Wire { url: "http://127.0.0.1:5/mcp".into(), raw: "k-oc".into(), deferred: false, manager: false };
         let cfg = servers_config("c1", &json!({}), &[], Some(&w));
         assert_eq!(cfg.len(), 1);
         assert_eq!(cfg[0].0, chat_prefix("c1") + "fridae");

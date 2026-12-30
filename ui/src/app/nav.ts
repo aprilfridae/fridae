@@ -1,3 +1,5 @@
+import { loadAllManagers, managerOf } from "../manager/model";
+import { askBots } from "../settings/bots";
 import { shortsEnabled } from "../promos/model";
 import {
   ALL_AIS, ONCE, VIEWS, aiName, api, app, chatAi, composerEl, defaultAi, docEl, el, fridaeApp,
@@ -10,7 +12,9 @@ import { nameKey } from "../sidebar/model";
 import { setProjectScope } from "../sidebar/scope";
 import { boxStatus as remoteBoxStatus, clearDraftTarget, draftTargetFor, prepareDraftProject, readStatus } from "../remote/remote";
 import { bare } from "../remote/route";
+import { pd } from "../project/strip";
 import {acceptPlugins,installs} from "../settings/catalog";
+import { doingOf } from "../chat/doing";
 import { startTreeDraft, wantsTree, workspaceFor } from "../chat/treePref";
 import { quiet } from "../util";
 import { remember } from "../saved";
@@ -38,7 +42,7 @@ function chatEq(a: any, b: any): boolean {
       || a.parent !== b.parent || a.helper !== b.helper || a.started !== b.started || a.busy !== b.busy
       || a.now !== b.now || a.last !== b.last || a.ai !== b.ai || a.runsOn !== b.runsOn || a.expert !== b.expert
       || a.replay !== b.replay || a.persistent !== b.persistent || a.agentOwner !== b.agentOwner
-      || a.asking !== b.asking || a.when !== b.when || a.branch !== b.branch) return false;
+      || a.asking !== b.asking || a.when !== b.when || a.branch !== b.branch || a.since !== b.since || a.doing !== b.doing) return false;
   const ax = a.xps, bx = b.xps;
   if (ax.length !== bx.length) return false;
   for (let i = 0; i < ax.length; i++) {
@@ -57,7 +61,7 @@ export function sideToStore() {
       parent: p.parent || "", helper: isHelper(p), started: !!p.started, busy: !!p.busy, now: p.now || "",
       last: p.last || "", ai: p.ai || "", runsOn: p.runsOn || "", expert: p.expert || "", replay: !!p.replay,
       persistent: !!p.persistent, agentOwner: p.agentOwner || "", asking: !!p.asking, when: app.xpWhen.get(p.id) || 0, branch: p.tree?.tree?.branch || "",
-      xps,
+      since: p.busy ? p.since || 0 : 0, doing: p.busy ? doingOf(p).now : "", xps,
     };
     const had = sideKept.get(p.id), use = had && chatEq(had, c) ? had : c;
     keep.set(p.id, use); chats.push(use);
@@ -126,7 +130,7 @@ export function showProject(key: string, tab?: string) {
   const p = app.current ? app.agents.get(app.current) : null;
   if (app.view === "chat" || !p || projKey(p) !== key || isHelper(p)) {
     const lead = app.rvAll[key]?.run?.lead, mine = projectChats(key);
-    const want = mine.find((x) => x.id === app.lastChat[key]) || mine.find((x) => x.id === lead) || mine.filter((x) => x.started).pop() || mine[mine.length - 1];
+    const want = mine.find((x) => x.id === app.lastChat[key]) || mine.find((x) => x.id === lead) || mine.find((x) => x.id === managerOf(key)?.chat) || mine.filter((x) => x.started).pop() || mine[mine.length - 1];
     if (want) { const keepView = app.view; select(want.id); app.view = keepView; }
     else showDraft(key);
   }
@@ -160,6 +164,8 @@ function applyProject(q: any, project: any) {
 export async function ensureChat(key: string, fresh?: boolean, account?: string) {
   if (app.ensuring) return null;
   app.ensuring = true;
+  // what is typed for this new chat goes to it, also when the user has opened another by the time it is there
+  const typedFor = app.draftOn && app.curProj === key ? fridaeApp().chat.draftKey() : "";
   try {
     const dt = draftTargetFor(key);
     // Snapshot the choice before a project transfer can change the draft's path.
@@ -176,7 +182,7 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
     }
     const m = machineOf(targetKey), there = isHome(targetKey) ? "" : targetKey;
     app.draftAi = null;
-    const reuse = fresh ? null : [...app.agents.values()].find((x) => isChat(x) && !x.started && !x.busy && !x.project && !x.seed && machineOf(x.id) === m);
+    const reuse = fresh ? null : [...app.agents.values()].find((x) => isChat(x) && !x.started && !x.busy && !x.project && !x.seed && machineOf(x.id) === m && !fridaeApp().chat.hasDraft(x.id));
     // The receiving host validates Git and the first commit before accepting a worktree.
     let tree = !!there && wantTree, selected=workspace;
     if(tree) {
@@ -233,6 +239,7 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
       q.accountPick = picked.account;
     }
     if (app.curProj === targetKey) select(id);
+    if (typedFor) fridaeApp().chat.moveDraft(typedFor, id);
     return id;
   } finally { app.ensuring = false; }
 }
@@ -273,16 +280,22 @@ export async function loadProjects() {
   const mine = ++projSeq;
   try { const r = await readProjects(); if (mine !== projSeq) return; app.projects = r; } catch {}
   for (const p of app.agents.values()) if (p.start?.step === "folder") p.start.paint();
-  sideToStore(); paintView();
+  sideToStore(); paintView(); loadAllManagers(); void askBots();
 }
 export async function projectRenamed(path: string, name: string) {
   for (const p of app.agents.values()) if (p.project && samePath(p.project.path, path)) p.project.name = name;
   await loadProjects(); reviewToStore();
 }
-export async function projectDeleted(path: string) {
-  try { app.projects = await readProjects(); } catch {}
-  delete app.rvAll[path];
-  if (app.curProj === path || app.homeProj === path) {
+export async function projectDeleted(paths: string[]) {
+  /* a list that was asked for before this must not bring them back (`projSeq`), nor one a computer is slow to send */
+  const mine = ++projSeq, gone = (p: string | null | undefined) => !!p && paths.some((x) => samePath(x, p));
+  fridaeApp().remote.projectsGone(paths);
+  app.projects = { ...app.projects, projects: projList().filter((x: any) => !gone(x.path)) };
+  try { const r = await readProjects(); if (mine === projSeq) app.projects = r; } catch {}
+  for (const p of paths) delete app.rvAll[p];
+  if (gone(pd.get().path)) closeProject();
+  void reloadSaved();
+  if (gone(app.curProj) || gone(app.homeProj)) {
     const rest = projList();
     if (rest.length > 0) { setProjectScope(nameKey(rest[0])); showProject(rest[0].path, "chat"); }
     else { setProjectScope(""); app.homeProj = null; showNewProject(); }
@@ -322,7 +335,8 @@ let sayTimer: any = 0;
 export function say(text: string, more?: HTMLElement) {
   const hostEl = (app.view === "chat" && composerEl()) || document.querySelector(".stage");
   if (!hostEl) return;
-  const feedback = hostEl.querySelector("[data-composer-feedback]");
+  /* (the message box is in the page on every view, hidden: only in a chat can it say something) */
+  const feedback = app.view === "chat" && hostEl.querySelector("[data-composer-feedback]");
   if (feedback) {
     clearTimeout(sayTimer);
     sayTip.classList.remove("on");

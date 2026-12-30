@@ -3,16 +3,20 @@ import { shortsEnabled } from "../promos/model";
 import { Listen } from "../promos/VoiceControls";
 import { replyText } from "../promos/voice";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { api, withToken } from "../api";
+import { api, reqId, withToken } from "../api";
 import { zoom } from "../review/zoom";
 import { Waiting } from "../review/Waiting";
-import { pressOpenCode, pressSignIn } from "../ai";
+import { pressAt, signInView } from "../ai";
+import { host } from "../host";
+import { SignInSteps } from "../ui/SignInSteps";
 import { H } from "./host";
+import { BotHello, ProjectBotFace } from "../manager/ProjectBotFace";
+import { byBot, managerByChat, managers } from "../manager/model";
 import { canSteer } from "./busySend";
 import { revealRow } from "./Timeline";
 import { askNight, loadOlder, drop, fresh, frontCard, nightOpen, paintNightTag, partChanged, tlOf, toLatest, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
 import { Coffee, errorCopy } from "../ui/Coffee";
-import { togglePop } from "./compose";
+import { sendOpts, togglePop } from "./compose";
 import { fileCard, md, voiceCard } from "./md";
 import { patchStreamingProse, resetStreamingProse } from "./streamMd";
 import { wireHtmlPreviews } from "./htmlPreview";
@@ -23,15 +27,19 @@ import { keep } from "./keep";
 import { StartCard } from "./StartCard";
 import { AppCard } from "./AppCard";
 import { Question } from "./Question";
-import { counted, known, openLink, wireChips, type Link } from "./appTools";
+import { SecretCard } from "./SecretCard";
+import { legacyGrok } from "./grok";
+import { GrokCard, Pages, RecentCards } from "./GrokCard";
+import { counted, known, openLink, openPage, wireChips, type Link } from "./appTools";
 import { compactWords } from "./compact";
 import { SHRINK } from "./Context";
 import { BUSY_MS, Pace } from "../motion";
 import { NowLine, Shine } from "./Twinkle";
+import { doingOf, sinceOf, sumOf, turnRows } from "./doing";
 import { Settled, blocksOf } from "./Settled";
 import { PastChats, isPastChats } from "./PastChats";
 import { LearnedChip } from "./Learned";
-import { draftTargetFor } from "../remote/remote";
+import { boxStatus, draftTargetFor, readStatus } from "../remote/remote";
 import { machineOf, nameOf } from "../remote/route";
 import { stroke } from "../ui/icons";
 import { clamp, halt, quiet, still } from "../util";
@@ -181,8 +189,12 @@ function ChatError({ pt, row }: { pt: Part; row: Row }) {
   const raw = String(pt.text || "");
   const info = errorCopy(raw, H.aiName(pt.ai || H.chatAi(p)), !!pt.signIn);
   const retry = canRewind(p) && retryable(row) && row.parts.filter((x: Part) => x.k === "err").at(-1) === pt;
-  return <Coffee {...info} raw={raw} extra={en(pt)}>
-    {pt.signIn ? <SignIn ai={pt.signIn} /> : info.switchable ?
+  const { v, off, press, m, done } = useSignIn(p, pt.signIn || "");
+  if (done && (retry || p.last === "Needs attention")) { info.title = "You’re signed in"; info.body = retry ? "Try again to go on with this chat." : "Send your message again to go on."; }
+  const said = v && !done && !v.waiting && v.text !== "Not signed in." ? v.text : "";
+  const steps = v?.waiting ? <SignInSteps m={m} id={pt.signIn} login={v.login} cancel={() => press("cancel")} /> : said ? <span role="status">{said}</span> : null;
+  return <Coffee {...info} raw={raw} extra={en(pt)} steps={steps}>
+    {v && !done ? !v.waiting && <button type="button" disabled={off} onClick={() => press(v.buttons[0]?.[1] === "sure" ? "sure" : "login")}>{off ? "Starting…" : v.buttons[0]?.[0] || "Sign in"}</button> : info.switchable ?
       <button type="button" onClick={e => { e.stopPropagation(); togglePop("model"); }}>Switch model <span aria-hidden="true">→</span></button>
       : retry && <button class="coffee-retry" type="button" title="Resend your last message from this point in the chat" onClick={() => {
         const y = retryable(row);
@@ -192,10 +204,15 @@ function ChatError({ pt, row }: { pt: Part; row: Row }) {
   </Coffee>;
 }
 
-function SignIn({ ai }: { ai: string }) {
-  const [off, setOff] = useState(false);
-  const press = async () => { setOff(true); try { if (ai === "opencode") await pressOpenCode("login"); else H.say(await pressSignIn(ai, "login", true)); } finally { setOff(false); } };
-  return <button class="pill sm" disabled={off} onClick={press}>Sign in</button>;
+/* The whole sign-in, where the chat stopped for it: on the computer the chat runs on, and with a way on once it is done. */
+function useSignIn(p: any, ai: string) {
+  const m = machineOf(p.id), [looked, setLooked] = useState(false), [off, setOff] = useState(false);
+  useTick();
+  const look = () => (m ? readStatus(m, true) : host.refresh());
+  useEffect(() => { if (ai) void look().then(() => setLooked(true)); }, [ai, m]);
+  const v = ai ? signInView(m, ai, (m ? boxStatus(m) : H.status)?.ai) : null;
+  const press = async (action: string) => { setOff(true); try { await pressAt(m, ai, action); await look(); } finally { setOff(false); } };
+  return { v, off, press, m, done: !!v && looked && v.ok && !v.waiting && v.login.state !== "failed" };
 }
 
 const TYPES_PROMPT = typeof navigator !== "undefined" && /Windows/.test(navigator.userAgent);
@@ -281,9 +298,17 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
   switch (pt.k) {
     case "thinking": return <ThinkingBlock pt={pt} />;
     case "steps": return null;
-    case "prose": return String(pt.text || "").trim() ? <Prose pt={pt} from={p.id || ""} v={pt.v} streaming={!!pt.streaming} /> : null;
-    case "appcard": return <AppCard pt={pt} row={row} p={p} waiting={!pt.said && !pt.shut && frontCard(p) !== pt} />;
-    case "question": return <Question pt={pt} row={row} p={p} waiting={pt.state === "open" && frontCard(p) !== pt} />;
+    case "prose": return String(pt.text || "").trim() ? <>
+      <Prose pt={pt} from={p.id || ""} v={pt.v} streaming={!!pt.streaming} />
+      {!pt.streaming && legacyGrok(pt.text) && <RecentCards load={() => api("/api/grok-cards", { agent: p.id })} open={openPage} />}
+      {!pt.streaming && pt.text.includes("https://cursor.com/canvas/") && <Pages text={pt.text} open={openPage} />}
+    </> : null;
+    case "grok": return <GrokCard card={pt.card} text={pt.text} open={openPage} send={async text => {
+      const result = await api("/api/send", { agent: p.id, grok_agent: pt.card.agent, text, ...sendOpts(p), attachments: [], client_request_id: reqId() });
+      return !!result?.ok;
+    }} />;
+    case "appcard": { const Card = pt.private ? SecretCard : AppCard; return <Card pt={pt} chat={p.id} waiting={!pt.said && !pt.shut && frontCard(p) !== pt} />; }
+    case "question": return <Question pt={pt} p={p} waiting={pt.state === "open" && frontCard(p) !== pt} />;
     case "apptool": return <AppTool pt={pt} from={p.id || ""} />;
     case "appgroup": return <AppGroup pt={pt} row={row} from={p.id || ""} />;
     case "tag": return <span class={"tag" + en(pt)}>{pt.text}</span>;
@@ -302,7 +327,12 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
   return null;
 }, (a, b) => a.pt === b.pt && a.v === b.v);
 
-const TurnLabel = ({ row }: { row: Row }) => <div class="label">{row.label}{row.acct && <span class="acct">{" · " + row.acct}</span>}</div>;
+/** A Bot answers under its own name, whichever AI it thinks with; that one stands beside it. */
+const TurnLabel = ({ row }: { row: Row }) => {
+  const m = managerByChat(managers.use(), H.current || ""), bot = m && byBot(m) && row.label ? m.bot?.name || "" : "";
+  if (bot && bot !== row.label) return <div class="label"><ProjectBotFace bot={bot} size={22} still />{bot}<span class="acct">{" · " + row.label}</span></div>;
+  return <div class="label">{row.label && <ProjectBotFace bot={row.label} size={22} still />}{row.label}{row.acct && bot !== row.label && <span class="acct">{" · " + row.acct}</span>}</div>;
+};
 
 function EmptyTurn({ row }: { row: Row }) {
   useChatStatusTick(row.p);
@@ -348,15 +378,9 @@ function Working({ row }: { row: Row }) {
     const timer = setTimeout(() => setWaitingFor(pending), 400);
     return () => clearTimeout(timer);
   }, [pending]);
-  const stepItem = last?.k === "steps" && last.live && last.list.length ? last.list[last.list.length - 1] : null;
-  let text = p?.now && p.now !== "Writing" && p.now !== "Working" ? p.now : "Thinking", tip = text;
-  if (stepItem) {
-    const base = String(stepItem.t || "").trim(), tail = String(stepItem.out || "").split(/\r?\n/).map((l: string) => l.trim()).filter(Boolean).pop() || "";
-    const detail = String(stepItem.d || "").replace(/\s+/g, " ").trim(), extra = tail || detail, shownExtra = extra.length > 72 ? extra.slice(0, 71) + "…" : extra;
-    text = base ? (shownExtra ? `${base} — ${shownExtra}` : base) : (shownExtra || text);
-    tip = [base, detail, tail].filter(Boolean).join("\n") || text;
-  }
-  return <NowLine on={on && (!pending || waitingFor === pending)} text={text} tip={tip} since={p?.since || 0} />;
+  const doing = doingOf(p), since = p?.since || 0;
+  return <NowLine on={on && (!pending || waitingFor === pending)} now={doing.now} last={doing.last} tip={doing.tip}
+    at={on ? sinceOf(p, doing) : 0} since={since} sum={on ? sumOf(turnRows(p)) : ""} />;
 }
 
 const retryable = (row: Row): Row | null => { const p = row.p, you = p?.lastYou as Row | null; return p?.lastTurn === row && you?.typed && row.nUser === you.n + 1 ? you : null; };
@@ -434,6 +458,8 @@ function Hello({ row }: { row: Row }) {
   useTick();
   const p = row.p, dt = p?.draft ? draftTargetFor(p.key) : null, m = p?.draft ? (dt ? dt.to : machineOf(p.key)) : "";
   const lede = p?.draft && p?.project && (dt || m) ? `A new chat for ${p.project.name} on ${nameOf(m)}.` : row.lede || "Say it in plain words. I show you what I made before calling it done.";
+  const bot = managerByChat(managers.use(), p?.id || "");
+  if (bot && byBot(bot)) return <BotHello m={bot} cls={"hello" + en(row)} />;
   return (
     <div class={"hello" + en(row)}>
       <img class="sigil" src="/logo.png" alt="" /><h1>What are we <span>building today?</span></h1>

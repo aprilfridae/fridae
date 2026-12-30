@@ -128,11 +128,13 @@ pub(crate) fn own_tool(kind: &str, item: &Value) -> Option<(&'static str, Option
 }
 
 /// Shared by the kept app-server and the one-shot exec fallback, including resumes.
-fn configure_chat(cmd: &mut Command, servers: &Value, toolbox: Option<&crate::app_mcp::Wire>) {
-    // Fridae schedules continuations. An active Codex goal can emit turn/started
-    // after turn/completed while Live is idle, triggering stray-process cleanup
-    // just as Fridae reuses that process for its own continuation.
-    cmd.args(["-c", "features.goals=false"]);
+fn configure_chat(cmd: &mut Command, servers: &Value, toolbox: Option<&crate::app_mcp::Wire>, manager: Option<&Limits>) {
+    // Fridae schedules continuations. A native goal can start a turn while Live
+    // is idle and trigger cleanup just as Fridae reuses the process.
+    // For managers, limit() already disables goals when Codex supports them.
+    if manager.is_none() {
+        cmd.args(["-c", "features.goals=false"]);
+    }
     let (overrides, extra_env) = server_overrides(servers);
     for o in overrides {
         cmd.args(["-c", &o]);
@@ -141,7 +143,7 @@ fn configure_chat(cmd: &mut Command, servers: &Value, toolbox: Option<&crate::ap
         cmd.env(k, v);
     }
     if let Some(w) = toolbox {
-        for o in toolbox_overrides(&w.url) {
+        for o in toolbox_overrides(w) {
             cmd.args(["-c", &o]);
         }
         cmd.env("FRIDAE_MCP_KEY", &w.raw);
@@ -150,7 +152,8 @@ fn configure_chat(cmd: &mut Command, servers: &Value, toolbox: Option<&crate::ap
 
 /// Builds the `codex exec` (or `codex exec resume`) command for one turn in `workspace` with per-turn `-c` MCP overrides.
 ///
-/// Runs with `--dangerously-bypass-approvals-and-sandbox` (Full auto, the only mode). Options always precede positional `[SESSION_ID]` and `-` (stdin prompt).
+/// Runs with `--dangerously-bypass-approvals-and-sandbox` (Full auto, the only mode), but for a project's `manager`, which
+/// has no hands of its own (`limit`). Options always precede positional `[SESSION_ID]` and `-` (stdin prompt).
 #[allow(clippy::too_many_arguments)]
 pub fn command(
     exe: &Path,
@@ -161,6 +164,7 @@ pub fn command(
     effort: Option<&str>,
     toolbox: Option<&crate::app_mcp::Wire>,
     images: &[PathBuf],
+    manager: Option<&Limits>,
 ) -> Command {
     unwrite_servers(workspace);
     let mut cmd = Command::new(exe);
@@ -168,7 +172,12 @@ pub fn command(
     if thread.is_some() {
         cmd.arg("resume");
     }
-    cmd.args(["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"]);
+    cmd.args(["--json", "--skip-git-repo-check"]);
+    match manager {
+        // (the user's own tool servers are in those settings: left out whole when they could not be turned off by name)
+        Some(l) => if !limit(&mut cmd, exe, workspace, servers, l.home) { cmd.arg("--ignore-user-config"); },
+        None => { cmd.arg("--dangerously-bypass-approvals-and-sandbox"); }
+    }
     if let Some(model) = model {
         cmd.args(["--model", model]);
     }
@@ -178,7 +187,7 @@ pub fn command(
     for img in images {
         cmd.arg("-i").arg(img);
     }
-    configure_chat(&mut cmd, servers, toolbox);
+    configure_chat(&mut cmd, servers, toolbox, manager);
     if let Some(id) = thread {
         cmd.arg(id);
     }
@@ -195,13 +204,72 @@ pub fn app_server_command(
     workspace: &Path,
     servers: &Value,
     toolbox: Option<&crate::app_mcp::Wire>,
-) -> Command {
+    manager: Option<&Limits>,
+) -> io::Result<Command> {
     unwrite_servers(workspace);
     let mut cmd = Command::new(exe);
-    cmd.args(["app-server", "--stdio", "-c", "sandbox_mode=\"danger-full-access\""]);
-    configure_chat(&mut cmd, servers, toolbox);
+    cmd.args(["app-server", "--stdio"]);
+    match manager {
+        // (it cannot be told to leave the user's settings out, so the message goes to a run of its own: `command`)
+        Some(l) => if !limit(&mut cmd, exe, workspace, servers, l.home) { return Err(io::Error::other("Codex did not say which tool servers its settings have.")); },
+        None => { cmd.args(["-c", "sandbox_mode=\"danger-full-access\""]); }
+    }
+    configure_chat(&mut cmd, servers, toolbox, manager);
     cmd.current_dir(workspace);
-    cmd
+    Ok(cmd)
+}
+
+/// That a run is a project's manager's, and the Codex folder it has when that is another account's.
+pub struct Limits<'a> { pub home: Option<&'a Path> }
+
+/// What a project's manager has not got on Codex: a shell, helpers, pictures, a browser, goals to work
+/// towards on its own, and the user's apps and plugins.
+/// `code_mode_host` stays on: Codex calls every tool through it, Fridae's too. It keeps its patch tool whatever is asked;
+/// the read-only sandbox refuses what that writes.
+const MANAGER_OFF: [&str; 13] = ["shell_tool", "unified_exec", "view_image", "image_generation", "multi_agent", "multi_agent_v2", "apps", "plugins", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "goals"];
+
+/// What Codex says about itself, for `limit`. None when it did not answer, or not well.
+fn ask(exe: &Path, folder: &Path, home: Option<&Path>, words: &[&str]) -> Option<String> {
+    let mut cmd = Command::new(exe);
+    cmd.args(words).current_dir(folder);
+    paths::child_env(&mut cmd, "chatgpt");
+    if let Some(dir) = home { accounts::codex_home(&mut cmd, dir); }
+    run_captured(&mut cmd, secs(10), false).filter(|(_, well)| *well).map(|(said, _)| said)
+}
+
+/// The features in `codex features list`. None when that is not what was said.
+fn features_in(said: &str) -> Option<HashSet<&str>> {
+    let names: HashSet<&str> = said.lines().filter_map(|l| l.split_whitespace().next()).collect();
+    names.contains("shell_tool").then_some(names)
+}
+
+/// The tool servers in `codex mcp list --json` that are not `ours`: from the user's own Codex settings, or the project's.
+/// None when it is no such list.
+fn theirs_in(said: &str, ours: &Value) -> Option<Vec<String>> {
+    let all = said.find('[').and_then(|at| parse_json(&said[at..]))?;
+    Some(all.as_array()?.iter().filter_map(|s| s.str("name")).filter(|n| plain_key(n) && ours.get(*n).is_none()).map(str::to_string).collect())
+}
+
+/// Takes from a run what a project's manager must not have (`manager::lock`). `home`: another account's Codex folder.
+/// False when it is not known which tool servers the user's own settings add: then they are not turned off.
+#[must_use]
+fn limit(cmd: &mut Command, exe: &Path, workspace: &Path, servers: &Value, home: Option<&Path>) -> bool {
+    cmd.args(["-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\"", "-c", "web_search=\"disabled\"", "-c", "agents.enabled=false"]);
+    let (features, theirs) = thread::scope(|s| {
+        let features = s.spawn(|| ask(exe, workspace, home, &["features", "list"]));
+        (features.join().ok().flatten(), ask(exe, workspace, home, &["mcp", "list", "--json"]))
+    });
+    // (Codex does not start when it is told to turn off a feature it has never heard of)
+    let known = features.as_deref().and_then(features_in);
+    for f in MANAGER_OFF.iter().filter(|f| known.as_ref().is_none_or(|k| k.contains(**f))) {
+        cmd.args(["--disable", f]);
+    }
+    // (nor with a server that is only said to be off, should the settings it is in not count after all: so it is given whole)
+    let theirs = theirs.and_then(|t| theirs_in(&t, servers));
+    for n in theirs.iter().flatten() {
+        cmd.args(["-c", &format!("mcp_servers.{n}={{command=\"false\",enabled=false}}")]);
+    }
+    theirs.is_some()
 }
 
 /// What a side run (`/btw`) turns off: Codex keeps some built-in tools whatever is asked, so what holds it is the
@@ -255,8 +323,8 @@ pub fn aside_reply(printed: &str) -> Result<(String, crate::usage::Turn)> {
 }
 
 /// Fridae's toolbox overrides (`fridae` + `fridae-direct`) with bearer token passed via `FRIDAE_MCP_KEY`.
-fn toolbox_overrides(url: &str) -> Vec<String> {
-    let qurl = quoted(url);
+fn toolbox_overrides(w: &crate::app_mcp::Wire) -> Vec<String> {
+    let qurl = quoted(&w.url);
     let mut out = Vec::new();
     for (name, tools) in [("fridae", "disabled_tools"), ("fridae-direct", "enabled_tools")] {
         out.extend([
@@ -268,7 +336,7 @@ fn toolbox_overrides(url: &str) -> Vec<String> {
         ]);
     }
     out.push("mcp_servers.fridae-direct.omit_tools_from=[\"code_mode\",\"deferred\"]".to_string());
-    out.push(format!("developer_instructions={}", quoted(crate::app_mcp::instructions::system_text().trim())));
+    out.push(format!("developer_instructions={}", quoted(crate::app_mcp::instructions::system_text(w.manager).trim())));
     out
 }
 
@@ -447,11 +515,20 @@ impl Turn {
     }
 }
 
+/// Message shown when ChatGPT is not signed in.
+pub const SIGNED_OUT: &str = "ChatGPT is not signed in. Sign in, then send your message again.";
+
+/// Whether a turn's error is Codex's or OpenAI's way of saying that nobody is signed in, or no longer.
+pub fn signed_out(said: &str) -> bool {
+    let low = said.to_lowercase();
+    ["not logged in", "codex login", "status 401", "log out and sign in again", "token_expired", "token_invalidated", "refresh token was"].iter().any(|k| low.contains(k))
+}
+
 /// Plain-language explanation for recognized Codex startup stderr.
 pub fn explain(stderr: &str) -> Option<&'static str> {
     let low = stderr.to_lowercase();
     ["not logged in", "codex login", "401", "unauthorized", "authentication"].iter().any(|k| low.contains(k))
-        .then_some("ChatGPT's command-line tool is not signed in. Open a terminal, run `codex login`, sign in with your ChatGPT account, then send your message again.")
+        .then_some(SIGNED_OUT)
 }
 
 #[cfg(test)]
@@ -504,9 +581,9 @@ mod tests {
         let ws = std::env::temp_dir().join(format!("fridae-codex-ws-{}", std::process::id()));
         let _ = fs::remove_dir_all(&ws);
         fs::create_dir_all(&ws).unwrap();
-        let w = crate::app_mcp::Wire { url: "http://127.0.0.1:5/mcp".into(), raw: "k-codex-raw".into(), deferred: false };
+        let w = crate::app_mcp::Wire { url: "http://127.0.0.1:5/mcp".into(), raw: "k-codex-raw".into(), deferred: false, manager: false };
         let servers = json!({"rbxkit": {"command": "python3", "args": ["mcp.py"]}});
-        let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, Some(&w), &[]);
+        let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, Some(&w), &[], None);
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
         assert!(!args.iter().any(|a| a == "--trust"));
         for want in [
@@ -532,7 +609,7 @@ mod tests {
         assert!(!ws.join(".codex").join("config.toml").exists(), "nothing is written in the workspace");
         assert!(args.iter().any(|a| a == "mcp_servers.rbxkit.command=\"python3\""), "{args:?}");
         // without the toolbox: none of it
-        let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, None, &[]);
+        let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, None, &[], None);
         assert!(!cmd.get_args().any(|a| a.to_string_lossy().contains("fridae")));
         assert!(!cmd.get_envs().any(|(k, _)| k == "FRIDAE_MCP_KEY"));
         let _ = fs::remove_dir_all(&ws);
@@ -544,7 +621,7 @@ mod tests {
         let _ = fs::remove_dir_all(&ws);
         fs::create_dir_all(&ws).unwrap();
         let img = ws.join("shot.png");
-        let cmd = command(Path::new("/bin/codex"), &ws, &json!({}), Some("sess-42"), Some("gpt-6.2-sol"), Some("high"), None, std::slice::from_ref(&img));
+        let cmd = command(Path::new("/bin/codex"), &ws, &json!({}), Some("sess-42"), Some("gpt-6.2-sol"), Some("high"), None, std::slice::from_ref(&img), None);
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
         assert!(!args.iter().any(|a| a == "--trust"));
         assert_eq!(&args[..2], ["exec", "resume"]);
@@ -613,12 +690,67 @@ mod tests {
         let exe = Path::new("codex");
         let servers = json!({});
         for cmd in [
-            app_server_command(exe, &ws, &servers, None),
-            command(exe, &ws, &servers, None, None, None, None, &[]),
-            command(exe, &ws, &servers, Some("thread"), None, None, None, &[]),
+            app_server_command(exe, &ws, &servers, None, None).unwrap(),
+            command(exe, &ws, &servers, None, None, None, None, &[], None),
+            command(exe, &ws, &servers, Some("thread"), None, None, None, &[], None),
         ] {
             let args: Vec<_> = cmd.get_args().collect();
             assert!(args.windows(2).any(|a| a[0] == "-c" && a[1] == "features.goals=false"), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_managers_codex_has_no_shell_no_writing_and_no_helpers() {
+        let ws = paths::test_dir("codex-manager");
+        fs::create_dir_all(&ws).unwrap();
+        let limits = Limits { home: None };
+        let servers = json!({"rbxkit": {"command": "python3", "args": ["mcp.py"]}});
+        let exec = command(Path::new("/bin/codex"), &ws, &servers, Some("sess-42"), None, None, None, &[], Some(&limits));
+        {
+            let cmd = exec;
+            let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+            assert!(!args.iter().any(|a| a.contains("bypass") || a.contains("danger")), "{args:?}");
+            for c in ["sandbox_mode=\"read-only\"", "approval_policy=\"never\"", "web_search=\"disabled\"", "agents.enabled=false"] {
+                let at = args.iter().position(|a| a == c).unwrap_or_else(|| panic!("{c}: {args:?}"));
+                assert_eq!(args[at - 1], "-c");
+            }
+            let off: Vec<&str> = args.iter().zip(args.iter().skip(1)).filter(|(a, _)| *a == "--disable").map(|(_, f)| f.as_str()).collect();
+            assert_eq!(off, MANAGER_OFF);
+            assert!(!off.contains(&"code_mode_host"), "every tool of ours is called through it");
+            assert!(args.contains(&"mcp_servers.rbxkit.command=\"python3\"".to_string()));
+        }
+        // only what this Codex knows is named to it, and the tool servers of the user's own settings are turned off
+        assert_eq!(features_in("shell_tool   stable  true\napps  stable true\n").unwrap(), HashSet::from(["shell_tool", "apps"]));
+        assert!(features_in("Error: no such command").is_none());
+        let said = r#"WARNING: something
+[{"name": "github", "enabled": true}, {"name": "rbxkit"}, {"name": "odd name"}]"#;
+        assert_eq!(theirs_in(said, &servers).unwrap(), ["github"]);
+        assert!(theirs_in("Error", &servers).is_none());
+    }
+
+    /// Codex is asked which tool servers the user's own settings have. Without an answer they cannot be turned off by name.
+    #[cfg(unix)]
+    #[test]
+    fn a_managers_codex_that_does_not_say_its_servers_goes_without_the_users_settings() {
+        use std::os::unix::fs::PermissionsExt;
+        let ws = paths::test_dir("codex-manager-ask");
+        fs::create_dir_all(&ws).unwrap();
+        let codex = |name: &str, script: &str| { let p = ws.join(name); fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap(); fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap(); p };
+        let args = |cmd: &Command| -> Vec<String> { cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect() };
+        let (servers, limits) = (json!({"rbxkit": {"command": "py"}}), Limits { home: None });
+        let exec = |exe: &Path| args(&command(exe, &ws, &servers, Some("sess-42"), None, None, None, &[], Some(&limits)));
+        let says = codex("says", r#"case "$1" in mcp) echo '[{"name": "github"}, {"name": "rbxkit"}]';; features) echo 'shell_tool stable true';; esac"#);
+        let good = exec(&says);
+        assert!(good.contains(&"mcp_servers.github={command=\"false\",enabled=false}".to_string()) && !good.contains(&"--ignore-user-config".to_string()), "{good:?}");
+        assert_eq!(good.iter().filter(|a| *a == "--disable").count(), 1, "only a feature it knows: {good:?}");
+        let kept = args(&app_server_command(&says, &ws, &servers, None, Some(&limits)).unwrap());
+        assert!(!good.iter().chain(&kept).any(|a| a.starts_with("features.goals=")), "this manager's Codex does not know goals");
+        assert!(kept.contains(&"sandbox_mode=\"read-only\"".to_string()) && kept.contains(&"mcp_servers.github={command=\"false\",enabled=false}".to_string()) && !kept.iter().any(|a| a.contains("danger")), "{kept:?}");
+        for (name, script) in [("fails", "echo '[]'; exit 3"), ("babbles", "echo hello")] {
+            let exe = codex(name, script);
+            assert!(exec(&exe).contains(&"--ignore-user-config".to_string()), "{name}");
+            assert!(app_server_command(&exe, &ws, &servers, None, Some(&limits)).is_err(), "{name}: the kept one has no such switch, so it is not started");
+            assert!(app_server_command(&exe, &ws, &servers, None, None).is_ok(), "another chat asks nothing");
         }
     }
 
@@ -627,9 +759,9 @@ mod tests {
         let ws = std::env::temp_dir().join(format!("fridae-codex-as-{}", std::process::id()));
         let _ = fs::remove_dir_all(&ws);
         fs::create_dir_all(&ws).unwrap();
-        let w = crate::app_mcp::Wire { url: "http://127.0.0.1:9/mcp".into(), raw: "k-as-raw".into(), deferred: false };
+        let w = crate::app_mcp::Wire { url: "http://127.0.0.1:9/mcp".into(), raw: "k-as-raw".into(), deferred: false, manager: false };
         let servers = json!({"rbxkit": {"command": "python3", "args": ["mcp.py"]}});
-        let cmd = app_server_command(Path::new("/bin/codex"), &ws, &servers, Some(&w));
+        let cmd = app_server_command(Path::new("/bin/codex"), &ws, &servers, Some(&w), None).unwrap();
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
         assert_eq!(&args[..2], ["app-server", "--stdio"]);
         assert!(args.contains(&"sandbox_mode=\"danger-full-access\"".to_string()), "{args:?}");

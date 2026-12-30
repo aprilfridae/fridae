@@ -3,14 +3,17 @@ import { api, streamSse } from "../api";
 import { host } from "../host";
 import { H } from "../chat/host";
 import { poke } from "../chat/chatStore";
-import { C, moveAttachments } from "../chat/compose";
+import { C, carryDraft, moveAttachments } from "../chat/compose";
 import { store, type Machine } from "../store";
 import { sayChip } from "./notice";
 import { at, bare, eventFrom, isHome, machineOf, markOnline, nameOf, troubleOf, troubleSaid, withM } from "./route";
+import { setupBusy } from "../providerSetup";
 import { newId, noSlash, quiet } from "../util";
 
 const cursor: Record<string, number> = {}, boots: Record<string, string> = {}, following = new Set<string>();
 const projs: Record<string, any[]> = {}, hist: Record<string, { chats: any[]; deleted: any[] }> = {};
+/** Deleted here, and still to be deleted on a computer that is away (the app's list, `project_delete::leaving`). */
+let leaving = new Set<string>();
 const stat: Record<string, { at: number; s: any }> = {}, muxDown: Record<string, boolean> = {}, wakers: Record<string, () => void> = {}, asking = new Set<string>();
 let muxUnsupported = false, muxStarted = false, cameFrom: string | null = null, started = false;
 
@@ -35,6 +38,8 @@ export async function loadMachines() {
   if (!Array.isArray(r?.machines)) return;
   const here = typeof r.this?.name === "string" ? r.this.name : "";
   if (here && here !== store.get().here) store.set({ here });
+  const hereId = typeof r.this?.id === "string" ? r.this.id : "";
+  if (hereId && hereId !== store.get().hereId) store.set({ hereId });
   const was = store.get().machines;
   const list: Machine[] = r.machines.map((x: any) => {
     const old = was.find((w) => w.id === x.id), ours = !!old && (following.has(x.id) || (muxStarted && !muxUnsupported));
@@ -168,15 +173,22 @@ async function fetchOnline(path: string, onReply: (id: string, r: any) => void) 
   await Promise.all(ms.map(async (x) => { if (!x.online) return; try { const r = await api(at(x.id, path)); if (r) onReply(x.id, r); } catch {} }));
   return ms;
 }
+const isLeaving = (path: any) => typeof path === "string" && leaving.has(noSlash(path));
+/** Off what is remembered of each computer, which stands in for one that does not answer. */
+export function projectsGone(paths: string[]) {
+  const gone = new Set(paths.map(noSlash));
+  for (const m in projs) projs[m] = projs[m].filter((x) => !gone.has(noSlash(x.path)));
+}
 export async function withProjects(reply: any) {
   const ms = await fetchOnline("/api/projects", (id, r) => { if (Array.isArray(r.projects)) projs[id] = r.projects; });
-  const more = ms.flatMap((x) => projs[x.id] || []);
+  if (Array.isArray(reply?.leaving)) leaving = new Set(reply.leaving.map((x: any) => noSlash(withM(String(x.machine), String(x.path)))));
+  const more = ms.flatMap((x) => projs[x.id] || []).filter((x: any) => !isLeaving(x.path));
   return more.length ? { ...reply, projects: (reply.projects || []).concat(more) } : reply;
 }
 export async function withHistory(saved: any) {
   const ms = await fetchOnline("/api/history", (id, r) => { if (Array.isArray(r.chats)) hist[id] = { chats: r.chats, deleted: r.deleted || [] }; });
   const hs = ms.map((x) => hist[x.id]).filter(Boolean);
-  return hs.length ? { ...saved, chats: (saved.chats || []).concat(...hs.map((h) => h.chats)), deleted: (saved.deleted || []).concat(...hs.map((h) => h.deleted)) } : saved;
+  return hs.length ? { ...saved, chats: (saved.chats || []).concat(...hs.map((h) => h.chats.filter((c: any) => !isLeaving(c.project)))), deleted: (saved.deleted || []).concat(...hs.map((h) => h.deleted)) } : saved;
 }
 
 export type DraftTarget = { from: string; sourcePath: string; projectName: string; to: string };
@@ -240,12 +252,16 @@ export function boxStatus(m = boxMachine()): any {
   if (!s || Date.now() - s.at > 20000) readStatus(m);
   return s ? s.s : null;
 }
+let soon = 0;
 export async function readStatus(m: string, force = false) {
   if (!force && asking.has(m)) return;
   asking.add(m);
   let r: any = null; try { r = await api(at(m, "/api/status")); } catch {}
   stat[m] = { at: Date.now(), s: r?.ai ? r : stat[m]?.s ?? null };
   asking.delete(m);
+  /* a sign-in or an install going on there: looked at often, so its end shows as soon as it would here */
+  clearTimeout(soon);
+  if (setupBusy(r?.ai) && boxMachine() === m) soon = window.setTimeout(() => void readStatus(m, true), 2000);
   if (r?.ai) { poke(); window.dispatchEvent(new CustomEvent("fridae-remote-status", { detail: { machine: m, status: r } })); }
 }
 
@@ -295,13 +311,13 @@ export function choose(m: string, opts?: { loose?: boolean; sourcePath?: string 
   const resetDraftBox = (changed: boolean) => {
     if (!changed) return;
     if (H.draftOn && !opts) moveAttachments(m);
-    else C.pending = [];
+    else if (H.draftOn) C.pending = [];
     C.draftAccount = null; H.setDraftAi(null);
   };
 
   if (opts?.loose) {
     draftTarget = null; resetDraftBox(m !== now);
-    host.newChat(m ? withM(m, "") : "");
+    carryDraft(() => host.newChat(m ? withM(m, "") : ""));
     if (m) void readStatus(m);
     return;
   }
@@ -312,7 +328,7 @@ export function choose(m: string, opts?: { loose?: boolean; sourcePath?: string 
 
   if (!curKey) {
     draftTarget = null; resetDraftBox(m !== now);
-    host.newChat(m ? withM(m, "") : cameFrom !== null && !machineOf(cameFrom) ? cameFrom : "");
+    carryDraft(() => host.newChat(m ? withM(m, "") : cameFrom !== null && !machineOf(cameFrom) ? cameFrom : ""));
     if (m) void readStatus(m);
     return;
   }
@@ -320,7 +336,7 @@ export function choose(m: string, opts?: { loose?: boolean; sourcePath?: string 
   const srcMachine = machineOf(curKey);
   if (m === srcMachine) {
     draftTarget = null; resetDraftBox(m !== now);
-    host.newChat(curKey);
+    carryDraft(() => host.newChat(curKey));
     if (m) void readStatus(m);
     return;
   }
@@ -328,7 +344,7 @@ export function choose(m: string, opts?: { loose?: boolean; sourcePath?: string 
   const existing = findProjectOnMachine(curKey, m);
   if (existing) {
     draftTarget = null; resetDraftBox(m !== now);
-    host.newChat(existing.path);
+    carryDraft(() => host.newChat(existing.path));
     if (m) void readStatus(m);
     return;
   }
@@ -352,7 +368,7 @@ export function choose(m: string, opts?: { loose?: boolean; sourcePath?: string 
   draftTarget = { from: srcMachine, sourcePath: curKey, projectName, to: m };
   if (explicit !== undefined || !H.draftOn || H.curProj !== curKey) {
     preservingDraftTarget = true;
-    try { host.newChat(curKey); } finally { preservingDraftTarget = false; }
+    try { carryDraft(() => host.newChat(curKey)); } finally { preservingDraftTarget = false; }
   }
   if (m) void readStatus(m);
   poke();

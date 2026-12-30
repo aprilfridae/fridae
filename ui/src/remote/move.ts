@@ -97,7 +97,7 @@ async function go(id: string, tries = 0) {
   if (!inn) inn = await call(to, body);
   if (!inn?.ok) return abortMove(id, inn?.error || `Couldn't reach ${nameOf(to)}. The chat stays where it is.`);
 
-  const away = await call(from, { action: "away", agent: bare(id), move: want.move });
+  const away = await call(from, { action: "away", agent: bare(id), move: want.move, /* a Bot follows its job there */ to: inn.machine, chat: inn.agent });
   delete pending[id];
   if (!away?.ok) sayChip(`The chat runs on ${nameOf(to)} now, but ${nameOf(from)} couldn't put its old copy away. You can delete that one.`);
   await Promise.resolve(host.reloadSaved()).catch(() => {});

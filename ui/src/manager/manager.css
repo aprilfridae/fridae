@@ -1,0 +1,80 @@
+/* The jobs over a manager's message box. */
+.mg-jobs { position: relative; max-width: min(800px, var(--measure, 800px)); pointer-events: auto; margin: 0 auto 8px; border: 1px solid var(--outline); border-radius: var(--r-l); background: var(--panel); overflow: hidden; }
+.mg-head { display: flex; align-items: center; gap: 10px; width: 100%; height: 40px; padding: 0 14px 0 16px; background: none; border: 0; text-align: left; font-size: 13px; color: var(--dim); }
+.mg-head b { font-weight: 600; color: var(--text); }
+.mg-sum { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.mg-sum.needs { color: var(--text); }
+.mg-chev { display: grid; color: var(--faint); transition: transform 200ms cubic-bezier(.22,1,.36,1), color 140ms ease; }
+.mg-jobs.open .mg-chev { transform: rotate(90deg); }
+.mg-head:hover .mg-chev, .mg-head:focus-visible .mg-chev { color: var(--text); }
+.mg-fold { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 160ms ease-in; }
+.mg-jobs.open .mg-fold { grid-template-rows: 1fr; transition: grid-template-rows 240ms cubic-bezier(.22,1,.36,1); }
+.mg-fold > div { min-height: 0; overflow: hidden auto; max-height: min(300px, 34vh); scrollbar-width: thin; }
+.mg-fold ul { list-style: none; margin: 0; padding: 0 6px 4px; }
+.mg-fold li { position: relative; display: flex; align-items: center; }
+.mg-job { display: flex; align-items: center; gap: 11px; flex: 1; min-width: 0; min-height: 44px; padding: 5px 10px; border: 0; border-radius: calc(var(--r-l) - 6px); background: none; text-align: left; color: var(--text); transition: background-color 140ms ease; }
+.mg-job:hover:not(:disabled), .mg-job:focus-visible { background: var(--ctl-hover); }
+.mg-job:disabled { opacity: 1; cursor: default; }
+.mg-mark { flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--dim); }
+.mg-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text); }
+.mg-t { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.mg-t :is(b, small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mg-t b { font-size: 13.5px; line-height: 18px; font-weight: 500; }
+.mg-t small { font-size: 12px; line-height: 16px; color: var(--dim); }
+.mg-job.is-needs small { color: var(--text); }
+.mg-job:not(:last-child) { padding-right: 42px; }
+.mg-dots { position: absolute; right: 8px; width: 26px; height: 26px; border-radius: calc(var(--r-l) - 8px); color: var(--faint); }
+.mg-dots:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
+.mg-job:is(.is-waiting, .is-done, .is-stopped, .is-failed) b { color: var(--dim); }
+.mg-job:is(.is-waiting, .is-done, .is-stopped, .is-failed) small { color: var(--faint); }
+.mg-time { flex: none; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.mg-on { display: flex; align-items: center; gap: 5px; flex: none; max-width: 34%; font-size: 12px; color: var(--faint); }
+.mg-on span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mg-on svg { flex: none; }
+.mg-ai { flex: none; display: grid; place-items: center; width: 16px; color: var(--dim); opacity: .7; }
+.mg-more { display: block; margin: -2px 6px 6px; padding: 5px 10px 6px 37px; width: calc(100% - 12px); text-align: left; font-size: 12px; color: var(--dim); background: none; border: 0; border-radius: calc(var(--r-l) - 6px); font-variant-numeric: tabular-nums; }
+.mg-more:hover { color: var(--text); background: var(--ctl-hover); }
+
+/* What the jobs ask, over them: the frame is the panel's, so the card in it has none of its own. */
+.mg-asks { position: relative; max-width: min(800px, var(--measure, 800px)); pointer-events: auto; margin: 0 auto 8px; border: 1px solid var(--outline); border-radius: var(--r-l); background: var(--panel); overflow: hidden; }
+.mg-ask-head { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 8px 0 6px; font-size: 13px; }
+.mg-ask-job { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 0; border-radius: calc(var(--r-l) - 6px); background: none; text-align: left; color: var(--dim); white-space: nowrap; }
+.mg-ask-job b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--text); }
+.mg-ask-next { display: flex; align-items: center; gap: 6px; flex: none; height: 32px; padding: 0 10px; border: 0; border-radius: calc(var(--r-l) - 6px); background: none; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+:is(.mg-ask-job, .mg-ask-next):is(:hover, :focus-visible) { background: var(--ctl-hover); color: var(--text); }
+.mg-asks .card-fold .ask:is(.q-card, .appcard) { width: 100%; max-width: none; margin: 0; padding: 4px 16px 14px; border: 0; border-radius: 0; background: none; }
+.mg-asks .q-body { max-height: min(15rem, 32vh); }
+.mg-asks + .mg-jobs .mg-fold > div { max-height: min(180px, 20vh); }
+@media (max-width: 640px), (max-height: 720px) { .mg-asks + .mg-jobs .mg-fold > div { max-height: 92px; } }
+
+/* The project's panel. */
+.pmg-block { border-top: 1px solid var(--line); }
+.pmg-block .ps-line { border-top: 0; }
+.pmg-say { flex: 1; min-width: 180px; display: grid; gap: 2px; }
+.pmg-say small, .pmg-hint { font-size: 12px; line-height: 1.45; color: var(--dim); }
+.pmg-say small.bad { color: var(--bad-ink); }
+.pmg-said { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--dim); }
+.pmg-said.bad { color: var(--bad-ink); }
+.pmg-block > .pmg-said { padding-bottom: 14px; }
+#pd-manager-part .pmg-more { min-height: 52px; padding: 6px 0; }
+#pd-manager-part .pmg-plus { min-height: 0; padding: 2px 0 14px; }
+.pmg-plus .pd-btn { display: inline-flex; align-items: center; gap: 7px; }
+.nb-face { display: grid; place-items: center; height: 96px; margin: 2px 0 4px; }
+#nb .dlg { width: min(400px, 100%); }
+#nb-about { text-align: center; text-wrap: balance; margin: 0 0 14px; }
+.nb-f { display: grid; gap: 6px; margin-bottom: 12px; font-size: 12.5px; color: var(--dim); }
+.nb-by { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.nb-by.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 480px) { .nb-by { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.nb-by button { display: flex; align-items: center; gap: 8px; min-width: 0; height: 36px; padding: 0 11px; border: 1px solid var(--outline); border-radius: var(--r-s); font-size: 13px; color: var(--dim); transition: background-color var(--t-fast) ease, color var(--t-fast) ease; }
+.nb-by button svg { flex: none; }
+.nb-by button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nb-by button:hover { background: var(--hover); color: var(--text); }
+.nb-by button[aria-checked="true"] { background: color-mix(in srgb, var(--text) 15%, transparent); color: var(--text); }
+.nb-f :is(.field, .r-sel) { width: 100%; max-width: none; height: 38px; border: 1px solid var(--outline); font-size: 14px; color: var(--text); }
+@media (prefers-reduced-motion: reduce) { .mg-fold, .mg-chev { transition: none !important; } }
+@media (max-width: 640px) { #pd-manager-part .pmg-say { min-width: 0; } #pd-manager-part > .ps-line { flex-wrap: nowrap; } }
+.label:has(> .bot-face) { display: flex; align-items: center; gap: 8px; }
+.bot-hello { display: grid; justify-items: start; }
+.bot-hello h1 { margin-top: 18px; }
+@media (max-width: 640px) { #pd-manager-part > .pmg-more { flex-wrap: wrap; } #pd-manager-part > .pmg-more .pmg-say { flex: 1 1 60%; } }

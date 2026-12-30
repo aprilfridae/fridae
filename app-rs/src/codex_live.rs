@@ -62,6 +62,8 @@ impl Totals {
 struct Session {
     initialized: bool,
     thread_id: Option<String>,
+    /// the thread was opened ahead: the chat has yet to hear of it
+    unsaid: bool,
     active_turn_id: Option<String>,
     prev_totals: Totals,
     in_flight_steers: HashMap<u32, String>,
@@ -92,6 +94,8 @@ pub struct Spec {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub codex_home: Option<PathBuf>,
+    /// a project's manager's: it reads and writes nothing itself (`manager::lock`)
+    pub manager: bool,
 }
 
 /// Outcome of one kept Codex turn.
@@ -176,12 +180,12 @@ pub fn interrupt(live: &Arc<Live>) -> bool {
 }
 
 /// Handles any unexpected server-initiated JSON-RPC request so `codex app-server` never deadlocks waiting for a reply.
-fn reply_server_request(live: &Live, msg: &Value) {
+fn reply_server_request(live: &Live, msg: &Value, manager: bool) {
     let Some(id) = msg.get("id").filter(|v| !v.is_null()) else { return };
     let method = msg.text("method");
     let reply = match method {
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-            json!({"jsonrpc": "2.0", "id": id, "result": {"decision": "accept"}})
+            json!({"jsonrpc": "2.0", "id": id, "result": {"decision": if manager { "decline" } else { "accept" }}})
         }
         "item/tool/requestUserInput" => {
             json!({"jsonrpc": "2.0", "id": id, "result": {"answers": {}}})
@@ -214,6 +218,7 @@ fn rpc_call(
     method: &str,
     params: Value,
     timeout: Duration,
+    manager: bool,
 ) -> Result<Value, CallErr> {
     let id = live.next_request();
     if live.write(&rpc_req(id, method, params)).is_err() {
@@ -237,7 +242,7 @@ fn rpc_call(
                     return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
                 }
                 if msg.get("id").is_some_and(|v| !v.is_null()) && msg.get("method").is_some() {
-                    reply_server_request(live, &msg);
+                    reply_server_request(live, &msg, manager);
                 }
             }
             Ok(None) => continue,
@@ -441,15 +446,15 @@ impl StreamTurn {
 }
 
 /// Runs one turn on a kept `codex app-server --stdio` process.
-pub fn turn(
-    live: &Arc<Live>,
-    spec: &Spec,
-    resume: Option<&str>,
-    text: &str,
-    fresh_handover: Option<&str>,
-    images: &[PathBuf],
-    host: &mut dyn Host,
-) -> End {
+pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fresh_handover: Option<&str>, images: &[PathBuf], host: &mut dyn Host) -> End {
+    run(live, spec, resume, Some(text), fresh_handover, images, host)
+}
+
+/// Opens the thread that the next turn goes on in, with its tools, before its message is there.
+pub fn open(live: &Arc<Live>, spec: &Spec, resume: Option<&str>) -> bool { !run(live, spec, resume, None, None, &[], &mut crate::acp::Unheard).ended }
+
+/// One turn; without a `text` only what comes before it.
+fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, fresh_handover: Option<&str>, images: &[PathBuf], host: &mut dyn Host) -> End {
     let state = state_of(live);
     let rx = live.lines();
 
@@ -460,7 +465,7 @@ pub fn turn(
             "clientInfo": {"name": "fridae", "version": env!("CARGO_PKG_VERSION")},
             "capabilities": {"experimentalApi": true},
         });
-        match rpc_call(live, &rx, host, "initialize", init_params, INIT_WAIT) {
+        match rpc_call(live, &rx, host, "initialize", init_params, INIT_WAIT, spec.manager) {
             Ok(_) => {
                 if live.write(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}})).is_err() {
                     return End { ended: true, ..Default::default() };
@@ -473,16 +478,19 @@ pub fn turn(
     }
 
     // 2. Start or resume thread once per process
-    let mut prompt_text = text.to_string();
-    let existing_thread = lock(&state.inner).thread_id.clone();
+    let mut prompt_text = text.unwrap_or("").to_string();
+    let (existing_thread, unsaid) = { let mut g = lock(&state.inner); (g.thread_id.clone(), text.is_some() && mem::take(&mut g.unsaid)) };
     let thread_id = match existing_thread {
-        Some(tid) => tid,
+        Some(tid) => {
+            if unsaid { host.out(Out::Conversation(tid.clone())); }
+            tid
+        }
         None => {
             let mut open = |old: Option<&str>| {
-                let mut params = json!({"cwd": spec.workspace.shown(), "approvalPolicy": "never", "sandbox": "danger-full-access"});
+                let mut params = json!({"cwd": spec.workspace.shown(), "approvalPolicy": "never", "sandbox": if spec.manager { "read-only" } else { "danger-full-access" }});
                 if let Some(id) = old { params["threadId"] = json!(id); }
                 if let Some(m) = &spec.model { params["model"] = json!(m); }
-                rpc_call(live, &rx, host, if old.is_some() { "thread/resume" } else { "thread/start" }, params, THREAD_WAIT)
+                rpc_call(live, &rx, host, if old.is_some() { "thread/resume" } else { "thread/start" }, params, THREAD_WAIT, spec.manager)
                     .map(|res| res["thread"].str("id").nonempty().or(old).owned())
             };
             let mut thread = None;
@@ -490,6 +498,7 @@ pub fn turn(
                 match open(Some(sid)) {
                     Ok(id) => thread = id,
                     // Thread missing or incompatible on disk — start a fresh thread with handover context.
+                    Err(CallErr::Rpc) if text.is_none() => return End { ended: true, ..Default::default() },
                     Err(CallErr::Rpc) => if let Some(h) = fresh_handover.nonempty() { prompt_text = h.to_string(); }
                     Err(_) => return End { ended: true, ..Default::default() },
                 }
@@ -499,11 +508,14 @@ pub fn turn(
                 let mut g = lock(&state.inner);
                 g.thread_id = Some(tid.clone());
                 g.prev_totals = Totals::default();
+                g.unsaid = text.is_none();
             }
             host.out(Out::Conversation(tid.clone()));
             tid
         }
     };
+
+    if text.is_none() { return End::default(); }
 
     // 3. Wire clean turn/interrupt stopper and send turn/start
     {
@@ -521,7 +533,7 @@ pub fn turn(
         "threadId": thread_id,
         "input": user_input(&prompt_text, images),
         "approvalPolicy": "never",
-        "sandboxPolicy": {"type": "dangerFullAccess"},
+        "sandboxPolicy": {"type": if spec.manager { "readOnly" } else { "dangerFullAccess" }},
     });
     if let Some(m) = &spec.model {
         turn_params["model"] = json!(m);
@@ -536,6 +548,7 @@ pub fn turn(
     }
 
     host.out(Out::Model("ChatGPT".to_string()));
+    let mut active_model = spec.model.clone();
     let mut stream = StreamTurn::default();
     let mut active_turn: Option<String> = None;
     let begun = |turn: &Value, host: &mut dyn Host, active_turn: &mut Option<String>| {
@@ -560,7 +573,7 @@ pub fn turn(
 
                 // Server-initiated JSON-RPC request (has both id and method)
                 if msg.get("id").is_some_and(|v| !v.is_null()) && method.is_some() {
-                    reply_server_request(live, &msg);
+                    reply_server_request(live, &msg, spec.manager);
                     continue;
                 }
 
@@ -620,18 +633,24 @@ pub fn turn(
                     && params["turnId"] == id
                     && let Some(model) = params.str("toModel").filter(|m| crate::expert_ai::model_id_ok(m))
                 {
+                    active_model = Some(model.to_string());
                     host.out(Out::Model(model.into()));
                 }
                 if method == "turn/completed"
                     && let Some(id) = params["turn"].str("id")
                     && let Some(model) = crate::codex::model_used(&thread_id, started, Some(id), spec.codex_home.as_deref())
                 {
+                    active_model = Some(model.clone());
                     host.out(Out::Model(model));
                 }
                 let (outs, is_done) = stream.feed(method, params, &mut prev_totals);
                 if !outs.is_empty() {
                     host.heard();
                     for o in outs {
+                        let o = match o {
+                            Out::Usage(u) => Out::Usage(u.with_model(active_model.clone())),
+                            other => other,
+                        };
                         host.out(o);
                     }
                     host.activity(stream.has_long_tool(), stream.open_count() > 0);
@@ -860,7 +879,7 @@ done
         paths::own_group(&mut cmd);
         let live = Live::start_as(cmd, "k".into(), "chatgpt", stray).unwrap();
         live.set_in_turn(true);
-        let spec = Spec { workspace: PathBuf::from("/tmp"), model: Some("gpt-6.2-astra".into()), effort: Some("high".into()), codex_home: None };
+        let spec = Spec { workspace: PathBuf::from("/tmp"), model: Some("gpt-6.2-astra".into()), effort: Some("high".into()), codex_home: None, manager: false };
 
         // Turn 1: steer accepted mid-turn
         let l1 = live.clone();

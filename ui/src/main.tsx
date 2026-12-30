@@ -18,16 +18,17 @@ import { installCopyClean } from "./util";
 import "./review/review.css";
 import "./settings/settings.css";
 import "./usage/usage.css";
-import "./routines/routines.css";
+import "./settings/memory.css";
 import "./agents/agents.css";
 import "./overview/overview.css";
 import "./remote/remote.css";
 import "./setup/setup.css";
 import "./palette/palette.css";
 import "./project/issues.css";
-import "./project/projectScripts.css";
 import "./ui/window.css";
 import "./ui/slide.css";
+import "./ui/dither.css";
+import { layDither } from "./ui/botDither";
 import "./promos/shorts.css";
 import "./chat/shortsMenus.css";
 import { ChatMain, TopBar, chat } from "./chat/index";
@@ -40,8 +41,9 @@ import { api } from "./api";
 import { pal } from "./palette/state";
 import { installKeys, run as runCommand } from "./palette/commands";
 import * as remoteRoute from "./remote/route";
-import { boxStatus, start as startRemote, withHistory, withProjects } from "./remote/remote";
+import { boxStatus, projectsGone, start as startRemote, withHistory, withProjects } from "./remote/remote";
 
+layDither();
 let ovMod: { stats?: () => any; kstats?: (w?: boolean, h?: string) => any } = {};
 
 const newProject = {
@@ -88,7 +90,7 @@ w.fridae = {
   overview: { stats: () => ovMod.stats?.() ?? null, knowledge: (where?: boolean, how?: string) => ovMod.kstats?.(where, how) ?? null },
   settings: { open: openSettings, close: closeSettings, show: showPage, rag: () => import("./settings/Rag").then((m) => m.loadRag()) },
   usage: { load: loadUsage, soon: loadUsageSoon }, skills: { open: skOpen, count: skCount },
-  remote: { start: startRemote, withProjects, withHistory, boxStatus, machineOf: remoteRoute.machineOf, bare: remoteRoute.bare, homeOf: remoteRoute.homeOf, isHome: remoteRoute.isHome, at: remoteRoute.at },
+  remote: { start: startRemote, withProjects, withHistory, projectsGone, boxStatus, machineOf: remoteRoute.machineOf, bare: remoteRoute.bare, homeOf: remoteRoute.homeOf, isHome: remoteRoute.isHome, at: remoteRoute.at },
 };
 
 setUpFrame();

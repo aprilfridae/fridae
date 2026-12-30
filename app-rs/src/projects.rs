@@ -1,4 +1,4 @@
-//! Project registry, kind/box detection, safe git operations, checkpoints, and Trash removal.
+//! Project registry, kind/box detection, safe git operations, checkpoints, and deleting a project's folder.
 
 use crate::prelude::*;
 use crate::chat_tree::canon;
@@ -370,7 +370,7 @@ fn describe_with(path: &str, saved_list: &[Value]) -> Value {
         "box": place, "box_set": box_set.is_some(),
         "icon": icon, "icon_color": icon_color,
         "exists": dir.is_dir(), "git": dir.join(".git").exists(), "bible": bible_path(&dir).is_some(),
-        "id": pid, "projectId": pid,
+        "id": pid, "projectId": pid, "added": entry.map_or(Value::Null, |p| p["added"].clone()),
     })
 }
 
@@ -393,11 +393,15 @@ fn remember(name: &str, path: &str, kind: Option<&str>) { edit_ok(|l| remembered
 fn remembered(list: Vec<Value>, name: &str, path: &str, kind: Option<&str>) -> Vec<Value> {
     let old = list.iter().find(|p| same(p.text("path"), path));
     let (was, place) = (old.and_then(|p| kind_word(p.str("kind"))), old.and_then(|p| box_word(p.str("box"))));
+    let old_added = old.map(|p| p["added"].clone());
     let old_shorts = old.and_then(|p| p["shorts"].as_bool());
     let old_icon = old.and_then(|p| p.str("icon")).nonempty().owned();
     let old_color = old.and_then(|p| p.str("icon_color")).nonempty().owned();
     let mut list: Vec<Value> = list.into_iter().filter(|p| !same(p.text("path"), path)).collect();
     let mut entry = json!({"name": name, "path": path});
+    // (when it came on the list: a deletion that waited for this computer must not take what was made there since)
+    let added = match old_added { Some(was) => was, None => json!(paths::now_secs()) };
+    if !added.is_null() { entry["added"] = added; }
     if let Some(k) = kind_word(kind).or(was) { entry["kind"] = json!(k); }
     if let Some(s) = old_shorts { entry["shorts"] = json!(s); }
     if let Some(b) = place { entry["box"] = json!(b); }
@@ -529,21 +533,44 @@ fn renamed(list: Vec<Value>, path: &str, name: &str) -> Result<Vec<Value>> {
     }).collect())
 }
 
+/// Off the list, with its Bots. (Off the list first: whoever makes a Bot for every project must not find it there.)
 pub fn forget(path: &str) {
-    for saved in saved_paths().iter().filter(|p| same(p, path)) { crate::issues::forget(saved); }
+    let name = name_of(path);
+    let saved: Vec<String> = saved_paths().into_iter().filter(|p| same(p, path)).collect();
     edit_ok(|l| l.into_iter().filter(|p| !same(p.text("path"), path)).collect());
+    for p in &saved { crate::issues::forget(p); }
+    crate::manager::forget_as(path, &name);
+}
+
+/// A folder with `~` written out.
+fn whole(path: &str) -> PathBuf {
+    match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => paths::home_dir().join(rest.trim_start_matches(['/', '\\'])),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// The saved path of the project a path means: as it is saved, else with `~` written out, else the only one whose folder
+/// it leads to (through a link, or in another case where the disk does not tell those apart).
+pub fn saved_as(path: &str) -> Option<String> {
+    let all = saved_paths();
+    let near = |p: &&String| same(&whole(p).shown(), &whole(path).shown());
+    if let Some(p) = all.iter().find(|p| same(p, path)).or_else(|| all.iter().find(near)) { return Some(p.clone()); }
+    let real = fs::canonicalize(whole(path)).ok()?;
+    let mut led = all.into_iter().filter(|p| fs::canonicalize(whole(p)).is_ok_and(|c| c == real));
+    led.next().filter(|_| led.next().is_none())
 }
 
 fn trash_refusal_with(dir: &Path, protected: &[PathBuf], internal: &[PathBuf], allowed: &[PathBuf], others: &[PathBuf]) -> Option<String> {
     if dir.parent().is_none() || dir.components().count() < 3 {
-        return Some("That folder is too close to the top of the disk to move to the Trash.".into());
+        return Some("that folder is too close to the top of the disk".into());
     }
     let a_project = allowed.iter().any(|a| dir != a && dir.starts_with(a));
     if protected.iter().any(|p| p.starts_with(dir)) || (internal.iter().any(|p| dir.starts_with(p)) && !a_project) {
-        return Some("That folder holds your home folder or Fridae's own folders, so it stays. Remove it from Fridae instead.".into());
+        return Some("that folder holds your home folder or fridae's own folders".into());
     }
-    if others.iter().any(|p| p != dir && p.starts_with(dir)) {
-        return Some("That folder holds another of your projects, so it stays. Remove it from Fridae instead.".into());
+    if others.iter().any(|p| p.starts_with(dir)) {
+        return Some("that folder holds another of your projects".into());
     }
     None
 }
@@ -558,33 +585,83 @@ fn own_folders() -> ([PathBuf; 5], [PathBuf; 2]) {
     ([&PATHS.home, &PATHS.kit, &PATHS.work, &PATHS.install, &paths::private_dir()].map(|p| canon(p)), [default_parent(), default_parent_plain()].map(|p| canon(&p)))
 }
 
-pub fn delete(path: &str, trash: bool) -> Result {
-    if !known(path) { bail!("That is not one of your projects."); }
-    if trash {
-        let missing = || "That folder is no longer there. Remove it from Fridae instead.".to_string();
-        let meta = fs::symlink_metadata(path).map_err(|_| missing())?;
-        let (internal, allowed) = own_folders();
-        let mut protected: Vec<PathBuf> = internal.iter().chain(allowed.iter()).cloned().collect();
-        let home = paths::home_dir();
-        if !home.as_os_str().is_empty() { protected.push(canon(&home)); }
-        let others: Vec<PathBuf> = saved().iter().filter_map(|p| p.str("path")).filter(|p| !same(p, path)).map(|p| canon(Path::new(p))).collect();
-        let target = if meta.file_type().is_symlink() {
-            let raw = PathBuf::from(path);
-            if let Ok(resolved) = fs::canonicalize(&raw)
-                && let Some(why) = trash_refusal_with(&resolved, &protected, &internal, &allowed, &others)
-            {
-                return Err(why);
-            }
-            raw
-        } else {
-            let dir = fs::canonicalize(path).map_err(|_| missing())?;
-            if let Some(why) = trash_refusal_with(&dir, &protected, &internal, &allowed, &others) { return Err(why); }
-            dir
-        };
-        to_trash(&target)?;
+/// Where the files of a deleted project are now.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Files {
+    /// in the system's trash
+    Trash,
+    /// in the trash of a computer that has no program for one: gone for good in a week (`trash`)
+    Week,
+    /// there was no folder: gone, moved, or on a disk that is not there
+    None,
+    /// they had to stay: the folder, and why
+    Stay(String, String),
+}
+
+impl Files {
+    /// As the user reads it, after "X is deleted."
+    pub fn said(&self) -> String {
+        match self {
+            Files::Trash => format!("Its files are in the {}.", if cfg!(windows) { "Recycle Bin" } else { "Trash" }),
+            Files::Week => format!("Its files are in the Trash for {} days.", crate::trash::DAYS),
+            Files::None => "Its folder was not there any more.".into(),
+            Files::Stay(dir, why) => format!("Its files stay in {dir}: {}.", why.trim_end_matches('.')),
+        }
     }
+    pub fn word(&self) -> &'static str {
+        match self { Files::Trash | Files::Week => "trash", Files::None => "none", Files::Stay(..) => "stay" }
+    }
+}
+
+/// A folder goes to the system's trash. A Linux computer may have none, or one that takes nothing from this disk: then
+/// Fridae's own way (`trash`).
+pub(crate) fn throw_away(dir: &Path) -> Result<Files> {
+    // (tests never touch the real trash)
+    let went = if cfg!(test) { Err(String::new()) } else { to_trash(dir) };
+    match went {
+        Ok(()) => Ok(Files::Trash),
+        Err(_) if cfg!(test) || cfg!(target_os = "linux") => crate::trash::put(dir).map(|()| Files::Week),
+        Err(why) => Err(why),
+    }
+}
+
+/// A project goes, with its folder. `path` as it is saved (`saved_as`). It always leaves the list: what cannot be found
+/// has nothing to throw away, and what must not be thrown away stays and is told of.
+pub fn delete(path: &str) -> Files {
+    let files = throw_folder(path);
     forget(path);
-    Ok(())
+    files
+}
+
+fn throw_folder(path: &str) -> Files {
+    let raw = whole(path);
+    let stay = |why: String| Files::Stay(raw.shown(), why);
+    if !raw.is_absolute() { return Files::None; }
+    let Ok(meta) = fs::symlink_metadata(&raw) else { return Files::None };
+    if meta.file_type().is_symlink() {
+        // only the link is the project's: what it leads to is in a place the user chose for something else, too
+        let to = fs::canonicalize(&raw);
+        return match (fs::remove_file(&raw), to) {
+            (Ok(()), Ok(to)) => Files::Stay(to.shown(), "the project was a link to that folder".into()),
+            (Ok(()), Err(_)) => Files::None,
+            (Err(e), _) => stay(e.to_string()),
+        };
+    }
+    let Ok(dir) = fs::canonicalize(&raw) else { return Files::None };
+    let (internal, allowed) = own_folders();
+    let mut protected: Vec<PathBuf> = internal.iter().chain(allowed.iter()).cloned().collect();
+    let home = paths::home_dir();
+    if !home.as_os_str().is_empty() { protected.push(canon(&home)); }
+    let others: Vec<PathBuf> = saved_paths().iter().filter(|p| !same(p, path)).map(|p| canon(&whole(p))).collect();
+    if let Some(why) = trash_refusal_with(&dir, &protected, &internal, &allowed, &others) { return stay(why); }
+    // (Windows keeps a folder while a program that just ended still lets go of its files)
+    let mut went = throw_away(&dir);
+    for _ in 0..if cfg!(windows) { 3 } else { 0 } {
+        if went.is_ok() { break; }
+        sleep(secs(1));
+        went = throw_away(&dir);
+    }
+    went.unwrap_or_else(stay)
 }
 
 #[cfg_attr(windows, allow(dead_code))]
@@ -614,17 +691,13 @@ pub(crate) fn to_trash(dir: &Path) -> Result {
         let mut cmd = Command::new(found);
         cmd.args(&args).stdin(Stdio::null());
         let out = cmd.run_output();
-        if !dir.exists() { return Ok(()); }
+        if fs::symlink_metadata(dir).is_err() { return Ok(()); }
         last = match out {
             Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
             Err(e) => e.to_string(),
         };
     }
-    if last.is_empty() {
-        let how = if mac { "drag its folder to the Trash in Finder" } else { "move its folder to the Trash in your file manager" };
-        bail!("Fridae found no way to move folders to the Trash on this computer. Remove the project from Fridae, then {how}.");
-    }
-    Err(format!("The folder could not go to the Trash: {last}"))
+    Err(if last.is_empty() { "this computer has no Trash that fridae can use".into() } else { format!("it could not go to the Trash ({last})") })
 }
 
 #[cfg(windows)]
@@ -635,8 +708,8 @@ pub(crate) fn to_trash(dir: &Path) -> Result {
     paths::quiet(&mut cmd);
     match cmd.run_output() {
         Ok(o) if o.status.success() && !dir.exists() => Ok(()),
-        Ok(o) => Err(format!("The folder could not go to the Recycle Bin: {}", String::from_utf8_lossy(&o.stderr).trim())),
-        Err(e) => Err(format!("The folder could not go to the Recycle Bin: {e}")),
+        Ok(o) => Err(format!("it could not go to the Recycle Bin ({})", String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) => Err(format!("it could not go to the Recycle Bin ({e})")),
     }
 }
 
@@ -678,6 +751,7 @@ pub fn add_with_git(path: &str, kind: Option<&str>, init_git: bool) -> Result<Va
     remember(&name, &path, kind);
     let mut p = describe(&path);
     if !note.is_empty() { p["note"] = json!(note); }
+    crate::manager::one_for_each();
     Ok(p)
 }
 
@@ -1486,6 +1560,57 @@ mod tests {
             let r = bible_text(&linked);
             assert!(r["ok"] == false && r.get("text").is_none(), "a link out of the project's folder is not followed: {r}");
         }
+    }
+
+    #[test]
+    fn a_folder_that_must_stay_does_and_the_project_leaves_the_list() {
+        let root = paths::test_dir("must-stay");
+        let (outer, inner) = (root.join("Games"), root.join("Games/Lake"));
+        fs::create_dir_all(&inner).unwrap();
+        let of = |d: &Path| { let p = d.display().to_string(); add_with_git(&p, Some("plain"), false).unwrap(); p };
+        let (a, b) = (of(&outer), of(&inner));
+        let files = delete(&a);
+        assert_eq!(files.said(), format!("Its files stay in {a}: that folder holds another of your projects."));
+        assert!(!known(&a) && known(&b) && inner.is_dir());
+        // Fridae's own folder and one above it
+        for dir in [PATHS.home.clone(), PATHS.home.parent().unwrap().to_path_buf()] {
+            let p = dir.display().to_string();
+            remember("Own", &p, None);
+            assert!(matches!(delete(&p), Files::Stay(..)) && dir.is_dir() && !known(&p), "{p}");
+        }
+        assert_eq!(delete(&b), Files::Week);
+        assert!(!inner.exists() && outer.is_dir());
+        assert_eq!(delete("relative/path"), Files::None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_is_found_however_its_folder_is_written() {
+        use std::os::unix::fs::symlink;
+        let root = paths::test_dir("written");
+        let (real, link) = (root.join("Real"), root.join("Link"));
+        fs::create_dir_all(&real).unwrap();
+        symlink(&real, &link).unwrap();
+        let (p, l) = (real.display().to_string(), link.display().to_string());
+        remember("Real", &p, None);
+        for asked in [p.clone(), format!("{p}/"), l.clone(), format!("{l}/"), root.join("x/../Real").display().to_string()] {
+            if asked.contains("..") { fs::create_dir_all(root.join("x")).unwrap(); }
+            assert_eq!(saved_as(&asked).as_deref(), Some(p.as_str()), "{asked}");
+        }
+        assert_eq!(saved_as(&root.display().to_string()), None);
+        // saved with ~, as a hand-written setting may be
+        remember("Home", "~/fridae-no-such-folder", None);
+        let full = paths::home_dir().join("fridae-no-such-folder").display().to_string();
+        assert_eq!(saved_as(&full).as_deref(), Some("~/fridae-no-such-folder"));
+        assert_eq!(delete("~/fridae-no-such-folder"), Files::None);
+        assert_eq!(saved_as(&full), None);
+        // saved as a link: that is the project, and only the link goes
+        remember("Link", &l, None);
+        assert_eq!(saved_as(&l).as_deref(), Some(l.as_str()));
+        let went = delete(&l);
+        assert!(matches!(&went, Files::Stay(to, _) if real.canonicalize().unwrap() == Path::new(to)), "{went:?}");
+        assert!(fs::symlink_metadata(&link).is_err() && real.is_dir() && known(&p) && !known(&l));
+        forget(&p);
     }
 
     #[test]

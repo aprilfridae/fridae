@@ -110,7 +110,7 @@ export function SeeChanges() {
   const k = peek.use();
   return <div class="hf-peek"><button class="see-changes" title="Show what this turn changed" onPointerEnter={() => k.chat && changesPrefetch(k.chat)} onFocus={() => k.chat && changesPrefetch(k.chat)} onClick={() => { const c = k.chat; peekGone(); if (c) changesOpen(c); }}>See changes?</button></div>;
 }
-export function changesClose() { const s = sheet.get(); if (s.open) sheet.set({ ...s, open: false }); }
+export function changesClose(): boolean { const s = sheet.get(); if (s.open) sheet.set({ ...s, open: false }); return s.open; }
 export function changesToggle() {
   const s = sheet.get(), id = H.current || "";
   if (s.open && s.chat === id) { changesClose(); return; }

@@ -154,6 +154,7 @@ def main():
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>Fridae finds and connects to your other computers on this network, for remote control (Settings, Other computers).</string>
 <key>NSMicrophoneUsageDescription</key><string>Fridae listens while you record a voice message in a chat, and turns your words into text on this computer.</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>Fridae pairs with the Muse app on your phone, when you connect Muse as a Bot.</string>
 </dict></plist>
 """.format(n=APP_NAME, v=VERSION))
     sign_tools(tools_dst)

@@ -38,6 +38,8 @@ pub struct Rules {
     pub secrets: Vec<PathBuf>,
     pub agent_dir: PathBuf,
     pub images: bool,
+    /// a project's manager's: it reads and uses our tools, and nothing else (`manager::lock`)
+    pub manager: bool,
 }
 
 /// Gate verdict for one permission request: decision, chat outputs, and optional next-turn note.
@@ -199,6 +201,9 @@ fn server_tool<'a>(name: &'a str, servers: &'a [String]) -> Option<(&'a str, &'a
         .filter(|(server, tool)| *server != "rbxkit" || tool.starts_with("rbx_"))
 }
 
+/// The tool server that `call_mcp_tool` goes to: how agy calls the tools it looks up first.
+fn called_server<'a>(name: &str, raw: &'a Value) -> Option<&'a str> { raw.str("ServerName").filter(|_| name == "call_mcp_tool") }
+
 /// Evaluates an ACP `session/request_permission` `toolCall` against `rules`.
 pub fn decide(tool: &Value, rules: &Rules, session: &str) -> Verdict {
     let nope = |m: String| Verdict::refuse(format!("{m} {STOPPED_THERE}"));
@@ -228,6 +233,14 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str) -> Verdict {
     };
     if let Ok(found) = &named && let Some(p) = found.iter().find(|p| secret(p)) {
         return nope(format!("Gemini tried to use {}, where Fridae keeps a sign-in or a key, which no AI may read or change, so it was refused.", p.display()));
+    }
+    if rules.manager {
+        let looks = reads || (!writes && kind == "fetch");
+        return if (looks && named.is_ok()) || called_server(name, raw).is_some_and(|s| rules.servers.iter().any(|o| o == s)) {
+            Verdict::allow()
+        } else {
+            nope(format!("This chat is the project's manager, which hands work out and does none itself, so \"{what}\" was refused."))
+        };
     }
     if raw["CommandLine"].is_string() || kind == "execute" || name == "run_command" { return Verdict::allow(); }
     let Ok(paths) = named else {
@@ -274,6 +287,7 @@ fn mode_in(options: &Value) -> Option<&str> { config_value_in(options, "mode") }
 /// Translates one ACP turn's `session/update` notifications into normalized `Out` events.
 #[derive(Default)]
 pub struct Turn {
+    model: Option<String>,
     servers: Vec<String>,
     text: String,
     thought_buf: String,
@@ -292,11 +306,13 @@ pub struct Turn {
     generated_pics: bool,
     pub refused: bool,
     pub mode_lost: bool,
+    /// what it is called where something went wrong
+    pub who: String,
 }
 
 impl Turn {
     pub fn new(servers: &[String], pictures: Option<&Path>) -> Turn {
-        Turn { servers: servers.to_vec(), pictures: pictures.map(Path::to_path_buf), ..Default::default() }
+        Turn { servers: servers.to_vec(), pictures: pictures.map(Path::to_path_buf), who: "Gemini".into(), ..Default::default() }
     }
     pub fn watch(&mut self, dir: PathBuf) { self.made.watch(dir); }
     pub fn tool_open(&self) -> bool { !self.open.is_empty() }
@@ -425,7 +441,10 @@ impl Turn {
                 if mode_in(&u["configOptions"]).is_some_and(|m| m != "default") {
                     self.mode_lost = true;
                 }
-                if let Some(model) = reported_model(u) { out.push(Out::Model(model.into())); }
+                if let Some(model) = reported_model(u) {
+                    self.model = Some(model.into());
+                    out.push(Out::Model(model.into()));
+                }
             }
             "current_mode_update" if u.str("currentModeId").is_some_and(|m| m != "default") => self.mode_lost = true,
             _ => {}
@@ -442,9 +461,9 @@ impl Turn {
             let msg = if signed_out(e) {
                 antigravity::SIGNED_OUT.to_string()
             } else if said.is_empty() {
-                "Gemini could not run this message.".to_string()
+                format!("{} could not run this message.", self.who)
             } else {
-                format!("Gemini could not run this message: {said}")
+                format!("{} could not run this message: {said}", self.who)
             };
             out.extend([Out::Failed(msg), Out::Finished]);
             return out;
@@ -455,16 +474,16 @@ impl Turn {
         }
         let r = &answer["result"];
         self.generated(true, &mut out);
-        if r["usage"].is_object() { out.push(Out::Usage(usage::Turn::from_agy_acp(&r["usage"]))); }
+        if r["usage"].is_object() { out.push(Out::Usage(usage::Turn::from_agy_acp(&r["usage"]).with_model(self.model.clone()))); }
         match r.text("stopReason") {
             "end_turn" => {
                 if !(self.said || self.compacted || self.refused || self.generated_pics) && self.seen.is_empty() {
-                    out.push(Out::Error("Gemini ended this turn without saying anything.".into()));
+                    out.push(Out::Error(format!("{} ended this turn without saying anything.", self.who)));
                 }
             }
             "cancelled" => {}
-            "refusal" => out.push(Out::Failed("Gemini refused this message: its usage limit was reached, or it would not answer. Try again once the limit resets.".into())),
-            other => out.push(Out::Error(format!("Gemini stopped: {}.", if other.is_empty() { "no reason given" } else { other }))),
+            "refusal" => out.push(Out::Failed(format!("{} refused this message: its usage limit was reached, or it would not answer. Try again once the limit resets.", self.who))),
+            other => out.push(Out::Error(format!("{} stopped: {}.", self.who, if other.is_empty() { "no reason given" } else { other }))),
         }
         out.push(Out::Finished);
         out
@@ -534,7 +553,7 @@ fn toolbox_server(w: &crate::app_mcp::Wire, http_ok: bool) -> Value {
 
 fn first_prompt(text: &str, toolbox: Option<&crate::app_mcp::Wire>, fresh: bool) -> String {
     match toolbox {
-        Some(w) if fresh => crate::app_mcp::instructions::prompt_prefix_for(text, w.deferred),
+        Some(w) if fresh => crate::app_mcp::instructions::prompt_prefix_for(text, w.deferred, w.manager),
         _ => text.to_string(),
     }
 }
@@ -637,6 +656,8 @@ pub fn close_session(live: &Arc<Live>) {
 struct Session {
     id: String,
     can_close: bool,
+    /// it has had a message: the first one brings the app's instructions
+    prompted: AtomicBool,
     commands: Mutex<Option<Vec<String>>>,
     model: Mutex<Option<String>>,
     reported_model: Mutex<Option<String>>,
@@ -730,7 +751,29 @@ pub fn is_conversation_notice(text: &str) -> bool {
 
 /// Runs one turn on a kept ACP process (initializing/resuming if needed, then streaming `session/prompt`).
 pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fresh: Option<&str>, host: &mut dyn Host) -> End {
-    let mut text = text;
+    run(live, spec, resume, Some(text), fresh, host)
+}
+
+/// Nobody hears what is done before a message is there.
+pub(crate) struct Unheard;
+impl Host for Unheard {
+    fn out(&mut self, _: Out) {}
+    fn heard(&mut self) {}
+    fn taken(&mut self) {}
+    fn activity(&mut self, _: bool, _: bool) {}
+    fn began(&mut self) {}
+    fn end(&mut self) {}
+    fn stopped(&mut self) -> bool { false }
+    fn note(&mut self, _: &str) {}
+}
+
+/// Opens the conversation that the next turn goes on in, with its tools, before its message is there.
+pub fn open(live: &Arc<Live>, spec: &Spec, resume: Option<&str>) -> bool { !run(live, spec, resume, None, None, &mut Unheard).ended }
+
+/// One turn; without a `text` only what comes before it.
+fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, fresh: Option<&str>, host: &mut dyn Host) -> End {
+    let ahead = text.is_none();
+    let mut text = text.unwrap_or("");
     let rx = live.lines();
     let mut c = Client { live, host, commands: None };
     let gone = |c: &mut Client, unfit: bool| {
@@ -739,7 +782,6 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
     };
     let known = live.state().and_then(|s| s.downcast::<Session>().ok());
     let pre_init = known.is_none().then(|| live.state().and_then(|s| s.downcast::<PreInit>().ok()).map(|p| (p.0, p.1))).flatten();
-    let new_session = known.is_none();
     let session = match known {
         Some(s) => {
             c.host.heard();
@@ -783,7 +825,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                         tried = c.call(&rx, "session/resume", place(Some(id)));
                     }
                     match tried {
-                        Err(CallError::Rpc(e)) if lost_session(&e) => {
+                        Err(CallError::Rpc(e)) if lost_session(&e) && !ahead => {
                             c.host.out(Out::Error(if let Some(first) = fresh { text = first; GEMINI_RENEWED } else { LOST_CONVERSATION }.into()));
                             c.call(&rx, "session/new", place(None))
                         }
@@ -829,7 +871,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
             }
             if !mode_ok(&settled) { return gone(&mut c, false); }
             let s = Arc::new(Session {
-                id, can_close, commands: Mutex::new(c.commands.take()),
+                id, can_close, prompted: AtomicBool::new(false), commands: Mutex::new(c.commands.take()),
                 model: Mutex::new(spec.model.clone()), effort: Mutex::new(spec.effort.clone()),
                 reported_model: Mutex::new(effective_model),
             });
@@ -839,6 +881,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
             s
         }
     };
+    if ahead { return End::default(); }
     c.host.out(Out::Conversation(session.id.clone()));
     let cmds = lock(&session.commands).clone();
     if let Some(list) = cmds { c.host.out(Out::Commands(list)); }
@@ -868,7 +911,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
     }
     let began = SystemTime::now();
     let prompt = live.next_request();
-    let text = first_prompt(text, spec.toolbox.as_ref(), new_session);
+    let text = first_prompt(text, spec.toolbox.as_ref(), !session.prompted.swap(true, Ordering::SeqCst));
     if !c.send(&rpc_req(prompt, "session/prompt", json!({"sessionId": session.id, "prompt": [{"type": "text", "text": text}]}))) {
         return gone(&mut c, false);
     }
@@ -949,6 +992,7 @@ mod tests {
             secrets: vec![root.join("support/github"), root.join("support/settings.json")],
             agent_dir: root.join("gemini/antigravity-cli"),
             images: true,
+            manager: false,
         };
         (r, root)
     }
@@ -966,6 +1010,28 @@ mod tests {
     /// agy's command, as recorded.
     fn command(line: &str) -> Value {
         call("run_command", "execute", json!({"CommandLine": line, "WaitMsBeforeAsync": 500}), &[])
+    }
+
+    #[test]
+    fn a_manager_reads_and_uses_its_own_tools_and_nothing_else() {
+        let (mut r, root) = rules();
+        r.manager = true;
+        r.servers = vec!["rbxkit".into(), "fridae".into()];
+        let may = |t: &Value| decide(t, &r, "s-1").allow;
+        let mcp = |server: &str, tool: &str| call("call_mcp_tool", "execute", json!({"ServerName": server, "ToolName": tool, "Arguments": {}}), &[]);
+        assert!(may(&read(&root.join("ws/README.md"))) && may(&call("search_web", "search", json!({"query": "a"}), &[])));
+        assert!(may(&call("read_url", "fetch", json!({"Url": "https://a.example/b"}), &[])));
+        assert!(may(&mcp("fridae", "project_manager")) && may(&mcp("rbxkit", "rbx_vault")) && may(&call("mcp_fridae_chat_send", "other", json!({}), &[])));
+        // another server's tool, also under one of our names, and one that only says it is
+        assert!(!may(&mcp("github", "push_files")) && !may(&call("run_command", "execute", json!({"ServerName": "fridae"}), &[])));
+        for t in [command("ls"), write(&root.join("ws/README.md")), write(&root.join("gemini/antigravity-cli/brain/s-1/task.md")), call("invoke_subagent", "other", json!({"TypeName": "self"}), &[]), call("run_workflow", "other", json!({}), &[]), call("generate_image", "other", json!({"Prompt": "x"}), &[])] {
+            let v = decide(&t, &r, "s-1");
+            assert!(!v.allow, "{t}");
+            assert!(v.note.unwrap().contains("project's manager"), "{t}");
+        }
+        assert!(!may(&read(&root.join("support/settings.json"))), "a sign-in stays unread");
+        r.manager = false;
+        assert!(decide(&command("ls"), &r, "s-1").allow);
     }
 
     /// agy's file read, as recorded.
@@ -1375,7 +1441,7 @@ mod tests {
 
     #[test]
     fn acp_http_when_advertised_else_bridge() {
-        let gemini = crate::app_mcp::Wire { url: "http://127.0.0.1:5/mcp".into(), raw: "k-acp".into(), deferred: true };
+        let gemini = crate::app_mcp::Wire { url: "http://127.0.0.1:5/mcp".into(), raw: "k-acp".into(), deferred: true, manager: false };
         assert_eq!(
             servers_param(&json!({}), Some(&gemini), true),
             json!([{"type": "http", "name": "fridae", "url": "http://127.0.0.1:5/mcp", "headers": [{"name": "Authorization", "value": "Bearer k-acp"}, {"name": "fridae-tool-exposure", "value": "deferred-proxy"}]}])
@@ -1401,7 +1467,7 @@ mod tests {
 
     #[test]
     fn the_first_prompt_of_a_session_carries_the_toolbox_instructions() {
-        let w = crate::app_mcp::Wire { url: "u".into(), raw: "k".into(), deferred: true };
+        let w = crate::app_mcp::Wire { url: "u".into(), raw: "k".into(), deferred: true, manager: false };
         let first = first_prompt("Rename it", Some(&w), true);
         assert!(first.starts_with("<fridae_toolbox_instructions>") && first.contains("Deferred Fridae tools") && first.ends_with("<user_request>\nRename it\n</user_request>"), "{first}");
         assert_eq!(first_prompt("Rename it", Some(&w), false), "Rename it", "a session that has them is not told again");
