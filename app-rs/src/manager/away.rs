@@ -17,6 +17,9 @@ pub struct Far {
     pub name: String,
     /// how much of what the job says of itself is known here
     pub heard: u64,
+    /// Run counter on the worker. Zero for older peers.
+    pub run: u64,
+    pub unknown: bool,
     /// the branch its work is on
     pub branch: String,
     /// that computer cannot be reached now
@@ -38,7 +41,7 @@ pub struct Far {
 
 /// How long a look at the server may wait for something new.
 const LOOK: Duration = if cfg!(test) { millis(200) } else { secs(20) };
-/// A computer that is on and says nothing of a job for this long does not have it.
+/// After this silence the worker needs to confirm ownership.
 const LOST: f64 = if cfg!(test) { 0.3 } else { 90.0 };
 
 pub(super) fn is_far(j: &Job) -> bool { j.far.is_some() }
@@ -120,7 +123,8 @@ pub(super) fn send_off(seat: &str, job: Job, lead: String) {
 
 pub(super) fn message(j: &Job, lead: &str, text: &str) -> Result {
     if j.chat.is_empty() { bail!("That job has no chat yet."); }
-    tell(j, lead, json!({"action": "job_send", "message": text})).map(|_| ()).map_err(plainly)
+    let previous = j.far.as_ref().filter(|_| j.state == FAILED).map(|f| f.heard);
+    tell(j, lead, json!({"action": "job_send", "message": text, "retry_after": previous})).map(|_| ()).map_err(plainly)
 }
 /// An answer to its question (`by`: the Bot's, else the user's own) or to its Allow card.
 pub(super) fn answer(seat: &str, j: &Job, lead: &str, card: &str, mut p: Value) -> Result {
@@ -213,7 +217,7 @@ pub(super) fn hear(board: &Value) {
             // it was on its way when this app closed: sent again, that computer knows whether it has it
             if x.chat.is_empty() { x.state = WAITING.into(); return; }
             if f.missing == 0.0 { f.missing = now; }
-            if now - f.missing > LOST { (x.state, x.note, x.news, x.told) = (STOPPED.into(), format!("{} no longer knows of it.", f.name), true, false); }
+            if now - f.missing > LOST { f.unknown = true; }
         });
         if let Some(r) = says { hear_one(&seat, &lead, &j, r); }
         if !seats.contains(&seat) { seats.push(seat); }
@@ -221,27 +225,47 @@ pub(super) fn hear(board: &Value) {
     for s in seats { wake(&s); pump(&s); }
 }
 
-fn hear_one(seat: &str, lead: &str, j: &Job, r: &Value) {
+pub(super) fn hear_one(seat: &str, lead: &str, j: &Job, r: &Value) {
     let state = r.text("state");
-    if state == lent::GONE { drop_job(seat, &j.id); return; }
     let Some(from) = j.far.as_ref().map(|f| f.machine.clone()) else { return };
+    let (n, run) = (r.uint("n"), r.uint("run"));
+    let chat = qualify(&from, r.text("chat"));
+    if state == lent::GONE {
+        drop_if(seat, &j.id, |x| x.chat == chat && x.far.as_ref().is_some_and(|f|
+            f.machine == from && !f.sending && n > f.heard && run >= f.run));
+        return;
+    }
+    if ![WORKING, NEEDS, DONE, STOPPED, FAILED].contains(&state) { return; }
     let now = paths::now_secs();
+    let mut accepted = false;
     let late = change(seat, |m| {
         let Some(x) = m.jobs.iter_mut().find(|x| x.id == j.id) else { return false };
         let Some(f) = x.far.as_mut() else { return false };
         // (its chat just moved there, and `follow` is about to hear how it stands)
         if f.sending && !x.chat.is_empty() { return false; }
         let new = x.chat.is_empty();
+        let was = f.heard;
+        if f.machine != from || (!new && x.chat != chat) || n < was || run < f.run {
+            x.attempts.late = Some(json!({"chat":chat,"n":n,"state":state,"report":clamp_chars(r.text("note"),300)}));
+            return false;
+        }
+        f.unknown = false;
         if new { x.chat = qualify(&from, r.text("chat")); x.into.clear(); f.sending = false; }
         f.branch = r.text("branch").into();
         f.said = r.text("said").into();
         // (the Bot has its moment from when it could first know of a question: the clocks of two computers differ)
         f.asks = r.items("asks").map(|a| (f.asks.iter().find(|(_, o)| o["card"] == a["card"]).map_or(now, |(at, _)| *at), a.clone())).collect();
-        let (n, was) = (r.uint("n"), f.heard);
-        if n <= was || ![WORKING, NEEDS, DONE, STOPPED, FAILED].contains(&state) { return false; }
+        if n == was { return false; }
+        accepted = true;
+        let restarted = run > f.run && f.run != 0;
+        f.run = run;
         f.heard = n;
         // it was stopped before anybody here knew that it had got there
         if new && x.state == STOPPED { return true; }
+        if restarted && x.state == WORKING && r["verification"]["state"] == "repairing" {
+            x.state = FAILED.into();
+            x.note = clamp_chars(r.text("note"), 300);
+        }
         let (id, title, stood) = (x.id.clone(), x.title.clone(), x.state.clone());
         for d in r.items("decisions").take(20) {
             if let Ok(entry) = serde_json::from_value::<Decision>(d.clone())
@@ -251,8 +275,9 @@ fn hear_one(seat: &str, lead: &str, j: &Job, r: &Value) {
         }
         for w in r.items("wrote").filter(|w| w[0].as_u64().is_some_and(|at| at > was)) { m.events_of_words(&id, &title, w[1].as_str().unwrap_or("")); }
         let you = r.uint("you") > was;
-        if you || state == WORKING { m.began(&id, you); }
+        if you || state == WORKING || restarted { m.began(&id, you); }
         if let Some(x) = m.jobs.iter_mut().find(|x| x.id == id) {
+            if let Ok(start) = serde_json::from_value(r["start"].clone()) { x.attempts.start = start; }
             x.proof = serde_json::from_value(r["verification"].clone()).ok();
             if state == WORKING && x.proof.is_some() { x.note = clamp_chars(r.text("note"), 300); }
         }
@@ -274,7 +299,7 @@ fn hear_one(seat: &str, lead: &str, j: &Job, r: &Value) {
         return;
     }
     // it went on to yet another computer, or came here
-    if let Some((to, chat)) = split_qualified(r.text("moved")) && let Some(job) = of_project(seat).and_then(|m| m.jobs.into_iter().find(|x| x.id == j.id)) {
+    if accepted && let Some((to, chat)) = split_qualified(r.text("moved")) && let Some(job) = of_project(seat).and_then(|m| m.jobs.into_iter().find(|x| x.id == j.id)) {
         let_go(&job, lead);
         follow(seat, &job, to, chat);
     }

@@ -9,6 +9,8 @@ pub(crate) mod verify;
 mod repair;
 #[cfg(test)]
 pub(crate) mod tests;
+mod attempts;
+pub(crate) use attempts::keeps_tree;
 mod away;
 #[cfg(test)]
 mod away_tests;
@@ -98,6 +100,7 @@ pub const STOPPED: &str = "stopped";
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Job {
+    pub attempts: attempts::Attempts,
     pub id: String,
     pub decisions: Vec<Decision>,
     pub title: String,
@@ -145,6 +148,7 @@ impl Job {
     /// How it stands, for whoever looks: work on a computer that sleeps waits for that.
     fn shown(&self) -> (&str, String) {
         match &self.far {
+            Some(f) if f.unknown && self.state == WORKING => (WAITING, format!("Waiting for {} to confirm whether the worker stopped. Do not restart it.", f.name)),
             Some(f) if f.asleep && self.state == WORKING => (WAITING, format!("Goes on when {} is back", f.name)),
             _ => (&self.state, self.note.clone()),
         }
@@ -285,7 +289,7 @@ impl Manager {
     pub fn json(&self) -> Value {
         json!({
             "project": self.project, "id": self.id, "role": self.role, "name": self.bot.name, "on": true, "chat": self.chat, "by": if self.by_bot() { &self.by } else { "fridae" }, "at_once": self.at_once(), "share": share_of(folder(&self.project)), "used": self.used, "works": self.works, "made": self.there && !self.bot.agent.is_empty(),
-            "jobs": self.jobs.iter().map(|j| { let (state, note) = j.shown(); json!({"id": j.id, "title": j.title, "chat": j.chat, "state": state, "note": note, "after": j.after, "verification": j.proof, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own),
+            "jobs": self.jobs.iter().map(|j| { let (state, note) = j.shown(); json!({"id": j.id, "title": j.title, "chat": j.chat, "state": state, "note": note, "after": j.after, "verification": j.proof, "attempt": j.attempt(), "history": j.attempts.history, "lateReport": j.attempts.late, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own),
                 "checked": j.checked, "decisions": j.decisions,
                 "far": j.far.as_ref().map(|f| json!({"machine": f.machine, "name": f.name, "asleep": f.asleep}))}) }).collect::<Vec<_>>(),
             "ready": true, "there": self.bot_runs(), "asks": self.asks(), "status": self.status,
@@ -311,6 +315,7 @@ impl Manager {
     fn began(&mut self, id: &str, you: bool) {
         if you { (self.wakes, self.heard) = (0, 0); }
         let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) else { return };
+        if j.state != WORKING { j.restart(); }
         j.proof = None;
         if j.state == WORKING { j.note.clear(); } else { (j.state, j.at, j.note, j.checked, j.news, j.told) = (WORKING.into(), paths::now_secs(), String::new(), false, false, false); }
         if you { j.rounds = 0; }
@@ -440,6 +445,10 @@ pub fn asks_changed(chat: &str) {
     if chat.is_empty() { return; }
     read(|all| if let Some(m) = all.iter().find(|m| !m.off && m.jobs.iter().any(|j| j.chat == chat)) { tell(&m.seat(), &m.json()); });
     lent::asks_changed(chat);
+}
+
+pub(crate) fn job_id_for_notes(chat: &str) -> Option<String> {
+    job_of(chat).map(|(seat, j)| format!("{seat}/{}", j.id)).or_else(|| lent::notes_id(chat))
 }
 
 /// The manager whose job a chat works on.
@@ -1142,7 +1151,10 @@ pub fn rebrief(project: &str, id: &str, message: &str) -> bool {
 }
 
 pub fn drop_job(project: &str, id: &str) -> bool {
-    let had = change(project, |m| m.jobs.iter().position(|j| j.id == id && !m.required(id)).map(|i| (m.jobs.remove(i), m.chat.clone()))).flatten();
+    drop_if(project, id, |j| !j.uncertain())
+}
+fn drop_if(project: &str, id: &str, allowed: impl Fn(&Job) -> bool) -> bool {
+    let had = change(project, |m| m.jobs.iter().position(|j| j.id == id && !m.required(id) && allowed(j)).map(|i| (m.jobs.remove(i), m.chat.clone()))).flatten();
     if let Some((j, lead)) = &had { away::let_go(j, lead); pump(project); }
     had.is_some()
 }
@@ -1152,7 +1164,7 @@ pub fn set_job(project: &str, id: &str, state: &str, note: Option<&str>) -> bool
     let done = change(project, |m| {
         let Some(j) = m.jobs.iter_mut().find(|j| j.id == id) else { return false };
         if state == DONE && ((j.state == WORKING && j.own.is_empty()) || j.proof.as_ref().is_some_and(|p| !p.passed())) { return false; }
-        if j.state == WAITING && state != STOPPED { return false; }
+        if j.uncertain() || (j.state == WAITING && state != STOPPED) { return false; }
         j.state = state.to_string();
         if state == DONE { j.checked = true; }
         if let Some(n) = note { j.note = clamp_chars(n.trim(), 300); }
@@ -1168,10 +1180,26 @@ pub fn set_job(project: &str, id: &str, state: &str, note: Option<&str>) -> bool
 pub fn chat_started(chat: &str, you: bool) {
     if lent::began(chat, you) { return; }
     if let Some((project, job)) = job_of(chat) {
-        change(&project, |m| m.began(&job.id, you));
+        change(&project, |m| {
+            if !m.jobs.iter().any(|x| x.id == job.id && x.chat == chat) { return; }
+            m.began(&job.id, you);
+        });
     } else if you && let Some(m) = of_chat(chat) {
         bots::grok::user_spoke(chat);
         change(&m.seat(), |m| { (m.wakes, m.heard) = (0, 0); m.used = true; m.jobs.iter_mut().for_each(|j| j.rounds = 0); });
+    }
+}
+
+/// A new worktree may only exist after ready_tree. Capture its revision before tools run.
+pub(crate) fn workspace_ready(chat: &str) {
+    if lent::working(chat) {
+        lent::workspace_ready(chat, attempts::checkout(chat));
+    } else if let Some((seat, job)) = job_of(chat) && job.attempts.start.head.is_empty() {
+        let start = attempts::checkout(chat);
+        change(&seat, |m| {
+            if let Some(j) = m.jobs.iter_mut().find(|j| j.id == job.id && j.chat == chat && j.state == WORKING)
+                && j.attempts.start.head.is_empty() { j.attempts.start = start; }
+        });
     }
 }
 
@@ -1396,8 +1424,18 @@ pub fn message_job(project: &str, id: &str, text: &str) -> Result {
     if text.is_empty() { bail!("Pass a message."); }
     let m = of_project(project).ok_or("This project has no manager.")?;
     let j = m.jobs.iter().find(|j| j.id == id).ok_or("There is no job with that id. See manager_overview.")?;
+    if j.uncertain() { bail!("The worker is offline or has not reported. Wait before retrying."); }
     if away::is_far(j) { return away::message(j, &m.chat, &text); }
     let a = agents::get(&j.chat).or_else(|| (!j.chat.is_empty()).then(|| agents::open_chat(&j.chat)).flatten()).ok_or("That job has no chat yet.")?;
+    if j.state == FAILED {
+        if a.is_working() { bail!("This worker is still running."); }
+        let reserved = change(project, |m| {
+            if !m.jobs.iter().any(|x| x.id == id && x.chat == j.chat && x.state == FAILED && x.attempts == j.attempts) { return false; }
+            m.began(id, false);
+            true
+        });
+        if reserved != Some(true) { bail!("This job has already changed. Read its current attempt."); }
+    }
     let own = a.last_ask();
     say(a, text, Ask { full: true, autopilot: true, model: own.model, effort: own.effort, from: Sender::Chat(m.chat), ..Default::default() });
     Ok(())
@@ -1620,7 +1658,7 @@ pub fn overview(project: &str) -> Value {
         let (state, note) = j.shown();
         let link = a.as_ref().map(|a| a.name()).or_else(|| (away::is_far(j) && !j.chat.is_empty()).then(|| j.title.clone())).map(|name| crate::app_mcp::chat_link(&j.chat, &name));
         json!({
-            "job": j.id, "title": j.title, "state": state, "note": note, "after": j.after, "verification": j.proof, "own": (!j.own.is_empty()).then_some(&j.own), "chatId": j.chat, "computer": j.far.as_ref().map(|f| &f.name),
+            "job": j.id, "title": j.title, "state": state, "note": note, "after": j.after, "verification": j.proof, "attempt": j.attempt(), "history": j.attempts.history, "lateReport": j.attempts.late, "own": (!j.own.is_empty()).then_some(&j.own), "chatId": j.chat, "computer": j.far.as_ref().map(|f| &f.name),
             "checked": j.checked, "decisions": j.decisions,
             "link": link, "working": a.as_ref().map_or(away::is_far(j) && state == WORKING, |a| a.is_working()),
             "lastWords": clamp_chars(said.trim(), 400),
