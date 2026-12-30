@@ -9,6 +9,8 @@
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
+mod replay;
+
 use crate::prelude::*;
 use crate::{
     alerts,
@@ -170,6 +172,10 @@ fn default_max_run_mins() -> u32 { DEFAULT_MAX_RUN_MINUTES }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RunRecord {
+    #[serde(skip)]
+    input: Option<replay::Input>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay_of: Option<String>,
     pub id: String,
     pub started_at: f64,
     pub finished_at: Option<f64>,
@@ -282,7 +288,7 @@ impl Routine {
             "id": self.id, "name": self.name, "when": describe_schedule(&self.schedule), "enabled": self.enabled, "gaveUp": self.circuit_open,
             "kind": match self.schedule { Schedule::Manual => "manual", Schedule::Webhook => "webhook", Schedule::Once { .. } => "once", _ => "repeats" },
             "nextRun": self.next_run_at.map(local_words), "running": running,
-            "last": last.map(|r| json!({"status": r.status, "text": r.error.as_ref().or(r.summary.as_ref()), "ran": local_words(r.started_at)})),
+            "last": last.map(|r| json!({"id":r.id, "trigger": r.trigger, "replayOf":r.replay_of, "replayable":replay::available(self, r), "status": r.status, "text": r.error.as_ref().or(r.summary.as_ref()), "ran": local_words(r.started_at)})),
         })
     }
 
@@ -343,6 +349,11 @@ impl Routine {
 
     fn to_json(&self) -> Value {
         let mut v = serde_json::to_value(self).expect("Routine serializes");
+        if let Some(runs) = v["runs"].as_array_mut() {
+            for (entry, run) in runs.iter_mut().zip(&self.runs) {
+                entry["replayable"] = json!(replay::available(self, run));
+            }
+        }
         if let Some(obj) = v.as_object_mut() {
             obj.set("schedule_label", json!(describe_schedule(&self.schedule)));
             obj.set("next_run", json!(self.next_run_at.map(local_words)));
@@ -763,6 +774,9 @@ fn load_from_dir(root: &Path, now: f64) -> Vec<Routine> {
     };
     let mut list: Vec<Routine> = v["routines"].as_array().map(|a| a.iter().filter_map(Routine::from_json).collect()).unwrap_or_default();
     for r in &mut list {
+        for run in &mut r.runs {
+            run.input = from_json_lenient(&v["inputs"][&r.id][&run.id]);
+        }
         // Transfer the former owner's defaults without starting a permanent chat.
         if r.chat_id.is_none() && let Some(profile) = r.agent_id.as_deref().and_then(crate::server_agents::get) {
             inherit_job_settings(r, profile);
@@ -789,10 +803,14 @@ fn load_from_dir(root: &Path, now: f64) -> Vec<Routine> {
 struct RoutinesFile<'a> {
     format: u32,
     routines: &'a [Routine],
+    inputs: BTreeMap<&'a str, BTreeMap<&'a str, &'a replay::Input>>,
 }
 
 fn save_to_dir(root: &Path, routines: &[Routine]) -> bool {
-    atomic_write_json(&root.join(FILE_NAME), &RoutinesFile { format: 1, routines }, false).is_ok()
+    // Same atomic lifetime as the bounded history. Never included in API snapshots.
+    let inputs = routines.iter().map(|r| (r.id.as_str(), r.runs.iter().filter_map(|run|
+        run.input.as_ref().map(|input| (run.id.as_str(), input))).collect())).collect();
+    atomic_write_json(&root.join(FILE_NAME), &RoutinesFile { format: 1, routines, inputs }, true).is_ok()
 }
 
 fn ensure_loaded(st: &mut Store, root: &Path, now: f64) {
@@ -886,6 +904,12 @@ pub fn api_post(body: &Value) -> Value {
     let root = dir();
 
     match action {
+        "replay" => {
+            let Some(run) = body.filled("run_id") else { return err_json("Choose an original run id."); };
+            return match dispatch_input(body.text("id"), "replay", None, Some(run.into()), &|| Ok(())) {
+                Ok(()) => api_get(), Err(e) => err_json(e),
+            };
+        }
         "run_now" => {
             let extra = body.filled("prompt").owned();
             return trigger_manual_with(body.text("id").trim(), extra);
@@ -897,8 +921,10 @@ pub fn api_post(body: &Value) -> Value {
             let res = with_store(&root, now, |list| {
                 let r = list.iter_mut().find(|r| r.id == id).ok_or_else(|| "Routine not found.".to_string())?;
                 r.running_chat_id = None;
-                r.last_status = Some("stopped".into());
-                r.last_error = None;
+                if !r.runs.iter().any(|run| run.status == "running" && run.replay_of.is_some()) {
+                    r.last_status = Some("stopped".into());
+                    r.last_error = None;
+                }
                 if let Some(run) = r.runs.iter_mut().find(|x| x.status == "running") {
                     run.status = "stopped".into();
                     run.finished_at = Some(now);
@@ -1594,7 +1620,7 @@ pub fn compose_prompt_with_context(
             let Some(up) = all.iter().find(|x| x.id == *up_id && x.id != r.id) else { continue };
             let hdr = format!("[Upstream Routine Context: {} (last: {})]", up.name, up.last_status.as_deref().unwrap_or("ready"));
             let mut body = Vec::new();
-            if let Some(sum) = up.runs.first().and_then(|l| l.summary.as_deref().or(l.error.as_deref())) {
+            if let Some(sum) = up.runs.iter().find(|run| run.replay_of.is_none()).and_then(|l| l.summary.as_deref().or(l.error.as_deref())) {
                 body.push(format!("Latest run: {}", clamp_chars(sum, 500)));
             }
             let mut up_bytes = 0usize;
@@ -1682,7 +1708,7 @@ pub fn start_watcher() {
                             format!("Skipped {missed_count} missed {} (past grace window).", if missed_count == 1 { "run" } else { "runs" })
                         };
                         r.push_run(RunRecord {
-                            id: format!("run-{}", paths::random_hex(3)),
+                            id: format!("run-{}", paths::random_hex(8)),
                             started_at: next,
                             finished_at: Some(now),
                             status: "missed".into(),
@@ -2003,7 +2029,7 @@ fn abort_pending_run(
     update_routine_and_notify(root, id, |r| {
         if r.running_chat_id.as_deref() != Some(pending_tag) { return false; }
         r.running_chat_id = None;
-        record_outcome_in(r, "error", err, finished_at);
+        if trigger != "replay" { record_outcome_in(r, "error", err, finished_at); }
         r.push_run(RunRecord {
             id: run_id, started_at, finished_at: Some(finished_at), status: "error".into(),
             trigger: trigger.into(), error: Some(err.to_string()),
@@ -2018,7 +2044,7 @@ fn fail_started_run(root: &Path, id: &str, chat_id: &str, run_id: &str) {
     update_routine_and_notify(root, id, |r| {
         if r.running_chat_id.as_deref() == Some(chat_id) {
             r.running_chat_id = None;
-            record_outcome_in(r, "error", err, end);
+            if !r.runs.iter().any(|run| run.id == run_id && run.replay_of.is_some()) { record_outcome_in(r, "error", err, end); }
         }
         if let Some(run) = r.runs.iter_mut().find(|x| x.id == run_id) {
             run.status = "error".into();
@@ -2093,6 +2119,11 @@ fn dispatch_routine(id: &str, trigger: &str, extra_prompt: Option<String>) -> Re
 /// `begin` is asked right before the run does something that is not to be done twice: its command, then its AI's turn.
 /// When it says no, the routine is free again as if nothing had been.
 fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &dyn Fn() -> Result) -> Result {
+    dispatch_input(id, trigger, extra_prompt, None, begin)
+}
+
+fn dispatch_input(id: &str, trigger: &str, extra_prompt: Option<String>, replay_id: Option<String>, begin: &dyn Fn() -> Result) -> Result {
+    let replaying = replay_id.is_some();
     let now = paths::now_secs();
     let root = dir();
 
@@ -2106,6 +2137,10 @@ fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &
         }
         if r.project.as_deref().is_some_and(|p| !project_allowed(p)) {
             bail!("Routine project folder is missing or unlisted.");
+        }
+        if let Some(run) = &replay_id {
+            if r.running_chat_id.is_some() { bail!("{BUSY} running."); }
+            replay::lookup(r, run)?;
         }
         (r.running_chat_id.clone(), r.ai.clone().unwrap_or_else(paths::default_ai), r.model.clone())
     };
@@ -2122,7 +2157,7 @@ fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &
     // (it is in the middle of something, with the user or in another of its rounds: this one comes right after)
     if let Some(a) = itself.as_ref().filter(|a| a.busy() || a.queued() > 0) {
         if trigger == "webhook" { bail!("{BUSY} waiting for its Bot, which is at work."); }
-        if trigger != "manual" {
+        if trigger != "manual" && !replaying {
             // (one that runs once was switched off as it came due)
             update_routine_and_notify(&root, id, |r| { r.enabled |= matches!(r.schedule, Schedule::Once { .. }); r.next_run_at = Some(now + AFTER_THE_BOT); true });
             return Ok(());
@@ -2135,14 +2170,14 @@ fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &
             let end = Instant::now() + secs(3600);
             while (a.busy() || a.queued() > 0) && Instant::now() < end && !agents::shutting() { sleep(millis(if cfg!(test) { 20 } else { 1000 })); }
             if let Some(w) = lock(&WAITS).as_mut() { w.remove(&id); }
-            if let Err(e) = dispatch_when(&id, "manual", extra_prompt, &|| Ok(())) { eprintln!("[routines] {id} did not run after its Bot: {e}"); }
+            if let Err(e) = dispatch_input(&id, if replaying { "replay" } else { "manual" }, extra_prompt, replay_id, &|| Ok(())) { eprintln!("[routines] {id} did not run after its Bot: {e}"); }
         });
         return Ok(());
     }
     let (eff_ai, pinned_model) = itself.as_ref().map_or((eff_ai, pinned_model), |a| (a.ai(), a.model()));
     let lim_state = (trigger == "schedule").then(limits::state);
-    let (pending_tag, run_id) = (format!("pending-{}", paths::random_hex(3)), format!("run-{}", paths::random_hex(3)));
-    let (routine_copy, all_snapshot) = {
+    let (pending_tag, run_id) = (format!("pending-{}", paths::random_hex(3)), format!("run-{}", paths::random_hex(8)));
+    let (routine_copy, all_snapshot, historical) = {
         let mut st = lock(&STATE);
         ensure_loaded(&mut st, &root, now);
         let r = st.routines.iter_mut().find(|x| x.id == id).ok_or_else(|| "Routine not found.".to_string())?;
@@ -2175,8 +2210,9 @@ fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &
             notify_changed();
             return Ok(());
         }
+        let historical = replay_id.as_ref().map(|run| replay::lookup(r, run)).transpose()?;
         r.running_chat_id = Some(pending_tag.clone());
-        (r.clone(), st.routines.clone())
+        (r.clone(), st.routines.clone(), historical)
     };
 
     let begin = || begin().inspect_err(|_| {
@@ -2187,8 +2223,17 @@ fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &
         });
     });
 
+    if replaying && (routine_copy.chat_id.is_none() || routine_copy.hears() != routine_copy.chat_id) {
+        update_routine_and_notify(&root, id, |r| {
+            if r.running_chat_id.as_deref() != Some(&pending_tag) { return false; }
+            r.running_chat_id = None;
+            true
+        });
+        bail!("The original owner is no longer available for replay.");
+    }
+
     // Zero-token pre-check / script-only gate (runs off STATE lock before claiming any agent slot).
-    let pre_check_res = if let Some(cmd) = routine_copy.pre_check.as_deref() {
+    let pre_check_res = if !replaying && let Some(cmd) = routine_copy.pre_check.as_deref() {
         let cwd = routine_copy.project.as_deref().map(PathBuf::from).unwrap_or_else(paths::home_dir);
         begin()?;
         let pc = run_pre_check(cmd, &cwd);
@@ -2265,7 +2310,7 @@ fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &
 
     // Optional Hermes monitor_url HTTP change-detector gate (skips AI turn when response body is unchanged).
     let mut page_seen = None;
-    let monitor_excerpt = if let Some(url) = routine_copy.monitor_url.as_deref() {
+    let monitor_excerpt = if !replaying && let Some(url) = routine_copy.monitor_url.as_deref() {
         match run_monitor_url(url) {
             Ok((digest, excerpt)) => {
                 if trigger == "schedule" && routine_copy.page_digest.as_deref() == Some(digest.as_str()) {
@@ -2330,14 +2375,25 @@ fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &
     let ran = if itself.is_some() { Ran::Itself } else { Ran::Helper };
     let agent = itself.unwrap_or_else(|| agents::new_routine_chat(&routine_copy.name, chat_project.clone(), routine_copy.ai.clone(), routine_copy.model.clone()));
     let chat_id = agent.id.clone();
+    let wt_ref = worktree_info.as_ref().map(|(b, p)| (b.as_str(), *p));
+    let mut prompt = historical.unwrap_or_else(|| compose_prompt_with_context(&routine_copy, &all_snapshot, pre_check_res.as_ref(), wt_ref));
+    if let Some(mon) = monitor_excerpt.as_deref() { prompt.push_str("\n\n"); prompt.push_str(mon); }
+    if let Some(e) = extra_prompt.as_deref() { prompt.push_str("\n\n"); prompt.push_str(&extra_section(trigger, e)); }
+    let input = if replaying { None } else { replay::Input::capture(&routine_copy, &prompt) };
+    if let Some(profile) = routine_copy.agent_id.as_deref().and_then(crate::server_agents::get) {
+        prompt = crate::server_agents::build_agent_prompt(&profile, &routine_copy.name, &prompt, &[], None);
+    }
     let still_claimed = update_routine_and_notify(&root, id, |r| {
         if r.running_chat_id.as_deref() != Some(&pending_tag) { return false; }
         r.running_chat_id = Some(chat_id.clone());
-        r.last_chat_id = Some(chat_id.clone());
-        r.last_run_at = Some(now);
-        r.last_status = Some("running".into());
-        r.last_error = None;
+        if !replaying {
+            r.last_chat_id = Some(chat_id.clone());
+            r.last_run_at = Some(now);
+            r.last_status = Some("running".into());
+            r.last_error = None;
+        }
         r.push_run(RunRecord {
+            input, replay_of: replay_id,
             id: run_id.clone(),
             started_at: now,
             status: "running".into(),
@@ -2356,21 +2412,6 @@ fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &
     let run_chat = (ran == Ran::Helper).then(|| RunChat(chat_id.clone()));
     if let Some(scope) = routine_copy.agent_id.as_deref() {
         crate::server_hooks::register_chat_agent(&chat_id, scope);
-    }
-    let wt_ref = worktree_info.as_ref().map(|(b, p)| (b.as_str(), *p));
-    let mut prompt = compose_prompt_with_context(&routine_copy, &all_snapshot, pre_check_res.as_ref(), wt_ref);
-    // Existing schedules retain their saved instructions and scoped notes, never a standing session.
-    if let Some(profile) = routine_copy.agent_id.as_deref().and_then(crate::server_agents::get) {
-        prompt = crate::server_agents::build_agent_prompt(&profile, &routine_copy.name, &prompt, &[], None);
-    }
-    if let Some(mon) = monitor_excerpt.as_deref() {
-        prompt.push_str("\n\n");
-        prompt.push_str(mon);
-    }
-    let extra = extra_prompt.as_deref().map(|e| extra_section(trigger, e));
-    if let Some(extra) = extra.as_deref().filter(|_| routine_copy.stages.is_empty()) {
-        prompt.push_str("\n\n");
-        prompt.push_str(extra);
     }
     // Only a routine whose AI matches the chat's may hand it its model/effort; otherwise the chat's own agent
     // model (the target AI's) is used.
@@ -2391,10 +2432,10 @@ fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &
         bail!("Could not start routine turn.");
     }
 
-    let (routine_id, routine_name) = (id.to_string(), routine_copy.name.clone());
+    let (routine_id, routine_name) = (id.to_string(), if replaying { format!("Replay of {}", routine_copy.name) } else { routine_copy.name.clone() });
     let routine_agent_id = routine_copy.agent_id.clone().unwrap_or_default();
     let routine_agent_name = routine_name.clone();
-    let deliver = routine_copy.delivery_target();
+    let deliver = if replaying { routine_copy.chat_id.as_ref().map(|id| format!("chat:{id}")) } else { routine_copy.delivery_target() };
     let verify_cwd = chat_project.as_deref().map(PathBuf::from).unwrap_or_else(paths::home_dir);
     let (want_notify, max_run_mins) = (routine_copy.notify, routine_copy.max_run_minutes);
     // (the usual limit is for a chat that does one thing: a Bot's own work takes what it takes, as long as it moves)
@@ -2476,7 +2517,7 @@ fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &
                 if let Some(m) = st.model.as_deref() { stage_ask.model = Some(m.to_string()); }
                 if let Some(e) = st.effort.as_deref() { stage_ask.effort = Some(e.to_string()); }
                 let stage_started = Instant::now();
-                let mut stage_prompt = compose_stage_prompt(&routine_name, &prompt, &stages, idx, &results, extra.as_deref());
+                let mut stage_prompt = compose_stage_prompt(&routine_name, &prompt, &stages, idx, &results, None);
                 let max_attempts = st.max_retries.saturating_add(1);
                 let mut attempts = 0u8;
                 let mut stage_ok = false;
@@ -2594,7 +2635,7 @@ fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &
                 if seen.is_some() { r.last_digest = seen.clone(); }
                 if page_seen.is_some() { r.page_digest = page_seen.clone(); }
             }
-            if budget_hit {
+            if budget_hit && !replaying {
                 save_notepad_system_entry(r, "_budget_stopped_at", &format!("{}", paths::now_secs() as u64));
                 if let Some(part) = budget_partial.as_deref().nonempty() {
                     save_notepad_system_entry(r, "_budget_checkpoint", part);
@@ -2603,8 +2644,8 @@ fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &
             let end = paths::now_secs();
             if r.running_chat_id.as_deref() == Some(chat_id.as_str()) {
                 r.running_chat_id = None;
-                if record_outcome_in(r, status, &snippet, end) { gave_up = Some(r.consecutive_failures); }
-                if status == "ok" { apply_repeat_limit(r); }
+                if !replaying && record_outcome_in(r, status, &snippet, end) { gave_up = Some(r.consecutive_failures); }
+                if !replaying && status == "ok" { apply_repeat_limit(r); }
             }
             if let Some(run) = r.runs.iter_mut().find(|x| x.id == run_id) {
                 run.status = status.into();
