@@ -81,3 +81,22 @@
 .cd-l .cd-n, .cd-l .cd-s { white-space: pre; }
 /* Keep scrolling code isolated on its own composited layer above the frosted glass. */
 .cd-scroll { transform: translateZ(0); contain: paint; }
+
+/* Review comments belong to the chat, across files and snapshots. */
+.cr { border-top:1px solid var(--line); padding:14px var(--inset,16px) 18px; display:grid; gap:13px; font-size:13px; max-height:42vh; overflow:auto; flex:none }
+.cr-line,.cr-end { display:flex; align-items:center; gap:12px; min-width:0 }
+.cr-end { justify-content:flex-end }
+.cr-where { color:var(--dim); font:12px var(--mono); width:min(155px,27%); overflow-wrap:anywhere }
+.cr-text { white-space:pre-wrap; overflow-wrap:anywhere; flex:1; min-width:0 }
+.cr small,.cr summary { color:var(--dim); font-size:12px }
+.cr summary { cursor:pointer }
+.cr details .cr-line { margin-top:12px }
+.cr-edit label { display:block; overflow-wrap:anywhere }
+.cr-edit textarea { display:block; padding:10px; margin:8px 0; width:100%; box-sizing:border-box; font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:var(--r-s); resize:vertical }
+.cr [role=alert] { color:var(--bad-ink) }
+@media (max-width:620px) {
+  .cr-line { flex-wrap:wrap; gap:8px }
+  .cr-where { width:100% }
+  .cr-line .cr-text { flex-basis:60% }
+}
+@media (hover:none) { .cd-hunk .cd-hask { opacity:1 } }
