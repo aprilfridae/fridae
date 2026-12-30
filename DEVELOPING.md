@@ -3172,48 +3172,11 @@ shelf and the vault shelf leave `Roblox/Games/` out. Whether a project is a Robl
 kind the user set, else how its folder looks), the same in Python (`is_roblox`). Any other project keeps
 `<project>/.fridae/notes`.
 
-**The move** (`rbxsort.py`, `rbx skills sort --backup <app data folder>`, run by `skills::sort_at_start` on its own
-thread when the app starts, before the skill index is warmed): the old `<home>/skills/<skill>`, `<home>/notes` and
-each Roblox game's `.fridae/notes` are copied to `<app data folder>/backups/knowledge-move-<stamp>/` first (never in
-Documents), then moved into their categories (House rules merged into Knowledge's, the trash and upkeep reports into
-hidden folders, the library's decisions rewritten to the new paths, a README.txt left in each game's old folder).
-Nothing is ever written over: a clash keeps both (`<name>-2`, `<title> 2`) and is reported. Once, the app's shipped
-notes of every category but Fridae (not `_tools`, `_data`; Roblox's `LICENSE.md` as `CREDITS.md`) and its skills that
-are not `owner: app` are copied in where nothing is yet (a user's skill of the same name supersedes it) and recorded
-in `shipped.json`, so the folders match the map; those copies are never overwritten. House rules are merged by
-adding every line Knowledge's lacks under "## From the old notes folder" (`rbxsort.merged_rules`).
-
-Robustness: one move at a time (an exclusive `flock` on `<app data>/knowledge-move.lock`; a second app copy gets
-`{ran: false, busy: true}`), with the library's and the notes' own `.lock` files held throughout (touched every 2 s).
-Those lock files hold `<pid> <random token> boot=<seconds> start=<process start>` (`rbxpaths.take_lock` / `wait_lock`;
-`boot_time`, `proc_start`); a lock is removed only by the holder whose token is in it (`free_lock`). One is stale at
-once when its process has stopped, the computer has restarted since (another `boot`) or its pid now belongs to another
-process (another `start`); one whose own process still runs is never taken over however old it looks (a laptop that
-slept); one whose process cannot be told apart (an older lock without `start`) goes once it has not been touched for 5
-minutes (`LOCK_UNREFRESHED`), and one without a pid ages out. Every change is
-written to `<app data>/knowledge-move.journal` before it is made (old contents of rewritten or removed files in
-`knowledge-move.aside/`, put back by copy-then-rename); a move cut short is put back from it at the next start
-(`rbxsort.recover`), then made again. Backups are never deleted by `recover` or after a failure: a successful move
-writes `done.json` into its backup, and only those are pruned (`prune_backups`: beyond the newest 3 and older than 30
-days). One item that fails (a skill, a note, a game's file, a shipped file) is put back on the spot and left where it
-was, reported in `left` and recorded in `sorted.json` (`{path: {reason, at}}`); it is tried again at every start, with
-a backup of just the items being retried. `GET /api/skills` returns them as `left` (`categories::left`) and Setup's
-Skills area lists them with their paths. Copies go to a hidden `.fridae-move-part-<name>` and are renamed into place; a
-move to another volume is copy, check file by file, rename into place, then the source renamed aside to
-`.fridae-move-gone-<name>` and deleted. Once the copy is checked and journaled it is the truth: putting a move back
-returns the copy to the source, and a "gone" original is used only when the copy is not there. Something at the source
-again when a move is put back (writers use the old folders until the move is made) is compared with the copy
-(`_listing`): the copy goes only when they are the same, otherwise it is kept beside it under a free name ("House rules
-2.md", "skill-2") and reported in `clashes` as `kind: "put back"`. A linked skill (a link
-whose target has a `SKILL.md`) is moved as the link itself (`_Journal.relink`: the same target linked at the new
-place, then the old link removed, never followed; the journal's `link` op puts it back as a link), though the library's index still skips links as before. What the move leaves on
-purpose (dot-folders such as `.obsidian/`, folders and links without a skill) is never counted as waiting, and an old
-folder is removed only when nothing of the user's is in it (a link counts). `sort_at_start` gives it up to 6 hours,
-not the usual CLI limit. Until `sorted.json` exists, `rbxskills.user_dir`, `rbxnotes.home_notes`,
-`categories::all_notes`, `rbxnotes.game_notes` and `categories::project_notes` read the old `<home>/skills`,
-`<home>/notes` and each game's `.fridae/notes` while they are there. Its answer's `message` ("Sorted 56
-skills and 15 notes into 9 categories.") is logged and kept in the setting `knowledge_sorted` until Setup's Skills
-area has shown it once (`GET /api/skills` `sorted`, `POST {action: "sorted_seen"}`).
+**Older installations.** A previous release moved notes and skills into Knowledge. Its
+`sorted.json` marker still determines which legacy folders archive tools read. Where no move
+took place, check `<home>/skills`, `<home>/notes` and the project's `.fridae/notes`.
+Startup no longer sorts personal notes or warms a search index. Preserve these folders and
+any previous backups during the [Markdown transition](docs/memory-files.md).
 
 ## Skills for every AI
 
@@ -3227,11 +3190,15 @@ compatibility and denies its own `skill` tool).
 1. the app's own skills (`owner: app`; nothing can take their names, replace or merge them) and the skills it ships
    (the other guides): `vault/<Category>/Skills/<skill>/SKILL.md`, every category's (`rbxskills.kit_roots`);
 2. the user's library: Knowledge's category folders, `<home>/Knowledge/<Category>/Skills/<skill>` (the old flat
-   `<home>/skills/<skill>` is moved there once, `rbxsort`); the vault's skills sit in the same folders, told apart by
+   `<home>/skills/<skill>` is also supported on older installations); the vault's skills sit in the same folders, told apart by
    the vault's base record;
 3. the project's `.agents/skills`, then `.claude/skills` (for that project only).
 
 Use `rbx_skill` to search by keyword, list skills, load a named skill or read a file inside its folder.
+An explicit search scores skill names, descriptions and examples in memory. It never
+searches personal notes or creates a disk index. Named guide reads parse the selected file
+directly. The archived `knowledge-sections-index.json` and `lihfolk-vault-index.json` caches
+are left untouched.
 A load expands `${CLAUDE_SKILL_DIR}` and, for imported plugins, `${CLAUDE_PLUGIN_ROOT}` using
 `.fridae-source.json`. Built-in guides start with the Studio preface. Other skills show their name,
 origin, base directory and files. The `rbx_guide` tool also loads named guides.
@@ -3804,8 +3771,8 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
   `UI and UX/Skills/`, `Coding workflow/Skills/`, `Fridae/Skills/` (the app's own guides), `Fridae/Team/` (the
   Studio roster and expert notes) and `Fridae/Data/` (the code's own data: the Roblox API snapshot and
   `categories.json`). The build bundles all of it (`build_datas.vault_datas`), the Roblox notes included, but not
-  `Roblox/_tools/`: the one-time move copies them into `<home>/Knowledge/Roblox`, and until it has run the vault
-  shelf reads the app's own copy (`rbxvault.guides_dir`). `/Knowledge/` is git-ignored when running from source (where the home folder is the checkout).
+  `Roblox/_tools/`: `rbxvault.guides_dir` prefers bundled guides and falls back to
+  `<home>/Knowledge/Roblox`. `/Knowledge/` is git-ignored when running from source (where the home folder is the checkout).
 - `agents/` - the Claude Code tester agent (also the `tester` guide).
 - `rbxpromo/`, `promo/` - the promo maker: the Python side, and the Remotion project the engine renders with.
 - `engine/` - the promo engine when running from source (not in git).

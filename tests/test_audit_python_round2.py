@@ -346,17 +346,6 @@ class Small(Tmp):
                 t.join()
         self.assertEqual(sum(1 for r in results if r is None), 3)
 
-    def test_a_part_of_the_docs_is_made_once_by_two_searches(self):
-        import rbxvault
-        docs = rbxvault.Docs([{"shelf": "a"}, {"shelf": "b"}])
-        got = []
-        ts = [threading.Thread(target=lambda: got.append(docs.part("k", lambda d: d["shelf"] == "a"))) for _ in range(8)]
-        for t in ts:
-            t.start()
-        for t in ts:
-            t.join()
-        self.assertEqual(len({id(g) for g in got}), 1)
-
     def test_the_api_index_is_whole_when_two_searches_ask(self):
         import rbxvault
         with mock.patch.object(rbxvault, "_API", None):
