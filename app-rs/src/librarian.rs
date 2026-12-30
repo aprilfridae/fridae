@@ -64,7 +64,7 @@ pub fn parse_lookup(out: &str) -> Result<Vec<Hit>> {
 /// Run `rbx lookup` for all question parts in a single subprocess call.
 pub fn search_cli(project: &str, asked: &[String]) -> Result<Vec<Hit>> {
     let mut cmd = paths::cli(&["lookup"]);
-    cmd.env("RBXKIT_PROJECT", project).env("FRIDAE_RAG_FILE", crate::rag::endpoint_file())
+    cmd.env("RBXKIT_PROJECT", project)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.start().context("could not start the search")?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -90,7 +90,7 @@ mod tests {
 
     #[test]
     fn the_lookups_answer_gives_the_passages_it_found() {
-        let out = r#"{"parts": [{"query": "a", "via": "rag", "hits": [{"shelf": "guides", "title": "Roblox UI", "heading": "Safe area", "text": "Use the safe area."}, {"shelf": "vault", "title": "", "text": "dropped"}]}, {"query": "b", "via": "", "hits": [], "error": "OSError"}]}"#;
+        let out = r#"{"parts": [{"query": "a", "via": "keyword", "hits": [{"shelf": "guides", "title": "Roblox UI", "heading": "Safe area", "text": "Use the safe area."}, {"shelf": "vault", "title": "", "text": "dropped"}]}, {"query": "b", "via": "", "hits": [], "error": "OSError"}]}"#;
         assert_eq!(parse_lookup(out).unwrap(), vec![Hit { shelf: "guides".into(), title: "Roblox UI".into(), text: "Use the safe area.".into() }]);
         assert!(parse_lookup("Traceback").is_err());
         assert!(parse_lookup(r#"{"parts": [{"error": "x"}, {"error": "y"}]}"#).is_err());
