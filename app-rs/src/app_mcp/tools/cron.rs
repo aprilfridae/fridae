@@ -20,7 +20,8 @@ use crate::app_mcp::{
 use super::{check_ok, need, opt_bool, opt_choice, opt_int, opt_text, put_opt, text, words};
 
 pub const NAME: &str = "cronjob";
-const ACTIONS: [&str; 10] = ["list", "get", "create", "update", "pause", "resume", "run", "cancel", "remove", "note"];
+const TEMPLATES: [&str; 3] = ["ci_triage", "pr_review", "blockers"];
+const ACTIONS: [&str; 11] = ["list", "get", "create", "update", "pause", "resume", "run", "replay", "cancel", "remove", "note"];
 const PRE_CHECK_MODES: [&str; 2] = ["on_change", "on_nonzero"];
 const EFFORTS: [&str; 4] = ["low", "medium", "high", "max"];
 
@@ -28,7 +29,7 @@ pub fn defs() -> Vec<ToolDef> {
     vec![tool_def(
         NAME,
         "Manage scheduled jobs and pipelines",
-        "Universal Hermes-style scheduler and single-agent multi-stage pipeline runner (available on all platforms). Actions: list, get, create, update, pause, resume, run (with optional one-off `prompt`), cancel, remove, note (`key`, `value`: for its next runs). Schedules accept plain strings ('30m', 'every 2h', 'constantly', 'in 15m', 'weekdays at 9am', 'every monday 9am', '0 9 * * *', ISO timestamp, 'webhook' for one that another service starts, 'manual') or JSON objects. Pass `stages` to run a multi-step workflow (e.g. review -> fix -> review -> optimize -> release) sequentially under ONE single agent with optional per-stage `verify_cmd` and retries. Its result confirms it.",
+        "Universal Hermes-style scheduler and single-agent multi-stage pipeline runner (available on all platforms). Actions: list, get, create, update, pause, resume, run (with optional one-off `prompt`), replay (saved run_id from get), cancel, remove, note (`key`, `value`: for its next runs). Schedules accept plain strings ('30m', 'every 2h', 'constantly', 'in 15m', 'weekdays at 9am', 'every monday 9am', '0 9 * * *', ISO timestamp, 'webhook' for one that another service starts, 'manual') or JSON objects. Pass `stages` to run a multi-step workflow (e.g. review -> fix -> review -> optimize -> release) sequentially under ONE single agent with optional per-stage `verify_cmd` and retries. Its result confirms it.",
         schema_cronjob,
         Hints::WRITE,
         cron_access,
@@ -52,6 +53,7 @@ fn labels_cronjob(args: &Object) -> (Labels, Summary) {
         Some("update") => words("Update", "Updating", "Updated", "a job", "Updated", "job", "jobs"),
         Some("pause") => words("Pause", "Pausing", "Paused", "a job", "Paused", "job", "jobs"),
         Some("resume") => words("Resume", "Resuming", "Resumed", "a job", "Resumed", "job", "jobs"),
+        Some("replay") => words("Replay", "Replaying", "Replayed", "a job", "Started a replay", "job", "jobs"),
         Some("run") => words("Run", "Running", "Started", "a job", "Started", "job", "jobs"),
         Some("cancel") => words("Cancel", "Cancelling", "Cancelled", "a job", "Cancelled", "job", "jobs"),
         Some("note") => words("Save", "Saving", "Saved", "a note for its next run", "Saved", "note", "notes"),
@@ -99,8 +101,10 @@ fn webhook_schema() -> Value {
 fn schema_cronjob() -> Value {
     obj_schema(
         &[
-            ("action", prop_enum(&ACTIONS, "Operation: list, get, create, update, pause, resume, run, cancel, remove, or note.")),
-            ("id", prop_str("Job id or exact name (required for get, update, pause, resume, run, cancel, remove).")),
+            ("action", prop_enum(&ACTIONS, "Operation: list, get, create, update, pause, resume, run, replay, cancel, remove, or note.")),
+            ("id", prop_str("Job id or exact name (required for get, update, pause, resume, run, replay, cancel, remove).")),
+            ("run_id", prop_str("For replay only. Choose a replayable run id from get. Reuses historical event inputs. Use run for fresh data.")),
+            ("template", prop_enum(&TEMPLATES, "Optional on create. Adds a reusable CI triage, PR review or blocker report task. Use prompt to narrow its scope.")),
             ("key", prop_str_max(80, "note: what it is called, like 'last_seen'. Letters, digits, _ . and -.")),
             ("value", prop_str_max(16_000, "note: what the next runs are to know. Empty takes the note away.")),
             ("name", prop_str_max(120, "Human-friendly job name (required for create).")),
@@ -145,7 +149,15 @@ fn without(mut listing: Value, names: &[&str]) -> Value {
 }
 /// Its entry in the short list a manager on Gemini starts with.
 pub fn short(mut listing: Value) -> Value {
-    listing["description"] = json!("The scheduled jobs of your project: list, get, create (`name`, `schedule`, `prompt`), update, pause, resume, run, cancel, remove, note. schedule: '30m', 'every 2h', 'in 15m', 'weekdays at 9am', '0 9 * * *', an ISO time, 'constantly', 'webhook' (another service starts it) or 'manual'. `stages`: several steps by one agent.");
+    listing["description"] = json!("Project routines. Create with name, schedule and prompt or template. Run uses fresh data. Replay uses a saved run.");
+    let props = &mut listing["inputSchema"]["properties"];
+    for (key, hint) in [
+        ("action", "Operation."), ("id", "Routine id or exact name."),
+        ("schedule", "Manual, interval, local time, cron, constantly or webhook."),
+        ("prompt", "Task, template scope, or one-off run instructions."),
+        ("run_id", "For replay. Choose a replayable id from get."),
+        ("template", "Report preset for create."),
+    ] { props[key]["description"] = json!(hint); }
     listing["inputSchema"]["properties"]["stages"] = json!({"type": "array", "items": {"type": "object"}, "description": "Steps for one agent, in order: {name, prompt, verify_cmd?, max_retries?}."});
     without(listing, &SELDOM)
 }
@@ -156,7 +168,10 @@ pub fn at_the_door(mut listing: Value) -> Value {
     listing["inputSchema"]["properties"]["project"] = prop_str("The project's id: the `project` of the message you were sent. Always needed: you have the jobs of the projects you run.");
     listing["inputSchema"]["required"] = json!(["action", "project"]);
     listing["description"] = json!("The scheduled jobs of a project you run: work a chat in that project does at set times. list, get, create (`name`, `schedule`, `prompt`), update, pause, resume, run, cancel, remove. schedule: 'weekdays at 9am', 'every 2h', 'in 15m', '0 9 * * *', an ISO time, 'webhook' (another service starts it; the answer has its address and key, once) or 'manual'. The prompt must stand alone. What came of a run is told in the project's chat.");
-    without(listing, &[&COMMANDS[..], &["chat_id"]].concat())
+    if let Some(actions) = listing["inputSchema"]["properties"]["action"]["enum"].as_array_mut() {
+        actions.retain(|s| s != "replay");
+    }
+    without(listing, &[&COMMANDS[..], &["chat_id", "run_id", "template"]].concat())
 }
 
 /// Whose jobs a call has. A project's manager has all of its project's, and what it makes belongs there and is told in
@@ -296,8 +311,13 @@ fn told(hook: &Value, deliveries: usize) -> Value {
 
 fn run_cronjob(call: &Call, args: &Object) -> Outcome {
     let action = opt_choice(args, "action", &ACTIONS)?
-        .ok_or_else(|| invalid("Pass `action` (list, get, create, update, pause, resume, run, cancel, remove, or note)."))?;
+        .ok_or_else(|| invalid("Pass `action` (list, get, create, update, pause, resume, run, replay, cancel, remove, or note)."))?;
 
+    let template = opt_choice(args, "template", &TEMPLATES)?;
+    if template.is_some() && (call.scope.ai == crate::bots::AI || action != "create" || args.contains_key("stages") || args.get("no_agent")==Some(&Value::Bool(true))) {
+        return Err(invalid("Templates create single-agent routines without stages."));
+    }
+    if action != "replay" && args.contains_key("run_id") { return Err(invalid("Use replay with a saved run_id.")); }
     let reach = Reach::of(call, args)?;
     let job = |missing: &str| reach.job(args, missing);
     let change = |body: Value, failed: &str| {
@@ -329,6 +349,15 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
             need(args, "name", "Pass `name` to create a cronjob.")?;
             let hooked = Hooked::of(args)?;
             let mut body = sent(args)?;
+            if let Some(template) = template {
+                let task = match template.as_str() {
+                    "ci_triage" => "Inspect failed checks on open PRs in this project. Match the current head and original worker. Report the failing step, evidence link and who should act. Flag superseded failures. Leave repair dispatch to the existing CI owner.",
+                    "pr_review" => "Review the specified PR or this project's open PRs. Read each current diff and CI result. Report concrete regressions with file, line, impact and a test that would catch each. Group findings per PR.",
+                    _ => "Summarize blocked work in this project. Check Bot jobs and open PRs. List each blocker, reason, owner and next action, with links. Highlight changes since the previous report.",
+                };
+                let scope = body.text("prompt").to_owned();
+                body.set("prompt", json!(format!("{task} Report only. Do not edit, dispatch, post or merge.\n{scope}")));
+            }
             reach.sources(&mut body)?;
             let mut unless_said = |key: &str, usual: Value| { body.entry(key).or_insert(usual); };
             unless_said("schedule", json!("manual"));
@@ -376,6 +405,9 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
             Ok(out)
         }
         "note" => {
+            if crate::routines::run_by(&call.scope.chat).is_some_and(|r| r.runs.iter().any(|run| run.status == "running" && run.replay_of.is_some())) {
+                return Err(invalid("A replay cannot advance live routine notes."));
+            }
             // (in a run it is that routine's, so it need not know its id)
             let existing = match crate::routines::run_by(&call.scope.chat) { Some(r) if trim_opt_str(args, "id")?.is_none() => r, _ => job("Pass `id`: whose note it is.")? };
             check_writer(call, None)?;
@@ -388,6 +420,16 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
             let existing = job("Pass `id` (or exact name).")?;
             check_writer(call, None)?;
             change(json!({"action": "toggle", "id": existing.id, "enabled": action == "resume"}), "Could not toggle cronjob.")
+        }
+        "replay" => {
+            let existing = job("Pass the routine id and the original run_id.")?;
+            check_writer(call, None)?;
+            if reach.outside || existing.chat_id.as_deref()!=Some(&reach.chat) {
+                return Err(invalid("Replay from the routine's original owning chat."));
+            }
+            if args.contains_key("prompt") { return Err(invalid("A replay keeps the original inputs. Use run for a new prompt.")); }
+            let run = need(args, "run_id", "Select a replayable run_id from get.")?;
+            change(json!({"action":"replay","id":existing.id,"run_id":run}), "Could not replay this run.")
         }
         "run" => {
             let existing = job("Pass `id` (or exact name) to run.")?;
@@ -423,6 +465,22 @@ mod tests {
     use super::*;
     use crate::app_mcp::drop_chat;
     use crate::app_mcp::tools::testing::{answer_card, call, caller, err, ok, serial};
+
+    #[test]
+    fn routine_templates_create_normal_jobs_and_replay_needs_a_specific_run() {
+        let _g = serial();
+        let a = caller(true);
+        for (template, expected) in [("ci_triage", "original worker"), ("pr_review", "diff"), ("blockers", "blocked")] {
+            let made = ok(&call(&a, "cronjob", json!({"action":"create","name":template,"template":template,"prompt":"Only release work."})));
+            let job = &made["job"];
+            assert!(job.text("prompt").contains(expected) && job.text("prompt").contains("Only release work."), "{job}");
+            assert_eq!(job["schedule"]["kind"], "manual");
+            let result = call(&a, "cronjob", json!({"action":"replay","id":job["id"],"run_id":"absent"}));
+            let _ = err(&result);
+            assert!(crate::routines::find_by_id_or_name(job.text("id"), None).unwrap().runs.is_empty());
+        }
+        drop_chat(&a);
+    }
 
     #[test]
     fn creates_lists_pauses_updates_and_removes_hermes_style_cronjob_and_pipeline() {
