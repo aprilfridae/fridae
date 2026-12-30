@@ -33,6 +33,9 @@ pub struct Program {
     /// what the public list calls it; "" for one that the user named themselves
     pub id: String,
     pub version: String,
+    /// A successful interactive login can change accounts without changing the command or environment.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub login_generation: String,
     /// the program and its arguments. Empty until it is there
     pub run: Vec<String>,
     /// (may hold a key: never leaves the store)
@@ -62,15 +65,28 @@ pub struct Setting { pub folder: PathBuf, pub servers: Value, pub wire: Option<c
 
 /// By chat: whose session it is, which, and what it was told it is there for (hashed).
 fn sessions() -> Object { read_json(paths::private_dir().join(FILE)).and_then(|v| v.as_object().cloned()).unwrap_or_default() }
-fn remember(chat: &str, service: &str, session: Option<(&str, &str)>) {
+fn remember(chat: &str, service: &str, session: Option<(&str, &str, Option<&str>)>) {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = lock(&ONE);
     let mut all = sessions();
     all.retain(|c, _| c == chat || crate::manager::chat_there(c));
-    match session { Some((s, told)) => { all.insert(chat.into(), json!({"service": service, "session": s, "told": told})); } None => { all.remove(chat); } }
+    match session {
+        Some((s, told, scope)) => {
+            let mut saved = json!({"service": service, "session": s, "told": told});
+            if let Some(scope) = scope { saved["scope"] = json!(scope); }
+            all.insert(chat.into(), saved);
+        }
+        None => { all.remove(chat); }
+    }
     if let Err(e) = crate::task_queue::write_private_json_700(&paths::private_dir().join(FILE), &all) { eprintln!("[bots] could not save a session: {e}"); }
 }
-fn session_of(chat: &str, service: &str) -> Option<(String, String)> { sessions().get(chat).filter(|s| s["service"] == service).and_then(|s| Some((s.str("session").filter(|x| !x.is_empty())?.to_string(), s.text("told").to_string()))) }
+fn session_of(chat: &str, service: &str, scope: Option<&str>) -> Option<(String, String)> {
+    let all = sessions();
+    let s = all.get(chat)?;
+    // A legacy record has no evidence of the permissions or account it was opened with.
+    if s["service"] != service || s.str("scope") != scope { return None; }
+    Some((s.str("session").nonempty()?.to_string(), s.text("told").to_string()))
+}
 
 // ----------------------------------------------------------------------------------------------------------- processes
 
@@ -401,7 +417,7 @@ pub(super) fn turn_on(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bo
     for attempt in 0..=1 {
         if guarded && over() { return Ok(Came::Stopped); }
         let mut delivery = Delivery::Preparing;
-        let result = once(s, chat, text, over, &mut |h| { heard |= !matches!(h, Heard::Doing(_)); hear(h) }, &mut delivery);
+        let result = once(s, chat, text, over, &mut |h| { heard |= !matches!(h, Heard::Doing(_)); hear(h) }, &mut delivery, guarded);
         let Err(reason) = result else { return result };
         let retry = if guarded { delivery == Delivery::LostBeforeWrite } else {
             kept && !lock(&OPEN).as_ref().is_some_and(|all| all.contains_key(chat))
@@ -415,7 +431,7 @@ pub(super) fn turn_on(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bo
     unreachable!()
 }
 
-fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard), delivery: &mut Delivery) -> Result<Came> {
+fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard), delivery: &mut Delivery, guarded: bool) -> Result<Came> {
     let a = agents::get(chat).ok_or("That chat is not open.")?;
     let p = s.program.clone().filter(|p| !p.run.is_empty()).ok_or_else(|| format!("{} is not installed yet.", s.name))?;
     struct Works(String);
@@ -424,16 +440,22 @@ fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut
     let _works = Works(chat.to_string());
 
     let set = a.for_a_program();
-    // (other instructions, tools or another folder: a new process, in the same talk)
+    // Installed server CLIs must agree on the same context for both a live and a saved session.
     let key = paths::sha256(format!("{:?}|{:?}|{}|{}|{}|{}|{}", p.run, p.env, set.folder.display(), set.servers, set.leads, set.wire.as_ref().map_or("", |w| &w.raw), paths::sha256(&set.told)));
+    let scope = guarded.then(|| {
+        let wire = set.wire.as_ref().map(|w| (&w.url, w.manager, w.deferred));
+        paths::sha256(json!(["cli-v1", key, p.id, p.version, p.login_generation, a.program_identity(), wire]).to_string())
+    });
+    let key = scope.clone().unwrap_or(key);
     close(take(|c, o| c == chat && (o.key != key || o.service != s.id || o.live.exited())));
     let kept = lock(&OPEN).as_ref().and_then(|all| all.get(chat).cloned());
+    let mut pending = None;
     let (o, text) = match kept {
         Some(o) => (o, text.to_string()),
         None => {
             hear(Heard::Doing(format!("Starting {}", s.name)));
             let live = start(&p, &set.folder)?;
-            let had = session_of(chat, &s.id);
+            let had = session_of(chat, &s.id, scope.as_deref());
             let (session, new, _) = match open(&p, &live, &set, had.as_ref().map(|h| h.0.as_str())) {
                 Ok(v) => v,
                 Err((no, how)) => {
@@ -444,7 +466,9 @@ fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut
             let o = Arc::new(Open { service: s.id.clone(), live, session, key, names });
             lock(&OPEN).get_or_insert_with(HashMap::new).insert(chat.to_string(), o.clone());
             let what = paths::sha256(&set.told);
-            remember(chat, &s.id, Some((&o.session, &what)));
+            // A new session has no instructions until the first prompt is written.
+            if guarded && new { pending = Some(what.clone()); }
+            else { remember(chat, &s.id, Some((&o.session, &what, scope.as_deref()))); }
             // a new talk begins with what it is there for, and what was said here before
             let told = if new { format!("{}\n\n{}{text}", set.told, a.said_so_far(&s.name)) }
                 else if had.is_some_and(|h| h.1 != what) { format!("[From the app] What you are here for has changed. This holds from now on, in place of what you were told before:\n\n{}\n\n{text}", set.told) }
@@ -452,11 +476,17 @@ fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut
             (o, told)
         }
     };
-    if over() { return Ok(Came::Stopped); }
+    if over() {
+        if pending.is_some() { close(take(|c, current| c == chat && std::ptr::eq(current, o.as_ref()))); }
+        return Ok(Came::Stopped);
+    }
     let text = if set.leads { text + crate::manager::lock::REMINDER } else { text };
 
     let mut gone = false;
-    let got = run(&o, &s.name, &text, set.leads, over, hear, &mut gone, delivery);
+    let submitted = || {
+        if let Some(what) = pending { remember(chat, &s.id, Some((&o.session, &what, scope.as_deref()))); }
+    };
+    let got = run(&o, &s.name, &text, set.leads, over, hear, &mut gone, delivery, submitted);
     o.live.touch();
     // (one that ends has closed its output a moment before the system says that it ended)
     if gone || matches!(got, Err(_) | Ok(Came::Stopped)) && o.live.exited() {
@@ -466,7 +496,7 @@ fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut
 }
 
 /// `gone`: the process is of no use any more.
-fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard), gone: &mut bool, delivery: &mut Delivery) -> Result<Came> {
+fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard), gone: &mut bool, delivery: &mut Delivery, submitted: impl FnOnce()) -> Result<Came> {
     let mut lost = || { *gone = true; why(&No::Gone, name, &[], &o.live) };
     if !o.live.drain() { *delivery = Delivery::LostBeforeWrite; return Err(lost()); }
     let rx = o.live.lines();
@@ -474,6 +504,7 @@ fn run(o: &Open, name: &str, text: &str, leads: bool, over: &dyn Fn() -> bool, h
     // Even an error from the write can follow a partial or complete submission.
     *delivery = Delivery::Writing;
     o.live.write(&rpc_req(id, "session/prompt", json!({"sessionId": o.session, "prompt": [{"type": "text", "text": text}]}))).map_err(|_| lost())?;
+    submitted();
     let mut t = acp::Turn::new(&o.names, None);
     t.who = name.to_string();
     let (mut said, mut failed): (Vec<String>, Option<String>) = (Vec::new(), None);
