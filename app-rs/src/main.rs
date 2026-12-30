@@ -48,7 +48,6 @@ mod headless;
 mod helper_mirror;
 mod fridae_lock;
 mod jobs;
-mod librarian;
 mod learning;
 mod small_model;
 mod limits;

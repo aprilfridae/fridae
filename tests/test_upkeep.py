@@ -286,9 +286,6 @@ class KeywordSearchTests(UpkeepCase):
         for q in ("throw meter position HUD", "HUD throw meter safe area"):
             out = self.vault("search", query=q, shelf="yours", k=5)
             self.assertLess(out.index("[yours] Throw meter v2"), out.index("[yours] Throw meter position"), out)
-            hits = rbxvault._keyword_passages(q, ["yours"], 3, None, None)  # the Librarian's keyword lookup
-            titles = [h["title"] for h in hits]
-            self.assertLess(titles.index("Throw meter v2"), titles.index("Throw meter position"), q)
 
     def test_superseded_by_on_the_old_note_alone_is_enough(self):
         self.mine("Spawn rule", "Players spawn at the lantern shrine.", superseded_by='"Spawn rule two"')
@@ -371,11 +368,8 @@ class KeywordSearchTests(UpkeepCase):
         self.assertTrue(out.splitlines()[1].startswith("1. [vault] %s " % vt), out)
         out = self.vault("search", query=q, shelf="yours", k=5)
         self.assertIn("(replaced by My newer take)", next(l for l in out.splitlines() if "[yours] %s " % vt in l))
-        # the Librarian's lookup and the vault on its own agree
         out = self.vault("search", query=q, shelf="vault", k=3)
         self.assertNotIn("replaced by", out)
-        hits = rbxvault._keyword_passages(q, ["vault", "yours"], 3, None, None)
-        self.assertNotIn("replaced", next(h for h in hits if h["shelf"] == "vault" and h["title"] == vt)["text"])
 
     def test_a_shipped_note_mark_in_the_sidecar_leaves_a_user_note_of_that_title(self):
         self.mine("Spawn rule", "Players spawn at the lantern shrine.")
@@ -431,21 +425,6 @@ class KeywordSearchTests(UpkeepCase):
         out = self.vault("search", query="shop layout lantern stall", shelf="yours", k=6)
         self.assertIn("Lantern stall prices", out)
         self.assertIn("(replaced by Stall prices 2)", out)
-
-    def test_librarian_passages_say_it_was_replaced(self):
-        self.mine("Coin cap", "The coin cap per player is 500 coins in the shop economy.")
-        self.mine("Coin cap raised", "The coin cap per player is now 900 coins in the economy.",
-                  supersedes="Coin cap")
-        hits = rbxvault._keyword_passages("coin cap per player", ["yours"], 3, None, None)
-        titles = [h["title"] for h in hits]
-        self.assertLess(titles.index("Coin cap raised"), titles.index("Coin cap"))
-        old = next(h for h in hits if h["title"] == "Coin cap")
-        self.assertIn("replaced by 'Coin cap raised'", old["text"])
-        self.assertNotIn("replaced", hits[0]["text"])
-        [part] = rbxvault.lookup(["coin cap per player"], k=3)  # over every shelf: the replacement comes first
-        titles = [h["title"] for h in part["hits"]]
-        self.assertIn("Coin cap raised", titles)
-        self.assertNotIn("Coin cap", titles[:titles.index("Coin cap raised")])
 
 
 # ------------------------------------------------------------------ checks when a note is filed
