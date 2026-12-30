@@ -1,5 +1,4 @@
-> Fridae' copy: `INDEX.md`, `INDEX_SLIM.md`, `ROUTER.md`, `000 Home.md` and `_templates/` were removed (the
-> `rbx_vault` search replaces the index pages) and the build scripts are not bundled. See THIRD_PARTY.md.
+> Fridae' copy: `INDEX.md`, `INDEX_SLIM.md`, `ROUTER.md`, `000 Home.md` and `_templates/` were removed and the build scripts are not bundled. See THIRD_PARTY.md.
 
 # Vault tools
 

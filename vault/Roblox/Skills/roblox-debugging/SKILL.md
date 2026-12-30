@@ -16,7 +16,7 @@ A fix without a reproduction is a guess. A `task.wait` or a silent `pcall` is no
 
 ## Inputs
 
-- The LihFolk vault (1,300+ Roblox notes) is built into rbxkit: search it with the `rbx_vault` tool (`query`), read one section with `read` + `heading`, list a folder with `list`. Where this guide says the vault note `<path>` (rbx_vault), use `rbx_vault` with that note title or folder.
+- When available, read the referenced LihFolk Markdown files directly in the Roblox folder.
 - The symptom, the error text if any, and where it happens (Studio, live, which device, how often).
 
 ## Procedure
