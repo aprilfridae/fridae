@@ -267,6 +267,12 @@ pub(super) fn hear_one(seat: &str, lead: &str, j: &Job, r: &Value) {
             x.note = clamp_chars(r.text("note"), 300);
         }
         let (id, title, stood) = (x.id.clone(), x.title.clone(), x.state.clone());
+        for d in r.items("decisions").take(20) {
+            if let Ok(entry) = serde_json::from_value::<Decision>(d.clone())
+                && !entry.card.is_empty() && matches!(entry.state.as_str(), "answered" | "skipped") {
+                decided(m, &id, entry);
+            }
+        }
         for w in r.items("wrote").filter(|w| w[0].as_u64().is_some_and(|at| at > was)) { m.events_of_words(&id, &title, w[1].as_str().unwrap_or("")); }
         let you = r.uint("you") > was;
         if you || state == WORKING || restarted { m.began(&id, you); }

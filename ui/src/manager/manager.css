@@ -22,7 +22,13 @@
 .mg-t b { font-size: 13.5px; line-height: 18px; font-weight: 500; }
 .mg-t small { font-size: 12px; line-height: 16px; color: var(--dim); }
 .mg-job.is-needs small { color: var(--text); }
-.mg-job:not(:last-child) { padding-right: 42px; }
+.mg-job:has(+ .mg-dots) { padding-right: 42px; }
+.mg-filter { display: flex; padding: 2px 16px 8px; }
+.mg-pr { font-size: 12px; color: var(--dim); padding: 8px; white-space: nowrap; }
+.mg-pr:hover { color: var(--text); }
+.mg-pr:has(+ .mg-dots) { margin-right: 34px; }
+.mg-clear { color: var(--dim); margin: 0 16px 12px; font-size: 12px; }
+.mg-job:is(.is-waiting, .is-failed, .is-needs) .mg-t small { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .mg-dots { position: absolute; right: 8px; width: 26px; height: 26px; border-radius: calc(var(--r-l) - 8px); color: var(--faint); }
 .mg-dots:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
 .mg-job:is(.is-waiting, .is-done, .is-stopped, .is-failed) b { color: var(--dim); }

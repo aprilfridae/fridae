@@ -28,6 +28,39 @@ use crate::prelude::*;
 use crate::{board, bots};
 use crate::store_util::from_json_lenient;
 
+/// References only. The question and its answer remain in the worker chat.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Decision {
+    card: String,
+    state: String,
+    at: f64,
+    after: Vec<String>,
+}
+
+fn remember_decision(log: &mut Vec<Decision>, entry: Decision) {
+    log.retain(|old| old.card != entry.card);
+    log.push(entry);
+    if log.len() > 20 { log.remove(0); }
+}
+
+fn decided(m: &mut Manager, id: &str, mut entry: Decision) {
+    entry.after = m.jobs.iter().filter(|j| j.state == WAITING && j.after.iter().any(|a| a == id)).map(|j| j.id.clone()).collect();
+    if let Some(job) = m.jobs.iter_mut().find(|j| j.id == id) {
+        if job.decisions.iter().any(|old| old.card == entry.card && old.state == entry.state) { return; }
+        remember_decision(&mut job.decisions, entry);
+    }
+}
+
+pub(crate) fn decision(chat: &str, card: &str, state: &str) {
+    let entry = Decision { card: card.into(), state: state.into(), at: paths::now_secs(), after: vec![] };
+    if let Some((seat,job)) = job_of(chat) {
+        change(&seat, |m| decided(m, &job.id, entry));
+    } else if lent::is(chat) {
+        lent::decision(chat, entry);
+    }
+}
+
 const FILE: &str = "managers.json";
 const PROMPT: &str = include_str!("../text/manager.txt");
 /// What a Bot is told that does its job itself (`Manager::works`).
@@ -74,6 +107,7 @@ pub struct Job {
     pub bill: cost::Bill,
     pub attempts: attempts::Attempts,
     pub id: String,
+    pub decisions: Vec<Decision>,
     pub title: String,
     /// its chat, once it has one
     pub chat: String,
@@ -263,6 +297,7 @@ impl Manager {
             "project": self.project, "id": self.id, "role": self.role, "name": self.bot.name, "on": true, "chat": self.chat, "by": if self.by_bot() { &self.by } else { "fridae" }, "at_once": self.at_once(), "share": share_of(folder(&self.project)), "used": self.used, "works": self.works, "made": self.there && !self.bot.agent.is_empty(),
             "limits": self.costs.limits, "requests": self.costs.requests, "request": self.costs.current,
             "jobs": self.jobs.iter().map(|j| { let (state, note) = j.shown(); json!({"cost": j.bill, "id": j.id, "title": j.title, "chat": j.chat, "state": state, "note": note, "after": j.after, "verification": j.proof, "attempt": j.attempt(), "history": j.attempts.history, "lateReport": j.attempts.late, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own),
+                "checked": j.checked, "decisions": j.decisions,
                 "far": j.far.as_ref().map(|f| json!({"machine": f.machine, "name": f.name, "asleep": f.asleep}))}) }).collect::<Vec<_>>(),
             "ready": true, "there": self.bot_runs(), "asks": self.asks(), "status": self.status,
             "bot": json!({"name": self.bot.name, "state": if !self.bot_runs() { READY } else if self.bot.state.is_empty() { "new" } else { &self.bot.state }, "error": self.bot.error}),
@@ -1651,6 +1686,7 @@ pub fn overview(project: &str) -> Value {
         let link = a.as_ref().map(|a| a.name()).or_else(|| (away::is_far(j) && !j.chat.is_empty()).then(|| j.title.clone())).map(|name| crate::app_mcp::chat_link(&j.chat, &name));
         json!({
             "job": j.id, "title": j.title, "state": state, "note": note, "after": j.after, "verification": j.proof, "attempt": j.attempt(), "history": j.attempts.history, "lateReport": j.attempts.late, "own": (!j.own.is_empty()).then_some(&j.own), "chatId": j.chat, "computer": j.far.as_ref().map(|f| &f.name),
+            "checked": j.checked, "decisions": j.decisions,
             "cost": j.bill, "link": link, "working": a.as_ref().map_or(away::is_far(j) && state == WORKING, |a| a.is_working()),
             "lastWords": clamp_chars(said.trim(), 400),
         })

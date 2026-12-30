@@ -10,6 +10,9 @@ import type { Bill, Limits, RequestCost } from "./jobCost";
 export type JobState = "waiting" | "working" | "needs" | "done" | "stopped" | "failed";
 const STATES: readonly string[] = ["waiting", "working", "needs", "done", "stopped", "failed"];
 export type Job = { cost?: Bill; id: string; title: string; chat: string; state: JobState; note: string; after: string[]; at: number;
+  checked?: boolean;
+  verification?: {state:string;number?:number;url?:string;result?:string};
+  decisions?: {card:string;state:string;at:number;after:string[]}[];
   /** the Bot does it itself, and with what; else a chat does */ own?: "browser" | "mail" | "account";
   /** the computer it is done on, when that is not the Bot's own; `asleep`: that one cannot be reached now */ far?: { name: string; asleep: boolean } };
 /** What a job's chat asks the user, for the Bot's chat to show: an AI's question, a change it may only make with a yes, or a
@@ -78,6 +81,9 @@ const read = (m: string, x: any): Manager => ({
   share: String(x.share ?? nameOfProject(withM(m, String(x.project || "")))).trim().toLowerCase(), used: x.used ?? (Array.isArray(x.jobs) && x.jobs.length > 0), made: x.made ?? (x.there === true && x.bot?.state === "ready"),
   jobs: (Array.isArray(x.jobs) ? x.jobs : []).map((j: any) => ({
     cost:j.cost, id: String(j.id), title: String(j.title || "Job"), chat: chatHere(m, String(j.chat || ""), j.far), state: STATES.includes(j.state) ? j.state : "stopped", note: String(j.note || ""),
+    ...(typeof j.checked==="boolean" ? {checked:j.checked} : null),
+    ...(j.verification?.state ? {verification:j.verification} : null),
+    ...(Array.isArray(j.decisions) ? {decisions:j.decisions} : null),
     after: Array.isArray(j.after) ? j.after : [], at: Number(j.at) || 0, ...(j.own ? { own: j.own } : null),
     ...(j.far ? { far: { name: String(j.far.name || "another computer"), asleep: j.far.asleep === true } } : null),
   })),
