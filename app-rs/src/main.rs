@@ -191,6 +191,7 @@ fn app_start() -> Option<String> {
     paths::start_settings(); // the guarded settings: the copy outside the AIs' folders wins (paths::GUARDED)
     opencode::reap();
     let testing = env::var("RBXKIT_SELFTEST").ok().nonempty();
+    if testing.is_none() { memory_files::prepare_installation(); }
     agents::new_agent(None);
     agents::keep_awake();
     agents::keep_lives();

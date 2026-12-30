@@ -4806,7 +4806,9 @@ impl Agent {
             }
         }
         let sender = sender_of(&data);
-        let by_user = (kind == "user" && sender == Sender::You).then(|| data.text("text").to_string());
+        let server = cfg!(target_os = "linux") && crate::remote_host::headless();
+        let request = (kind == "user" && (sender == Sender::You || server && matches!(sender, Sender::Chat(_))))
+            .then(|| data.text("text").to_string());
         let mut ev = match data {
             Value::Object(m) => m,
             _ => Map::new(),
@@ -4859,7 +4861,10 @@ impl Agent {
         }
         // (nothing of this chat is held here: the managers are held while they look at chats)
         if matches!(kind, "question" | "appcard" | "appcard_done") { crate::manager::asks_changed(&self.id); }
-        if let Some(text) = by_user { crate::manager::user_wrote(&self.id, &text); }
+        if let Some(text) = request {
+            if server { crate::manager::handoff::request(server, &self.ai(), &self.id, &sender, &text); }
+            if sender == Sender::You { crate::manager::user_wrote(&self.id, &text); }
+        }
         let save_sync = || {
             self.save();
             if first_user {
@@ -7471,7 +7476,7 @@ impl Agent {
     }
 
     fn finish_turn_state(&self, phase: TurnPhase, roll: Option<(&str, &TurnEnd)>) -> bool {
-        let (stopped, project, given_back) = {
+        let (stopped, given_back) = {
             let mut st = self.lock();
             let unread = std::mem::take(&mut st.unread_steers);
             let given_back = !unread.is_empty();
@@ -7496,13 +7501,12 @@ impl Agent {
                 st.phase = TurnPhase::Preparing;
                 st.roll_hold = true;
             }
-            (stopped, st.project.clone(), given_back)
+            (stopped, given_back)
         };
         if given_back {
             self.show_queue();
             self.save();
         }
-        crate::codemap::after_turn(project.as_deref());
         if phase == TurnPhase::Idle {
             notify_turn_idle();
         }
@@ -10285,7 +10289,6 @@ fn mcp_servers_with(agent_id: &str, agent_name: &str, project: Option<&str>, rol
     }
     if let Some(p) = project.nonempty() {
         servers["rbxkit"]["env"]["FRIDAE_CODEMAP"] = json!(crate::codemap::dir(p).shown());
-        crate::codemap::refresh(p, true);
     }
     if no_studio {
         servers["rbxkit"]["env"]["FRIDAE_NO_STUDIO"] = json!("1");

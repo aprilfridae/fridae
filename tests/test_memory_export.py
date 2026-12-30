@@ -81,6 +81,17 @@ class ExportTests(unittest.TestCase):
             if file.is_file():
                 self.assertNotIn(b"not-in-export", file.read_bytes())
 
+    def test_legacy_studio_lessons_survive_alongside_current_notes(self):
+        old = self.work / "studio-lessons.md"
+        new = self.home / "Knowledge/studio-lessons.md"
+        self.put(old, "earlier\r\n")
+        self.put(new, "current")
+        folder = self.snapshot()
+        export.verify(folder)
+        self.assertEqual((folder / "work/studio-lessons.md").read_bytes(), b"earlier\r\n")
+        self.assertEqual((folder / "Knowledge/studio-lessons.md").read_bytes(), b"current")
+        self.assertEqual(old.read_bytes(), b"earlier\r\n")
+
     def test_repeat_tamper_and_new_revision(self):
         first = self.snapshot()
         self.assertEqual(first, self.snapshot())
@@ -110,6 +121,38 @@ class ExportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.snapshot()
         self.assertFalse(list((self.memory / "exports").glob("*/manifest.json")))
+
+    def test_unmanaged_repository_links_are_recorded_but_never_scanned(self):
+        link = self.work / "trees/external"
+        link.parent.mkdir(parents=True)
+        outside = self.base / "unmanaged"
+        self.put(outside / "branch/PROJECT.md", "outside")
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest("links unavailable")
+        folder = self.snapshot()
+        report = export.verify(folder)
+        self.assertEqual(report["pending"], [])
+        self.assertEqual(report["unmanaged_worktree_links"], [str(link)])
+        self.assertFalse(list(folder.rglob("PROJECT.md")))
+
+        # A registered project or saved chat behind the link must block migration.
+        branch = link / "branch"
+        self.put(self.home / "config.json", json.dumps({"projects": [{"path": str(branch)}]}))
+        folder = self.snapshot()
+        self.assertIn(str(link), export.verify(folder)["pending"])
+        self.assertFalse(list(folder.rglob("PROJECT.md")))
+        self.put(self.home / "config.json", '{"projects":[]}')
+        chats = self.work / "chats"
+        chats.mkdir()
+        with sqlite3.connect(chats / "chats.db") as db:
+            db.execute("CREATE TABLE chats(tree_json)")
+            db.execute("INSERT INTO chats VALUES (?)", (json.dumps({"path": str(branch)}),))
+        db.close()
+        self.assertIn(str(link), export.verify(self.snapshot())["pending"])
+        with self.assertRaises(ValueError):
+            export.prepare(self.home, self.private, self.work)
 
     def test_legacy_only_with_nested_checkout(self):
         self.db.close()
@@ -227,3 +270,52 @@ class ExportTests(unittest.TestCase):
             result = export.prepare(self.home, self.private, self.work)
         self.assertEqual(result["preferences"], "preserved")
         self.assertEqual((self.private / "USER.md").read_text(), "My own version")
+
+    def test_repeat_prepare_detects_lost_archive_bytes(self):
+        saved = export.prepare(self.home, self.private, self.work)
+        dest = self.memory / "exports" / saved["archive"]
+        entry = next((dest / "entries").glob("*.md"))
+        self.put(entry, "damaged")
+        with self.assertRaises(ValueError):
+            export.prepare(self.home, self.private, self.work)
+        self.assertFalse((self.private / "USER.md").exists())
+
+    def test_install_runs_prepare_before_restoring_chats(self):
+        src = Path(_paths.REPO) / "app-rs/src"
+        start = (src / "main.rs").read_text(encoding="utf-8").split("fn app_start()", 1)[1]
+        self.assertIn("memory_files::prepare_installation()", start)
+        self.assertLess(start.index("memory_files::prepare_installation()"), start.index("agents::new_agent("))
+        self.assertLess(start.index("memory_files::prepare_installation()"), start.index("worktree_cleanup::start_watcher()"))
+
+    def test_cli_rehearsal_uses_only_fake_home_and_reports_no_contents(self):
+        import subprocess
+        import sys
+        home = self.base / "account"
+        installed = home / "Documents/Fridae Studios"
+        self.put(installed / "Knowledge/House rules.md", "# House rules\n\n- Prefer concise replies.")
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
+                   APPDATA=str(home / "AppData/Roaming"), XDG_CONFIG_HOME=str(home / ".config"))
+        cmd = [sys.executable, str(Path(_paths.REPO) / "python/rbx.py"), "memory-export", "--installed"]
+        def invoke(*args):
+            proc = subprocess.run([*cmd, *args], env=env, capture_output=True, check=True, timeout=30)
+            self.assertNotIn(b"concise replies", proc.stdout + proc.stderr)
+            return json.loads(proc.stdout)
+        # A developer checkout shares the account directory, but cannot mark
+        # the installation ready using the checkout's unrelated source files.
+        wrong = subprocess.run([*cmd[:-1], "--prepare"], env=env, capture_output=True, timeout=30)
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertIn(b"--installed", wrong.stdout + wrong.stderr)
+        self.assertFalse(list(home.rglob("markdown-ready.json")))
+        # Exercise the installed CLI entry point with the frozen runtime flag.
+        # Strip any inherited work override so this rehearsal stays in the fake account.
+        env.pop("RBXKIT_WORK", None)
+        cli = Path(_paths.REPO) / "python/cli_main.py"
+        launch = "import runpy, sys; sys.frozen=True; sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')"
+        proc = subprocess.run([sys.executable, "-c", launch, str(cli), "--rbx", "memory-export", "--prepare"],
+                              env=env, capture_output=True, check=True, timeout=30)
+        self.assertNotIn(b"concise replies", proc.stdout + proc.stderr)
+        first = json.loads(proc.stdout)
+        self.assertEqual(first["preferences"], "created")
+        self.assertEqual(invoke("--verify", first["archive"])["pending"], 0)
+        self.assertEqual(invoke("--prepare"), first)
+        self.assertEqual(len(list(home.rglob("USER.md"))), 1)
