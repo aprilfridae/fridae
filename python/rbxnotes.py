@@ -544,7 +544,7 @@ def list_notes(scope=None, project=None):
             out.append((when or time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(p))), t, sc))
     return sorted(out, key=lambda x: x[0], reverse=True)
 
-# ------------------------------------------------------------------ rbx_vault actions
+# ------------------------------------------------------------------ legacy note actions
 def is_helper(): return bool((os.environ.get("RBXKIT_AGENT_ROLE") or "").strip()) and not rbxpaths.is_manager()
 def _flag(v): return v is True or str(v).lower() == "true"
 
@@ -569,14 +569,13 @@ def run(action, a):
             if dup := rbxupkeep.find_duplicate(a.get("text"), want, scope, project, skip=olds, exclude=updating, titled=bool(str(a.get("title") or "").strip())):
                 return rbxupkeep.duplicate_text(dup, scope, want)
         title, path = write_note(a.get("text"), a.get("title"), scope, project, replace=replace, supersedes=olds, category=a.get("category"))
-        out = "Note saved as '%s' (%s). Search finds it: rbx_vault action 'search' with shelf '%s'." % (
-            title, "this project" if scope == "game" else "everything", "game" if scope == "game" else "yours")
+        out = "Note saved as '%s' (%s)." % (title, "this project" if scope == "game" else "everything")
         if LAST_FILED.get("category"):
             out += " Filed in %s%s%s: %s." % (LAST_FILED["category"], " › " + LAST_FILED["section"] if LAST_FILED["section"] else "",
                                               " (a new category)" if LAST_FILED["made"] else "", path)
             if LAST_FILED.get("why"): out += " (%s It went where it fits best instead.)" % LAST_FILED["why"]
         if olds:
-            out += " It replaces %s: kept, marked superseded, and ranked below it in search." % ", ".join("'%s'" % t for t in olds)
+            out += " It replaces %s: kept and marked superseded." % ", ".join("'%s'" % t for t in olds)
         found = rbxupkeep.find_conflicts(a.get("text"), title, scope, project, skip=olds, exclude=path)
         return out + rbxupkeep.conflicts_text(found, title) if found else out
     if action == "notes":

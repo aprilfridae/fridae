@@ -1,4 +1,4 @@
-/* Overview screen: 3D Chats graph, 3D Knowledge map, or What Fridae knows view, plus pull-down status bar. */
+/* Project and chat graph with the pull-down status bar. */
 import { useEffect, useMemo, useRef } from "preact/hooks";
 import { api } from "../api";
 import { store, useStore, type State } from "../store";
@@ -8,10 +8,6 @@ import { projState } from "../sidebar/model";
 import { groupProjects } from "../sidebar/ProjectBar";
 import { openSetup } from "../windows";
 import { attach, tick, watch } from "./graph";
-import { ovMode, noteFind, noteFindClose } from "./mode";
-import { Knowledge, NoteFind, useNoteMap } from "./Knowledge";
-import { AboutYou } from "../settings/AboutYou";
-import { useHeadlessServers } from "../agents/servers";
 import { PullBar } from "../chat/PullBar";
 import { H } from "../chat/host";
 import { host } from "../host";
@@ -50,14 +46,13 @@ function projects(s: State) {
 }
 
 function OvBar() {
-  const nf = noteFind.use().open && ovMode.use() === "knowledge" && useNoteMap();
   const text = useStore(totals), working = useStore((s) => s.nav.view === "all" && s.chats.some((p) => p.busy)), n = skillsWaiting.use(), last = useRef("");
   const view = useStore((s) => s.nav.view), proj = useStore("projects"), machines = useStore("machines"), chats = useStore("chats"), rev = useStore("review");
   const list = useMemo(() => projects(store.get()), [view, proj, machines, chats, rev]);
   if (text) last.current = text;
   const stop = () => { for (const p of store.get().chats) if (p.busy) api("/api/stop", { agent: p.id }); };
   return (
-    <PullBar keep="ovout" what="what is going" bar="ovbar" cls="ov-fold" drawer={nf ? { w: 660, h: "fit", most: 560, fill: true, dim: true, dismiss: noteFindClose, body: <NoteFind /> } : null}>
+    <PullBar keep="ovout" what="what is going" bar="ovbar" cls="ov-fold">
       <div class="ob-head">
         <p class="sub"><span id="ap-totals">{text || last.current}</span><span id="ap-sk" hidden={!n}> · <button class="linkish" id="ap-sk-go" title="Open Settings, Skills" onClick={() => openSetup("skills")}>{plural(n, " decision waits", " decisions wait")}</button></span></p>
         <button class="pill sm" id="ap-stop-all" hidden={!working} onClick={stop}>Stop everything</button>
@@ -69,7 +64,7 @@ function OvBar() {
   );
 }
 
-function Key({ mode }: { mode: string }) {
+function Key() {
   const ref = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const esc = (ev: KeyboardEvent) => { const k = ref.current; if (k && ev.key === "Escape" && k.open) { const inside = k.contains(document.activeElement); k.open = false; if (inside) k.querySelector("summary")!.focus(); } };
@@ -77,12 +72,10 @@ function Key({ mode }: { mode: string }) {
     const offs = [listen(document, "keydown", esc), listen(document, "mousedown", away)];
     return () => offs.forEach((off) => off());
   }, []);
-  const what = mode === "knowledge" ? "What the map shows" : "What the graph shows";
+  const what = "What the graph shows";
   return (
     <details class="o-key" id="o-key" ref={ref}><summary aria-label={what} title={what}>?</summary>
-      {mode === "knowledge"
-        ? <p id="o-key-text">Each point is a note: a guide, one of your notes or a game's. A line joins two notes that link to each other.<br />The colour is the note's group; the more links a note has, the bigger it is.<br />A small ring: a note or skill fridae made. Half bright: a skill nobody has used lately.<br />Point at a note to see its name and its neighbours. Click it to read it.<br />Drag to turn, scroll to zoom, double-click to fit.</p>
-        : <p id="o-key-text">Big dot: a project. Dot: a chat, in its project's colour. Small pale dot: an expert, tied to its Lead.<br />Bright and pulsing: working. Dim: saved.<br />A faint expert is parked; a ring means its work is being checked.<br />Click a project or a chat to open it.<br />Drag to turn, scroll to zoom, double-click to fit.</p>}
+      <p id="o-key-text">Big dot: a project. Dot: a chat, in its project's colour. Small pale dot: an expert, tied to its Lead.<br />Bright and pulsing: working. Dim: saved.<br />A faint expert is parked; a ring means its work is being checked.<br />Click a project or a chat to open it.<br />Drag to turn, scroll to zoom, double-click to fit.</p>
     </details>
   );
 }
@@ -104,17 +97,10 @@ function Graph() {
 }
 
 export function Overview() {
-  const mode = ovMode.use(), { primary } = useHeadlessServers();
-  if (mode === "about") return (
-    <div class="ov"><div class="ov-about-wrap" id="ov-about-view"><div class="ov-about-inner">
-      <header class="ov-about-head"><div><h1>What fridae knows</h1><p class="sub">Personal context shared across your chats and agents.</p></div></header>
-      <div class="ov-about-col"><AboutYou machine={primary ? primary.id : ""} /></div>
-    </div></div></div>
-  );
   return (
     <div class="ov"><div class="o-graph">
-      {mode === "knowledge" ? <Knowledge key="k" /> : <Graph key="g" />}
-      <Key mode={mode} /><OvBar />
+      <Graph />
+      <Key /><OvBar />
     </div></div>
   );
 }

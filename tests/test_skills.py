@@ -648,12 +648,6 @@ class SkillsShelfTests(unittest.TestCase):
         text = self.vault.run("search", {"query": "enemies spawn too fast", "shelf": "guides"})
         self.assertNotIn("spawn-tuning", text)
 
-    def test_general_search_does_not_recommend_skills(self):
-        res = self.mcp.t_vault({"action": "search", "query": "shop menu feels flat"})
-        text = res["content"][0]["text"]
-        self.assertFalse(res["isError"], text)
-        self.assertNotIn("rbx_skill load menu-polish", text)
-
     def test_vault_search_on_the_skills_shelf_lists_skills(self):
         text = self.vault.run("search", {"query": "shop menu feels flat", "shelf": "skills"})
         self.assertIn("- menu-polish:", text)
@@ -1358,7 +1352,7 @@ class OverviewWordingTests(unittest.TestCase):
 
 class NoteDecideTests(unittest.TestCase):
     """Deciding a note decision (kind "note", made by the notes upkeep): the losing note goes to the notes folder's
-    .trash as rbx_vault 'forget' moves it; nothing is deleted."""
+    .trash as legacy notes do; nothing is deleted."""
 
     def setUp(self):
         import rbxnotes

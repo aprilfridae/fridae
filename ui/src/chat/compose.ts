@@ -472,9 +472,9 @@ export function skillsFor(project: string): Skill[] {
   const r = keptAnswer("s|" + project, "/api/skill-list?path=" + encodeURIComponent(project), (v) => (v?.skills?.length ? 60_000 : 3_000));
   return Array.isArray(r?.skills) ? r.skills : [];
 }
-export function mentionsFor(project: string): { files: string[]; notes: { title: string; path: string; category?: string }[] } {
+export function mentionsFor(project: string): { files: string[] } {
   const r = keptAnswer("m|" + project, "/api/mentions?path=" + encodeURIComponent(project), () => 20_000);
-  return { files: r?.files || [], notes: r?.notes || [] };
+  return { files: r?.files || [] };
 }
 export const projectOf = (p: any) => (p ? p.project?.path || "" : typeof H.curProj === "string" ? H.curProj : "");
 

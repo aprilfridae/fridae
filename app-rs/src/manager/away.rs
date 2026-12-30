@@ -96,7 +96,7 @@ pub(super) fn send_off(seat: &str, job: Job, lead: String) {
     let own = l.filter(|_| of_project(seat).is_some_and(|m| !m.bot_runs()));
     let like_model = own.as_ref().and_then(|a| a.model().or(a.last_ask().model));
     let into = split_qualified(&job.into).map(|(_, c)| c.to_string());
-    let p = json!({"action": "job", "job": job.id, "title": job.title, "message": brief, "chat_id": into, "project_name": projects::name_of(folder(seat)),
+    let p = json!({"allowance": cost::Allowance::for_job(seat,&job), "action": "job", "job": job.id, "title": job.title, "message": brief, "chat_id": into, "project_name": projects::name_of(folder(seat)),
         "ai": job.ai, "model": job.model, "effort": job.effort, "account": job.account, "like": own.map(|a| a.ai()), "like_model": like_model});
     let got = tell(&job, &lead, p);
     let now = change(seat, |m| {
@@ -267,10 +267,17 @@ pub(super) fn hear_one(seat: &str, lead: &str, j: &Job, r: &Value) {
             x.note = clamp_chars(r.text("note"), 300);
         }
         let (id, title, stood) = (x.id.clone(), x.title.clone(), x.state.clone());
+        for d in r.items("decisions").take(20) {
+            if let Ok(entry) = serde_json::from_value::<Decision>(d.clone())
+                && !entry.card.is_empty() && matches!(entry.state.as_str(), "answered" | "skipped") {
+                decided(m, &id, entry);
+            }
+        }
         for w in r.items("wrote").filter(|w| w[0].as_u64().is_some_and(|at| at > was)) { m.events_of_words(&id, &title, w[1].as_str().unwrap_or("")); }
         let you = r.uint("you") > was;
         if you || state == WORKING || restarted { m.began(&id, you); }
         if let Some(x) = m.jobs.iter_mut().find(|x| x.id == id) {
+            cost::remote(&mut m.costs, x, &r["cost"]);
             if let Ok(start) = serde_json::from_value(r["start"].clone()) { x.attempts.start = start; }
             x.proof = serde_json::from_value(r["verification"].clone()).ok();
             if state == WORKING && x.proof.is_some() { x.note = clamp_chars(r.text("note"), 300); }

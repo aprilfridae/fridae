@@ -874,7 +874,7 @@ fn a_manager_is_told_how_to_hand_out_and_nothing_of_doing() {
     let r = Rig::new("lock-words");
     for ai in ["claude", "chatgpt", "gemini", "cursor", "opencode"] {
         let said = lock::instructions(&r.chat, ai, Some("/work/lava"));
-        assert!(said.contains("YOU ARE THIS PROJECT'S MANAGER") && said.contains("The project's folder is /work/lava.") && said.contains("rbx_vault") && !said.contains('{'), "{said}");
+        assert!(said.contains("YOU ARE THIS PROJECT'S MANAGER") && said.contains("The project's folder is /work/lava.") && said.contains("memory_file") && !said.contains("rbx_vault") && !said.contains("USER.md") && !said.contains('{'), "{said}");
         for not in ["worktree_swarm", "execute_code", "rbx_image", "every shell command", "STATUS: CONTINUE          "] { assert!(!said.contains(not), "{ai}: {not}"); }
         assert_eq!(said.contains("You have no shell, and with it neither files nor the web"), ai == "chatgpt");
     }
@@ -1433,4 +1433,22 @@ fn missing_suite_blocks_a_code_change_and_stale_completion_cannot_replace_a_retr
     assert!(!verify::store(&first.chat, &stale, false));
     assert_eq!(r.job(&first.id).state, WORKING);
     assert_eq!(r.job(&next.id).state, WAITING);
+}
+
+#[test]
+fn recording_a_decision_links_only_affected_work_and_never_releases_it() {
+    let _s=serial();
+    let r=Rig::new("job-decisions");
+    let a=r.start("API",&[]);
+    let b=r.start("Client",&[&a.id]);
+    let c=r.start("Other",&[]);
+    decision(&a.chat,"card-one","answered");
+    decision(&a.chat,"card-one","answered");
+    let v=r.m().json();
+    let jobs=&v["jobs"];
+    assert_eq!(jobs[0]["decisions"].as_array().unwrap().len(),1);
+    assert_eq!(jobs[0]["decisions"][0]["after"],json!([b.id]));
+    assert_eq!(jobs[0]["checked"],false);
+    assert!(r.job(&c.id).decisions.is_empty());
+    assert_eq!(r.job(&b.id).state,WAITING);
 }

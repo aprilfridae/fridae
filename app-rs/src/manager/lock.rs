@@ -42,11 +42,11 @@ pub fn keep_servers(servers: &mut Value) {
 /// What a manager is told before its own instructions, in place of what a chat that does the work is told.
 const BASE: &str = include_str!("../text/manager_base.txt");
 
-/// All its instructions but the user's facts and house rules. `folder`: the project's, or its copy that the chat has.
+/// Read-only manager instructions. `folder`: the project's, or its copy that the chat has.
 pub fn instructions(chat: &str, ai: &str, folder: Option<&str>) -> String {
     let reads = match ai {
         // (it reads through its shell, and looks things up only together with that)
-        "chatgpt" => "You have no shell, and with it neither files nor the web: what you need to know of the project is in `rbx_codemap`, `rbx_vault` and the chats (`chat_read`). For anything else start a job.",
+        "chatgpt" => "You have no shell, and with it neither files nor the web: read PROJECT.md with `memory_file`. For anything else start a job.",
         _ => "You can read the project's files and look things up on the web. You have no shell and cannot write a file.",
     };
     let place = folder.map(|f| format!("The project's folder is {f}. ")).unwrap_or_default();

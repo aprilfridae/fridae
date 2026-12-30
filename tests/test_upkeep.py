@@ -590,6 +590,8 @@ class SweepTests(UpkeepCase):
         self.assertEqual(res["path"], os.path.join(self.notes, ".upkeep", "2026-11-24.md"))
         self.assertEqual(self.snapshot(), before, "the sweep never changes a note")
         text = rbxvault.read(res["path"])
+        self.assertNotIn("rbx_vault", text)
+        self.assertIn("PROJECT.md", text)
         sections = {}
         cur = None
         for line in text.splitlines():
