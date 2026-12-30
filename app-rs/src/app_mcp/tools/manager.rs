@@ -12,7 +12,7 @@ const ACTIONS: [&str; 10] = ["overview", "start", "update", "card", "answer", "s
 
 pub(super) fn definition() -> ToolDef {
     tool_def(NAME, "Project manager",
-        "The jobs of the project you manage. overview: every job, what it is at and its chat's last words, and the project's other chats. start: give a piece of work to a new chat (`title`, `message`; `after`: jobs to be finished first; `machine`: on another of the user's computers). It starts at once, or by itself when a chat is free. update: mark a job done, needs (the user must answer) or stopped, or give one that still waits a new `message`. card: read what a job asks the user. answer: answer that question (`card`, and `choice` or `message`), only with what the user already said. status: your own line under your name in the sidebar (`message`, about 25 characters; empty takes it away). take_over: an open chat of the project (`chatId`) becomes one of your jobs as it is; nothing is said in it. give_back: a job's chat is the user's own again and goes on. drop: take it off the list. works: `itself` true when the user wants one job from you that you do yourself, false when you lead. To talk to a job's chat use chat_send. You are told when a job stops: never wait or poll.",
+        "overview lists jobs, replies and other chats. start queues title and message after dependencies. update sets done, needs or stopped, or revises a waiting message. Read a card before you answer, using only the user's words. status sets or clears a short sidebar line. take_over adopts a chat silently. give_back releases it. drop removes a job. works sets whether you do the job yourself. Use chat_send for follow-up. Never poll or wait for jobs. They report back.",
         schema, Hints::WRITE, |a| if matches!(text(a, "action"), Some("overview" | "card")) { Access::Reads } else { Access::WritesThreads }, labels, run)
 }
 
@@ -24,9 +24,13 @@ fn schema() -> Value {
         ("message", prop_str_max(MOST, "start: the whole task. The chat knows nothing else. update: the new one, for a job that still waits. answer: your own words, alone or with a `choice`. status: what you are doing.")),
         ("card", prop_str("answer: the `card` that action card gave you.")),
         ("choice", prop_str("answer: the label of one of its options.")),
+        ("issueProvider", prop_str("start: optional connected tracker, github, gitlab, linear or jira. Pass issueScope and issueId too.")),
+        ("issueScope", prop_str("The connected repository, team or project key.")),
+        ("issueId", prop_str("Issue number, ID or key. Reuses the existing job for repeat deliveries.")),
+        ("issueQuery", prop_str("Optional search for a Linear or Jira issue.")),
         ("after", prop_str_arr("start: ids of jobs to be finished first.")),
         ("chatId", prop_str("start: an open chat of the project that knows the subject already. The work goes on there, not in a new chat. take_over: the chat.")),
-        ("machine", prop_str_max(80, "start: another of the user's computers, by a name from overview's `otherComputers`, when the work needs that one or the user asks. While it is off the job waits.")),
+        ("machine", prop_str_max(80, "start: use a name from overview.otherComputers only when needed or requested. Offline jobs wait.")),
         ("modelSelection", model_selection_prop()),
         ("state", prop_enum(&[DONE, NEEDS, STOPPED], "update.")),
         ("itself", prop_bool("works.")),
@@ -66,7 +70,7 @@ fn run(call: &Call, args: &Object) -> Outcome {
                 Some(_) => return Err(invalid("`after` takes job ids.")),
             };
             let (ai, model, effort, account) = selection_arg(args)?;
-            let j = manager::start(&m.seat(), manager::Start { title, message, after, chat: opt_text(args, "chatId")?.unwrap_or_default(), ai, model, effort, account, machine: opt_text(args, "machine")?.unwrap_or_default() }).map_err(invalid)?;
+            let j = manager::source::linked(&m.seat(), manager::Start { title, message, after, chat: opt_text(args, "chatId")?.unwrap_or_default(), ai, model, effort, account, machine: opt_text(args, "machine")?.unwrap_or_default() }, text(args,"issueProvider").unwrap_or(""), text(args,"issueScope").unwrap_or(""), text(args,"issueId").unwrap_or(""), text(args,"issueQuery").unwrap_or("")).map_err(invalid)?;
             if !j.chat.is_empty() { call.links(vec![chat_chip(&j.chat, &j.title)]); }
             Ok(json!({"job": j.id, "title": j.title, "state": j.state, "note": j.waits_for(), "computer": j.on(), "chatId": j.chat, "link": (!j.chat.is_empty()).then(|| crate::app_mcp::chat_link(&j.chat, &j.title))}))
         }
