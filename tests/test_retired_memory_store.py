@@ -22,3 +22,12 @@ class RetiredMemoryStore(unittest.TestCase):
             code = path.read_text(encoding="utf-8")
             for endpoint in ('"/api/memory', '"/api/about-you', '"/api/notes?'):
                 self.assertNotIn(endpoint, code, str(path))
+
+    def test_old_receipts_cannot_activate_pending_proposals(self):
+        server = (ROOT / "app-rs/src/server.rs").read_text(encoding="utf-8")
+        receipt = (ROOT / "ui/src/chat/Learned.tsx").read_text(encoding="utf-8")
+        for route in ("pending", "decide"):
+            self.assertNotIn(f'"/api/learning/{route}" =>', server)
+            self.assertNotIn(f'"/api/learning/{route}"', receipt)
+        for code in (server, receipt):
+            self.assertIn('"/api/learning/item-undo"', code)

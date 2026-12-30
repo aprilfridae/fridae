@@ -655,10 +655,6 @@ fn learning_get(path: &str, url: &str) -> Option<Value> {
         }
         "/api/skills/cleanup" => crate::skill_usage::summary(),
         "/api/cleanup/scan" => crate::cleanup::api_scan(),
-        "/api/learning/pending" => match learning_cli(&["learn", "pending", "--json"], None) {
-            Some(v @ Value::Array(_)) => json!({"ok": true, "items": v}),
-            _ => json!({"ok": false, "items": [], "error": "What waits for your OK could not be read."}),
-        },
         "/api/hooks" => crate::server_hooks::list_json(),
         "/api/marketplace" => {
             let (q, cat) = (rc::query_param(url, "q").map(|s| rc::unescape_url(s, true)), rc::query_param(url, "category").map(|s| rc::unescape_url(s, true)));
@@ -768,17 +764,6 @@ fn learning_post(path: &str, body: &Value) -> Option<Value> {
                     json!({"ok": true, "now": true, "source": true})
                 }
             }
-        }
-        "/api/learning/decide" => {
-            let (id, action) = (body.text("id"), body.text("action"));
-            if !learning_entry_id_ok(id) || !matches!(action, "save" | "skip") {
-                return Some(json!({"ok": false, "why": "Nothing waits under that id."}));
-            }
-            let out = learning_cli(&["learn", "decide", id, action, "--json"], None).unwrap_or_else(|| json!({"ok": false, "why": "It could not be saved."}));
-            if out["ok"] == true {
-                learning_item_put(body, id, out.str("status").unwrap_or(if action == "save" { "saved" } else { "rejected" }), json!({"entry": out["entry"], "path": out["path"]}));
-            }
-            out
         }
         "/api/learning/item-undo" => {
             let entry = body.text("entry");
@@ -2279,7 +2264,7 @@ mod tests {
 
     #[test]
     fn old_memory_clients_cannot_query_or_change_archived_notes() {
-        for path in ["/api/memory", "/api/memory/sync", "/api/about-you", "/api/notes"] {
+        for path in ["/api/memory", "/api/memory/sync", "/api/about-you", "/api/notes", "/api/learning/pending", "/api/learning/decide"] {
             assert_eq!(get(path, path).status_code().0, 404, "{path}");
             assert_eq!(post(path, json!({"action":"delete","id":"rule/global"})).status_code().0, 404, "{path}");
         }
