@@ -3,12 +3,12 @@
 
 use crate::prelude::*;
 
-/// Where every project's map lives: beside the knowledge index's folder.
+/// Each project’s map lives in the app data folder.
 pub fn root() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("codemap");
     #[allow(unreachable_code)]
-    crate::rag::dir().parent().map(Path::to_path_buf).unwrap_or_default().join("codemap")
+    paths::data_folder("codemap")
 }
 
 /// A project's path as one key: no trailing separator; on a disk that ignores case, in one case.

@@ -2,7 +2,7 @@
 //! Optional local text-to-speech with Caramel-2 (https://github.com/naklecha/caramel-2, Apache 2.0 by Cloudy):
 //! `rbx tts` runs Caramel-2 locally on Apple Silicon (MLX), NVIDIA GPU (MLX-CUDA / PyTorch), or CPU
 //! (PyTorch). Weights (~2.4 GB) and an isolated runtime live under `<app_data>/tts/caramel-2/` beside
-//! `stt/` and `rag/`, so nothing is installed system-wide and speech never leaves this computer.
+//! `stt/`, so nothing is installed system-wide and speech never leaves this computer.
 
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
@@ -338,12 +338,12 @@ const KEY_TONE: &str = "tts_tone";
 const KEY_BEST_OF: &str = "tts_best_of";
 const KEY_SPEAK_REPLIES: &str = "tts_speak_replies";
 
-/// The TTS folder beside `stt/` and `rag/`.
+/// The TTS folder beside `stt/`.
 pub fn dir() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("tts");
     #[allow(unreachable_code)]
-    crate::rag::dir().parent().map(Path::to_path_buf).unwrap_or_default().join("tts")
+    paths::data_folder("tts")
 }
 
 pub fn weights_present() -> bool {

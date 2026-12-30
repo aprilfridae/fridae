@@ -20,7 +20,7 @@ You need:
 
 Then unzip this folder somewhere permanent and double-click **`install/install.bat`**
 (or run `python python/install.py`). It installs the required Python libraries
-(`numpy`, `pillow`, `opencv-python`, `fastembed`, `graphifyy`), finds
+(`numpy`, `pillow`, `opencv-python`, `graphifyy`), finds
 Blender, and connects rbxkit to the agents it finds on your computer. Restart
 your agent afterwards.
 
@@ -184,8 +184,7 @@ Where things live:
     the same, so nothing redraws. In the app, Studio's `pgrep` is kept 60 s (`plugin.rs`), the request watchers
     (`team.rs`, `promo.rs`, `studio_undo.rs`, `studio_watch.rs`) look every 0.7 s only while a chat works and every
     2.5 s otherwise (`agents::watch_nap`), `studio_watch` reads only the projects' paths (`projects::paths`), a
-    failing usage-limit probe backs off (30 s doubling to 5 min) and the search helper's model check reads a note
-    (`rbxrag/models.py` `.present/`) instead of loading fastembed each time.
+    failing usage-limit probe backs off (30 s doubling to 5 min).
   - `remote/`: the user's other computers. `route.ts` (a chat there is `<machine>~<id>`, a project `<machine>~<path>`,
     its chats of no project `<machine>~`; `api()` sends a call naming one to `/m/<machine>/...` with the bare id and
     puts the prefix back on the answer and on that computer's events), `remote.ts` (the paired computers, one
@@ -2912,7 +2911,7 @@ been still for twenty seconds (`quiet`). Six of them on a page where nothing hap
 Spec: `docs/superpowers/specs/2026-12-02-learning-loop-design.md`. What Fridae learns from the user's chats, checked
 before it is kept, recorded so it can be undone. The user-facing summary is README's "Fridae learns with you".
 
-**Settings** (guarded in `paths::GUARDED` like `rag_mode`, so no AI can change them): `learning` ("on" | "off"),
+**Settings** (guarded in `paths::GUARDED`, so no AI can change them): `learning` ("on" | "off"),
 `learning_save` ("now" | "ask"), `learning_models` (`{ai: model}`, empty = that AI's smaller model), `skills_cleanup`,
 `skills_merge` ("on" | "off") and `vault_mode`.
 
@@ -3161,8 +3160,7 @@ Every project on this computer has a map of its code, which every chat asks befo
 (`rbx_codemap`), and which Overview > Chats draws around the project. It is built by Graphify (THIRD_PARTY.md) from the
 code alone: no AI, no tokens, about two seconds for a game of 40 scripts.
 
-- **Where it lives** (`codemap.rs`): `<app data>/codemap/<FNV-1a of the project's path>/` beside the knowledge index's
-  folder, never in the project; agents' file tools may not write it (`paths::app_protected`). `shadow/` is the copy of
+- **Where it lives** (`codemap.rs`): `<app data>/codemap/<FNV-1a of the project's path>/`, never in the project; agents' file tools may not write it (`paths::app_protected`). `shadow/` is the copy of
   the project's code and notes Graphify reads (the art, promo, store_art, work, node_modules, Packages, build and dot
   folders left out; 3,000 files and 512 KB a file at most), `out/` is Graphify's own (`graph.json`, `GRAPH_REPORT.md`,
   its cache and manifest), `files.json` the slim map Overview draws (the 140 best-connected files, the remotes and the
@@ -3309,15 +3307,13 @@ compatibility and denies its own `skill` tool).
    the vault's base record;
 3. the project's `.agents/skills`, then `.claude/skills` (for that project only).
 
-`rbx_skill` (every AI): `search` (the index service's `skills` shelf, one entry per skill: name, description,
-examples; keyword search when the service is off), `list`, `load` (SKILL.md with `${CLAUDE_SKILL_DIR}` and, for an
-imported plugin skill, `${CLAUDE_PLUGIN_ROOT}` filled in from its `.fridae-source.json`, its folder and files; only
-the app's own guides open with the Roblox Studio `PREFACE`, every other skill with `rbxskills.load_head`'s neutral
-name, origin, base directory and files), `read` (one file inside the skill's folder). `rbx_guide` is an alias of
-`load`. `rbx_vault` hits point at skills ("load with rbx_skill").
+Use `rbx_skill` to search by keyword, list skills, load a named skill or read a file inside its folder.
+A load expands `${CLAUDE_SKILL_DIR}` and, for imported plugins, `${CLAUDE_PLUGIN_ROOT}` using
+`.fridae-source.json`. Built-in guides start with the Studio preface. Other skills show their name,
+origin, base directory and files. The `rbx_guide` tool also loads named guides.
 
 **Import, never a second library** (`import_external`, run by `index` and the CLI's `catalog` at most once a minute,
-under `<library>/.lock`; the app's catalog call on a turn passes `--no-import`, so a turn never waits on an import). The sources are only ever read: Claude Code's `~/.claude/skills` and enabled plugins
+under `<library>/.lock`; explicit lists can pass `--no-import`). The sources are only ever read: Claude Code's `~/.claude/skills` and enabled plugins
 (`installed_plugins.json`), what the Claude apps synced for every account (`~/.claude/plugins/synced/...`,
 `~/.claude/skills/synced/...`), `~/.agents/skills`, `~/.codex/skills`, `~/.cursor/skills`,
 `~/.config/opencode/skill(s)`, `~/.gemini/skills`. Each skill is copied into the user's library once, with its link in
@@ -3334,8 +3330,7 @@ the first import added 56 skills and opened 8 decisions in 1.3 s.
 **Overlaps become decisions.** A newcomer whose `similar()` to a library skill is at least `OVERLAP` waits in
 `<library>/.incoming` and opens a decision (`<library>/.decisions.json`). `similar()` is the larger of the names'
 likeness (same name 1.0, else the share of name words) and the keyword cosine (IDF over the library) of the two
-summaries. It does not ask the index service: `/query` scores are fused ranks (at most 2/61 with RRF k=60), never a
-likeness. `OVERLAP = 0.60`, from the real import: the true overlaps scored 1.0 (the six roblox-dev plugin guides
+summaries. `OVERLAP = 0.60`, from the real import: the true overlaps scored 1.0 (the six roblox-dev plugin guides
 against the shipped ones) and 0.71 / 0.68 (writing-skills against skill-creator, runpodctl against runpod-mcp); the
 closest pairs that are not duplicates scored 0.546 (ux-validate, insight-synthesizer), 0.533, 0.532
 (subagent-driven-development, executing-plans) and many 0.50s that share one of two name words (design-review and
@@ -3354,79 +3349,11 @@ design). 0.55 sat 0.004 above the first of those.
   Both texts are masked and framed as material, not instructions. The recommendation carries a hash of both sides;
   a merge is refused once either side changed since ("check them again").
 
-**Pinned core plus suggestions.** Every agent's instructions carry a `## Skills` part (`rbx skills catalog --kind`,
-`skills::catalog`, kept until a watched folder changes or for ten minutes; `--no-import`): one line per pinned skill that fits the
-project's kind (`rbxskills.CORE`: brainstorming, systematic-debugging, test-driven-development,
-verification-before-completion, writing-plans, ui-ux-pro-max; for games also workflow, playtest, ui-design,
-game-bible, game-design, critic; or `core: true`), then "Other skills: search with rbx_skill..." and, for Claude, "When
-a Fridae skill (rbx_skill) and a Claude Code skill cover the same thing, use the Fridae one." Claude's leaves out the
-unchanged imports of skills Claude Code lists itself. Measured (tokens by the Light model's tokenizer):
+**Manual skill lookup.** The app asks for skill names on demand. It no longer scans libraries at launch,
+inserts catalogs or recommendations into messages, runs a vector service, or downloads search models.
+Previous index files remain on disk for rollback. Speech and code maps keep their own data folders.
 
-| AI | before (fb64721: every skill) | after, game | after, plain |
-|---|---|---|---|
-| Claude | 1,198 tokens (4,577 chars) | 398 (1,556) | 116 (460) |
-| Gemini, Cursor, OpenCode, Codex | 3,210 tokens (12,821 chars) | 713 (2,867) | 431 (1,772) |
-
-For each message of the user's, `skills::suggest_for` adds at most three more as one line on the turn text sent to the
-AI (never the stored message, never on a resend, a carry-on or a wake message): `[Skills that may fit: a (why), b
-(why)]`, the why being the message's own words the skill holds. It never waits: the index (`rbx skills index --json`)
-is cached and made behind (`skills::warm`: started when the server starts and when a chat is made, reopened or given a
-project); a message that finds none goes without.
-- The gate: fewer than 3 content words (no stopwords; no word of two letters or less except ui, ux, 2d, 3d, ai, db,
-  qa, ci) gets nothing, so "looks good, run it" never gets a suggestion.
-- The index service (`POST /suggest`, 300 ms): skills ranked by the dense cosine of the message against each skill's
-  summary, nothing else. Kept: cosine >= `SUGGEST_MIN` and within `SUGGEST_REL` of the best.
-- Without the service, the keywords in Rust: the IDF-weighted share of the message's words a skill holds, from at
-  least `KEYWORD_WORDS` held words, >= `KEYWORD_MIN` and within `KEYWORD_REL` of the best. Light stems (one stem for
-  shape/shapes/shaping/shaped) on both sides.
-- Pinned skills, skills loaded in the chat (an `rbx_skill load` or `rbx_guide` call that did not fail) and, for
-  Claude, Claude Code's own are dropped before the best three are taken.
-
-Thresholds, chosen 2026-11-24 with `tests/skills_bench.py` on 40 messages (34 asking for skill-shaped work, 6 short
-follow-ups) over this Mac's 114-skill library. The aim was the lowest floor with under one off-target suggestion in
-three turns and no follow-up suggested. Off-target is by the cases' labels, which are strict (new-system for "build
-the round based pvp mode", or finishing-a-development-branch for "go over this PR before I merge", count as wrong).
-
-| path | thresholds | hit (top 3) | shown a turn | off-target a turn | follow-ups | per message |
-|---|---|---|---|---|---|---|
-| dense, Light (bge-small-en-v1.5) | min 0.60, rel 0.02 | 23/34 | 1.44 | 0.71 | 0/6 | about 4 ms |
-| dense, Light, before (Task 6) | min 0.60, rel 0.04 | 23/34 | 1.74 | 0.91 | 0/6 | |
-| keyword | min 0.30, rel 0.10, 3 words | 7/34 | 0.47 | 0.26 | 0/6 | 0.25 ms |
-| keyword, before | min 0.35, rel 0.04, 2 words | 4/34 | 0.26 | 0.15 | 1/6 | |
-
-- Dense: no floor meets the aim with useful hits (0.67 does, at 9/34); precision hardly moves with the floor (about
-  half the shown skills are wanted at every floor), so the floor only trades how many show. 0.59 lets a follow-up
-  through. Narrowing the band from 0.04 to 0.02 cut off-target by a fifth for the same hits, so that is the trade-off
-  kept. Heavy (Ollama's mxbai-embed-large) is **unmeasured**: Ollama is never installed where the bench runs, so it
-  uses Light's values (`skills::THRESHOLDS`).
-- Keyword: two held words let "fix that typo in the header" through at every useful floor; three held words and a
-  0.30 floor meet the aim. It is a fallback for when the service is off: 7/34.
-- 3 of the 34 want only pinned skills (already in the instructions), so 31 is the most suggestions can hit.
-- Misses come mostly from thin descriptions (systematic-debugging never mentions browsers or buttons; skill-creator
-  never says "checklist"): richer examples in phase 2's starter library are the lever.
-
-**Notes upkeep** (`rbxupkeep`): near-duplicate and contradicting notes in the user's own notes become decisions in the
-same store (`rbx upkeep --decisions`), with the same recommender and cards. It runs once a week while the app is open
-and idle (`skills::upkeep_watch`) and from Setup › Skills ("Check notes now"); at most 20 note decisions are open at a
-time. Keep, replace and merge move notes to the notes `.trash`, never delete them.
-
-**Known limits.**
-- Recommendations come only from the OpenCode plan or, when Claude is the default AI, Claude's cheapest model. With a
-  Gemini, Cursor or Codex default and no OpenCode plan, a decision shows both sides with no recommendation.
-- Heavy's suggestion thresholds are Light's, unmeasured (above).
-- The index is made behind from launch (`skills::warm`), which takes a few seconds (longer when the first import of
-  the day runs); a message sent before it is ready goes without suggestions.
-- A decision card has no "Put back" yet, and shows neither each side's last change nor how often each was loaded
-  (phase 2).
-
-**The quick check:** `.venv/bin/python tests/skills_bench.py --models <folder holding BAAI/bge-small-en-v1.5>`
-(about 10 seconds, plus a Rust test build the first time). It imports this Mac's skills into a scratch library
-(reading the real folders only), ranks with the real `Engine.suggest` and runs the Rust half
-(`skills::tests::skills_bench`, ignored by default) so both paths are the shipped code. Cases:
-`tests/skills_bench_cases.json`.
-
-Tests: `python3 -m unittest tests.test_skills tests.test_upkeep tests.test_rag_engine tests.test_rag_serve`;
-`cargo test skills::`.
+Test with `python3 -m unittest discover -s tests` and `cargo test skills::`.
 
 **The Fridae vault: getting and sharing skills.** The vault is a public GitHub repository, `aprilfridae/fridae-vault` (`paths::VAULT_REPO`), that holds skills people
 made and the maintainer reviewed. Nothing in it reaches a computer until the person presses Download or Check for
@@ -3925,7 +3852,7 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
 ## Folders
 
 - `app-rs/` - the window and server (Rust), including `user_theme.rs` (live-reloaded user CSS from `~/.config/fridae` / `%APPDATA%\Fridae`, `SIGUSR2` reload, transparent WebView and Linux frameless settings) and `tray.rs` (system tray / menu-bar background mode). `ui/` - the page it shows (`ui/src`, bundled into `ui/app.js` by `ui/build.py`).
-- `python/` - the Python tools: `rbx.py` and the `rbx*.py` files, `rbxpromo/`, `rbxrag/`, `cli_main.py` (what the
+- `python/` - the Python tools: `rbx.py` and the `rbx*.py` files, `rbxpromo/`, `cli_main.py` (what the
   packaged `fridae-cli` runs), `install.py` (the from-source installer, also read by `rbxskills`) and `routing.txt`.
   From source, `rbxpaths.SRC` is this folder and `rbxpaths.KIT` the repo's top folder; packaged, both are the bundle.
 - `packaging/` - the builds: `build_app.py` and `build_exe.bat` (Windows), `build_mac.py`, `build_linux.py`,

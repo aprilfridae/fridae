@@ -21,8 +21,7 @@ CORE = (
     "brainstorming", "systematic-debugging", "test-driven-development", "verification-before-completion",
     "writing-plans", "ui-ux-pro-max", "workflow", "playtest", "ui-design", "game-bible", "game-design", "critic",
 )
-OTHER_SKILLS = ("Other skills: search with rbx_skill (action search) when a task needs know-how you do not have; the "
-                "app also suggests matching skills on your messages.")
+OTHER_SKILLS = "Search for a skill on request with rbx_skill (action search)."
 CLAUDE_PREFERS = "When a Fridae skill (rbx_skill) and a Claude Code skill cover the same thing, use the Fridae one."
 LOAD_TAIL = ("\n\n---\nPaths in this skill are relative to its base directory. Read its files with rbx_skill action "
              "'read' (name, path) or your own file tools, and run its scripts from a shell by their full path.")
@@ -436,24 +435,9 @@ def keyword_search(q, kind="", k=5, project=None):
     return [h for _, h in out[:k]]
 
 def search(q, kind="", k=5, project=None):
-    import rbxvault
     q, kind = (q or "").strip(), kind if kind in ("game", "plain") else ""
     if not q:
         return []
-    if end := rbxvault.rag_endpoint():
-        try:
-            hits, lib = rbxvault._rag_hits(end, q, ["skills"], max(k * 3, 10)), {s["id"].casefold(): s for s in library(project)}
-            terms, out, seen = rbxvault.pquery_terms(q), [], set()
-            for h in hits or []:
-                s = lib.get(str(h.get("title") or "").casefold()) if isinstance(h, dict) and h.get("shelf") == "skills" else None
-                if s is not None and s["id"] not in seen and _fits(s, kind):
-                    seen.add(s["id"])
-                    out.append({"id": s["id"], "description": s["description"], "why": _why(s, terms),
-                                "score": round(float(h.get("score") or 0), 4)})
-            if out:
-                return out[:k]
-        except Exception as e:
-            rbxvault._close_quietly(e)
     return keyword_search(q, kind, k, project)
 
 def pointer(h):
@@ -1361,8 +1345,9 @@ def native_ids(project=None, config=None, _lib=None):
             out.add(sid)
     return out
 
-def index(project=None, config=None):
-    maybe_import()
+def index(project=None, config=None, do_import=True):
+    if do_import:
+        maybe_import()
     every = library(project)
     native = native_ids(project, config, _lib=every)
     return [dict({k: s[k] for k in INDEX_FIELDS}, claude_native=s["id"].casefold() in native, pinned=pinned(s))
@@ -1377,7 +1362,7 @@ def register(sub):
     for flag, kw in (("--ai", {"default": "", "help": "catalog: target AI"}), ("--project", {"default": "", "help": "project folder"}),
                      ("--claude-config", {"default": "", "help": "catalog, index: Claude config folder"}),
                      ("--kind", {"default": "", "choices": ["", "game", "plain"], "help": "catalog: project kind"}),
-                     ("--no-import", {"action": "store_true", "help": "catalog: skip external import"}),
+                     ("--no-import", {"action": "store_true", "help": "catalog, index: skip external import"}),
                      ("--json", {"action": "store_true", "help": "pending, decide: answer in JSON"}),
                      ("--merged-file", {"default": "", "help": "decide merge: merged SKILL.md"}),
                      ("--json-file", {"default": "", "help": "decide advise: recommendation JSON"})):
@@ -1414,7 +1399,7 @@ def _answer(a):
             "\n".join("%s: %s / %s (%s)" % (d["id"], d["a"], d["b"], d.get("reason", "")) for d in items)
             or "No skill decisions are waiting.")
     if a.action == "index":
-        return json.dumps(index(project, a.claude_config or None), ensure_ascii=False)
+        return json.dumps(index(project, a.claude_config or None, not a.no_import), ensure_ascii=False)
     if a.action == "batch":  # several of the above in one go: their arguments in, their answers out, both as JSON lists
         return json.dumps([_answer(_parser().parse_args(["skills", *asked])) for asked in json.load(sys.stdin)], ensure_ascii=False)
     return _decide_cli(a)
