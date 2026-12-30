@@ -3,7 +3,7 @@ import { shortsEnabled } from "../promos/model";
 import { Listen } from "../promos/VoiceControls";
 import { replyText } from "../promos/voice";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { api, withToken } from "../api";
+import { api, reqId, withToken } from "../api";
 import { zoom } from "../review/zoom";
 import { Waiting } from "../review/Waiting";
 import { pressAt, signInView } from "../ai";
@@ -16,7 +16,7 @@ import { canSteer } from "./busySend";
 import { revealRow } from "./Timeline";
 import { askNight, loadOlder, drop, fresh, frontCard, nightOpen, paintNightTag, partChanged, tlOf, toLatest, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
 import { Coffee, errorCopy } from "../ui/Coffee";
-import { togglePop } from "./compose";
+import { sendOpts, togglePop } from "./compose";
 import { fileCard, md, voiceCard } from "./md";
 import { patchStreamingProse, resetStreamingProse } from "./streamMd";
 import { wireHtmlPreviews } from "./htmlPreview";
@@ -28,7 +28,9 @@ import { StartCard } from "./StartCard";
 import { AppCard } from "./AppCard";
 import { Question } from "./Question";
 import { SecretCard } from "./SecretCard";
-import { counted, known, openLink, wireChips, type Link } from "./appTools";
+import { legacyGrok } from "./grok";
+import { GrokCard, Pages, RecentCards } from "./GrokCard";
+import { counted, known, openLink, openPage, wireChips, type Link } from "./appTools";
 import { compactWords } from "./compact";
 import { SHRINK } from "./Context";
 import { BUSY_MS, Pace } from "../motion";
@@ -296,7 +298,15 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
   switch (pt.k) {
     case "thinking": return <ThinkingBlock pt={pt} />;
     case "steps": return null;
-    case "prose": return String(pt.text || "").trim() ? <Prose pt={pt} from={p.id || ""} v={pt.v} streaming={!!pt.streaming} /> : null;
+    case "prose": return String(pt.text || "").trim() ? <>
+      <Prose pt={pt} from={p.id || ""} v={pt.v} streaming={!!pt.streaming} />
+      {!pt.streaming && legacyGrok(pt.text) && <RecentCards load={() => api("/api/grok-cards", { agent: p.id })} open={openPage} />}
+      {!pt.streaming && pt.text.includes("https://cursor.com/canvas/") && <Pages text={pt.text} open={openPage} />}
+    </> : null;
+    case "grok": return <GrokCard card={pt.card} text={pt.text} open={openPage} send={async text => {
+      const result = await api("/api/send", { agent: p.id, grok_agent: pt.card.agent, text, ...sendOpts(p), attachments: [], client_request_id: reqId() });
+      return !!result?.ok;
+    }} />;
     case "appcard": { const Card = pt.private ? SecretCard : AppCard; return <Card pt={pt} chat={p.id} waiting={!pt.said && !pt.shut && frontCard(p) !== pt} />; }
     case "question": return <Question pt={pt} p={p} waiting={pt.state === "open" && frontCard(p) !== pt} />;
     case "apptool": return <AppTool pt={pt} from={p.id || ""} />;

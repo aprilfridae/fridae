@@ -19,6 +19,7 @@ pub mod grok;
 pub mod muse;
 pub mod road;
 mod shelf;
+mod widgets;
 #[cfg(test)]
 pub(crate) mod tests;
 

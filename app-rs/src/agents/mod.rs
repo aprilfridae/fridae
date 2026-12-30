@@ -4739,7 +4739,7 @@ impl Agent {
         self.put_then("done", json!({}), take_held)
     }
 
-    fn hide_secrets(&self, data: &mut Value) {
+    pub(crate) fn hide_secrets(&self, data: &mut Value) {
         let parent = self.lock().parent.clone();
         crate::app_mcp::secrets::hide(&self.id, parent.as_deref(), data);
     }
@@ -7916,7 +7916,10 @@ impl Agent {
             let mut t = TurnEnd { result_said: true, ..Default::default() };
             // (a Bot that is spoken to directly says things one by one: each is shown when it comes)
             let got = crate::bots::turn(&seat, &me.id, &text, || { let st = me.lock(); st.stopped || st.closed || shutting() }, |h| match h {
-                crate::bots::grok::Heard::Said(said) => { me.take(Out::Text(said), &mut t); }
+                crate::bots::grok::Heard::Said(event) => {
+                    if event.get("grok").is_some() { me.put("text", event); }
+                    else { me.take(Out::Text(event.text("text").into()), &mut t); }
+                }
                 crate::bots::grok::Heard::Doing(what) => me.put("starting", json!({"phase": "doing", "say": what})),
                 crate::bots::grok::Heard::Out(out) => me.take(out, &mut t),
             });
@@ -7937,8 +7940,12 @@ impl Agent {
 
     /// Something said in this chat by who is not its AI, and not as a turn's answer.
     pub(crate) fn said_by(self: &Arc<Self>, who: &str, text: &str) {
+        self.said_event(who, json!({"text":text}));
+    }
+
+    pub(crate) fn said_event(self: &Arc<Self>, who: &str, event: Value) {
         self.put("model", json!({"name": who, "reported": true}));
-        self.put("text", json!({"text": text}));
+        self.put("text", event);
         // (a turn that is open goes on: only its own end ends it)
         if !self.is_working() {
             self.put_done();

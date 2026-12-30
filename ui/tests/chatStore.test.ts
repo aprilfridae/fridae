@@ -312,3 +312,13 @@ test("what came of a run reads as its name and result, also in an older chat's l
   for (const text of ["[Cronjob: Nightly tests (ok)]\nAll 214 pass", "Backup did not work: disk is full"]) event(p, { kind: "job_result", text });
   assert.deepEqual(tlOf(p).rows.filter((x: any) => x.text).map((x: any) => x.text), ["Nightly tests: All 214 pass", "Backup did not work: disk is full"]);
 });
+
+test("a Grok question stays inert text data, separate from prose and job cards", () => {
+  const p = setupPane();
+  const grok = { agent: "demo", steps: [{ prompt: "Pick", options: ["A"], multi: false, custom: false }] };
+  event(p, { kind: "text", text: "Pick" });
+  event(p, { kind: "text", text: "Pick", grok });
+  const parts = tlOf(p).rows.find(row => row.k === "turn")!.parts;
+  assert.deepEqual(parts.map(pt => pt.k), ["prose", "grok"]);
+  assert.deepEqual(parts[1].card, grok);
+});

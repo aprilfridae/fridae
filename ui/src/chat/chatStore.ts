@@ -440,6 +440,12 @@ function handleText(p: any, e: any) {
   closeStreaming(p, "thinking");
   p.lastCompacted = false;
   const raw = String(e.text || "");
+  if (e.grok && typeof e.grok === "object") {
+    add(p, part("grok", { text: raw, card: e.grok }));
+    calmSteps(p.turn);
+    p.now = "Writing";
+    return;
+  }
   const cleaned = stripGoalComments(raw).trimEnd();
   const { text, plain, last: lastStatus } = parseStatusText(raw);
   if (lastStatus) p.last = lastStatus;
