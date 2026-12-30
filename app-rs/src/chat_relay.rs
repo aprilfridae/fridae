@@ -1,6 +1,6 @@
 //! Hub-and-spoke cross-computer chat streaming & command relay.
 //!
-//! Mirrors Fridae's server-authoritative memory design: every paired desktop computer continuously
+//! Every paired desktop computer continuously
 //! streams its chat metadata and incremental message deltas up to the always-on server
 //! (`POST /api/chat-relay/push`), and holds an outbound long-poll (`GET /api/chat-relay/poll`) so
 //! agents running on the server OR on any other paired computer can list, read, message, wait for,
@@ -17,7 +17,7 @@ use crate::remote_client as rcl;
 use crate::{
     agents::{Agent, Ask, Sender},
     app_mcp::{access, chat_link, project_id, run_id},
-    memory::{encode_query_component, local_node_id, now_ms, sync as mem_sync},
+    paired::{self, encode_query_component, local_node_id, now_ms},
     store_util,
 };
 
@@ -786,10 +786,10 @@ fn refresh_remote_chats_async() {
     }
     thread::spawn(|| {
         let _reset = paths::Lowers(&REMOTE_CHATS_REFRESHING);
-        let next = match mem_sync::primary_server_peer() {
+        let next = match paired::primary_server_peer() {
             Some(peer) => {
                 let path = format!("/api/chat-relay/chats?exclude_machine={}", encode_query_component(&local_node_id()));
-                mem_sync::remote_get(&peer.id, &path).filter(|v| v["ok"].as_bool() == Some(true)).map(|v| v["chats"].as_array().cloned().unwrap_or_default())
+                paired::remote_get(&peer.id, &path).filter(|v| v["ok"].as_bool() == Some(true)).map(|v| v["chats"].as_array().cloned().unwrap_or_default())
             }
             None => Some(Vec::new()),
         };
@@ -815,7 +815,7 @@ pub fn list_remote_chats_cached(machine_filter: Option<&str>) -> Vec<Value> {
         if stale {
             refresh_remote_chats_async();
         }
-        if mem_sync::cached_server_peer().is_some() {
+        if paired::cached_server_peer().is_some() {
             return match machine_filter.nonempty() {
                 Some(mf) => items.into_iter().filter(|c| c.str("machineId") == Some(mf)).collect(),
                 None => items,
@@ -843,13 +843,13 @@ fn relay_json(res: Result<Value, (String, String)>) -> Value {
 /// fetched over the network from the paired always-on server on desktop clients).
 pub fn list_remote_chats(machine_filter: Option<&str>) -> Vec<Value> {
     let own = local_node_id();
-    if let Some(peer) = mem_sync::primary_server_peer() {
+    if let Some(peer) = paired::primary_server_peer() {
         let mut qs = vec![format!("exclude_machine={}", encode_query_component(&own))];
         if let Some(mf) = machine_filter.nonempty() {
             qs.push(format!("machine={}", encode_query_component(mf)));
         }
         let path = format!("/api/chat-relay/chats?{}", qs.join("&"));
-        return mem_sync::remote_get(&peer.id, &path)
+        return paired::remote_get(&peer.id, &path)
             .filter(|v| v["ok"].as_bool() == Some(true))
             .and_then(|v| v["chats"].as_array().cloned())
             .unwrap_or_default();
@@ -859,7 +859,7 @@ pub fn list_remote_chats(machine_filter: Option<&str>) -> Vec<Value> {
 
 /// Reads a remote `<machine_id>~<chat_id>` chat from the server's live stream.
 pub fn read_remote_chat(machine_id: &str, raw_chat_id: &str, args: &Object) -> Result<Value, (String, String)> {
-    if let Some(peer) = mem_sync::primary_server_peer() {
+    if let Some(peer) = paired::primary_server_peer() {
         let mut qs = vec![format!("machine={}", encode_query_component(machine_id)), format!("chat={}", encode_query_component(raw_chat_id))];
         for key in ["view", "limit", "maxCharsPerItem", "afterPosition", "beforePosition", "textOffset", "around", "radius", "itemId"] {
             if let Some(s) = args.get(key).and_then(|v| match v {
@@ -870,7 +870,7 @@ pub fn read_remote_chat(machine_id: &str, raw_chat_id: &str, args: &Object) -> R
                 qs.push(format!("{key}={}", encode_query_component(&s)));
             }
         }
-        let v = mem_sync::remote_get(&peer.id, &format!("/api/chat-relay/read?{}", qs.join("&")))
+        let v = paired::remote_get(&peer.id, &format!("/api/chat-relay/read?{}", qs.join("&")))
             .ok_or_else(|| ("capability_denied".into(), format!("Could not reach server \"{}\" to read remote chat.", peer.name)))?;
         return check_relay_reply(v, "chat_not_found", "Could not read remote chat.");
     }
@@ -927,7 +927,7 @@ pub fn organize_remote_chat(machine_id: &str, raw_chat_id: &str, how: &str, from
 
 /// Waits for a remote `<machine_id>~<chat_id>` chat's streamed run to finish.
 pub fn wait_remote_chat(machine_id: &str, raw_chat_id: &str, run_filter: Option<&str>, timeout: Duration) -> Result<Value, (String, String)> {
-    if let Some(peer) = mem_sync::primary_server_peer() {
+    if let Some(peer) = paired::primary_server_peer() {
         let raw = json!({"action": "wait", "machine": machine_id, "chat_id": raw_chat_id, "run_id": run_filter, "timeout_ms": timeout.as_millis() as u64}).to_string().into_bytes();
         let ans = crate::remote_client::forward_within(crate::remote_client::book(), &peer.id, "POST", "/api/chat-relay/command", &[("Content-Type".into(), "application/json".into())], &raw, timeout + secs(10));
         if ans.status != 200 {
@@ -941,7 +941,7 @@ pub fn wait_remote_chat(machine_id: &str, raw_chat_id: &str, run_filter: Option<
 
 /// `RelayHub::job_board` for this computer's own Bots, from the server.
 pub(crate) fn job_board(since: &str, wait: Duration) -> Result<Value> {
-    let Some(peer) = mem_sync::primary_server_peer() else { return Ok(RelayHub::shared().job_board(&local_node_id(), since, wait)) };
+    let Some(peer) = paired::primary_server_peer() else { return Ok(RelayHub::shared().job_board(&local_node_id(), since, wait)) };
     let path = format!("/api/chat-relay/jobs?since={}&wait={}", encode_query_component(since), wait.as_secs());
     let ans = rcl::forward_within(rcl::book(), &peer.id, "GET", &path, &[], &[], wait + secs(15));
     if ans.status != 200 { bail!("Your server \"{}\" cannot be reached now, and work on another computer goes by way of it.", peer.name); }
@@ -965,8 +965,8 @@ pub(crate) fn jobs_changed() {
 }
 
 fn relay_command(machine_query: &str, payload: Value) -> Result<Value, (String, String)> {
-    if let Some(peer) = mem_sync::primary_server_peer() {
-        let v = mem_sync::remote_post(&peer.id, "/api/chat-relay/command", &json!({"machine": machine_query, "payload": payload}))
+    if let Some(peer) = paired::primary_server_peer() {
+        let v = paired::remote_post(&peer.id, "/api/chat-relay/command", &json!({"machine": machine_query, "payload": payload}))
             .ok_or_else(|| err("capability_denied", format!("Could not reach server \"{}\" to deliver remote chat command.", peer.name)))?;
         return check_relay_reply(v, "invalid_request", "Remote computer rejected the command.");
     }
@@ -1065,7 +1065,7 @@ fn stream_loop() {
     let mut sent_jobs: Vec<Value> = Vec::new();
     let (mutex, cv) = &WAKE;
     loop {
-        if let Some(peer) = mem_sync::primary_server_peer() {
+        if let Some(peer) = paired::primary_server_peer() {
             let full_sync = peer.id != last_peer;
             if full_sync {
                 sent_state.clear();
@@ -1094,7 +1094,7 @@ fn stream_loop() {
                 // (what is asked is sent again each time: a server that started anew does not have it written down)
                 let payload = json!({"machine_id": local_node_id(), "machine_name": local_machine_name(), "full_sync": full_sync, "projects": projects_here(), "chats": batch, "removed": removed, "jobs": jobs});
                 sent_jobs = jobs;
-                if mem_sync::remote_post(&peer.id, "/api/chat-relay/push", &payload).and_then(|v| v["ok"].as_bool()) == Some(true) {
+                if paired::remote_post(&peer.id, "/api/chat-relay/push", &payload).and_then(|v| v["ok"].as_bool()) == Some(true) {
                     last_peer = peer.id;
                 } else {
                     last_peer.clear();
@@ -1123,12 +1123,12 @@ fn stream_loop() {
 fn poll_loop() {
     let book = crate::remote_client::book();
     loop {
-        let Some(peer) = mem_sync::primary_server_peer() else { sleep(secs(3)); continue };
+        let Some(peer) = paired::primary_server_peer() else { sleep(secs(3)); continue };
         let path = format!("/api/chat-relay/poll?machine={}&wait=20", encode_query_component(&local_node_id()));
         let ans = crate::remote_client::forward_within(book, &peer.id, "GET", &path, &[], &[], secs(35));
         if ans.status != 200 {
             if ans.status == 0 || ans.status >= 500 {
-                mem_sync::invalidate_server_peer();
+                paired::invalidate_server_peer();
             }
             sleep(secs(3));
             continue;
@@ -1142,7 +1142,7 @@ fn poll_loop() {
                     Ok(result) => json!({"cmd_id": cmd_id, "ok": true, "result": result}),
                     Err((code, err)) => json!({"cmd_id": cmd_id, "ok": false, "code": code, "error": err}),
                 };
-                let _ = mem_sync::remote_post(&peer_id, "/api/chat-relay/ack", &ack);
+                let _ = paired::remote_post(&peer_id, "/api/chat-relay/ack", &ack);
             });
         }
     }
