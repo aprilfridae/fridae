@@ -215,7 +215,6 @@ fn bench_3_http_status_and_config() {
         "background_mode": false,
         "learning": true,
         "learning_save": true,
-        "rag_mode": "auto",
     });
     fs::write(&cfg_path, serde_json::to_vec_pretty(&realistic_cfg).unwrap()).unwrap();
 

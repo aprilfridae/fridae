@@ -31,7 +31,6 @@ const entries: Record<string, Entry[]> = {
     ["set-learning", "Learning", "models synthesis corrections"],
     ["st-cleanup", "Skills cleanup", "duplicates merge"],
     ["set-history", "Memory and skill changes", "memory history changes rules undo notes"],
-    ["set-rag", "Search index", "rag indexing knowledge embeddings"],
     ["set-compact", "Chat compaction", "compact idle context"],
     ["set-saved", "Saved chats", "chat history retention restore sessions"],
     ["set-archived", "Archived chats", "archive restore"],
