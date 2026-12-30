@@ -61,7 +61,7 @@ fn request_with_base(
         .text("action")
         .trim()
         .to_ascii_lowercase();
-    if !matches!(action.as_str(), "list" | "create" | "comment" | "status") {
+    if !matches!(action.as_str(), "list" | "create" | "comment" | "status" | "lookup") {
         bail!("Unsupported issue tracker action.");
     }
     match canonical {
@@ -514,6 +514,13 @@ impl Tracker {
     fn request(self, action: &str, body: &Value, ours: impl Fn(&Value) -> bool, state_word: impl Fn(&str) -> Option<&'static str>) -> Result<Value> {
         let call = |method: &str, url: &str, payload: Option<&Value>| status_of(self.who, send(self.who, method, url, &self.headers, payload), &self.secrets);
         match action {
+            "lookup" => {
+                let id = strip_number_id(&id_text(body)?)?;
+                let item = call("GET", &format!("{}/{id}",self.issues), None)?;
+                let number = id_string(&item[self.number]);
+                if !ours(&item) || number != id { bail!("That issue does not belong to this tracker."); }
+                Ok(list_value(vec![make_issue(&number, &format!("#{number}"), item.text("title"),item.text("state"),item.text(self.address),item.text(self.description))],self.states))
+            }
             "list" => {
                 let value = call("GET", &self.list, None)?;
                 let items = value.as_array().or_else(|| value["items"].as_array()).map_or(&[][..], Vec::as_slice);
@@ -1376,6 +1383,22 @@ mod tests {
             request("github", "a/b", "   ", "", "", &body).unwrap_err(),
             "GitHub token is missing."
         );
+    }
+
+    #[test]
+    fn issue_handoff_reads_only_the_selected_issue_and_rejects_pull_requests() {
+        let server = MockServer::start(|req| {
+            assert_eq!(req.method, "GET");
+            match req.path.as_str() {
+                "/repos/acme/widgets/issues/42" => (200,json!({"number":42,"title":"Issue","body":"Steps"}).to_string()),
+                "/repos/acme/widgets/issues/43" => (200,json!({"number":43,"title":"PR","pull_request":{}}).to_string()),
+                _ => panic!("unexpected request"),
+            }
+        });
+        let read=|id:&str|request_with_base("github","acme/widgets","test-token","","",&json!({"action":"lookup","id":id}),Some(&server.base));
+        assert_eq!(read("#42").unwrap()["issues"][0]["description"],"Steps");
+        assert!(read("43").is_err());
+        assert!(read("../42").is_err());
     }
 
     #[test]
