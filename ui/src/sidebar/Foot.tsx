@@ -1,5 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { still } from "../motion";
 import { api } from "../api";
 import { store, useStore } from "../store";
 import { H } from "../chat/host";
@@ -18,9 +19,10 @@ const PromosIcon = <svg aria-hidden="true" width="16" height="16" viewBox="8.33 
 function Update() {
   const u = useStore((s) => s.status?.update || null) || {}, polls = useStore("polls");
   const [sure, setSure] = useState(false), [going, setGoing] = useState(false);
-  const t = useRef(0), tip = useRef<string | undefined>(undefined), said = useRef("");
+  const t = useRef(0), tip = useRef<string | undefined>(undefined);
   const ready = u.status === "ready", busy = u.status === "downloading";
   useEffect(() => { setGoing(false); }, [polls]);
+  useEffect(() => () => clearTimeout(t.current), []);
   if (ready) tip.current = "Version " + u.latest + (u.notes ? "\n\n" + u.notes : "");
   const press = async () => {
     if (!ready) return;
@@ -31,9 +33,24 @@ function Update() {
     setGoing(true);
     await api("/api/update", { action: "install" });
   };
-  const words = going ? "Restarting..." : sure && ready ? "Chats are working. Restart anyway?" : ready ? "Restart to update" : busy ? `Updating ${Math.round((u.progress || 0) * 100)}%` : "";
-  if (words) said.current = words;
-  return <button class={"upd" + (busy ? " busy" : "")} id="b-update" hidden={!ready && !busy} title={tip.current} onClick={press}>{said.current}</button>;
+  const phase = going ? "starting" : sure && ready ? "confirm" : ready ? "ready" : "download";
+  const percent = Math.round(Math.min(1, Math.max(0, u.progress || 0)) * 100);
+  const words = { starting: "Restarting…", confirm: "Chats busy. Restart anyway?", ready: "Restart to update", download: "Downloading" }[phase];
+  return (
+    <button class="upd" id="b-update" hidden={!ready && !busy} title={tip.current} onClick={press}
+      aria-disabled={!ready} data-phase={phase}>
+      {/* Only a change of phase animates the label. Polls update the number and line in place. */}
+      <span class="upd-face" key={phase}>
+        {phase !== "confirm" && <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
+          stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d={phase === "download" ? "M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" : "M4 10a8 8 0 1 1 1 7M4 4v6h6"} />
+        </svg>}
+        {words}
+        {phase === "download" && <span class="upd-percent">{percent}%</span>}
+      </span>
+      {phase === "download" && <span class="upd-line" style={{ transform: `scaleX(${percent / 100})` }} />}
+    </button>
+  );
 }
 
 const NavBtn = ({ id, label, title, active, show = true, onClick, children }: {
@@ -65,10 +82,21 @@ export function Foot() {
   useEffect(() => {
     const el = foot.current;
     if (!el) return;
-    let lastH = -1;
+    let lastH = -1, shown = false;
     const ro = new ResizeObserver((entries) => {
       const h = Math.round(entries[0]?.borderBoxSize?.[0]?.blockSize ?? el.offsetHeight);
       if (h > 0 && h !== lastH) {
+        // On desktop the project list sits below this row. Ease it from its previous
+        // position on show/hide without reserving an empty row when there's no update.
+        const visible = !!el.querySelector(".upd:not([hidden])");
+        const list = el.nextElementSibling;
+        if (lastH > 0 && shown !== visible && list?.matches(".side-body-wrap") && !still()) {
+          list.animate(
+            [{ transform: `translateY(${lastH - h}px)` }, { transform: "none" }],
+            { duration: 180, easing: getComputedStyle(el).getPropertyValue("--ease").trim() },
+          );
+        }
+        shown = visible;
         lastH = h;
         document.documentElement.style.setProperty("--foot-h", h + "px");
       }

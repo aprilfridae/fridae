@@ -90,8 +90,29 @@ html[data-slide="on"] .side-list > .slide-hi { animation: scr-fade 300ms cubic-b
 .foot-seg button svg { display: block; flex: none; }
 .foot-seg button.gone { flex: 0 0 0; width: 0; min-width: 0; margin-left: -2px; opacity: 0; pointer-events: none; visibility: hidden; transition-property: flex-grow, flex-basis, margin, opacity, visibility; transition-duration: 240ms, 240ms, 240ms, 180ms, 0s; transition-delay: 0s, 0s, 0s, 0s, 240ms; }
 body:is(.side-drag, .side-anim) .foot-seg .slide-mark { transition: none; }
-.upd { height: var(--h-m); padding: 0 16px; border-radius: 999px; font-size: 13px; background: var(--text); color: var(--ink); font-weight: 500; }
-.upd.busy { background: var(--press); color: var(--dim); }
+.upd {
+  --upd-accent: color-mix(in srgb, var(--accent) 60%, var(--side-ink));
+  position: relative; width: 100%; min-width: 0; height: var(--h-m); overflow: hidden; border-radius: var(--r-s);
+  background: color-mix(in srgb, var(--side-ink) 9%, var(--side-bg)); color: var(--side-ink);
+  font-size: 13px; line-height: 16px; font-weight: 500; white-space: nowrap;
+}
+.upd[aria-disabled="true"] { cursor: default; }
+.upd::before { content: ""; position: absolute; inset: 0; background: var(--side-ink); opacity: 0; transition: opacity 180ms var(--ease); }
+.upd-face { position: relative; display: flex; align-items: center; gap: 8px; padding: 0 11px;
+  animation: upd-in 180ms var(--ease); transition: transform 180ms var(--ease); }
+.upd[data-phase="confirm"] .upd-face { font-size: 12px; padding: 0; justify-content: center; }
+.upd-face svg { color: var(--upd-accent); flex: none; transition: transform 180ms var(--ease); }
+.upd-percent { margin-left: auto; color: var(--upd-accent); font-size: 12px; font-variant-numeric: tabular-nums; }
+.upd-line { position: absolute; inset: auto 7px 1px; height: 2px; background: var(--upd-accent);
+  transform-origin: left; transition: transform 180ms var(--ease); }
+.upd:is([data-phase="ready"], [data-phase="confirm"]):hover::before { opacity: .09; }
+.upd[data-phase="ready"]:hover svg { transform: rotate(-30deg); }
+.upd:is([data-phase="ready"], [data-phase="confirm"]):active::before { opacity: .19; }
+.upd:is([data-phase="ready"], [data-phase="confirm"]):active .upd-face { transform: scale(.965); }
+@keyframes upd-in { from { opacity: 0; transform: translateY(3px); } }
+@media (prefers-reduced-motion: reduce) {
+  .upd::before, .upd-face, .upd-face svg, .upd-line { animation: none; transition: none; }
+}
 .conn { flex: none; width: var(--h-m); height: var(--h-m); display: grid; place-items: center; border-radius: var(--r-s); transition: background-color 140ms ease; }
 .conn:hover { background: var(--hover); }
 
