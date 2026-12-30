@@ -1,6 +1,6 @@
 # Fridae Plugin SDK · API 1
 
-Build a plugin in three files. Fridae supplies the marketplace, Settings layout, command routing, lifecycle events and storage. The official [Vault](plugins/vault), [Roblox](plugins/roblox) and [Shorts](plugins/shorts) plugins are working examples.
+Build a plugin in three files. Fridae supplies the marketplace, Settings layout, command routing, lifecycle events and storage. The official [Roblox](plugins/roblox) and [Shorts](plugins/shorts) plugins are working examples.
 
 ## Run your first plugin
 
@@ -64,7 +64,6 @@ A returned string appears under the button. Pass a second JSON argument to `comm
 
 | Panel | Capability | Example |
 | --- | --- | --- |
-| library | vault-sync | Managed Vault library |
 | studio | studio | Studio and Blender |
 | panel | library | Shorts library preferences |
 | accounts | publish | Publishing connections |

@@ -40,7 +40,6 @@ const entries: Record<string, Entry[]> = {
   ],
   plugins: [["plugin-catalog", "Marketplace", "plugins official github install manage extensions"]],
   workspaces: [["workspace-choice", "Workspaces", "jj jujutsu git worktree branch agents isolation"], ["finished-work", "Finished work", "pull request pr merge main branch github direct"]],
-  vault: [["set-fridae-vault", "Fridae Vault", "plugins skill library shared skills sync vault knowledge"]],
   roblox: [["set-studio", "Roblox Studio and Blender", "plugins roblox projects studio bridge blender 3d mcp tools playtest captures logs output"]],
   shorts: [
     ["set-panels", "Shorts panel", "plugins optional dock video projects"],

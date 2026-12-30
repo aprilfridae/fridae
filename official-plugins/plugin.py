@@ -9,9 +9,9 @@ ROOT = Path(__file__).resolve().parent
 PLUGINS = ROOT / "plugins"
 SCHEMA = json.loads((ROOT / "plugin.schema.json").read_text(encoding="utf-8"))
 RESERVED = set("""about ais appearance computers general memory plugins skills workspaces
-settings connections studio vaultsync experts permissions images github voice profile learning
+settings connections studio experts permissions images github voice profile learning
 knowledge chats remote tools guide constructor prototype tostring""".split())
-BUILTINS = ("vault", "roblox", "shorts")
+BUILTINS = ("roblox", "shorts")
 
 
 def require(condition, message):

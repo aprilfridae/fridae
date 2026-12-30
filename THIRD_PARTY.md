@@ -34,10 +34,7 @@ Clean Roblox by diggofun / TemporaryLooker22 (MIT). See
 
 ## LihFolk Vault V2
 
-The Roblox guides (a trimmed copy: 1,308 notes plus the symptom table, the rigs in `18 Rigs and Skeletons`, the Blender
-build scripts in `45 Procedural Blender Assets/scripts`) are no longer in the app: they arrive with the Fridae vault, in
-its `Roblox/` folder, where they are credited to LihFolk (its `LICENSE.md` and `Roblox/LICENSE.md`), and Fridae puts them
-in `<home>/Knowledge/Roblox` (their licence there as `CREDITS.md`). In the app, `vault/Fridae/Data/roblox_api.json` and `api_overrides.json` (LihFolk's dated
+Previously installed Roblox guides remain on disk with their original credits. In the app, `vault/Fridae/Data/roblox_api.json` and `api_overrides.json` (LihFolk's dated
 API snapshot, which the code reads) and 12 guides in `vault/Roblox/Skills/` (`lihfolk-*`, `quality-score`,
 `roblox-asset-import`, `roblox-blender-modeling`, `roblox-debugging`, `roblox-system-builder`, `roblox-trend-game`,
 each `source: LihFolk Vault V2`, `Skills/LICENSE-LihFolk.txt`; with their Luau modules, examples,

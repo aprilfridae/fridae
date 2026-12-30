@@ -260,7 +260,7 @@ class SkillsTests(unittest.TestCase):
             hit = [s for s in rbxskills.library(project) if s["id"] == "critic"]
             self.assertEqual([(s["description"], s["origin"]) for s in hit], [("The app's.", "app")])
 
-    # ---- the Fridae vault's skills (Knowledge/Skills)
+    # ---- the local skill library's skills (Knowledge/Skills)
     def vault(self, name, extra_fm="", desc="Shared."):
         know = os.path.join(self.home, "Knowledge")
         if not hasattr(self, "_know_patch"):
@@ -285,10 +285,10 @@ class SkillsTests(unittest.TestCase):
         self.assertEqual((got["tidy"]["origin"], got["tidy"]["owner"], got["tidy"]["credit"]),
                          ("vault", "community", "someone"))
         self.assertIn("credit", rbxskills.INDEX_FIELDS)
-        self.assertIn("the Fridae vault (shared by someone)", rbxskills.load_head(got["tidy"]))
+        self.assertIn("the local skill library (shared by someone)", rbxskills.load_head(got["tidy"]))
         self.vault("anon")
         anon = {s["id"]: s for s in rbxskills.library()}["anon"]
-        self.assertTrue(rbxskills.load_head(anon).startswith("# Skill anon (the Fridae vault)"))
+        self.assertTrue(rbxskills.load_head(anon).startswith("# Skill anon (the local skill library)"))
 
     def test_vault_skips_update_and_dot_folders(self):
         self.vault("tidy (update)")

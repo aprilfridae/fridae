@@ -622,7 +622,6 @@ fn view(path: &str, url: &str) -> Option<Value> {
         "/api/tts/elevenlabs" => crate::tts::elevenlabs_get(),
         "/api/ui-sync/manifest" => crate::ui_sync::manifest_api(),
         "/api/dev-releases/manifest" => update::dev_releases_manifest(),
-        "/api/vault-sync" => crate::vault_sync::status(),
         _ => return learning_get(path, url),
     })
 }
@@ -847,7 +846,6 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
     let target = body.str("agent").nonempty().and_then(agents::get);
     Some(match path {
         "/api/issues" => crate::issues::handle(body),
-        "/api/vault-sync" => crate::vault_sync::handle(body),
         "/api/compact-settings" => paths::set_compact_settings(body),
         "/api/settled-settings" => { let r = paths::set_settled_days(body); if r["ok"] == true { agents::sweep_settled_soon(); } r }
         "/api/cleanup/run" => crate::cleanup::api_run(body),
@@ -1903,7 +1901,6 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/pulls"
             | "/api/manager"
             | "/api/issues"
-            | "/api/vault-sync"
             | "/api/official-plugins"
             | "/api/shorts/stats"
             | "/api/shorts/login"

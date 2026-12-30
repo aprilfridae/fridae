@@ -21,18 +21,7 @@ export function PluginArt({ id }: { id: string }) {
       {[[26,37],[244,101],[53,108],[217,30]].map(([x,y])=><path transform={'translate('+x+' '+y+')'} d="M0-2.5v5M-2.5 0h5" />)}
     </g>
     <g stroke-width="1.05">
-      {!["vault","roblox","shorts"].includes(id) && cube(0,0,0,34,34,34)}
-      {id==="vault" && <>
-        {[-16,2,20].map(z=><g>
-          {cube(-27,-36,z,54,72,7)}
-          <path stroke-width=".7" opacity=".85" d={'M'+pt(27,-29,z-3.5)+'L'+pt(27,31,z-3.5)+'M'+pt(-19,36,z-3.5)+'L'+pt(22,36,z-3.5)}/>
-        </g>)}
-        <path d={'M'+pt(-19,-36,20)+'L'+pt(-19,36,20)} />
-        <g transform="matrix(.88 .435 -.88 .435 140 49)" stroke-width="2.8">
-          {Array.from({length:6},(_,i)=><path d="M0-13V13" transform={'rotate('+i*30+')'}/>)}
-        </g>
-        <path d={'M'+pt(3,36,19)+'L'+pt(3,47,19)+'l4-2 5 6L'+pt(13,36,19)+'Z'} fill="currentColor" />
-      </>}
+      {!["roblox","shorts"].includes(id) && cube(0,0,0,34,34,34)}
       {id==="roblox" && <>
         <path stroke-dasharray="2 3" opacity=".62" d="M135 9v120M81 40v55m108-55v55"/>
         {[0,1].map(layer=>[[0,0],[1,0],[0,1],[1,1]].map(([x,y])=>

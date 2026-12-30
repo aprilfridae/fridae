@@ -64,9 +64,9 @@ test("AIs search excludes Studio mode roles and keeps image and API controls", (
 });
 
 test("settings search opens the marketplace, individual plugin pages and workspace method", () => {
+  assert.deepEqual(searchSettings("vault"), []);
   for (const [query, page, target] of [
     ["official plugins", "plugins", "plugin-catalog"],
-    ["Fridae Vault", "vault", "set-fridae-vault"],
     ["playtest", "roblox", "set-studio"],
     ["Shorts panel", "shorts", "set-panels"],
     ["jj", "workspaces", "workspace-choice"],

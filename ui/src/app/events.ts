@@ -98,7 +98,6 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects
   bots: (e) => bots.set(e.bots),
   pulls: (e, live) => { if (live) pullsChanged(e.project); },
   official_plugins: (_,live) => { if(live) void refresh(); },
-  vault_sync: (_e, live) => { if (live) window.dispatchEvent(new Event("vault_sync")); },
   server_hooks_changed: (_e, live) => { if (live) window.dispatchEvent(new Event("server_hooks")); },
   projects_changed: (_e, live) => { if (live) loadProjects(); },
   history_changed: (_e, live, batch) => { if (live) { if (batch) batch.needHistory = true; else loadHistory(); } },

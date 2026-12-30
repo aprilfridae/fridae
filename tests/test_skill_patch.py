@@ -96,8 +96,7 @@ class SkillPatchTests(unittest.TestCase):
         self.assertEqual([s["origin"] for s in self.skills.library() if s["id"] == "tidy"], ["vault"])
         out = self.patch("tidy", "0.2 seconds", "0.15 seconds")
         self.assertFalse(out["ok"])
-        self.assertEqual(out["why"], "This skill comes with Fridae's vault; save a note instead, or save your own "
-                                     "copy with rbx_skill save.")
+        self.assertEqual(out["why"], "This skill is read-only. Save your own copy with rbx_skill save.")
         # the user edited it: it is theirs now
         with open(path, "a", encoding="utf-8") as f:
             f.write("My own line.\n")
@@ -111,7 +110,7 @@ class SkillPatchTests(unittest.TestCase):
             json.dump({"skills": {"Fridae/Skills/shipped-one": self.skills.folder_hash(d)}}, f)
         out = self.patch("shipped-one", "0.2 seconds", "0.15 seconds")
         self.assertFalse(out["ok"])
-        self.assertIn("comes with Fridae's vault", out["why"])
+        self.assertIn("is read-only", out["why"])
 
     def test_patch_with_a_secret_is_saved_but_flagged(self):
         path = self.skill("menu-polish")
