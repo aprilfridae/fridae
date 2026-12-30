@@ -316,6 +316,8 @@ fn tools() -> Vec<Value> {
         tool("manager_read", "Read a job's reply", "The whole last reply of a job's chat.", true, json!({"project": of(), "job": job()}), &["project", "job"]),
         tool("manager_start", "Start a job", "Give a piece of work to a new chat in the project. It starts at once, or by itself when a chat is free and the jobs it comes after are done.", false, json!({
             "project": of(), "title": s("A few words, as on a sticky note"), "message": s("The whole task. The chat knows nothing else: what to achieve and why, what was decided, how to check it"),
+            "issueProvider": s("Optional tracker to link, github, gitlab, linear or jira. Supply issueScope and issueId together."),
+            "issueScope": s("Connected repository or team key"), "issueId": s("Tracker ID, number or key"), "issueQuery": s("Optional Linear or Jira search"),
             "after": {"type": "array", "items": {"type": "string"}, "description": "Ids of jobs to be finished first"},
             "chat": s("The id of an open chat of the project that knows the subject already: the work goes on there instead of in a new chat"),
             "ai": {"type": "string", "enum": paths::AIS, "description": "Who does it. Leave it out for the user's best"}, "model": s("One of that AI's models, from fridae_capabilities"),
@@ -413,7 +415,7 @@ fn call(who: &str, name: &str, args: &Value) -> Option<Result<Value>> {
         "manager_start" => {
             if let Some(e) = args.str("effort").nonempty().filter(|e| !agents::ALL_EFFORTS.contains(e)) { return Some(Err(format!("There is no effort {e}. It is one of {}.", agents::ALL_EFFORTS.join(", ")))); }
             let after = args["after"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
-            manager::start(p, Start { title: args.text("title").into(), message: clamp_chars(args.text("message"), 60_000), after, chat: args.text("chat").into(), ai: match args.str("ai").nonempty() { Some(a) if paths::AIS.contains(&a) => Some(a.into()), Some(a) => return Some(Err(format!("There is no AI called {a}. It is one of {}.", paths::AIS.join(", ")))), None => None }, model: args.str("model").nonempty().owned(), effort: args.str("effort").nonempty().owned(), account: args.str("account").nonempty().owned(), machine: args.text("machine").into() }).map(|j| json!({"job": j.id, "state": j.state, "note": j.waits_for()}))
+            manager::source::linked(p, Start { title: args.text("title").into(), message: clamp_chars(args.text("message"), 60_000), after, chat: args.text("chat").into(), ai: match args.str("ai").nonempty() { Some(a) if paths::AIS.contains(&a) => Some(a.into()), Some(a) => return Some(Err(format!("There is no AI called {a}. It is one of {}.", paths::AIS.join(", ")))), None => None }, model: args.str("model").nonempty().owned(), effort: args.str("effort").nonempty().owned(), account: args.str("account").nonempty().owned(), machine: args.text("machine").into() }, args.text("issueProvider"),args.text("issueScope"),args.text("issueId"),args.text("issueQuery")).map(|j| json!({"job": j.id, "state": j.state, "note": j.waits_for()}))
         }
         "manager_card" => manager::read_ask(p, id),
         "manager_answer" => manager::answer_ask(p, id, args.text("card"), args.str("choice"), args.str("text")),
