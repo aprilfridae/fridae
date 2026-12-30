@@ -44,7 +44,7 @@ import * as remoteRoute from "./remote/route";
 import { boxStatus, projectsGone, start as startRemote, withHistory, withProjects } from "./remote/remote";
 
 layDither();
-let ovMod: { stats?: () => any; kstats?: (w?: boolean, h?: string) => any } = {};
+let ovMod: { stats?: () => any } = {};
 
 const newProject = {
   open() { host.loadProjects(); setTimeout(() => (document.getElementById("np-name") as HTMLInputElement | null)?.focus(), 0); },
@@ -65,8 +65,8 @@ const screens: Record<string, ComponentType<any>> = {
   usage: laterWhen(() => useStore("usageOpen"), () => import("./usage/UsageWindow").then((m) => m.UsageWindow)),
   promos: laterWhen(() => useStore((s) => s.nav.view === "promos"), () => import("./promos/Promos").then((m) => m.Promos)),
   overview: laterWhen(() => useStore((s) => s.nav.view === "all"), async () => {
-    const [ov, g, k] = await Promise.all([import("./overview/Overview"), import("./overview/graph"), import("./overview/Knowledge")]);
-    ovMod = { stats: g.stats, kstats: k.kstats };
+    const [ov, g] = await Promise.all([import("./overview/Overview"), import("./overview/graph")]);
+    ovMod = { stats: g.stats };
     return ov.Overview;
   }),
 };
@@ -87,7 +87,7 @@ const mountOverlay = (id: string, el: preact.JSX.Element) => render(el, document
 const w = window as any;
 w.fridae = {
   mount, store, zoom, setHost, ai, windows, chat, command: runCommand, promos: promosProxy, project, newProject, api,
-  overview: { stats: () => ovMod.stats?.() ?? null, knowledge: (where?: boolean, how?: string) => ovMod.kstats?.(where, how) ?? null },
+  overview: { stats: () => ovMod.stats?.() ?? null },
   settings: { open: openSettings, close: closeSettings, show: showPage, rag: () => import("./settings/Rag").then((m) => m.loadRag()) },
   usage: { load: loadUsage, soon: loadUsageSoon }, skills: { open: skOpen, count: skCount },
   remote: { start: startRemote, withProjects, withHistory, projectsGone, boxStatus, machineOf: remoteRoute.machineOf, bare: remoteRoute.bare, homeOf: remoteRoute.homeOf, isHome: remoteRoute.isHome, at: remoteRoute.at },
