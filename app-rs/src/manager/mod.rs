@@ -4,6 +4,7 @@
 //! It is an ordinary chat with standing instructions (`text/manager.txt`) and two more tools (`project_manager`,
 //! `project_scripts`), not a kind of agent of its own. Kept in `private_dir()/managers.json` (0600).
 
+pub(crate) mod cost;
 pub mod lock;
 pub(crate) mod verify;
 mod repair;
@@ -12,6 +13,8 @@ pub(crate) mod tests;
 mod away;
 #[cfg(test)]
 mod away_tests;
+#[cfg(test)]
+mod cost_tests;
 pub(crate) mod lent;
 
 use serde::{Deserialize, Serialize};
@@ -65,6 +68,7 @@ pub const STOPPED: &str = "stopped";
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Job {
+    pub bill: cost::Bill,
     pub id: String,
     pub title: String,
     /// its chat, once it has one
@@ -173,6 +177,7 @@ pub const FAILED: &str = "failed";
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Manager {
+    pub costs: cost::Ledger,
     pub project: String,
     /// "" for the project's first one, which every project may have; else what tells this one from it (`seat`)
     pub id: String,
@@ -251,7 +256,8 @@ impl Manager {
     pub fn json(&self) -> Value {
         json!({
             "project": self.project, "id": self.id, "role": self.role, "name": self.bot.name, "on": true, "chat": self.chat, "by": if self.by_bot() { &self.by } else { "fridae" }, "at_once": self.at_once(), "share": share_of(folder(&self.project)), "used": self.used, "works": self.works, "made": self.there && !self.bot.agent.is_empty(),
-            "jobs": self.jobs.iter().map(|j| { let (state, note) = j.shown(); json!({"id": j.id, "title": j.title, "chat": j.chat, "state": state, "note": note, "after": j.after, "verification": j.proof, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own),
+            "limits": self.costs.limits, "requests": self.costs.requests, "request": self.costs.current,
+            "jobs": self.jobs.iter().map(|j| { let (state, note) = j.shown(); json!({"cost": j.bill,"id": j.id, "title": j.title, "chat": j.chat, "state": state, "note": note, "after": j.after, "verification": j.proof, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own),
                 "far": j.far.as_ref().map(|f| json!({"machine": f.machine, "name": f.name, "asleep": f.asleep}))}) }).collect::<Vec<_>>(),
             "ready": true, "there": self.bot_runs(), "asks": self.asks(), "status": self.status,
             "bot": json!({"name": self.bot.name, "state": if !self.bot_runs() { READY } else if self.bot.state.is_empty() { "new" } else { &self.bot.state }, "error": self.bot.error}),
@@ -276,6 +282,7 @@ impl Manager {
     fn began(&mut self, id: &str, you: bool) {
         if you { (self.wakes, self.heard) = (0, 0); }
         let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) else { return };
+        if j.state != WORKING && j.far.is_none() { self.costs.begin(j); }
         j.proof = None;
         if j.state == WORKING { j.note.clear(); } else { (j.state, j.at, j.note, j.checked, j.news, j.told) = (WORKING.into(), paths::now_secs(), String::new(), false, false, false); }
         if you { j.rounds = 0; }
@@ -302,6 +309,7 @@ impl Manager {
     }
 
     fn trim(&mut self) {
+        self.costs.trim(&self.jobs);
         while self.jobs.len() > MOST_JOBS {
             let Some(i) = self.jobs.iter().position(|j| matches!(j.state.as_str(), DONE | STOPPED | FAILED) && !self.required(&j.id)) else { break };
             self.jobs.remove(i);
@@ -878,7 +886,9 @@ pub fn start(project: &str, s: Start) -> Result<Job> {
         if let Some(no) = s.after.iter().find(|a| !m.jobs.iter().any(|j| j.id == **a)) { return Err(format!("There is no job {no} to come after.")); }
         if m.jobs.iter().filter(|j| j.state == WAITING || j.state == WORKING).count() >= MOST_JOBS { return Err("Too many jobs are open. Finish or drop some first.".to_string()); }
         m.used = true;
-        m.jobs.push(Job { id: id.clone(), title, state: WAITING.into(), after: s.after, at: paths::now_secs(), message: s.message, into, ai: s.ai, model: s.model, effort: s.effort, account: s.account, far: far.clone(), ..Default::default() });
+        let mut job = Job { id: id.clone(), title, state: WAITING.into(), after: s.after, at: paths::now_secs(), message: s.message, into, ai: s.ai, model: s.model, effort: s.effort, account: s.account, far: far.clone(), ..Default::default() };
+        m.costs.register(&mut job);
+        m.jobs.push(job);
         Ok(())
     });
     made.ok_or("This project has no manager.")??;
@@ -926,7 +936,9 @@ pub fn adopt(project: &str, chat: &str, by_user: bool) -> Result<Job> {
         if m.jobs.iter().filter(|j| j.state == WAITING || j.state == WORKING).count() >= MOST_JOBS { return Err("Too many jobs are open. Finish or drop some first.".to_string()); }
         if by_user { m.note(format!("The user moved the chat \"{}\" to you: it is your job {} now (chat {}, {}). Nothing was said in it. Read it before you send it anything.", j.title, j.id, j.chat, if j.state == DONE { "idle" } else { &j.state })); }
         m.used = true;
-        m.jobs.push(j.clone());
+        let mut j = j.clone();
+        m.costs.register(&mut j);
+        m.jobs.push(j);
         Ok(())
     }).ok_or("This project has no Bot.")??;
     // (its turn ended between the look and now, when it was nobody's job yet)
@@ -974,7 +986,7 @@ fn pump(project: &str) {
     while !agents::shutting() {
         // taken under the lock, so two chats that stop at once do not start the same job
         let next = change(project, |m| {
-            let i = m.jobs.iter().position(|j| j.state == WAITING && !j.asleep() && m.ready(j) && m.working(j.machine()) < m.at_once())?;
+            let i = cost::next(m)?;
             m.jobs[i].state = WORKING.into();
             if let Some(f) = m.jobs[i].far.as_mut() { f.sending = true; }
             m.jobs[i].at = paths::now_secs();
@@ -1087,6 +1099,8 @@ pub fn own_job(project: &str, id: &str, title: &str, kind: &str, state: &str, no
         if title.is_empty() { return Err("Pass a title.".to_string()); }
         if m.jobs.iter().filter(|j| !j.own.is_empty() && j.state == WORKING).count() >= MOST_OWN { return Err("Too many things of your own are open. Finish some first.".into()); }
         let j = Job { id: format!("j{}", &paths::random_hex(4)[..6]), title, state: state.into(), note, own: kind.into(), at: now, seen: now, checked: state == DONE, ..Default::default() };
+        let mut j = j;
+        m.costs.register(&mut j);
         m.jobs.push(j.clone());
         Ok(j)
     }).ok_or("This project has no manager.")?
@@ -1136,7 +1150,7 @@ pub fn chat_started(chat: &str, you: bool) {
         change(&project, |m| m.began(&job.id, you));
     } else if you && let Some(m) = of_chat(chat) {
         bots::grok::user_spoke(chat);
-        change(&m.seat(), |m| { (m.wakes, m.heard) = (0, 0); m.used = true; m.jobs.iter_mut().for_each(|j| j.rounds = 0); });
+        change(&m.seat(), |m| { m.costs.open("", ""); (m.wakes, m.heard) = (0, 0); m.used = true; m.jobs.iter_mut().for_each(|j| j.rounds = 0); });
     }
 }
 
@@ -1331,6 +1345,11 @@ fn flush(project: &str) {
     let ids: Vec<String> = jobs.iter().map(|j| j.id.clone()).collect();
     let runs: Vec<(String, f64)> = found.iter().map(|f| (f.id.clone(), f.at)).collect();
     change(project, |m| {
+        // A returning worker may belong to an earlier user request. Charge a shared
+        // lead turn once, even when several jobs reported together.
+        if let Some(first) = m.jobs.iter().find(|j| ids.contains(&j.id) && !j.bill.request.is_empty()) {
+            m.costs.current = first.bill.request.clone();
+        }
         if !ids.is_empty() { m.wakes += 1; }
         if !runs.is_empty() { m.heard += 1; }
         m.jobs.iter_mut().filter(|j| ids.contains(&j.id)).for_each(|j| j.told = true);
@@ -1361,6 +1380,7 @@ pub fn message_job(project: &str, id: &str, text: &str) -> Result {
     if text.is_empty() { bail!("Pass a message."); }
     let m = of_project(project).ok_or("This project has no manager.")?;
     let j = m.jobs.iter().find(|j| j.id == id).ok_or("There is no job with that id. See manager_overview.")?;
+    if j.state != WORKING && let Some(why) = m.costs.hold(j) { return Err(why); }
     if away::is_far(j) { return away::message(j, &m.chat, &text); }
     let a = agents::get(&j.chat).or_else(|| (!j.chat.is_empty()).then(|| agents::open_chat(&j.chat)).flatten()).ok_or("That job has no chat yet.")?;
     let own = a.last_ask();
@@ -1504,6 +1524,7 @@ pub fn api_post(body: &Value) -> Value {
     let project = seat.as_str();
     let now = || json!({"ok": true, "manager": of_project(project).map(|m| m.json()).unwrap_or_else(|| gone_json(project))});
     match body.text("action") {
+        "limits" => match cost::set(project, &body["limits"]) { Ok(()) => now(), Err(e) => err_json(&e) },
         "on" => {
             // (one that was switched off goes on as it was; one that was deleted is a new one, as the settings say)
             let fresh = !read(|all| all.iter().any(|m| m.sits(project) && !m.chat.is_empty()));
@@ -1586,10 +1607,10 @@ pub fn overview(project: &str) -> Value {
         let link = a.as_ref().map(|a| a.name()).or_else(|| (away::is_far(j) && !j.chat.is_empty()).then(|| j.title.clone())).map(|name| crate::app_mcp::chat_link(&j.chat, &name));
         json!({
             "job": j.id, "title": j.title, "state": state, "note": note, "after": j.after, "verification": j.proof, "own": (!j.own.is_empty()).then_some(&j.own), "chatId": j.chat, "computer": j.far.as_ref().map(|f| &f.name),
-            "link": link, "working": a.as_ref().map_or(away::is_far(j) && state == WORKING, |a| a.is_working()),
+            "cost": j.bill, "link": link, "working": a.as_ref().map_or(away::is_far(j) && state == WORKING, |a| a.is_working()),
             "lastWords": clamp_chars(said.trim(), 400),
         })
     };
     let others: Vec<Value> = other_chats(project).into_iter().take(20).map(|(id, title)| json!({"working": agents::get(&id).is_some_and(|a| a.is_working()), "chatId": id, "title": title})).collect();
-    json!({"project": projects::name_of(folder(project)), "status": m.status, "chatsAtOnce": m.at_once(), "jobs": m.jobs.iter().map(job).collect::<Vec<_>>(), "otherChats": others, "otherComputers": away::places(project)})
+    json!({"limits": m.costs.limits, "requests": m.costs.requests, "request": m.costs.current, "project": projects::name_of(folder(project)), "status": m.status, "chatsAtOnce": m.at_once(), "jobs": m.jobs.iter().map(job).collect::<Vec<_>>(), "otherChats": others, "otherComputers": away::places(project)})
 }

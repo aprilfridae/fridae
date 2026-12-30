@@ -1,6 +1,7 @@
 /* The manager's jobs, over its message box: one line that says how it stands, and under it one row for each job. A row
    is a chat, never a chat's steps; pressing it opens that chat. Finished ones fold into one line. */
 import { useState } from "preact/hooks";
+import { price, explain } from "./jobCost";
 import { host } from "../host";
 import { useStore } from "../store";
 import { AiLogo, AI_NAME } from "../ui/AiLogo";
@@ -34,6 +35,7 @@ function Row({ r }: { r: ReturnType<typeof inOrder>[number] }) {
       <button type="button" class={"mg-job is-" + now.state} disabled={!job.chat} title={`${job.title}${job.far ? ` on ${job.far.name}` : ""}. ${SAY[now.state]}: ${now.words}`} onClick={() => host.openChatById(job.chat)}>
         <span class="mg-mark" aria-hidden="true">{mark(now.state)}</span>
         <span class="mg-t"><b>{job.title}</b><small>{now.words}</small></span>
+        {price(job.cost?.total) && <small class="mg-value" title={explain(job.cost?.total)}>{price(job.cost?.total)}</small>}
         {job.far && <Computer name={job.far.name} />}
         {now.since > 0 ? <Took since={now.since} /> : null}
         {job.own && <span class="mg-ai" role="img" aria-label={OWN[job.own][1]} title={OWN[job.own][1]}>{OWN[job.own][0]}</span>}
@@ -47,17 +49,32 @@ function Row({ r }: { r: ReturnType<typeof inOrder>[number] }) {
 export function Jobs({ chat }: { chat: string }) {
   const m = managerByChat(managers.use(), chat), chats = useStore("chats");
   const [open, setOpen] = useState(remembered("manager-jobs") !== "shut"), [all, setAll] = useState(false);
-  if (!m || !m.jobs.length) return null;
+  if (!m || (!m.jobs.length && !m.requests?.some(q=>q.total.turns))) return null;
   const rows = inOrder(m.jobs, chats, m.asks), going = rows.filter((r) => r.now.state !== "done"), done = rows.filter((r) => r.now.state === "done");
   const n = countJobs(m, chats), words = countWords(n) || "All done";
   const shownDone = all || !going.length ? (all ? done : done.slice(0, FEW_DONE)) : [];
+  const request = m.requests?.find(q=>q.id === m.request);
   const flip = () => { setOpen(!open); remember("manager-jobs", open ? "shut" : "open"); };
   return (
     <section class={"mg-jobs" + (open ? " open" : "")} aria-label="Jobs">
       <button type="button" class="mg-head" aria-expanded={open} aria-controls="mg-list" onClick={flip}>
-        <b>Jobs</b><span class={n.needs ? "mg-sum needs" : "mg-sum"}>{words}</span><span class="mg-chev" aria-hidden="true">{Chevron}</span>
+        <b>Jobs</b><span class={n.needs ? "mg-sum needs" : "mg-sum"}>{words}</span>
+        {request && price(request.total) && <span class="mg-value" title={explain(request.total)}>Request · {price(request.total)}</span>}
+        <span class="mg-chev" aria-hidden="true">{Chevron}</span>
       </button>
       <div class="mg-fold" id="mg-list" inert={!open}><div>
+        {m.requests?.some(q=>q.total.turns) && <details class="mg-costs">
+          <summary>API value by request</summary>
+          {m.requests.slice().reverse().filter(q=>q.total.turns).map(q=><div key={q.id}>
+            <b>{q.routine || m.jobs.find(j=>j.cost?.request===q.id)?.title || "Bot request"} · {new Date(q.at*1000).toLocaleString()}</b>
+            <div>{explain(q.total)} · {q.starts} {q.starts===1?"attempt":"attempts"}</div>
+            {m.jobs.filter(j=>j.cost?.request===q.id).map(j=><div key={j.id}>
+              {j.title} · {price(j.cost?.total) || "No usage yet"}
+              {j.cost && j.cost.attempts.length>1 && j.cost.attempts.map((a,i)=><div key={i}>Attempt {j.cost!.starts-j.cost!.attempts.length+i+1} · {explain(a) || "No usage yet"}</div>)}
+            </div>)}
+          </div>)}
+          <small>Includes the Bot and its workers. Estimates are API equivalents, separate from subscription charges.</small>
+        </details>}
         <ul>
           {going.map((r) => <Row key={r.job.id} r={r} />)}
           {shownDone.map((r) => <Row key={r.job.id} r={r} />)}

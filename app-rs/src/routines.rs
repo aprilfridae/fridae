@@ -2353,6 +2353,9 @@ fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &
         bail!("Routine was stopped or deleted before starting.");
     }
 
+    if let Some(lead) = routine_copy.hears() {
+        crate::manager::cost::routine(&lead, &chat_id, &routine_copy.name);
+    }
     let run_chat = (ran == Ran::Helper).then(|| RunChat(chat_id.clone()));
     if let Some(scope) = routine_copy.agent_id.as_deref() {
         crate::server_hooks::register_chat_agent(&chat_id, scope);

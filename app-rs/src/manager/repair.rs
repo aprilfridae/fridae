@@ -75,7 +75,9 @@ pub(super) fn route(chat: &str, old: &verify::Proof, failed: &verify::Proof) -> 
             let Some(j) = m.jobs.iter_mut().find(|j| j.id == job.id && j.chat == chat && matches!(j.state.as_str(), WORKING | DONE)) else {
                 return Ok(None);
             };
+            if let Some(why) = m.costs.hold(j) { return Err(why); }
             let Some(n) = claim(&mut j.proof, &mut j.repairs, old, failed)? else { return Ok(None) };
+            m.costs.begin(j);
             j.note = j.proof.as_ref().unwrap().result.clone();
             j.state = WORKING.into();
             (j.checked, j.news, j.told) = (false, false, false);
