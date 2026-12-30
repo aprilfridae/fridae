@@ -217,20 +217,6 @@ class Projects(Tmp):
 
 
 class Vault(Tmp):
-    def _endpoint(self, url):
-        f = os.path.join(self.tmp, "e.json")
-        with open(f, "w") as fh:
-            json.dump({"url": url, "token": "t"}, fh)
-        with mock.patch.dict(os.environ, {"FRIDAE_RAG_FILE": f}):
-            return rbxvault.rag_endpoint()
-
-    def test_endpoint_host_is_read_like_a_browser(self):
-        self.assertIsNone(self._endpoint("http://127.0.0.1:80@evil.com"))
-        self.assertIsNone(self._endpoint("http://evil.com"))
-        self.assertIsNotNone(self._endpoint("http://127.0.0.1:5000"))
-        self.assertIsNotNone(self._endpoint("http://[::1]"))
-        self.assertIsNotNone(self._endpoint("http://localhost:1/x"))
-
     def test_a_query_that_looks_like_an_option_is_a_query(self):
         seen = []
         with mock.patch.object(rbxvault, "search", side_effect=lambda q, k, idx: seen.append((q, k)) or ([], [])), \

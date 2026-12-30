@@ -13,6 +13,15 @@ use crate::{
     store_util::{keep_tail, read_all},
 };
 
+fn setup_line(line: &str) -> Option<(EngineLine, String)> {
+    let parsed = crate::promo::engine_line(line)?;
+    let error = match &parsed {
+        EngineLine::Done(..) => parse_json(line.trim()).and_then(|v| v.owned("error")).unwrap_or_default(),
+        EngineLine::Progress(..) => String::new(),
+    };
+    Some((parsed, error))
+}
+
 /// An install in the background: what was asked for, the step it is at, and how the last one ended.
 pub(crate) struct Install {
     pub running: bool,
@@ -84,7 +93,7 @@ pub(crate) fn follow(state: &Mutex<Install>, mut cmd: Command, owner: Option<&st
     let errs = read_all(stderr);
     let (mut at, mut told, mut done) = (String::new(), -1.0, None);
     for line in stdout.map(BufReader::new).into_iter().flat_map(|r| r.lines()).map_while(Result::ok) {
-        match crate::rag::setup_line(&line) {
+        match setup_line(&line) {
             Some((EngineLine::Progress(step, f), _)) => {
                 {
                     let mut s = lock(state);
@@ -230,4 +239,17 @@ pub(crate) fn ready<'a>(kept: &'static Mutex<Option<Worker>>, slot: &'a mut Opti
         }
     });
     Ok(slot.insert(worker))
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+    #[test]
+    fn setup_lines_parse() {
+        use crate::promo::{EngineLine, engine_line};
+        for line in [r#"{"step": "models", "fraction": 0.42}"#, r#"{"step": "pull", "fraction": 3}"#, r#"{"ready": true, "missing": []}"#, r#"{"ready": false, "missing": ["speech"], "error": "no disk"}"#, "Downloading", "[1]"] {
+            assert_eq!(setup_line(line).map(|s| s.0), engine_line(line), "{line}");
+        }
+        assert_eq!(setup_line(r#"{"ready": false, "missing": ["speech"], "error": "no disk"}"#), Some((EngineLine::Done(false, vec!["speech".into()]), "no disk".into())));
+    }
 }

@@ -86,7 +86,6 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects
   shorts_schedule: (_, live) => { if (live) schedule.refresh(); },
   shorts_guides: (_, live) => { if (live) guides.refresh(); },
   promo_engine: (e) => fridaeApp().promos.onEngine(e),
-  rag_setup: () => fridaeApp().settings.rag(),
   mode: (e, live) => { if (live || app.bootMark === Infinity) fridaeApp().chat.setGemini(e.gemini); },
   clips: (e, live) => { if (live) addClips(e.paths || []); },
   attached: (e, live) => { if (live) attachedHere(e); },

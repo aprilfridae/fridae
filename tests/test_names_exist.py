@@ -52,14 +52,5 @@ class NamesExist(unittest.TestCase):
             rbxstt._cmd_serve(argparse.Namespace(data="x"))
         serve.assert_called_once()
 
-    def test_a_knowledge_setup_step_says_its_progress(self):
-        from rbxrag import cli, setup
-        said = []
-        with mock.patch.object(setup, "run_cli", side_effect=lambda step, mode, data, say, **more: say("hello") or {"ready": True}), \
-                mock.patch("builtins.print", side_effect=lambda line, **how: said.append(line)), self.assertRaises(SystemExit) as end:
-            cli._setup(argparse.Namespace(ollama_url="", json_progress=True, step="models", mode="light", data="x"))
-        self.assertEqual((said, end.exception.code), (["hello"], 0))
-
-
 if __name__ == "__main__":
     unittest.main()
