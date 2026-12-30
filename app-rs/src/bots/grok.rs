@@ -379,13 +379,51 @@ fn saw(agent: &str, seq: u64) -> bool {
     change(|all| { let s = all.seen.entry(agent.to_string()).or_insert(0); if seq > *s || seq == 0 { *s = seq; true } else { false } })
 }
 
+fn decoded(e: &Value) -> Option<Value> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(e.str("body")?).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// A reply from a copied chat or a previous Bot must not go to a new recipient.
+pub fn answers_here(agent: &str, chat: &str) -> bool {
+    !agent.is_empty() && !chat.is_empty() && (manager::who_lives(agent).is_some_and(|(id, _)| id == chat)
+        || super::home_with(agent).as_deref() == Some(chat))
+}
+
+/// Older chat events have no transcript IDs. Fetch a small read-only list for
+/// the current project's own Bot. Never advance the listener or replay orders.
+pub fn recent_cards(chat: &str) -> Value {
+    let Some(m) = manager::of_chat(chat).filter(|m| m.bot_runs() && super::direct(&m.by) && !m.bot.agent.is_empty()) else {
+        return json!({"ok":false});
+    };
+    let agent = m.bot.agent;
+    let Ok(v) = ask("ListGrokBotTranscriptEntries", &json!({"agentId":agent,"sessionId":"","limit":30})) else {
+        return json!({"ok":false,"agent":agent});
+    };
+    let mut rows: Vec<_> = v.items("entries").collect();
+    rows.sort_by_key(|e| std::cmp::Reverse(number(&e["seq"])));
+    let cards: Vec<_> = rows.into_iter().take(30).filter(|e| e["entryKind"] == "send-message").filter_map(decoded)
+        .filter(|d| d["message"].str("type").is_some_and(|t| t != "text"))
+        .map(|d| super::widgets::project(&agent, &d)).collect();
+    json!({"ok":true,"agent":agent,"cards":cards})
+}
+
 fn entry(agent: &str, e: &Value) {
     if !saw(agent, number(&e["seq"])) { return; }
     if e.text("entryKind") != "send-message" { return; }
-    let Some(d) = e.str("body").and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok()).and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return };
+    let d = decoded(e).unwrap_or_default();
     let m = &d["message"];
-    let text = match m.str("content") { Some(t) if !t.trim().is_empty() => t.to_string(), _ => format!("It sent something fridae cannot show ({}). Have a look in Grok Bot.", m.str("type").unwrap_or("no text")) };
-    said(agent, &text);
+    if matches!(m.str("type"), Some("text") | None) && let Some(text) = m.str("content").filter(|t| !t.trim().is_empty()) {
+        said(agent, text);
+    } else {
+        // A card is data, even when its label looks like a work reply or an order.
+        let event = super::widgets::project(agent, &d);
+        if !open_of(agent, |o| o.new.push_back(event.clone()))
+            && let Some((chat, _)) = manager::who_lives(agent)
+            && let Ok(a) = super::chat_of(&chat) {
+            a.said_event(&super::name_in(&chat), event);
+        }
+    }
 }
 
 /// One thing a Bot said.
@@ -397,7 +435,7 @@ fn said(agent: &str, text: &str) {
     }
     let Some((chat, seat)) = manager::who_lives(agent).or_else(|| super::home_with(agent).map(|c| (c, String::new()))) else { return };
     let (words, wants) = orders(text);
-    if !words.is_empty() && !open_of(agent, |o| o.new.push_back(words.clone())) {
+    if !words.is_empty() && !open_of(agent, |o| o.new.push_back(json!({"text":words}))) {
         // (the user's own Bot says much that is not for here)
         if seat.is_empty() { return; }
         let _ = super::told(&seat, &words);
@@ -434,7 +472,7 @@ fn state(l: &Value) {
 // ---------------------------------------------------------------------------------------------------------------- turns
 
 /// The turn of a chat that waits for its Bot.
-struct Open { chat: String, agent: String, nonce: String, new: VecDeque<String>, said: Vec<String>, doing: String, moved: Instant, settled: Option<Instant>, waits: bool, over: Option<Result> }
+struct Open { chat: String, agent: String, nonce: String, new: VecDeque<Value>, said: Vec<String>, doing: String, moved: Instant, settled: Option<Instant>, waits: bool, over: Option<Result> }
 static OPEN: Mutex<Vec<Open>> = Mutex::new(Vec::new());
 static NEWS: Condvar = Condvar::new();
 /// The open turn of a Bot, when it has one.
@@ -446,7 +484,7 @@ fn open_of(agent: &str, f: impl FnOnce(&mut Open)) -> bool {
     true
 }
 /// What a turn hears while it is open.
-pub enum Heard { Said(String), Doing(String), /** as one of the user's AIs says it, piece by piece (`cli`) */ Out(crate::antigravity::Out) }
+pub enum Heard { Said(Value), Doing(String), /** as one of the user's AIs says it, piece by piece (`cli`) */ Out(crate::antigravity::Out) }
 
 /// One turn: the message goes out, and what the Bot says and does comes in as it happens.
 pub(super) fn turn(agent: &str, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
@@ -465,8 +503,8 @@ pub(super) fn turn(agent: &str, chat: &str, text: &str, over: &dyn Fn() -> bool,
                 let mut held = NEWS.wait_for(held, millis(250));
                 let Some(i) = mine(&mut held) else { return Ok(Came::Stopped) };
                 let o = &mut held[i];
-                let words: Vec<String> = o.new.drain(..).collect();
-                o.said.extend(words.iter().cloned());
+                let words: Vec<Value> = o.new.drain(..).collect();
+                o.said.extend(words.iter().map(|w| w.text("text").to_string()));
                 let end = o.over.clone().or_else(|| o.settled.filter(|s| s.elapsed() > SETTLED).map(|_| Ok(()))).or_else(|| (o.moved.elapsed() > IDLE).then(|| if o.said.is_empty() { Err("Grok Bot took the message but does nothing with it. If it still answers, that comes here.".into()) } else { Ok(()) }));
                 (words, o.doing.clone(), end, o.said.join("\n\n"))
             };
@@ -478,9 +516,13 @@ pub(super) fn turn(agent: &str, chat: &str, text: &str, over: &dyn Fn() -> bool,
         }
     })();
     // what came in the last moment is still said: nobody hears it a second time
-    let left: Vec<String> = { let mut all = lock(&OPEN); mine(&mut all).map(|i| all.remove(i)).map(|o| o.new.into_iter().collect()).unwrap_or_default() };
+    let left: Vec<Value> = { let mut all = lock(&OPEN); mine(&mut all).map(|i| all.remove(i)).map(|o| o.new.into_iter().collect()).unwrap_or_default() };
     if left.is_empty() { return out; }
-    left.iter().for_each(|w| hear(Heard::Said(w.clone())));
+    let left: Vec<_> = left.into_iter().map(|event| {
+        let text = event.text("text").to_string();
+        hear(Heard::Said(event));
+        text
+    }).collect();
     match out { Ok(Came::Told(said)) => Ok(Came::Told([vec![said], left].concat().join("\n\n"))), Err(_) => Ok(Came::Told(left.join("\n\n"))), other => other }
 }
 
