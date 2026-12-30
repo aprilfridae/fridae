@@ -48,3 +48,6 @@ pub(crate) fn uncertain(chat: &str, reason: &str) -> String {
         "Delivery uncertain. The request was not repeated. {evidence} Check the job and any external actions before retrying. {reason}"
     )
 }
+
+#[cfg(target_os = "linux")]
+pub(crate) mod desktop;

@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+umask 077
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+mkdir -m 1777 /tmp/.X11-unix
+# This X server and every client share only this container's private namespaces.
+Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp -noreset &
+display_pid=$!
+until xdpyinfo >/dev/null 2>&1; do
+    kill -0 "$display_pid"
+    sleep 0.1
+done
+openbox &
+wm=$!
+# Bound lifetime even if the server is killed before it can close this session.
+sleep 7200 &
+timer=$!
+while kill -0 "$timer" && kill -0 "$display_pid" && kill -0 "$wm"; do sleep 1; done
