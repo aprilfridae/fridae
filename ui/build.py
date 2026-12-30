@@ -1,11 +1,9 @@
 #!/usr/bin/env python
-"""Bundle the front end's new screens:  python ui/build.py  ->  ui/app.js, ui/app.css, ui/chunks/* and ui/graph3d.js
+"""Bundle the front end's new screens:  python ui/build.py  ->  ui/app.js, ui/app.css, ui/chunks/*
 
 ui/src/main.tsx and what it imports (Preact components in TypeScript, each screen's CSS) become a split ESM bundle
 with dynamic chunks for secondary screens, which ui/index.html loads. The bundler is esbuild and Preact is the copy
 in ui/vendor/preact: nothing is downloaded and no Node is needed. Types are stripped, not checked.
-Overview's 3D views (ui/src/graph3d) and Three.js (the copy in ui/vendor/three) are a second script, ui/graph3d.js,
-which app.js fetches the first time a 3D view opens.
 
     python ui/build.py            one build
     python ui/build.py --watch    rebuild whenever a file under ui/src changes
@@ -15,7 +13,6 @@ import hashlib, json, os, re, shutil, subprocess, sys
 UI = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(UI)
 OUT_JS, OUT_CSS = os.path.join(UI, "app.js"), os.path.join(UI, "app.css")
-OUT_3D = os.path.join(UI, "graph3d.js")
 CHUNKS_DIR = os.path.join(UI, "chunks")
 
 
@@ -38,13 +35,13 @@ def read_version():
 
 
 def bundle(watch=False):
-    """Write ui/app.js, ui/app.css, ui/chunks/* and ui/graph3d.js."""
+    """Write ui/app.js, ui/app.css, ui/chunks/*."""
     exe = esbuild()
     if not exe:
-        if os.path.isfile(OUT_JS) and os.path.isfile(OUT_CSS) and os.path.isfile(OUT_3D):
-            print("esbuild was not found: using ui/app.js, ui/app.css and ui/graph3d.js as they are.")
+        if os.path.isfile(OUT_JS) and os.path.isfile(OUT_CSS):
+            print("esbuild was not found: using ui/app.js, ui/app.css as they are.")
             return
-        sys.exit("esbuild was not found and ui/app.js or ui/graph3d.js is missing: the front end cannot be built")
+        sys.exit("esbuild was not found and ui/app.js or ui/app.css is missing: the front end cannot be built")
     if not watch:
         shutil.rmtree(CHUNKS_DIR, ignore_errors=True)
         os.makedirs(CHUNKS_DIR, exist_ok=True)
@@ -62,27 +59,14 @@ def bundle(watch=False):
            "--inject:" + os.path.join(UI, "src", "main.tsx"),
            "--minify", "--target=es2020", "--legal-comments=none",
            "--outdir=" + UI, "--entry-names=app", "--chunk-names=chunks/[name]-[hash]"]
-    # the 3D views: Three.js's add-ons import it as "three", which is the vendored copy
-    three = [exe, os.path.join(UI, "src", "graph3d", "index.ts"), "--bundle", "--format=esm",
-             "--alias:three=" + os.path.join(UI, "vendor", "three", "three.module.js"),
-             "--minify", "--target=es2020", "--legal-comments=none", "--outfile=" + OUT_3D]
-    tail = ["--watch", "--log-level=info"] if watch else ["--log-level=warning"]
-    cmd.append("--define:__FRIDAE_3D__=" + json.dumps(""))
     if watch:
-        side = subprocess.Popen(three + tail, cwd=KIT)
-        try:
-            subprocess.run(cmd + tail, cwd=KIT)
-        finally:
-            side.terminate()
+        subprocess.run(cmd + ["--watch", "--log-level=info"], cwd=KIT, check=True)
         return
     meta_path = os.path.join(UI, ".esbuild-meta.json")
     try:
-        for one in (three, cmd):   # the 3D views first: the page's code names them by their content
-            if one is cmd:
-                cmd[-1] = "--define:__FRIDAE_3D__=" + json.dumps(content_id(OUT_3D))
-                cmd.append("--metafile=" + meta_path)
-            if subprocess.run(one + tail, cwd=KIT).returncode:
-                sys.exit("The front end did not bundle (ui/src): see the errors above")
+        cmd.extend(["--metafile=" + meta_path, "--log-level=warning"])
+        if subprocess.run(cmd, cwd=KIT).returncode:
+            sys.exit("The front end did not bundle (ui/src): see the errors above")
         chunks = []
         if os.path.isdir(CHUNKS_DIR):
             for fname in sorted(os.listdir(CHUNKS_DIR)):
@@ -100,8 +84,8 @@ def bundle(watch=False):
             os.remove(meta_path)
     name_by_content()
     write_manifest()
-    print("Bundled ui/app.js (%.1f KB, %d chunks), ui/app.css (%.1f KB) and ui/graph3d.js (%.1f KB)."
-          % (os.path.getsize(OUT_JS) / 1024, len(chunks), os.path.getsize(OUT_CSS) / 1024, os.path.getsize(OUT_3D) / 1024))
+    print("Bundled ui/app.js (%.1f KB, %d chunks), ui/app.css (%.1f KB)."
+          % (os.path.getsize(OUT_JS) / 1024, len(chunks), os.path.getsize(OUT_CSS) / 1024))
 
 
 def update_boot_preloads(meta_path):
@@ -193,7 +177,7 @@ def write_manifest():
             data = fh.read()
         files[rel] = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
 
-    for name in ("index.html", "app.js", "app.css", "graph3d.js", "themes.js", "logo.png"):
+    for name in ("index.html", "app.js", "app.css", "themes.js", "logo.png"):
         add(name, os.path.join(UI, name))
     for sub in ("chunks", "fonts"):
         sub_dir = os.path.join(UI, sub)

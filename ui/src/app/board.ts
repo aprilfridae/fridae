@@ -14,18 +14,6 @@ export function teamsToStore() {
   fridaeApp().store.set({ teams });
 }
 
-let stepsT: any = 0;
-export function stepsToStore() {
-  const steps: Record<string, any> = {};
-  for (const p of app.agents.values()) if (p.steps || p.recent) steps[p.id] = { n: p.steps || 0, recent: p.recent || [] };
-  fridaeApp().store.set({ steps });
-}
-
-export function stepsSoon() {
-  if (app.view !== "all" || stepsT) return;
-  stepsT = setTimeout(() => { stepsT = 0; stepsToStore(); }, 250);
-}
-
 const swTimers = new Map<string, any>(), swBusy = new Map<string, boolean | string>();
 
 export function swarmSoon(lead: string) {

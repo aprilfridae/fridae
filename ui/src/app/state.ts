@@ -10,7 +10,7 @@ export const docEl = (id: string) => document.getElementById(id) as any;
 
 export { ALL_AIS };
 
-export const VIEWS = ["chat", "promos", "newproj", "all"];
+export const VIEWS = ["chat", "promos", "newproj"];
 export const MODAL_CLASSES = ["setup", "usage", "pd-open"];
 export const STAGE_NAMES: [string, string][] = [
   ["idea", "Idea"], ["design", "Design"], ["build", "Build"],
@@ -71,7 +71,7 @@ export const hooks = {
 const place = rememberedObject("place");
 if (typeof place.proj === "string") {
   app.curProj = place.proj;
-  app.view = place.view || "chat";
+  app.view = VIEWS.includes(place.view) ? place.view : "chat";
 }
 app.scale = clamp(parseInt(remembered("scale") || "100", 10) || 100, 70, 200);
 

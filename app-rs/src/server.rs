@@ -328,7 +328,7 @@ fn resolve_static_file(path: &str) -> Option<(PathBuf, &'static str, bool, bool)
     match path {
         "/" => Some((ui_file("index.html"), "no-cache", false, false)),
         "/logo.png" => Some((ui_file("logo.png"), "public, max-age=3600", false, false)),
-        "/app.js" | "/app.css" | "/graph3d.js" | "/themes.js" => Some((ui_file(&paths::base_name(path)), "no-cache", false, false)),
+        "/app.js" | "/app.css" | "/themes.js" => Some((ui_file(&paths::base_name(path)), "no-cache", false, false)),
         _ if path.starts_with("/fonts/") => Some((ui_file(&format!("fonts/{}", paths::base_name(path))), "public, max-age=3600", false, false)),
         _ => path
             .strip_prefix("/chunks/")
@@ -605,10 +605,6 @@ fn view(path: &str, url: &str) -> Option<Value> {
             crate::turns::api(project.as_deref(), rc::query_param(url, "before").unwrap_or(""), rc::query_param(url, "after").unwrap_or(""))
         }
         "/api/projects" => json!({"projects": projects::list(), "leaving": crate::project_delete::leaving(), "official_plugins":crate::extensions::status(), "default_parent": projects::default_parent().shown(), "default_parent_plain": projects::default_parent_plain().shown(), "git": projects::git_installed()}),
-        "/api/codemap" => {
-            let project = qp(url, "path");
-            if project.is_empty() || !paths::on_local_disk(&project) || !projects::known(&project) { json!({"none": true, "ok": false, "error": "Unknown project."}) } else { crate::codemap::view(&project) }
-        }
         "/api/skill-list" => {
             let project = qp(url, "path");
             json!({"skills": crate::skills::names(Some(project.as_str()).filter(|p| !p.is_empty() && projects::known(p)))})
@@ -1650,7 +1646,7 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
             Err(resp) => { let _ = req.respond(resp); return; }
         }
     } else {
-        let open_file = is_read && (path.starts_with("/fonts/") || path.starts_with("/chunks/") || matches!(path.as_str(), "/logo.png" | "/app.js" | "/app.css" | "/graph3d.js" | "/themes.js"));
+        let open_file = is_read && (path.starts_with("/fonts/") || path.starts_with("/chunks/") || matches!(path.as_str(), "/logo.png" | "/app.js" | "/app.css" | "/themes.js"));
         let given = if !x_token.is_empty() { x_token.as_str() } else { rc::query_param(&url, "t").unwrap_or("") };
         is_local(&req) && (open_file || rc::same(given, token))
     };

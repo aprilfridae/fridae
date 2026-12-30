@@ -561,7 +561,17 @@ fn set_program(id: &str, body: &Value) -> Result {
         let (way, away) = (way.to_string(), body["away"] == true);
         meanwhile(id, move |s| {
             let Some(p) = &s.program else { return };
-            match cli::sign_in(&s.id, p, &way, away, &tell_page) { Ok(()) => bring(s), Err(e) if e.is_empty() => {} Err(e) => { edit(&s.id, |x| x.error = e); } }
+            match cli::sign_in(&s.id, p, &way, away, &tell_page) {
+                Ok(()) => {
+                    let mut current = s.clone();
+                    if crate::cli_bot::server() && let Some(program) = current.program.as_mut().filter(|p| p.supported_cli()) {
+                        program.login_generation = paths::random_hex(16);
+                    }
+                    bring(&current);
+                }
+                Err(e) if e.is_empty() => {}
+                Err(e) => { edit(&s.id, |x| x.error = e); }
+            }
         });
     } else if body["check"] == true || body["keys"].is_object() { meanwhile(id, bring); }
     Ok(())
