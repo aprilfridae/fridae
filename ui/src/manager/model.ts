@@ -6,9 +6,10 @@ import { cell, store, type Chat } from "../store";
 import type { Private } from "../chat/SecretCard";
 import { at, bare, machineOf, withM } from "../remote/route";
 
+import type { Bill, Limits, RequestCost } from "./jobCost";
 export type JobState = "waiting" | "working" | "needs" | "done" | "stopped" | "failed";
 const STATES: readonly string[] = ["waiting", "working", "needs", "done", "stopped", "failed"];
-export type Job = { id: string; title: string; chat: string; state: JobState; note: string; after: string[]; at: number;
+export type Job = { cost?: Bill; id: string; title: string; chat: string; state: JobState; note: string; after: string[]; at: number;
   checked?: boolean;
   verification?: {state:string;number?:number;url?:string;result?:string};
   decisions?: {card:string;state:string;at:number;after:string[]}[];
@@ -20,7 +21,7 @@ export type Ask = { job: string; chat: string; kind: "question" | "allow" | "sec
   /** when it is the user's (ms, by this computer's clock): the Bot may answer a question first */ due: number;
   question: string; why: string; options: { label: string; description?: string }[]; other: boolean; name: string; text: string; allow: string;
   /** its job is on another computer than the Bot: the answer goes by way of the Bot's */ far?: boolean };
-export type Manager = { /** what names it here: its project's path, and more for one that is not the project's first */ key: string; project: string; id: string; /** what the user made it for */ role: string; name: string; on: boolean; chat: string; /** "fridae" for one of the user's AIs, else the service its Bot lives on */ by: string; at_once: number; jobs: Job[]; asks: Ask[]; /** what it is doing, in its own words; "" when it says nothing */ status: string; /** chats can be moved to it and taken back: an older app cannot */ moves: boolean; /** its service takes work */ ready: boolean; /** that service answers in its chat too, and not one of the user's AIs */ there: boolean;
+export type Manager = { limits?:Limits; request?:string; requests?:RequestCost[]; /** what names it here: its project's path, and more for one that is not the project's first */ key: string; project: string; id: string; /** what the user made it for */ role: string; name: string; on: boolean; chat: string; /** "fridae" for one of the user's AIs, else the service its Bot lives on */ by: string; at_once: number; jobs: Job[]; asks: Ask[]; /** what it is doing, in its own words; "" when it says nothing */ status: string; /** chats can be moved to it and taken back: an older app cannot */ moves: boolean; /** its service takes work */ ready: boolean; /** that service answers in its chat too, and not one of the user's AIs */ there: boolean;
   /** what it is there */ bot?: { name: string; state: "new" | "making" | "ready" | "failed"; error?: string };
   /** what makes the project the same on every computer it is on (its name) */ share: string;
   /** the user wrote to it, or it has jobs */ used: boolean; /** it is one of the user's Grok Bots, not only to become one */ made: boolean;
@@ -74,11 +75,12 @@ function chatHere(m: string, chat: string, far: any): string {
 }
 const read = (m: string, x: any): Manager => ({
   key: keyOf(withM(m, String(x.project || "")), String(x.id || "")), id: String(x.id || ""), role: String(x.role || ""), name: String(x.name || x.bot?.name || ""), project: withM(m, String(x.project || "")), on: x.on === true, chat: x.chat ? withM(m, x.chat) : "", by: String(x.by || "fridae"),
+  limits:x.limits, request:x.request, requests:Array.isArray(x.requests) ? x.requests : [],
   at_once: Number(x.at_once) || 3, ready: x.ready === true, there: x.there ?? String(x.by || "fridae") !== "fridae", ...(x.bot ? { bot: x.bot } : null), twin: "",
   // (a computer whose app is older says none of this: a project's name, a Bot's jobs and where it answers say it as well)
   share: String(x.share ?? nameOfProject(withM(m, String(x.project || "")))).trim().toLowerCase(), used: x.used ?? (Array.isArray(x.jobs) && x.jobs.length > 0), made: x.made ?? (x.there === true && x.bot?.state === "ready"),
   jobs: (Array.isArray(x.jobs) ? x.jobs : []).map((j: any) => ({
-    id: String(j.id), title: String(j.title || "Job"), chat: chatHere(m, String(j.chat || ""), j.far), state: STATES.includes(j.state) ? j.state : "stopped", note: String(j.note || ""),
+    cost:j.cost, id: String(j.id), title: String(j.title || "Job"), chat: chatHere(m, String(j.chat || ""), j.far), state: STATES.includes(j.state) ? j.state : "stopped", note: String(j.note || ""),
     ...(typeof j.checked==="boolean" ? {checked:j.checked} : null),
     ...(j.verification?.state ? {verification:j.verification} : null),
     ...(Array.isArray(j.decisions) ? {decisions:j.decisions} : null),
@@ -210,7 +212,7 @@ export function jobNow(j: Job, jobs: readonly Job[], chat?: Chat, ask?: Ask): { 
   if (j.state === "working") return { state: "working", words: (chat?.busy && chat.doing) || (chat?.busy ? "Working" : j.note || "Handing over its work"), since: chat?.busy ? chat.since || 0 : 0 };
   if (j.state === "waiting") {
     // (one that had begun says itself what it waits for)
-    if (j.far?.asleep && j.note) return { state: "waiting", words: j.note, since: 0 };
+    if (j.note) return { state: "waiting", words: j.note, since: 0 };
     const first = j.after.map((id) => jobs.find((x) => x.id === id)).filter((x) => x && x.state !== "done") as Job[];
     return { state: "waiting", words: first.length ? "Starts after " + first.map((x) => x.title).join(" and ") : j.far?.asleep ? `Starts when ${j.far.name} is back` : "Starts when a chat is free", since: 0 };
   }
