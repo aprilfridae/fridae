@@ -24,7 +24,7 @@
 [data-error-icon="lock"] {
   --coffee-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'><path d='M9 14V11a7 7 0 1 1 14 0v3M8 14h16q2 0 2 2v9q0 2-2 2H8q-2 0-2-2v-9q0-2 2-2ZM17.5 19a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0ZM16 21v2'/></svg>");
 }
-[data-error-icon="find"], .sk-err, .rag-err, .pd-icon-err {
+[data-error-icon="find"], .sk-err, .pd-icon-err {
   --coffee-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'><path d='M13 25H6q-2 0-2-2V9q0-2 2-2h6l3 3h10q2 0 2 2v3M4 13h12M25 21a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM24 25l4 4'/></svg>");
 }
 [data-error-icon="model"] {
@@ -76,7 +76,7 @@
 body :is(
   .coffee-inline, .ag-err-banner, .ask-err, .dg-err, .eng-error,
   .wg-said, .sub.warn, .pd-repo-sub.warn, .pd-out-msg.warn, .pair-err,
-  .pd-icon-err, .q-err, .rag-err, .rm-error, .rt-err-banner, .rv-err,
+  .pd-icon-err, .q-err, .rm-error, .rt-err-banner, .rv-err,
   .sk-err, .us-detail-err, .hk-test-fb.is-bad
 ):not(:empty) {
   position: relative; padding-inline-start: 33px; min-height: 26px; line-height: 1.45;

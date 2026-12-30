@@ -750,7 +750,7 @@ def register(sub) -> None:
     s = p.add_subparsers(dest="tts_cmd", required=True)
 
     def common(x):
-        x.add_argument("--data", default=default_data_dir(), help="TTS folder beside stt/ and rag/")
+        x.add_argument("--data", default=default_data_dir(), help="TTS folder beside stt/")
 
     x = s.add_parser("check", help="check whether Caramel-2 runtime and weights are ready (no network)")
     common(x)
