@@ -17,3 +17,9 @@ Managers restricted to reading can consult their own project. Jobs and helpers c
 On a desktop with a paired always-on server, USER.md lives on the server. After a successful read the private offline copy is read-only and tied to that server and certificate. Reconnect before editing. No preference text is included in the move payload by the file tool.
 
 This change adds file access. Switching the old readers and retiring background learning depends on a verified export on each host.
+
+## Bot job handoffs
+
+At a worker pause, completion, verification change or move, Fridae updates a marked section of that job’s private Markdown note. It records the goal, progress, changed paths, branch, PR, current checks and the last passing revision when available. A worker can include short `Decision:`, `Blocker:` and `Next:` lines in its reply. These are reports, never proof that the job passed. Resume by reading the job and project files and checking the live checkout and CI.
+
+Keep manual notes above or below the marked section. Editing inside it freezes automatic replacement until the whole section including its comment markers is removed. The writer leaves full files and concurrent manual changes alone. The 20-line and 2 KiB limits still apply. An unavailable note never changes job status. A worker should commit shared decisions and reasons to PROJECT.md before testing. The checkpoint writer never writes to the checkout or USER.md.
