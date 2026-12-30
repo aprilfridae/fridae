@@ -25,7 +25,7 @@
  {"id": "economy", "name": "Economy and shop", "job": "Sets prices, rewards, drop rates and the shop",
   "stage": "test", "guides": ["economy-design", "roblox-monetization"], "tools": ["rbx_economy", "rbx_studio_lock"], "kind": "worker", "writes": true},
  {"id": "art", "name": "Icon and thumbnails", "job": "Makes the game icon, thumbnails and store text",
-  "stage": "launch", "guides": ["workflow", "reference-design-contract"], "tools": ["rbx_icon", "rbx_image", "rbx_studio_snippet", "rbx_vault", "rbx_studio_lock"], "kind": "worker", "writes": false},
+  "stage": "launch", "guides": ["workflow", "reference-design-contract"], "tools": ["rbx_icon", "rbx_image", "rbx_studio_snippet", "rbx_studio_lock"], "kind": "worker", "writes": false},
  {"id": "promo", "name": "Promo maker", "job": "Makes vertical promo videos from the user's clips",
   "stage": "promote", "guides": ["promo"], "tools": ["rbx_promo", "rbx_video", "rbx_image"], "kind": "worker", "writes": false}
 ]

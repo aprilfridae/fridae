@@ -1,7 +1,7 @@
 # Start Here
 
 This folder is the vault behind Fridae, in plain Markdown. Open it in Obsidian (or any Markdown editor) to read it.
-The agents never load it all at once: they search it with the `rbx_vault` tool and read only the section they need.
+Agents can read named guides and skills with `rbx_guide` and `rbx_skill`. Project decisions belong in PROJECT.md.
 
 ## What ships with the app, and what does not
 
