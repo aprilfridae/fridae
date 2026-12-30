@@ -54,7 +54,7 @@ def _general_instructions():
         return ("rbxkit: Fridae tools. rbx_skill lists/loads skills; "
                 "rbx_codemap maps project code; rbx_board tracks todo/doing/needs/done cards.")
     proj = os.environ.get("RBXKIT_PROJECT", "").strip()
-    extra = (" rbx_codemap maps project code before grep/reads; rbx_board tracks todo/doing/needs/done cards."
+    extra = (" rbx_codemap maps project code on request; rbx_board tracks todo/doing/needs/done cards."
              if proj or "RBXKIT_PROJECT" not in os.environ else "")
     shorts = " rbx_promo creates vertical Shorts and Caramel-2/Kokoro voiceovers." if shorts_on() else ""
     return ("rbxkit: Fridae tools. rbx_skill lists/loads skills; "
@@ -730,16 +730,19 @@ def t_codemap(a):
     budget, bad = _opt_int(a, "budget")
     if bad:
         return result(bad, False)
-    if not out:
-        return result("This chat has no project folder on this computer, so it has no code map: search the files instead.", False)
-    if not os.path.exists(os.path.join(out, "out", "graph.json")) and project and os.path.isdir(project):
-        ok, said = run_rbx(["codemap", "build", "--project=" + project, "--out=" + out], timeout=300)
-        if not ok:
-            return result("The code map could not be built, so search the files instead: " + said[-400:], False)
+    if what not in ("query", "explain", "path", "affected", "report"):
+        return result("Unknown code map action.", False)
+    if what == "path" and not (a.get("to") or "").strip():
+        return result("path needs a second name in 'to'.", False)
+    if not out or not project or not os.path.isdir(project):
+        return result("This chat has no project folder on this computer, so it has no code map.", False)
+    # The CLI serializes builds and reuses an unchanged graph. With no background
+    # watcher, a graph on disk alone says nothing about the latest checkout.
+    ok, said = run_rbx(["codemap", "build", "--project=" + project, "--out=" + out], timeout=300)
+    if not ok:
+        return result("The code map could not be built. " + said[-400:], False)
     args = ["codemap", "ask", "--out=" + out, "--what=" + what, "--text=" + text]
     if what == "path":
-        if not (a.get("to") or "").strip():
-            return result("path needs 'to': the second thing to connect 'name' with.", False)
         args.append("--to=" + a["to"].strip())
     if budget:
         args.append("--budget=%d" % max(300, min(budget, 8000)))
@@ -1345,10 +1348,10 @@ def _handler(name):
 
 TOOLS = [
     ("rbx_codemap",
-     "A map of this project's code, built from the code alone and kept up to date after every turn: files, "
+     "Only when the user requests a code map, build or update it from project files. Shows files, "
      "functions and what calls or uses what (in a Roblox game also which script require()s which module, and which "
-     "scripts fire and answer each RemoteEvent and RemoteFunction, listed as '<name> (remote)'). Ask it BEFORE grep or "
-     "opening files: it names the files and line numbers to read. 'query' (question: plain words, e.g. 'where is the "
+     "scripts fire and answer each RemoteEvent and RemoteFunction, listed as '<name> (remote)'). It names "
+     "the files and line numbers to read. 'query' (question: plain words, e.g. 'where is the "
      "throw power worked out') returns the matching functions and files with their neighbours; 'explain' (name: a "
      "file, function or remote) shows one thing and everything connected to it; 'path' (name, to) the chain linking "
      "two things; 'affected' (name) what may break if it changes; 'report' the map's overview (main parts, most "
