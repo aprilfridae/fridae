@@ -1,4 +1,4 @@
-"""The user's notes (rbxnotes.py, rbx_vault actions note/notes/forget/rule_edit, shelves yours and game).
+"""The user's notes (rbxnotes.py, legacy actions note/notes/forget/rule_edit, shelves yours and game).
 
 Notes for everything live in <home>/Knowledge, each in its category's folder (and the section that fits it); the
 House rules at Knowledge's top. Every test points HOME_DIR and WORK at temporary folders: the real home folder is
@@ -43,10 +43,6 @@ class NotesTestCase(unittest.TestCase):
 
     def vault(self, action, **a):
         return rbxvault.run(action, dict(a, action=action))
-
-    def tool(self, **a):
-        res = rbxkit_mcp.t_vault(a)
-        return res["isError"], res["content"][0]["text"]
 
     def files(self, folder):
         return sorted(f for f in os.listdir(folder) if f.endswith(".md")) if os.path.isdir(folder) else []
@@ -93,8 +89,7 @@ class WriteTests(NotesTestCase):
             self.assertLessEqual(len(f.read()), rbxnotes.RULES_FILE_CAP)
 
     def test_rule_goes_to_house_rules_not_a_note(self):
-        isError, out = self.tool(action="note", text="Always ask for my Illustrator exports first.", rule="true")
-        self.assertFalse(isError, out)
+        self.vault("note", text="Always ask for my Illustrator exports first.", rule="true")
         self.assertEqual((self.files(self.notes), self.mine()), ([rbxnotes.RULES_NAME], []))
         with open(os.path.join(self.notes, rbxnotes.RULES_NAME), encoding="utf-8") as f:
             self.assertEqual(f.read(), "# House rules\n\n- Always ask for my Illustrator exports first.\n")

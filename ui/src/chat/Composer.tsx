@@ -71,8 +71,8 @@ export const wayTip = (way: string) => {
 const COMMANDS: [string, string, string?][] = [
   ["/swarm", "Run the AI's own swarm (Antigravity's /swarm); its workers and board show beside the chat"],
   ["/goal", "Work autonomously and verify with real tests/checks until done"],
-  ["/remember", "Save a tidbit, fact, preference, or decision to permanent memory"],
-  ["/recall", "Search permanent memory, notes, and past chats"],
+  ["/remember", "Save a decision or preference to a Markdown file"],
+  ["/recall", "Read your project, preference or job notes"],
   ["/plan", "Inspect the codebase and draft a step-by-step plan before editing"],
   ["/review", "Run an adversarial correctness & security critic review"],
   ["/skills", "Browse & install Hermes-compatible SKILL.md skills"],
