@@ -26,6 +26,7 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 - 2026-12-30 — Pass the current process ID into the orphan filter so tests can cover a matching ID without depending on which ID the runner assigned.
 - 2026-12-29 — Tell chats where to read scoped Markdown at task start and handoff. Keep profiles, personal rules and legacy job notes out of prompts. Pass only selected upstream results so independent jobs cannot inherit earlier private notes.
 - 2026-12-30 — Retire the legacy vault MCP entry point after the Markdown command switch. Reject stale calls from resumed clients and keep named guide and skill reads available.
+- 2026-12-30 — Remove the Vault plugin and its download jobs. Verify upgrades retain other plugins and that manual skill and guide access works locally without any plugin installation.
 - 2026-12-29 — Keep attempt metadata and supervision decisions together in manager and lent-job reports so callers can inspect both.
 - 2026-12-29 — Keep attempt history and cumulative costs together in local and paired job reports so retries retain both records. Verify dispatch limits and stale reports with the manager tests.
 - 2026-12-29 — Remove the personal Knowledge graph and its note picker. Opening Overview and typing @ must never scan personal notes. Keep the project graph, file mentions and explicit chat links.
@@ -35,4 +36,4 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 - 2026-12-30 — Keep pending learning suggestions as read-only history. Retire the decision routes so older clients cannot apply them after migration. Keep undo for saved entries.
 - 2026-12-30 — Save a server CLI Bot’s scheduled run ID with the schedule advance. Recover an unstarted reservation once under the same owner and settings. Persist the start before pre-checks, leave uncertain deliveries for inspection, and suspend after three consecutive failures. Test restarts, failed writes, stale claims, cancellation and provider scope.
 - 2026-12-30 — Save the latest user or lead request in private Markdown job notes on headless Linux CLI workers. A transfer can happen before the first reply. Keep manual edits, decisions and verified results, and reject unrelated senders. Check all four providers and paired restarts.
-- 2026-12-30 — Remove the Vault plugin and its download jobs. Verify upgrades retain other plugins and that manual skill and guide access works locally without any plugin installation.
+- 2026-12-30 — Keep CLI Bot chat, project work, manual runs and replay available on Lite. Preserve stored schedules while withholding automatic clock and webhook execution outside headless Linux. Re-evaluate ownership on dispatch so changing to a hosted Bot does not inherit the local restriction.

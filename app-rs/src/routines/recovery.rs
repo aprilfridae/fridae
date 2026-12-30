@@ -10,36 +10,14 @@ fn scope_on(r: &Routine, server: bool) -> Option<String> {
     if !server || r.no_agent {
         return None;
     }
-    let owner = r.hears();
-    let manager = owner.as_deref().and_then(crate::manager::of_chat);
-    if manager.is_none() && r.agent_id.is_none() {
-        return None;
-    }
-    let worker = manager.as_ref().filter(|m| m.works);
-    let provider =
-        if let Some(m) = worker.filter(|m| m.there && !m.by.is_empty() && m.by != "fridae") {
-            if !crate::bots::supported_local_cli(&m.by) {
-                return None;
-            }
-            m.by.clone()
-        } else {
-            let ai = worker
-                .and_then(|m| agents::get(&m.chat))
-                .map(|a| a.ai())
-                .or_else(|| r.ai.clone())
-                .unwrap_or_else(paths::default_ai);
-            if !matches!(ai.as_str(), "claude" | "gemini" | "chatgpt" | "opencode") {
-                return None;
-            }
-            ai
-        };
+    let (owner, worker, provider) = cli_owner(r)?;
     Some(paths::sha256(
         json!([
             r.id,
             r.project,
             owner,
             r.agent_id,
-            worker.is_some(),
+            worker,
             provider,
             r.model,
             r.effort,
@@ -208,4 +186,36 @@ mod tests {
         assert_eq!(final_state[0].runs[0].id, id);
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+/// Resolve outside the scheduler lock. A connected service can own a chat
+/// whose fallback AI is a local CLI. The service takes precedence.
+fn cli_owner(r: &Routine) -> Option<(Option<String>, bool, String)> {
+    let owner = r.hears();
+    let manager = owner.as_deref().and_then(crate::manager::of_chat);
+    let worker = manager.as_ref().is_some_and(|m| m.works);
+    let service = manager
+        .as_ref()
+        .filter(|m| m.there && !m.by.is_empty() && m.by != "fridae")
+        .map(|m| m.by.clone())
+        .or_else(|| owner.as_deref().and_then(crate::bots::home_of));
+    if let Some(id) = service {
+        return crate::bots::supported_local_cli(&id).then_some((owner, worker, id));
+    }
+    if manager.is_none() && r.agent_id.is_none() {
+        return None;
+    }
+    let ai = manager
+        .as_ref()
+        .filter(|m| m.works)
+        .and_then(|m| agents::get(&m.chat))
+        .map(|a| a.ai())
+        .or_else(|| r.ai.clone())
+        .unwrap_or_else(paths::default_ai);
+    matches!(ai.as_str(), "claude" | "gemini" | "chatgpt" | "opencode")
+        .then_some((owner, worker, ai))
+}
+
+pub(super) fn lite(r: &Routine) -> bool {
+    !crate::cli_bot::server() && cli_owner(r).is_some()
 }
