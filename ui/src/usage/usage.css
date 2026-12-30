@@ -69,8 +69,8 @@ button.us-row:active { background: var(--press); }
 
 .us-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 12px 16px; gap: 12px; }
 .us-stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; cursor: default; }
-.us-stat-lbl { font-size: 11px; line-height: 15px; font-weight: 500; color: var(--dim); }
-.us-stat-val { font-size: 26px; line-height: 32px; font-weight: 600; letter-spacing: -0.02em; color: var(--text); font-variant-numeric: tabular-nums; }
+.us-stat-lbl { font-size: 11px; line-height: 15px; font-weight: 500; color: var(--dim); min-width: 0; overflow-wrap: anywhere; }
+.us-stat-val { font-size: 26px; line-height: 32px; font-weight: 600; letter-spacing: -0.02em; color: var(--text); font-variant-numeric: tabular-nums; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .us-chart-wrap { container: activity / inline-size; display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 16px; }
 .uc-note { margin: 0; padding: 0 12px; text-align: center; font-size: 13px; line-height: 1.5; color: var(--dim); }
 .ur { display: flex; align-items: center; gap: 28px; padding: 8px 4px 0; }

@@ -860,6 +860,8 @@ struct State {
     /// what `limited` is once Codex has the message that says so
     telling: Option<bool>,
     last_turn_ai: Option<String>,
+    turn_model: Option<String>,
+    reported_model: Option<String>,
     last_session_seen: Option<String>,
     last_now_hash: Option<u64>,
     last_switches_hash: Option<u64>,
@@ -2189,7 +2191,8 @@ pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, canc
         // (Fridae's own OpenCode server, as the chat's turns run on; a chat on OpenCode's default: its plan's first model)
         let model = w.model.clone().or_else(|| opencode::writers().into_iter().next()).ok_or("OpenCode has no model to write with.")?;
         // given up when `limit` has passed, as the other AIs' runs are (`signin::run_fed`)
-        return within(limit, cancel, |gave_up| opencode::write_only_for(profile.as_deref(), &model, text, gave_up)).map(|x| (x.text, x.usage));
+        return within(limit, cancel, |gave_up| opencode::write_only_for(profile.as_deref(), &model, text, gave_up))
+            .map(|x| (x.text, x.usage.with_model(Some(model))));
     }
     let exe = paths::find_ai(&w.ai).ok_or("The AI is not installed.")?;
     // (Cursor's own settings folder for the run, removed when it is over)
@@ -2202,7 +2205,8 @@ pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, canc
                 None => crate::compact::claude_command(&exe, name, &folder, model),
             };
             let cmd = cmd.ok_or("The account's folder is not there.")?;
-            return crate::compact::own_writes(cmd, text.to_string(), limit, cancel, &crate::compact::claude_answer);
+            return crate::compact::own_writes(cmd, text.to_string(), limit, cancel, &crate::compact::claude_answer)
+                .map(|(t, u)| (t, u.with_model(w.model.clone())));
         }
         "gemini" => {
             let mut cmd = Command::new(&exe);
@@ -2237,7 +2241,8 @@ pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, canc
             if !accounts::env_of(&mut cmd, &w.ai, name) {
                 bail!("The account's folder is not there.");
             }
-            return crate::compact::own_writes(cmd, text.to_string(), limit, cancel, &codex::aside_reply);
+            return crate::compact::own_writes(cmd, text.to_string(), limit, cancel, &codex::aside_reply)
+                .map(|(t, u)| (t, u.with_model(w.model.clone())));
         }
         _ => bail!("This AI cannot be run without its tools."),
     };
@@ -2246,7 +2251,9 @@ pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, canc
         bail!("The account's folder is not there.");
     }
     let ai = w.ai.clone();
+    let fallback_model = w.model.clone();
     crate::compact::own_writes(cmd, input, limit, cancel, &move |out| printed_reply(&ai, out))
+        .map(|(t, u)| (t, u.with_model(fallback_model)))
 }
 
 enum OtherParser {
@@ -2298,12 +2305,13 @@ fn within<T>(limit: Duration, cancel: &AtomicBool, run: impl FnOnce(&AtomicBool)
 
 fn printed_reply(kind: &str, printed: &str) -> Result<(String, usage::Turn)> {
     let mut parser = OtherParser::new(kind, None);
-    let (mut text, mut used, mut failed) = (Vec::new(), usage::Turn::default(), None);
+    let (mut text, mut used, mut model, mut failed) = (Vec::new(), usage::Turn::default(), None, None);
     for line in printed.lines() {
         let Ok(e) = serde_json::from_str::<Value>(line) else { continue };
         for o in parser.feed(&e) {
             match o {
                 Out::Text(t) => text.push(t),
+                Out::Model(m) if !crate::pricing::is_placeholder_model(&m) => model = Some(m),
                 Out::Usage(u) => used = u,
                 Out::Failed(why) | Out::Error(why) => failed = Some(why),
                 _ => {}
@@ -2312,7 +2320,7 @@ fn printed_reply(kind: &str, printed: &str) -> Result<(String, usage::Turn)> {
     }
     match failed {
         Some(why) if text.is_empty() => Err(why),
-        _ => Ok((text.join("\n\n"), used)),
+        _ => Ok((text.join("\n\n"), used.with_model(model))),
     }
 }
 
@@ -5571,12 +5579,14 @@ impl Agent {
         if turn.is_empty() {
             return;
         }
-        let (account, account_name) = {
+        let ai = self.ai();
+        let (account, account_name, reported_model, turn_model) = {
             let st = self.lock();
-            (st.account, st.account_name.clone())
+            (st.account, st.account_name.clone(), st.reported_model.clone(), st.turn_model.clone())
         };
-        usage::record(&self.ai(), (account, account_name.as_deref()), &self.id, self.project().as_deref(), turn, session);
-        self.put("usage", turn.json());
+        let turn = turn.clone().with_model(reported_model).with_model(turn_model);
+        usage::record(&ai, (account, account_name.as_deref()), &self.id, self.project().as_deref(), &turn, session);
+        self.put("usage", turn.resolved_json(&ai));
     }
 
     fn put_context(&self) {
@@ -6048,6 +6058,11 @@ impl Agent {
             }
         }
         let (model_owned, model_note) = self.resolve_turn_model(asked_model, helper, compacting.is_some());
+        {
+            let mut st = self.lock();
+            st.turn_model = model_owned.clone();
+            st.reported_model = None;
+        }
         let model = model_owned.as_deref();
         let effort_owned = normalize_effort(&self.ai(), model, ask.effort.as_deref());
         let effort = effort_owned.as_deref();
@@ -7360,7 +7375,8 @@ impl Agent {
                 }
                 "result" => {
                     t.got_result = true;
-                    self.used_in(&usage::Turn::from_claude_session(&e), e.str("session_id"));
+                    let turn = usage::Turn::from_claude_session(&e).with_model(claude_model.clone());
+                    self.used_in(&turn, e.str("session_id"));
                     if let Some(w) = claude_window(&e["modelUsage"], claude_model.as_deref()) {
                         self.set_context(|c| c.max = Some(w));
                     }
@@ -7467,7 +7483,12 @@ impl Agent {
         match out {
             Out::Conversation(id) => got_session(&mut self.lock(), id),
             Out::Helpers(dir, since) => crate::agy_helpers::watch(self, dir, since),
-            Out::Model(name) => self.put("model", json!({"name": name, "reported": true})),
+            Out::Model(name) => {
+                if !crate::pricing::is_placeholder_model(&name) {
+                    self.lock().reported_model = Some(name.clone());
+                }
+                self.put("model", json!({"name": name, "reported": true}));
+            }
             Out::ThinkingDelta(text) => self.put_thinking_delta(&text),
             Out::Thinking(text) => self.put_thinking(&text),
             Out::ThinkingTokens(tokens) => self.put_thinking_tokens(tokens),

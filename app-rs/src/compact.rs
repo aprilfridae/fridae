@@ -317,6 +317,7 @@ fn first_kept(tries: Vec<Try>, limits: &Limits, stop: &dyn Fn() -> bool, startin
             Some(Ok((text, usage))) => {
                 let kept = keep(&text);
                 if !kept.is_empty() {
+                    let usage = usage.with_model(Some(t.model.clone()));
                     out.summary = Some(Summary { text: kept, ai: t.ai, account: t.account, model: t.model, usage });
                     return out;
                 }
@@ -529,7 +530,7 @@ fn claude_writes(exe: &Path, account: Option<String>, prompt: String, limit: Dur
     let folder = folder();
     let _ = fs::create_dir_all(&folder);
     let cmd = claude_command(exe, account.as_deref(), &folder, Some(CLAUDE_MODEL)).ok_or("The account's folder is not there.")?;
-    own_writes(cmd, prompt, limit, cancel, &claude_answer)
+    own_writes(cmd, prompt, limit, cancel, &claude_answer).map(|(text, u)| (text, u.with_model(Some(CLAUDE_MODEL.to_string()))))
 }
 
 #[cfg(test)]
