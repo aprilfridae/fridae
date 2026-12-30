@@ -23,21 +23,8 @@ import {
 import "./changes.css";
 import { halt, noSlash, still, valOf } from "../util";
 
-type Line = { t: " " | "-" | "+" | "@" | "\\"; text: string; old?: number; neu?: number };
-function parse(diff: string): Line[] {
-  const out: Line[] = [];
-  let o = 0, n = 0;
-  for (const raw of (diff || "").split("\n")) {
-    const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/.exec(raw);
-    if (h) { o = +h[1]; n = +h[2]; out.push({ t: "@", text: h[3] || "" }); continue; }
-    const c = raw[0];
-    if (c === "+") out.push({ t: "+", text: raw.slice(1), neu: n++ });
-    else if (c === "-") out.push({ t: "-", text: raw.slice(1), old: o++ });
-    else if (c === "\\") out.push({ t: "\\", text: raw.slice(1).trim() });
-    else if (c === " ") out.push({ t: " ", text: raw.slice(1), old: o++, neu: n++ });
-  }
-  return out;
-}
+import { Review } from "./Review";
+import { anchor, parse, reviewFor, type Line } from "./reviewNotes";
 
 const parseCache = new WeakMap<FileDiff, Line[]>();
 function parsedOf(f: FileDiff): Line[] {
@@ -53,12 +40,12 @@ const SHOW = 400;
 const QUOTE_LINES = 14;
 // A run shares a background and four preformatted columns. Keep the full
 // diff selectable without mounting a grid and components for every line.
-function stacked(lines: Line[], end: number, lang: string, ask: (at: number) => void) {
+function stacked(lines: Line[], end: number, lang: string, ask: (at: number) => void, comment: (at: number) => void) {
   const rows = [];
   for (let i = 0; i < end;) {
     const start = i, { t, text } = lines[i++];
     if (t === "@") {
-      rows.push(<div class="cd-hunk" key={start}><span dangerouslySetInnerHTML={{ __html: text ? highlight(text, lang) : "⋯" }} /><button class="cd-hask" onClick={() => ask(start)}>Ask about this part</button></div>);
+      rows.push(<div class="cd-hunk" key={start}><span dangerouslySetInnerHTML={{ __html: text ? highlight(text, lang) : "⋯" }} /><button class="cd-hask" onClick={() => comment(start)}>Add comment</button><button class="cd-hask" onClick={() => ask(start)}>Ask about this part</button></div>);
       continue;
     }
     while (i < end && lines[i].t === t) i++;
@@ -163,8 +150,16 @@ function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolea
     return () => clearTimeout(t);
   }, [open]);
   const lines = useMemo(() => (foldShown ? parsedOf(f) : []), [foldShown, f]);
+  function comment(at: number) {
+    const book = reviewFor(r.chat), state = book.get();
+    if (state.busy || state.editing) {
+      H.sayTop?.(state.busy ? "Sending your review…" : "Save or cancel the open comment first.");
+      return;
+    }
+    book.set({ ...state, editing:{ index:-1, note:anchor(f, r.after, at) } });
+  }
   const rows = useMemo(() => foldShown ? stacked(lines, all ? lines.length : Math.min(SHOW, lines.length), langOf(f.path),
-    at => askAbout(quoteOf(f.path, f.status, lines, at))) : null, [lines, all, foldShown, f.path, f.status]);
+    at => askAbout(quoteOf(f.path, f.status, lines, at)), comment) : null, [lines, all, foldShown, f, r.chat, r.after]);
   const name = f.path.split("/").pop() || f.path, dir = f.path.slice(0, f.path.length - name.length);
   const held = rv.k !== "idle", reverted = rv.k === "done" || rv.k === "undoing";
   const reveal = () => api("/api/reveal", { path: `${where}/${f.path}` }).then((x) => { if (!x?.ok) H.sayTop?.("That file isn't there any more, or can't be shown here."); }, () => { H.sayTop?.("Could not reach the app."); });
@@ -178,6 +173,7 @@ function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolea
           <span class="cd-pm">{f.add !== null && <i class="a">+{f.add}</i>}{f.del !== null && <i class="d">−{f.del}</i>}{f.add === null && <i>picture or other file</i>}</span>
         </button>
         <div class="cd-acts" role="group" aria-label={"What to do with " + name}>
+          {!held && <button class="cd-act" onClick={() => comment(-1)}>Add comment</button>}
           {!held && <button class="cd-act" onClick={() => askAbout(quoteOf(f.path, f.status, lines.length ? lines : parsedOf(f), -1))} title="Put a short quote of this change in the message box">Ask about this change</button>}
           {!held && where && f.status !== "D" && <button class="cd-act" onClick={reveal}>{MAC ? "Show in Finder" : "Show in folder"}</button>}
           <Revert f={f} r={r} rv={rv} setRv={setRv} />
@@ -403,6 +399,7 @@ function Snapshot({
           {pick >= 0 && list[pick].more ? <p class="cd-note">And {list[pick].more} more files.</p> : null}
         </div>
       </div>
+      <Review chat={s.chat} latest={list[list.length - 1]?.after || range.after} />
     </div>
   );
 }
