@@ -18,6 +18,9 @@ pub(super) const TAIL: usize = 1500;
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub(crate) struct Lent {
+    pub start: attempts::StartPoint,
+    pub run: u64,
+    pub retried: u64,
     /// the Bot's chat, with its computer: `<computer>~<chat>`
     pub lead: String,
     /// the job's id there
@@ -85,6 +88,9 @@ pub(super) fn record(chat: &str, p: &verify::Proof, begin: bool) -> bool {
     changed
 }
 
+pub(super) fn keeps_tree(chat: &str) -> bool {
+    find(|l| l.chat == chat && l.moved.is_empty() && !matches!(l.state.as_str(), DONE | GONE)).is_some()
+}
 pub(super) fn working(chat: &str) -> bool { find(|l| l.chat == chat && l.state == WORKING).is_some() }
 
 fn next(n: u64) -> u64 { crate::memory::now_ms().max(n + 1) }
@@ -99,8 +105,14 @@ fn note(chat: &str, f: impl FnOnce(&mut Lent)) -> bool {
     true
 }
 
+pub(super) fn workspace_ready(chat: &str, start: attempts::StartPoint) {
+    note(chat, |l| if l.start.head.is_empty() && l.state == WORKING { l.start = start; });
+}
+
 pub(super) fn began(chat: &str, you: bool) -> bool {
-    note(chat, |l| { l.proof = None; l.state = WORKING.into(); l.note.clear(); l.closed = false; if you { l.you = next(l.n); } })
+    note(chat, |l| {
+        if l.run == 0 || l.state != WORKING { l.run = next(l.n); l.start = attempts::StartPoint::default(); }
+        l.proof = None; l.state = WORKING.into(); l.note.clear(); l.closed = false; if you { l.you = next(l.n); } })
 }
 /// `tell`: its Bot has to hear of it.
 pub(super) fn over(chat: &str, state: &str, why: String, tell: bool) -> bool { note(chat, |l| { (l.state, l.note) = (state.into(), why); if tell { l.end = next(l.n); } }) }
@@ -138,7 +150,7 @@ pub(crate) fn reports() -> Vec<Value> {
         let said = if l.state == WORKING { String::new() } else { agents::get(&l.chat).map(|a| a.last_reply()).unwrap_or_default() };
         let branch = agents::tree_of(&l.chat).filter(|t| !t.is_jj()).map(|t| t.branch).unwrap_or_default();
         let mut v = json!({"lead": l.lead, "job": l.job, "chat": l.chat, "state": l.state, "note": l.note, "n": l.n, "you": l.you, "end": l.end, "closed": l.closed, "wrote": l.wrote, "moved": l.moved,
-            "verification": l.proof, "said": tail(&said), "branch": branch, "asks": asks_in(&l.chat).into_iter().map(|(a, _)| a).collect::<Vec<_>>()});
+            "run": l.run, "start": l.start, "verification": l.proof, "said": tail(&said), "branch": branch, "asks": asks_in(&l.chat).into_iter().map(|(a, _)| a).collect::<Vec<_>>()});
         crate::app_mcp::keys::global().redact_value(&mut v);
         v
     }).collect()
@@ -163,6 +175,22 @@ pub(crate) fn command(p: &Value) -> Result<Value, Refused> {
     match p.text("action") {
         "job_send" => {
             let text = p.str("message").nonblank().ok_or_else(|| no("Pass a message."))?;
+            let previous = p.uint("retry_after");
+            if previous != 0 {
+                // Reserve the failed report before dispatch, even if the sender loses our reply.
+                let sent = with(|all| {
+                    let l = all.iter_mut().find(|l| l.chat == chat && l.lead == lead && l.moved.is_empty())?;
+                    if l.retried == previous { return Some(true); }
+                    if l.state != FAILED || l.n != previous { return None; }
+                    l.retried = previous;
+                    Some(false)
+                });
+                match sent {
+                    Some(true) => return Ok(json!({"chatId": chat})),
+                    None => return Err(no("The worker has changed. Read its current report.")),
+                    _ => {}
+                }
+            }
             let own = a.last_ask();
             say(a.clone(), clamp_chars(text, 120_000), Ask { full: true, autopilot: true, model: own.model, effort: own.effort, from: Sender::Chat(lead.into()), ..Default::default() });
         }

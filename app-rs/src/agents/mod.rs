@@ -6125,6 +6125,7 @@ impl Agent {
             return cannot_start("The requested workspace is unavailable. Nothing ran in the project folder. Check workspace settings and retry.");
         }
         let mut text = resent.as_ref().map(|(_, body)| body.clone()).unwrap_or_else(|| text.to_string());
+        if fresh { crate::manager::workspace_ready(&self.id); }
         let (spoken, infos): (Vec<_>, Vec<_>) = infos.iter().partition(|i| i.kind == "voice");
         if !spoken.is_empty() && !resend {
             text += "\n\n[Spoken as a voice message: the text above is what was said, as transcribed.]";
