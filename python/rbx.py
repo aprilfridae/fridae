@@ -16,7 +16,6 @@
   market    look up live Roblox experiences (public data)
   promo     vertical promo videos: probe clips, render, check (needs the promo engine)
   where     print the paths the kit uses
-  lookup    search the knowledge for several questions at once (JSON in and out; the app's Librarian)
   upkeep    check the user's notes and write a report to <notes>/upkeep/YYYY-MM-DD.md
 """
 import argparse, importlib, json, os, sys
@@ -142,19 +141,6 @@ def cmd_blender(a):
 def cmd_where(a):
     print(json.dumps({"version": VERSION, "kit": KIT, "work": WORK, "blender": find_blender(required=False)}, indent=1))
 
-def cmd_lookup(a):
-    import rbxvault
-    if hasattr(sys.stdin, "reconfigure"):
-        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
-    try:
-        req = json.loads(sys.stdin.read() or "{}")
-    except ValueError:
-        sys.exit("lookup reads {\"queries\": [...]} as JSON on stdin.")
-    queries = req.get("queries") if isinstance(req, dict) else None
-    if not isinstance(queries, list):
-        sys.exit("lookup reads {\"queries\": [...]} as JSON on stdin.")
-    sys.stdout.write(json.dumps({"parts": rbxvault.lookup(queries, req.get("k") or rbxvault.LOOKUP_K)}, ensure_ascii=False))
-
 def cmd_doctor(a):
     import subprocess, tempfile
     ok, lines = True, []
@@ -238,7 +224,6 @@ def main(argv=None):
     b.add_argument("--timeout", type=float, default=300, help="max seconds to wait for Blender (default 300)")
     b.set_defaults(fn=cmd_blender)
     sub.add_parser("where", help="print kit paths").set_defaults(fn=cmd_where)
-    sub.add_parser("lookup", help="search the knowledge for several questions at once (JSON on stdin and stdout)").set_defaults(fn=cmd_lookup)
     names = {
         "rbxtex": "tex",
         "rbximg": "icon",
@@ -286,7 +271,7 @@ def main(argv=None):
     by_name = {n: mod for mod, n in names.items()}
     by_name["sheet"] = "rbxtex"
     by_name["anim"] = "rbxpack"
-    builtins = {"doctor", "blender", "where", "lookup"}
+    builtins = {"doctor", "blender", "where"}
     raw_args = list(sys.argv[1:] if argv is None else argv)
     cmd_arg = next((x for x in raw_args if not x.startswith("-")), None)
     if cmd_arg in by_name:

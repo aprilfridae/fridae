@@ -1,5 +1,5 @@
-//! Chat hand-over compaction and lightweight no-tool writer runs (summaries, Librarian answers,
-//! and commit messages) with secret masking, strict timeouts, and cancellation.
+//! Chat hand-over compaction and lightweight no-tool writer runs (summaries and
+//! commit messages) with secret masking, strict timeouts, and cancellation.
 
 use crate::prelude::*;
 use crate::usage;

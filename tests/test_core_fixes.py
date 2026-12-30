@@ -458,12 +458,8 @@ class VaultFixesTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="core_vault_")
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def test_rbxvault_dynamic_kb_dir_and_single_list_def(self):
-        import inspect
+    def test_rbxvault_dynamic_kb_dir(self):
         import rbxvault
-        # Only one def _list in rbxvault.py
-        src = inspect.getsource(rbxvault)
-        self.assertEqual(src.count("\ndef _list("), 1)
         # kb_dir follows guides_dir() dynamically unless KB is overridden
         alt = os.path.join(self.tmp, "alt_kb")
         os.makedirs(alt)

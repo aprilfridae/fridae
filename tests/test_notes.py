@@ -1,4 +1,4 @@
-"""The user's notes (rbxnotes.py, legacy actions note/notes/forget/rule_edit, shelves yours and game).
+"""The user's notes (rbxnotes.py, legacy actions note/notes/forget/rule_edit).
 
 Notes for everything live in <home>/Knowledge, each in its category's folder (and the section that fits it); the
 House rules at Knowledge's top. Every test points HOME_DIR and WORK at temporary folders: the real home folder is
@@ -16,7 +16,6 @@ import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxkit_mcp
 import rbxnotes
 import rbxpaths
-import rbxvault
 from rbxpaths import KitError
 
 
@@ -42,7 +41,7 @@ class NotesTestCase(unittest.TestCase):
         return mock.patch.dict(os.environ, {"RBXKIT_PROJECT": self.project})
 
     def vault(self, action, **a):
-        return rbxvault.run(action, dict(a, action=action))
+        return rbxnotes.run(action, dict(a, action=action))
 
     def files(self, folder):
         return sorted(f for f in os.listdir(folder) if f.endswith(".md")) if os.path.isdir(folder) else []
@@ -179,39 +178,12 @@ class ManageTests(NotesTestCase):
         self.assertIn("Several", str(cm.exception))
 
 
-class SearchTests(NotesTestCase):
-    def test_yours_with_no_project(self):
-        self.vault("note", text="We chose ProfileStore over raw datastores because session locking is built in.",
-                   title="Data library")
-        text = self.vault("search", query="which datastore library did we choose", shelf="yours")
-        self.assertIn("1. [yours] Data library", text)
-        text = self.vault("search", query="which data store library did we choose", k=8)
-        self.assertIn("[yours] Data library", text)
-        out = self.vault("read", shelf="yours", title="Data library")
-        self.assertIn("ProfileStore", out)
-
-    def test_game_shelf_with_a_project(self):
-        with self.in_project():
-            self.vault("note", text="Lantern glow is warm amber, never blue.", title="Lantern colour")
-            text = self.vault("search", query="lantern glow colour", shelf="game")
-            self.assertIn("[game] Lantern colour", text)
-            self.assertIn("[game] Lantern colour", self.vault("search", query="lantern glow colour", k=8))
-        with self.assertRaises(KitError):
-            self.vault("search", query="lantern glow colour", shelf="game")
-
-    def test_short_notes_are_not_damped(self):
-        self.vault("note", text="Coins reset on rejoin: save on leave.", title="Coins reset")
-        hits = rbxvault.search_sections("coins reset rejoin", ["yours"], 3)
-        self.assertEqual(hits[0][2]["title"], "Coins reset")
-        self.assertLess(hits[0][2]["own"], 120)
-
     def test_old_studio_lessons_still_read_and_moved(self):
         os.makedirs(self.work)
         old = os.path.join(self.work, rbxnotes.LESSONS_NAME)
         with open(old, "w", encoding="utf-8") as f:
             f.write("- 2026-10-01: Test every menu on a phone emulator.\n")
-        text = self.vault("search", query="phone emulator menu", shelf="yours")
-        self.assertRegex(text, r"\[yours\] studio-lessons .*\[lesson · agent\]")
+        self.assertIn(("studio-lessons", os.path.join(self.notes, rbxnotes.LESSONS_NAME)), rbxnotes.yours_files())
         self.assertFalse(os.path.exists(old))
         self.assertTrue(os.path.isfile(os.path.join(self.notes, rbxnotes.LESSONS_NAME)))
         # if it could not be moved, the old place is still read
@@ -220,15 +192,6 @@ class SearchTests(NotesTestCase):
         os.remove(os.path.join(self.notes, rbxnotes.LESSONS_NAME))
         with mock.patch("os.replace", side_effect=OSError("locked")):
             self.assertIn(("studio-lessons", old), rbxnotes.yours_files())
-
-    def test_notes_are_never_cached(self):
-        self.vault("note", text="Zebra crossings on every road.", title="Zebra")
-        self.vault("search", query="zebra", shelf="yours")
-        with open(rbxvault.cache_path(rbxvault.GUIDES_CACHE_NAME), encoding="utf-8") as f:
-            self.assertNotIn("Zebra", f.read())
-        self.vault("forget", title="Zebra", scope="all")
-        self.assertIn("No match", self.vault("search", query="zebra crossings", shelf="yours"))
-
 
 class Round3Tests(NotesTestCase):
     def rules(self, folder=None):
@@ -282,7 +245,6 @@ class Round3Tests(NotesTestCase):
         os.makedirs(notes)
         os.symlink(os.path.join(outside, "Secret.md"), os.path.join(notes, "Linked.md"))
         self.assertEqual(rbxnotes.note_files(notes), [])
-        self.assertIn("No match", self.vault("search", query="secret zebra", shelf="yours"))
         # a notes folder that is itself a link elsewhere is refused for writing
         game = os.path.join(self.project, ".fridae")
         os.symlink(outside, os.path.join(game, "notes"))
@@ -290,22 +252,6 @@ class Round3Tests(NotesTestCase):
             self.vault("note", text="game note", scope="game")
         self.assertIn("leads somewhere else", str(cm.exception))
         self.assertEqual(sorted(os.listdir(outside)), ["Secret.md"])
-
-    def test_one_shared_word_does_not_promote_a_note(self):
-        self.vault("note", text="The lobby music is a calm piano loop.", title="Lobby music")
-        text = self.vault("search", query="save player coins between sessions datastore", k=5)
-        first = [l for l in text.splitlines() if l[:3] in ("1. ", "2. ", "3. ")]
-        self.assertFalse(any("[yours]" in l for l in first), text[:600])
-        self.vault("note", text="Player coins are saved with ProfileStore between sessions.", title="Coins saving")
-        text = self.vault("search", query="save player coins between sessions", k=5)
-        self.assertIn("[yours] Coins saving", text)
-
-    def test_a_fact_only_in_game_notes_is_found(self):
-        with self.in_project():
-            self.vault("note", text="The boss arena's lava rises every 45 seconds; the user wants it slower on phones.",
-                       title="Boss arena lava")
-            self.assertIn("[game] Boss arena lava", self.vault("search", query="how fast does the lava rise in the boss arena", shelf="game"))
-            self.assertIn("[game] Boss arena lava", self.vault("search", query="how fast does the lava rise in the boss arena"))
 
     def test_helpers_keep_notes_to_the_game(self):
         with self.in_project(), mock.patch.dict(os.environ, {"RBXKIT_AGENT_ROLE": "worker"}):
