@@ -8,6 +8,7 @@ pub(crate) mod cost;
 pub mod lock;
 pub(crate) mod verify;
 mod repair;
+pub(crate) mod handoff;
 #[cfg(test)]
 pub(crate) mod tests;
 mod attempts;
@@ -429,7 +430,9 @@ pub fn leader_of(chat: &str) -> Option<String> { job_of(chat).map(|(seat, _)| se
 
 /// What the manager's chat is told on top of every chat's instructions.
 pub fn prompt(chat: &str) -> String {
-    let Some(m) = of_chat(chat) else { return String::new() };
+    let Some(m) = of_chat(chat) else {
+        return if job_id_for_notes(chat).is_some() { handoff::GUIDE.into() } else { String::new() };
+    };
     let name = if !m.bot.name.is_empty() { format!("\n- The user calls you \"{}\", and this project's Bot.\n", m.bot.name) } else { String::new() };
     let role = if m.role.is_empty() { String::new() } else { format!("\n- The user made you, \"{}\", for this: {}. Another manager has the rest of the project, so keep to your part.\n", m.bot.name, m.role) };
     let role = if m.works && !m.role.is_empty() { format!("\n- Your job, in the user's words: {}.\n", m.role) } else { role };
@@ -1251,13 +1254,16 @@ pub fn chat_ended(chat: &str, outcome: &Outcome, reply: &str) {
         && !bots::waits(chat) && verify::start(chat, &how.1) { return; }
     if lent::is(chat) {
         if matches!(outcome, Outcome::Done) && bots::waits(chat) { lent::rests(chat); } else { lent::over(chat, how.0, how.1, !matches!(outcome, Outcome::Stopped)); }
+        handoff::save(chat, Some(reply));
     } else if let Some((project, job)) = job_of(chat) {
         // it ended its turn to wait for the Bot, whose answer starts it again: the job goes on
         if matches!(outcome, Outcome::Done) && job.state == WORKING && bots::waits(chat) {
             change(&project, |m| if let Some(j) = m.jobs.iter_mut().find(|j| j.id == job.id) { j.note = "Waiting for the Bot".into(); });
+            handoff::save(chat, Some(reply));
             return;
         }
         change(&project, |m| m.ended(&job.id, how.0, how.1));
+        handoff::save(chat, Some(reply));
         wake(&project);
         pump(&project);
     } else if let Some(m) = of_chat(chat) {
