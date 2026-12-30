@@ -10,7 +10,7 @@ which app.js fetches the first time a 3D view opens.
     python ui/build.py            one build
     python ui/build.py --watch    rebuild whenever a file under ui/src changes
 """
-import hashlib, json, os, re, shutil, subprocess, sys, time
+import hashlib, json, os, re, shutil, subprocess, sys
 
 UI = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(UI)
@@ -208,11 +208,10 @@ def write_manifest():
     version = read_version()
     manifest = {
         "version": version,
-        "built_at": int(time.time()),
         "hash": h.hexdigest(),
         "files": files,
     }
-    with open(os.path.join(UI, "manifest.json"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(UI, "manifest.json"), "w", encoding="utf-8", newline="\n") as fh:
         json.dump(manifest, fh, indent=2, sort_keys=True)
 
 
