@@ -1,0 +1,17 @@
+# Fridae
+
+Rust desktop and headless app in `app-rs`, Preact client in `ui` and Python tools in `python`. The release bundles the CLI via `packaging/rbxkit.spec`.
+
+## Verification
+
+Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Rust, run Python discovery, and type-check, test and rebuild the UI using TypeScript 5.8.3 and esbuild 0.28.1.
+
+## Memory transition
+
+1. Export and independently verify private snapshots on each host, preserving originals.
+2. Move project context, preferences, job checkpoints and handoffs to scoped Markdown reads and writes.
+3. Retire background learning, ranked memory, vector infrastructure, automatic suggestions and the knowledge map. Preserve explicit tools, chat history, compaction and the independent Bot integration.
+
+## Decisions
+
+- 2026-12-29 — Use short, directly read Markdown files. Keep personal data and backups outside Git. Export before switching readers because the old database and Markdown can hold different information.
