@@ -22,7 +22,7 @@ Not this skill: modelling a single prop or building (`roblox-blender-modeling`),
 
 Files: `src/LihFolkWorld.luau` (placement and audit toolkit), `examples/VillageSquare.luau` (two-pass village square),
 `references/world-brief-template.md`, `references/budgets.md` (every number with its source label). Vault note:
-the vault note `06 World Building and Art/World Composition and Set Dressing - Designed, Not Scattered` (rbx_vault)
+the vault note `06 World Building and Art/World Composition and Set Dressing - Designed, Not Scattered`
 (resolve to absolute before reading). Search more with `py "<vault>/_tools/vault.py" "<query>"`.
 
 ## 0. Rules
