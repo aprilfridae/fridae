@@ -4792,7 +4792,9 @@ impl Agent {
             }
         }
         let sender = sender_of(&data);
-        let by_user = (kind == "user" && sender == Sender::You).then(|| data.text("text").to_string());
+        let server = cfg!(target_os = "linux") && crate::remote_host::headless();
+        let request = (kind == "user" && (sender == Sender::You || server && matches!(sender, Sender::Chat(_))))
+            .then(|| data.text("text").to_string());
         let mut ev = match data {
             Value::Object(m) => m,
             _ => Map::new(),
@@ -4845,7 +4847,10 @@ impl Agent {
         }
         // (nothing of this chat is held here: the managers are held while they look at chats)
         if matches!(kind, "question" | "appcard" | "appcard_done") { crate::manager::asks_changed(&self.id); }
-        if let Some(text) = by_user { crate::manager::user_wrote(&self.id, &text); }
+        if let Some(text) = request {
+            if server { crate::manager::handoff::request(server, &self.ai(), &self.id, &sender, &text); }
+            if sender == Sender::You { crate::manager::user_wrote(&self.id, &text); }
+        }
         let save_sync = || {
             self.save();
             if first_user {
