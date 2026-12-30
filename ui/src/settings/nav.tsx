@@ -13,7 +13,7 @@ export const NAV: { title: string; pages: Page[] }[] = [
   ] },
   { title: "Intelligence", pages: [
     { id: "ais", name: "AIs", icon: svg(<><circle cx="4" cy="8" r="2" /><circle cx="12" cy="8" r="2" /><path d="M6 8h4" /></>), lede: "AI accounts, API keys, image generation and textures." },
-    { id: "memory", name: "Memory", icon: svg(<><path d="M3 2.500h7.500a2 2 0 0 1 2 2v9H5a2 2 0 0 1-2-2z" /><path d="M3 11.500a2 2 0 0 1 2-2h7.5" /></>), lede: "Manage your preferences, notes, learning and saved chats." },
+    { id: "memory", name: "Memory", icon: svg(<><path d="M3 2.500h7.500a2 2 0 0 1 2 2v9H5a2 2 0 0 1-2-2z" /><path d="M3 11.500a2 2 0 0 1 2-2h7.5" /></>), lede: "Read and save Markdown notes, manage saved chats and recover skills." },
     { id: "skills", name: "Skills", icon: svg(<><path d="M8 2l6 3-6 3-6-3z" /><path d="M2 8l6 3 6-3M2 11l6 3 6-3" /></>), lede: "One library of skills that every AI here uses: fridae's own, shipped, and local." },
   ] },
   {title:"Plugins", pages:[market, ...catalog]},

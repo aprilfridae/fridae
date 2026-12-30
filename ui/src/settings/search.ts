@@ -11,7 +11,7 @@ const entries: Record<string, Entry[]> = {
     ["set-web-signout", "Browser session", "sign out lock web server"],
     ["set-files", "Files and notes", "folders project notes"],
     ["set-output", "Output folder", "saved files models textures renders"],
-    ["set-notes", "Your notes", "project folder house rules corrections"],
+    ["set-notes", "Original notes", "project folder house rules corrections"],
   ],
   appearance: [
     ["set-palette", "Color theme", "theme colors accent palette colour appearance follow system light dark mode display"],
@@ -26,10 +26,8 @@ const entries: Record<string, Entry[]> = {
     ["set-ai-images", "Image generation", "textures gemini api key art"],
   ],
   memory: [
-    ["st-memories", "Memories", "memory house rules vault notes"],
-    ["set-about-you", "About you", "profile information facts"],
-    ["set-learning", "Learning", "models synthesis corrections"],
-    ["st-cleanup", "Skills cleanup", "duplicates merge"],
+    ["set-markdown", "Markdown files", "memory notes profile preferences remember recall project.md user.md"],
+    ["st-cleanup", "Skill recovery", "archived restore unused"],
     ["set-history", "Memory and skill changes", "memory history changes rules undo notes"],
     ["set-compact", "Chat compaction", "compact idle context"],
     ["set-saved", "Saved chats", "chat history retention restore sessions"],
