@@ -53,8 +53,8 @@ plain. Only a Roblox project's chats get the Roblox part of the instructions (`t
 are left out otherwise), Studio's selection note, Studio's side of checkpoints and Studio mode's place rules
 (`text/studio_roblox.txt`); every other chat, and a chat with no project, gets the general instructions
 (`text/system.txt`, `text/plain_project.txt`, `text/studio_plain.txt`). A swarm member, which works in a copy, goes by
-its swarm's project (`agents::roblox_for`). A project's notes file is PROJECT.md; a lone GAME.md is renamed to it when
-the project is opened (`projects::adopt_bible`) and read until then (`rbxpaths.bible_path`).
+its swarm's project (`agents::roblox_for`). Project readers prefer PROJECT.md and fall back to GAME.md.
+Opening a project leaves both files alone. An explicit project note save writes PROJECT.md and keeps GAME.md.
 
 **The name.** The app is called Fridae (`paths::APP`: the window title, the copy, the program `Fridae.exe`,
 `dist/Fridae`, `Fridae.app`). Its data folders keep the old name, Fridae Studios (`paths::DATA_DIR`,
