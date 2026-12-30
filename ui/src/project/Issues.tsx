@@ -3,6 +3,8 @@ import { api } from "../api";
 import { at, bare, machineOf } from "../remote/route";
 import { Segmented } from "../ui/Segmented";
 import { stroke } from "../ui/icons";
+import { host } from "../host";
+import { linkedJob, jobChat, type Bot, type IssueJob } from "./issueJobs";
 import "./issues.css";
 
 const Back = stroke(14, 14, 1.6, "M8.6 3.2 4.8 7l3.8 3.8");
@@ -35,6 +37,10 @@ function Tracker({project,provider}:{project:string;provider:Provider}) {
   const [query,search] = useState("");
   const [mode,setMode] = useState<"list"|"create"|"settings"|"detail">("list");
   const [notice,setNotice] = useState("");
+  const [bots,setBots]=useState<Bot[]>([]);
+  const [owner,setOwner]=useState("");
+  const [jobs,setJobs]=useState<IssueJob[]>([]);
+  const job=selected && linkedJob(jobs,selected.id);
   const connection=settings?.connection;
   const jira=provider==="jira";
   async function request(action:string,data:Record<string,unknown>={}) {
@@ -49,6 +55,10 @@ function Tracker({project,provider}:{project:string;provider:Provider}) {
     finally {setBusy(false);}
   }
   function apply(result:any) {
+    const available:Bot[]=result.bots||[];
+    setBots(available);
+    setOwner(old=>available.some(b=>b.id===old)?old:available[0]?.id||"");
+    setJobs(result.links||[]);
     setRows(result.issues || []);setStates(result.states || []);
   }
   function navigate(next:typeof mode) {setMode(next);setError("");setNotice("");}
@@ -116,6 +126,23 @@ function Tracker({project,provider}:{project:string;provider:Provider}) {
         <div class="issues-row"><small>{selected.state}</small>
           {/^https:\/\//.test(selected.url)&&<a target="_blank" rel="noopener noreferrer" href={selected.url}>Open in {names[provider]} ↗</a>}</div>
         {selected.description && <div class="issue-description">{selected.description}</div>}
+        {job ? <div class="issues-row">
+          <button class={button} type="button" disabled={!job.chat} onClick={()=>host.openChatById(jobChat(machineOf(project),job.chat))}>Job {job.job}</button>
+          <small>{job.bot} · {job.state}</small>
+          {job.branch && <code>{job.branch}</code>}
+          {job.pull && job.url?.startsWith("https://") && <a target="_blank" rel="noopener noreferrer" href={job.url}>PR #{job.pull} ↗</a>}
+          <button type="button" class={button+" quiet"} disabled={busy} onClick={()=>void run(()=>refresh())}>Refresh</button>
+        </div> : bots.length>0 && <div class="issues-row">
+          <button type="button" class={button+" primary"} disabled={busy} onClick={()=>void run(async()=>{
+            const result=await request("assign",{id:selected.id,scope:connection.scope,site:connection.site,bot:owner,query});
+            setNotice(`Job ${result.job} belongs to ${result.bot}.`);
+            await refresh();
+          })}>Give to Bot</button>
+          {bots.length===1 ? <small>{bots[0].name}</small> :
+            <select class="field" aria-label="Assign to Bot" value={owner} disabled={busy} onChange={e=>setOwner(e.currentTarget.value)}>
+              {bots.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}
+            </select>}
+        </div>}
         {states.length>0&&<form class="issues-row" onSubmit={e=>{e.preventDefault();const state=new FormData(e.currentTarget).get("state");
           void run(async()=>{await request("status",{id:selected.id,state});navigate("list");setNotice("Status updated.");await refresh();});
         }}>
