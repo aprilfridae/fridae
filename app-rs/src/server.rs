@@ -625,7 +625,6 @@ fn view(path: &str, url: &str) -> Option<Value> {
         "/api/agy-swarm" => crate::agy_helpers::swarm_api(&qp(url, "chat")),
         "/api/review" => needs_of(&qp(url, "path")),
         "/api/reviews" => all_needs(),
-        "/api/rag/status" => crate::rag::status(rc::query_param(url, "mode")),
         "/api/stt" => crate::stt::status(),
         "/api/tts" => crate::tts::status(),
         "/api/tts/elevenlabs" => crate::tts::elevenlabs_get(),
@@ -918,8 +917,6 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/shorts-panel" => paths::set_shorts_panel(body),
         "/api/remote/host" => crate::remote_host::api_post(body),
         "/api/remote/answer" => crate::remote_host::answer_asker(body),
-        "/api/rag/mode" => crate::rag::choose(body),
-        "/api/rag/setup" => crate::rag::setup(body),
         "/api/stt/setup" => crate::stt::setup(),
         "/api/transcribe" => crate::stt::transcribe(body.text("data")),
         "/api/tts/setup" => match body.str("engine") {
@@ -935,7 +932,6 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
             Some(_) => err_json("Unknown voice engine."),
         },
         "/api/tts/elevenlabs" => crate::tts::elevenlabs_post(body),
-        "/api/rag/test" => crate::rag::test_query(body),
         "/api/marketplace" => crate::skill_marketplace::handle_post(body),
         "/api/grok-cards" => match target {
             Some(a) => {
@@ -950,7 +946,6 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/promo-styles" => promo_tab::styles(),
         "/api/first-run" => first_run::finish(),
         "/api/diagnostic" => diag::report(),
-        "/api/rag/rebuild" => crate::rag::rebuild(),
         "/api/send" => {
             // Stale clients must not send a retired browser request to a native CLI.
             if retired_browser_request(body) {
@@ -1946,7 +1941,6 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/remote/pair"
             | "/api/remote/ask"
             | "/api/remote/ask-wait"
-            | "/api/rag/rebuild"
             | "/api/pick-files"
             | "/api/chat-import"
             | "/api/chat-tree"
@@ -2023,14 +2017,14 @@ pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) 
     let url = format!("http://127.0.0.1:{local_port}/?t={token}");
     let watchers: &[fn()] = if cfg!(feature = "window") {
         &[
-            textures::watch, promo::watch, crate::shorts_publish::watch, crate::shorts_guides::watch, crate::limits::watch, || crate::skills::warm(None),
+            textures::watch, promo::watch, crate::shorts_publish::watch, crate::shorts_guides::watch, crate::limits::watch,
             || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby, agents::ask_what_claude_knows,
         ]
     } else {
         // Headless server skips desktop-only Roblox Studio & clipboard polling threads,
         // while keeping promo/Shorts card & guide receipt watching active so LAN clients see updates live.
         &[
-            promo::watch, crate::shorts_publish::watch, crate::shorts_guides::watch, crate::limits::watch, || crate::skills::warm(None),
+            promo::watch, crate::shorts_publish::watch, crate::shorts_guides::watch, crate::limits::watch,
             || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby, agents::ask_what_claude_knows,
         ]
     };
@@ -2075,7 +2069,7 @@ mod tests {
     fn calls_that_wait_long_get_their_own_thread_and_quick_ones_share_the_pool() {
         for url in ["/api/events/stream", "/api/events?after=3&wait=20", "/mcp", "/m/x", "/api/git", "/api/github/repos",
                     "/api/marketplace?refresh=1", "/api/remote/ask", "/api/remote/ask-wait", "/api/remote/pair",
-                    "/api/remote/discover", "/api/rag/rebuild", "/api/pick-files"] {
+                    "/api/remote/discover", "/api/pick-files"] {
             assert!(is_long_lived_route(url), "{url}");
         }
         for url in ["/api/status", "/api/send", "/api/stop", "/api/history?id=c1", "/api/settings-start", "/api/remote/machines"] {
