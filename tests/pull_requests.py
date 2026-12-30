@@ -67,7 +67,7 @@ def client(home):
     assert here.is_relative_to(home / "work" / "trees"), here
     pull = tools()
     if "conflicts with main in" in said:
-        # what the branch menu's "Ask the chat to settle it" sends
+        # An explicit follow-up from a user or Bot can still update this branch.
         clash = subprocess.run(["git", "merge", "-q", "main"], cwd=here, env=os.environ | ENV)
         assert clash.returncode == 1 and "<<<<<<<" in (here / "sword.luau").read_text()
         (here / "sword.luau").write_text("shine = true\nrust = true\n")
