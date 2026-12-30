@@ -33,6 +33,32 @@ impl Drop for Rig {
 fn needs(why: &str) -> Outcome { Outcome::Needs(why.into()) }
 
 #[test]
+fn retry_keeps_the_worker_and_a_durable_record_of_the_failed_attempt() {
+    let _s = serial();
+    let r = Rig::new("attempt-history");
+    let job = r.start("Package", &[]);
+    chat_started(&job.chat, false);
+    chat_ended(&job.chat, &Outcome::Failed, "build failed");
+    let first = overview(&r.project)["jobs"][0]["attempt"].clone();
+    assert_eq!(first["state"], FAILED);
+    assert_eq!(first["report"], "build failed");
+    assert!(first.str("id").nonempty().is_some());
+    message_job(&r.project, &job.id, "Fix the build.").unwrap();
+    chat_started(&job.chat, false);
+    let updated = r.job(&job.id);
+    let restored: Job = serde_json::from_value(json!(updated)).unwrap();
+    assert_eq!(restored.chat, job.chat);
+    assert_eq!(restored.attempts.history.len(), 1);
+    let now = overview(&r.project)["jobs"][0].clone();
+    assert_ne!(now["attempt"]["id"], first["id"]);
+    assert_eq!(now["attempt"]["state"], WORKING);
+    assert_eq!(now["history"][0], first);
+    assert!(keeps_tree(&job.chat));
+    chat_ended(&job.chat, &Outcome::Done, "Built.");
+    assert!(!keeps_tree(&job.chat));
+}
+
+#[test]
 fn on_and_off() {
     let _s = serial();
     assert!(turn_on("/nowhere/at/all").is_err());
