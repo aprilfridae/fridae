@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
 mod replay;
+mod recovery;
 
 use crate::prelude::*;
 use crate::{
@@ -170,6 +171,8 @@ fn default_max_run_mins() -> u32 { DEFAULT_MAX_RUN_MINUTES }
 pub struct RunRecord {
     #[serde(skip)]
     input: Option<replay::Input>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reservation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replay_of: Option<String>,
     pub id: String,
@@ -347,6 +350,7 @@ impl Routine {
         let mut v = serde_json::to_value(self).expect("Routine serializes");
         if let Some(runs) = v["runs"].as_array_mut() {
             for (entry, run) in runs.iter_mut().zip(&self.runs) {
+                if let Some(obj) = entry.as_object_mut() { obj.remove("reservation"); }
                 entry["replayable"] = json!(replay::available(self, run));
             }
         }
@@ -361,6 +365,10 @@ impl Routine {
     }
 
     fn push_run(&mut self, rec: RunRecord) {
+        // The same occurrence replaces its reservation, including skips and quota holds.
+        if self.runs.first().is_some_and(|x| x.id == rec.id && recovery::pending(&x.status)) {
+            self.runs.remove(0);
+        }
         self.runs.insert(0, rec);
         self.runs.truncate(MAX_RUNS);
     }
@@ -777,6 +785,7 @@ fn load_from_dir(root: &Path, now: f64) -> Vec<Routine> {
         if r.chat_id.is_none() && let Some(profile) = r.agent_id.as_deref().and_then(crate::server_agents::get) {
             inherit_job_settings(r, profile);
         }
+        if recovery::restart(r, now) { continue; }
         if r.running_chat_id.take().is_some() {
             if r.last_status.as_deref() == Some("running") {
                 r.last_status = Some("stopped".into());
@@ -902,7 +911,7 @@ pub fn api_post(body: &Value) -> Value {
     match action {
         "replay" => {
             let Some(run) = body.filled("run_id") else { return err_json("Choose an original run id."); };
-            return match dispatch_input(body.text("id"), "replay", None, Some(run.into()), &|| Ok(())) {
+            return match dispatch_input(body.text("id"), "replay", None, Some(run.into()), None, &|| Ok(())) {
                 Ok(()) => api_get(), Err(e) => err_json(e),
             };
         }
@@ -921,7 +930,8 @@ pub fn api_post(body: &Value) -> Value {
                     r.last_status = Some("stopped".into());
                     r.last_error = None;
                 }
-                if let Some(run) = r.runs.iter_mut().find(|x| x.status == "running") {
+                if let Some(run) = r.runs.iter_mut().find(|x| x.status == "running" || recovery::pending(&x.status)) {
+                    run.reservation = None;
                     run.status = "stopped".into();
                     run.finished_at = Some(now);
                 }
@@ -1631,17 +1641,32 @@ pub fn start_watcher() {
     thread::spawn(|| {
         loop {
             if agents::shutting() { return; }
+            // Resolve ownership outside STATE. Manager and chat lookups may themselves read routines.
+            let now = paths::now_secs();
+            let due = with_store(&dir(), now, |list| list.iter().filter(|r| r.takes_runs() &&
+                r.running_chat_id.is_none() && r.next_run_at.is_some_and(|t| t <= now)).cloned().collect::<Vec<_>>());
+            let mut scopes: HashMap<_, _> = due.iter().map(|r| (r.id.clone(), (r.updated_at, recovery::scope(r)))).collect();
             let (due_ids, deliveries) = {
                 let mut st = lock(&STATE);
-                let now = paths::now_secs();
+                let mut before = Vec::new();
                 ensure_loaded(&mut st, &dir(), now);
                 let (mut ready, mut earliest, mut dirty) = (Vec::new(), None::<f64>, false);
                 let mut track = |ts: f64| earliest = Some(earliest.map_or(ts, |e| e.min(ts)));
 
-                for r in &mut st.routines {
+                for (index, r) in st.routines.iter_mut().enumerate() {
+                    if let Some(run) = r.runs.first().filter(|x| recovery::owns(r, &x.id)) {
+                        if run.status == "retry_pending" {
+                            before.push((index, r.clone()));
+                            ready.push((r.id.clone(), Some(run.id.clone())));
+                            r.runs[0].status = "retrying".into();
+                            dirty = true;
+                        }
+                        continue;
+                    }
                     if !r.enabled || r.circuit_open { continue; }
                     let Some(next) = r.next_run_at else {
                         if let Ok(Some(n)) = next_run_for_routine(r, now) {
+                            before.push((index, r.clone()));
                             r.next_run_at = Some(n);
                             dirty = true;
                             track(n);
@@ -1652,6 +1677,11 @@ pub fn start_watcher() {
                         track(next);
                         continue;
                     }
+                    if r.running_chat_id.is_none() && scopes.get(&r.id).is_none_or(|(updated, _)| *updated != r.updated_at) {
+                        track(now);
+                        continue;
+                    }
+                    before.push((index, r.clone()));
                     // Hermes missed_runs.py tri-state catch-up semantics:
                     // `catch_up = Some(true)` -> collapse missed occurrences into 1 catch-up fire;
                     // `catch_up = Some(false)` -> skip missed occurrences cleanly (never trips circuit breaker);
@@ -1694,16 +1724,21 @@ pub fn start_watcher() {
                             ..Default::default()
                         });
                         if should_catch_up && r.running_chat_id.is_none() {
-                            ready.push((r.id.clone(), "schedule".to_string()));
+                            ready.push((r.id.clone(), scopes.remove(&r.id).and_then(|(_, scope)| scope).map(|key| recovery::reserve(r, key, now))));
                         } else if !should_catch_up {
                             r.last_status = Some("missed".into());
                             r.last_error = None;
                         }
                     } else if r.running_chat_id.is_none() {
-                        ready.push((r.id.clone(), "schedule".to_string()));
+                        ready.push((r.id.clone(), scopes.remove(&r.id).and_then(|(_, scope)| scope).map(|key| recovery::reserve(r, key, now))));
                     }
                 }
-                if dirty { save_to_dir(&dir(), &st.routines); }
+                if dirty && !save_to_dir(&dir(), &st.routines) {
+                    // Neither advance the clock nor dispatch work without the matching durable claim.
+                    for (index, old) in before { st.routines[index] = old; }
+                    let _ = WAKE.wait_timeout(st, secs(5));
+                    continue;
+                }
                 // (one that is due by the clock right now starts for that, and takes its deliveries after)
                 let (deliveries, next) = ready_deliveries(st.routines.iter().filter(|r| !ready.iter().any(|(id, _)| *id == r.id)), now);
                 if let Some(ts) = next { earliest = Some(earliest.map_or(ts, |e| e.min(ts))); }
@@ -1718,8 +1753,15 @@ pub fn start_watcher() {
                 }
             };
             // Dispatch each due routine on its own worker thread so slow pre-checks or git worktrees never block other routines.
-            for (id, trigger) in due_ids {
-                thread::spawn(move || { let _ = dispatch_routine(&id, &trigger, None); });
+            for (id, reservation) in due_ids {
+                thread::spawn(move || {
+                    let result = dispatch_input(&id, "schedule", None, None, reservation.as_deref(), &|| Ok(()));
+                    if let Some(run) = reservation {
+                        if let Err(e) = result {
+                            update_routine_and_notify(&dir(), &id, |r| recovery::finish(r, &run, "error", &e, paths::now_secs()));
+                        }
+                    }
+                });
             }
             for d in deliveries { thread::spawn(move || run_delivery(d)); }
         }
@@ -2005,6 +2047,7 @@ fn abort_pending_run(
 ) {
     update_routine_and_notify(root, id, |r| {
         if r.running_chat_id.as_deref() != Some(pending_tag) { return false; }
+        if recovery::owns(r, &run_id) { return recovery::finish(r, &run_id, "error", err, finished_at); }
         r.running_chat_id = None;
         if trigger != "replay" { record_outcome_in(r, "error", err, finished_at); }
         r.push_run(RunRecord {
@@ -2105,10 +2148,10 @@ fn dispatch_routine(id: &str, trigger: &str, extra_prompt: Option<String>) -> Re
 /// `begin` is asked right before the run does something that is not to be done twice: its command, then its AI's turn.
 /// When it says no, the routine is free again as if nothing had been.
 fn dispatch_when(id: &str, trigger: &str, extra_prompt: Option<String>, begin: &dyn Fn() -> Result) -> Result {
-    dispatch_input(id, trigger, extra_prompt, None, begin)
+    dispatch_input(id, trigger, extra_prompt, None, None, begin)
 }
 
-fn dispatch_input(id: &str, trigger: &str, extra_prompt: Option<String>, replay_id: Option<String>, begin: &dyn Fn() -> Result) -> Result {
+fn dispatch_input(id: &str, trigger: &str, extra_prompt: Option<String>, replay_id: Option<String>, reservation: Option<&str>, begin: &dyn Fn() -> Result) -> Result {
     let replaying = replay_id.is_some();
     let now = paths::now_secs();
     let root = dir();
@@ -2118,7 +2161,11 @@ fn dispatch_input(id: &str, trigger: &str, extra_prompt: Option<String>, replay_
         let mut st = lock(&STATE);
         ensure_loaded(&mut st, &root, now);
         let r = st.routines.iter().find(|x| x.id == id).ok_or_else(|| "Routine not found.".to_string())?;
-        if r.running_chat_id.as_deref().is_some_and(|c| c.starts_with("pending-")) {
+        if let Some(run) = reservation {
+            if !recovery::owns(r, run) || !matches!(r.runs[0].status.as_str(), "reserved" | "retrying") {
+                bail!("Routine reservation no longer belongs to this dispatch.");
+            }
+        } else if r.running_chat_id.as_deref().is_some_and(|c| c.starts_with("pending-")) {
             bail!("{BUSY} starting.");
         }
         if r.project.as_deref().is_some_and(|p| !project_allowed(p)) {
@@ -2139,13 +2186,31 @@ fn dispatch_input(id: &str, trigger: &str, extra_prompt: Option<String>, replay_
         }
     });
     if prev_busy { bail!("{BUSY} running."); }
+    let checked = if let Some(run) = reservation {
+        let r = find_by_id_or_name(id, None).ok_or("Routine not found.")?;
+        if !recovery::owns(&r, run) || r.circuit_open || (!r.enabled && !matches!(r.schedule, Schedule::Once { .. }))
+            || r.runs[0].reservation.is_none() || recovery::scope(&r) != r.runs[0].reservation {
+            bail!("Routine or Bot changed before dispatch. Inspect the routine before running again.");
+        }
+        Some(r.updated_at)
+    } else { None };
     let itself = own_chat(id);
     // (it is in the middle of something, with the user or in another of its rounds: this one comes right after)
     if let Some(a) = itself.as_ref().filter(|a| a.busy() || a.queued() > 0) {
         if trigger == "webhook" { bail!("{BUSY} waiting for its Bot, which is at work."); }
         if trigger != "manual" && !replaying {
             // (one that runs once was switched off as it came due)
-            update_routine_and_notify(&root, id, |r| { r.enabled |= matches!(r.schedule, Schedule::Once { .. }); r.next_run_at = Some(now + AFTER_THE_BOT); true });
+            update_routine_and_notify(&root, id, |r| {
+                if let Some(run) = reservation {
+                    if !recovery::owns(r, run) { return false; }
+                    // A busy Bot hasn't attempted this job. Don't fill its history with wait polls.
+                    r.runs.remove(0);
+                    r.running_chat_id = None;
+                }
+                r.enabled |= matches!(r.schedule, Schedule::Once { .. });
+                r.next_run_at = Some(now + AFTER_THE_BOT);
+                true
+            });
             return Ok(());
         }
         // asked for now, often by the Bot itself in the middle of its turn: it comes with what was said to it, paused or not
@@ -2156,18 +2221,20 @@ fn dispatch_input(id: &str, trigger: &str, extra_prompt: Option<String>, replay_
             let end = Instant::now() + secs(3600);
             while (a.busy() || a.queued() > 0) && Instant::now() < end && !agents::shutting() { sleep(millis(if cfg!(test) { 20 } else { 1000 })); }
             if let Some(w) = lock(&WAITS).as_mut() { w.remove(&id); }
-            if let Err(e) = dispatch_input(&id, if replaying { "replay" } else { "manual" }, extra_prompt, replay_id, &|| Ok(())) { eprintln!("[routines] {id} did not run after its Bot: {e}"); }
+            if let Err(e) = dispatch_input(&id, if replaying { "replay" } else { "manual" }, extra_prompt, replay_id, None, &|| Ok(())) { eprintln!("[routines] {id} did not run after its Bot: {e}"); }
         });
         return Ok(());
     }
     let (eff_ai, pinned_model) = itself.as_ref().map_or((eff_ai, pinned_model), |a| (a.ai(), a.model()));
     let lim_state = (trigger == "schedule").then(limits::state);
-    let (pending_tag, run_id) = (format!("pending-{}", paths::random_hex(3)), format!("run-{}", paths::random_hex(8)));
+    let run_id = reservation.map(str::to_owned).unwrap_or_else(|| format!("run-{}", paths::random_hex(8)));
+    let pending_tag = format!("pending-{run_id}");
     let (routine_copy, all_snapshot, historical) = {
         let mut st = lock(&STATE);
         ensure_loaded(&mut st, &root, now);
         let r = st.routines.iter_mut().find(|x| x.id == id).ok_or_else(|| "Routine not found.".to_string())?;
-        if r.running_chat_id != prev_cid || r.running_chat_id.as_deref().is_some_and(|c| c.starts_with("pending-")) {
+        if r.running_chat_id != prev_cid || checked.is_some_and(|t| t != r.updated_at)
+            || (reservation.is_none() && r.running_chat_id.as_deref().is_some_and(|c| c.starts_with("pending-"))) {
             bail!("{BUSY} starting or running.");
         }
         // (only the user's own "run now" gets one going again that had given up)
@@ -2197,8 +2264,12 @@ fn dispatch_input(id: &str, trigger: &str, extra_prompt: Option<String>, replay_
             return Ok(());
         }
         let historical = replay_id.as_ref().map(|run| replay::lookup(r, run)).transpose()?;
-        r.running_chat_id = Some(pending_tag.clone());
-        (r.clone(), st.routines.clone(), historical)
+        if let Some(run) = reservation {
+            recovery::start(&root, &mut st.routines, id, run)?;
+        } else {
+            r.running_chat_id = Some(pending_tag.clone());
+        }
+        (st.routines.iter().find(|x| x.id == id).unwrap().clone(), st.routines.clone(), historical)
     };
 
     let begin = || begin().inspect_err(|_| {
@@ -2415,6 +2486,7 @@ fn dispatch_input(id: &str, trigger: &str, extra_prompt: Option<String>, replay_
     } };
 
     let stages = routine_copy.stages.clone();
+    let guarded_run = reservation.is_some() || (!replaying && recovery::scope(&routine_copy).is_some());
     let is_pipeline = !stages.is_empty();
     let deferred_start = is_pipeline;
     if !deferred_start && !start_routine_turn(&root, id, &chat_id, &run_id, &agent, &prompt, &ask, pre_check_res.as_ref()) {
@@ -2540,7 +2612,8 @@ fn dispatch_input(id: &str, trigger: &str, extra_prompt: Option<String>, replay_
                     }
                     if st_status != "ok" {
                         stage_error = Some(if stage_summary.is_empty() { "Stage turn failed.".into() } else { stage_summary.clone() });
-                        if attempts < max_attempts {
+                        // The provider already owns the single safe pre-write retry.
+                        if !guarded_run && attempts < max_attempts {
                             stage_prompt = format!(
                                 "[Pipeline Stage {}/{total} ({}) — Retry {attempts}/{}]\nThe previous attempt failed ({}). Fix the issue and finish this stage.",
                                 idx + 1, st.name, st.max_retries, stage_error.as_deref().unwrap_or("error")
@@ -2620,6 +2693,8 @@ fn dispatch_input(id: &str, trigger: &str, extra_prompt: Option<String>, replay_
 
         let mut gave_up = None;
         let kept = update_routine_and_notify(&dir(), &routine_id, |r| {
+            if guarded_run && (r.running_chat_id.as_deref() != Some(&chat_id)
+                || !r.runs.iter().any(|x| x.id == run_id && x.status == "running")) { return false; }
             if status != "error" {
                 if seen.is_some() { r.last_digest = seen.clone(); }
                 if page_seen.is_some() { r.page_digest = page_seen.clone(); }
@@ -2633,7 +2708,8 @@ fn dispatch_input(id: &str, trigger: &str, extra_prompt: Option<String>, replay_
             let end = paths::now_secs();
             if r.running_chat_id.as_deref() == Some(chat_id.as_str()) {
                 r.running_chat_id = None;
-                if !replaying && record_outcome_in(r, status, &snippet, end) { gave_up = Some(r.consecutive_failures); }
+                let record = if guarded_run { recovery::outcome } else { record_outcome_in };
+                if !replaying && record(r, status, &snippet, end) { gave_up = Some(r.consecutive_failures); }
                 if !replaying && status == "ok" { apply_repeat_limit(r); }
             }
             if let Some(run) = r.runs.iter_mut().find(|x| x.id == run_id) {
@@ -3561,4 +3637,88 @@ mod tests {
         api_post(&json!({"action": "delete", "id": id}));
         assert!(agents::get(&r.chat).is_some());
     }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    fn reserved() -> Routine {
+        let mut r = Routine { id: "rt-test".into(), enabled: true, max_consecutive_failures: 3, ..Default::default() };
+        r.running_chat_id = Some("pending-run-first".into());
+        r.push_run(RunRecord { id: "run-first".into(), status: "reserved".into(), trigger: "schedule".into(), started_at: 10., ..Default::default() });
+        r
+    }
+
+    fn restart(r: Routine) -> Routine {
+        let root = std::env::temp_dir().join(format!("routine-restart-{}", paths::random_hex(2)));
+        fs::create_dir_all(&root).unwrap();
+        assert!(save_to_dir(&root, &[r]));
+        let r = load_from_dir(&root, 20.).pop().unwrap();
+        fs::remove_dir_all(root).unwrap();
+        r
+    }
+
+    #[test]
+    fn routine_restart_keeps_only_unsubmitted_reservations_and_retries_once() {
+        let mut r = restart(reserved());
+        assert_eq!(r.running_chat_id.as_deref(), Some("pending-run-first"));
+        assert_eq!(r.runs[0].status, "retry_pending");
+        assert_eq!(r.runs[0].id, "run-first");
+        r.runs[0].status = "retrying".into();
+        let r = restart(r);
+        assert!(r.running_chat_id.is_none());
+        assert_eq!(r.runs[0].status, "error");
+        assert_eq!(r.consecutive_failures, 1);
+    }
+
+    #[test]
+    fn routine_restart_never_repeats_a_possible_command() {
+        let mut r = reserved();
+        r.runs[0].status = "starting".into();
+        let r = restart(r);
+        assert!(r.running_chat_id.is_none());
+        assert_eq!(r.runs[0].status, "stopped");
+        assert!(r.runs[0].error.as_deref().unwrap().contains("Inspect"));
+    }
+
+    #[test]
+    fn recovery_id_survives_one_attempt_and_each_failure_counts_once() {
+        let mut r = Routine { id: "retries".into(), enabled: true, max_consecutive_failures: 0, ..Default::default() };
+        let mut ids = HashSet::new();
+        for n in 1..=3 {
+            let id = recovery::reserve(&mut r, "scope".into(), 10.);
+            assert!(ids.insert(id.clone()));
+            assert!(r.to_json()["runs"][0].get("reservation").is_none());
+            r = restart(r);
+            assert!(recovery::owns(&r, &id));
+            assert_eq!(r.runs[0].status, "retry_pending");
+            r.runs[0].status = "retrying".into();
+            assert!(recovery::finish(&mut r, &id, "error", "Launch failed", 11.));
+            assert!(!recovery::finish(&mut r, &id, "error", "Late duplicate", 12.));
+            assert_eq!(r.consecutive_failures, n);
+            assert_eq!(r.enabled, n < 3);
+            assert_eq!(r.circuit_open, n == 3);
+        }
+        assert_eq!(r.runs.len(), 3);
+        assert_eq!(r.repeat_completed, 0);
+    }
+
+    #[test]
+    fn launched_or_cancelled_runs_do_not_recover() {
+        let mut r = reserved();
+        r.running_chat_id = Some("chat".into());
+        r.push_run(RunRecord { id: "run-first".into(), status: "running".into(), ..Default::default() });
+        let r = restart(r);
+        assert_eq!(r.runs.len(), 1);
+        assert_eq!(r.runs[0].status, "stopped");
+        assert!(r.running_chat_id.is_none());
+        let mut r = reserved();
+        recovery::finish(&mut r, "run-first", "stopped", "Cancelled", 19.);
+        let r = restart(r);
+        assert_eq!(r.runs[0].status, "stopped");
+        assert!(!recovery::owns(&r, "run-first"));
+        assert_eq!(r.consecutive_failures, 0);
+    }
+
 }
