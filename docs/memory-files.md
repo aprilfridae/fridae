@@ -14,7 +14,11 @@ An existing GAME.md supplies the first read if PROJECT.md is absent. Saving crea
 
 Managers restricted to reading can consult their own project. Jobs and helpers cannot use the personal scope. A job checkpoint is optional. A moved job receives a private copy before work resumes. Read the new checkout again. A dependent job gets its explicit input from the scheduler.
 
-On a desktop with a paired always-on server, USER.md lives on the server. After a successful read the private offline copy is read-only and tied to that server and certificate. Reconnect before editing. No preference text is included in the move payload by the file tool.
+On a desktop with a paired always-on server, USER.md lives on the server. After a successful read the private offline copy is read-only and tied to that server and certificate. The file tool excludes preference text from job handoffs.
+
+A save while the paired server is offline can hold one private draft on this device. It needs the revision of a complete cached copy and the normal size and safety checks. The save reports that the change is pending. The cached page stays unchanged. A second save cannot replace that draft.
+
+After reconnecting, use `memory_file` to read scope `user` again. The first page returns the server text, the separate `draft` with its original revision, and a `draftRevision` for review. Reconcile changes against the latest server text and save the full result with both `revision` and `draftRevision`. To keep the server version, explicitly save that version with both revisions. Only a successful save clears the draft. A changed pairing or certificate blocks access to the draft. Reconnecting alone sends nothing.
 
 This change adds file access. Switching the old readers and retiring background learning depends on a verified export on each host.
 

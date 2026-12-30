@@ -15,3 +15,4 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 ## Decisions
 
 - 2026-12-29 — Use short, directly read Markdown files. Keep personal data and backups outside Git. Export before switching readers because the old database and Markdown can hold different information.
+- 2026-12-30 — Keep a single offline USER.md proposal beside the last authorized copy. Require a fresh read and explicit reconciliation on the same paired server so a reconnect cannot publish stale preferences.

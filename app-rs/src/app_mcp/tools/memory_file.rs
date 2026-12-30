@@ -5,7 +5,7 @@ use super::{reads, words, writes_environment};
 
 pub(super) fn definition() -> ToolDef {
     tool_def("memory_file", "Read or save notes",
-        "Read or save the current checkout's PROJECT.md, your own job progress, or private USER.md (personal chats only). Save preferences only on explicit request. Read first, then save the complete text with that revision. Follow next using offset for longer files. Never store secrets.",
+        "Read or save the current checkout's PROJECT.md, your own job progress, or private USER.md (personal chats only). Save preferences only on explicit request. Read first, then save the complete text with that revision. Follow next using offset for longer files. An offline draft is pending only. Review it against a fresh online read before saving. Never store secrets.",
         schema, Hints::WRITE,
         |a| if a.str("action") == Some("read") { reads(a) } else { writes_environment(a) },
         |a| if a.str("action") == Some("read") { words("Read", "Reading", "Read", "notes", "Read", "file", "files") }
@@ -17,6 +17,7 @@ fn schema() -> Value {
         ("scope", prop_enum(&["project", "job", "user"], "Only files for this chat.")),
         ("action", prop_enum(&["read", "save"], "Read before saving.")),
         ("revision", prop_str("For save, the revision from read.")),
+        ("draftRevision", prop_str_max(64, "For a reviewed USER.md draft only, include this and revision from the online read.")),
         ("offset", prop_int(0, Some(4194304), "For read, next from the prior page.")),
         ("text", prop_str_max(8192, "Complete Markdown for save, within maxBytes and maxLines.")),
     ], &["scope", "action"])
@@ -49,6 +50,9 @@ mod tests {
         let page = run(read.clone()).unwrap();
         assert_eq!(page["isError"], false, "{page}");
         let save = json!({"scope":"project","action":"save","revision":page["structuredContent"]["revision"],"text":"# App\n"});
+        let mut wrong = save.clone();
+        wrong["draftRevision"] = json!("elsewhere");
+        assert_eq!(run(wrong).unwrap()["isError"], true);
         assert_eq!(run(save.clone()).unwrap()["isError"], false);
         assert_eq!(run(save).unwrap()["isError"], true);
         assert_eq!(run(read).unwrap()["structuredContent"]["text"], "# App\n");
