@@ -7904,6 +7904,12 @@ impl Agent {
         self.save();
     }
 
+    /// Only used inside the digest for installed CLI session matching.
+    pub(crate) fn program_identity(&self) -> Value {
+        let st = self.lock();
+        json!([st.ai, st.account, st.account_name, st.account_pick, st.model, st.last_ask.model, st.turn_model])
+    }
+
     /// What a turn of this chat has when its Bot is a program on this computer (`bots::cli`): the tools, the folder and the
     /// instructions that one of the user's AIs has there.
     pub(crate) fn for_a_program(&self) -> crate::bots::cli::Setting {

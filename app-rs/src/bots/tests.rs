@@ -2000,3 +2000,85 @@ fn server_cli_does_not_repeat_an_action_after_a_silent_exit() {
         assert_eq!(tool.heard("session/prompt").len(), 3);
     }
 }
+
+#[test]
+#[cfg(unix)]
+fn server_cli_resumes_only_in_the_same_context() {
+    let _s = serial();
+    let r = Rig::new("cli-scope");
+    for provider in ["claude-acp", "codex-acp", "antigravity-acp", "opencode"] {
+        let Some(tool) = StandIn::new(provider, "") else { return };
+        let mut s = one(&tool.id, Clone::clone).unwrap();
+        s.program.as_mut().unwrap().id = provider.into();
+        let m = manager::add_one(&r.project, provider, "coordinates", Some(&tool.id)).unwrap();
+        let a = agents::get(&m.chat).unwrap();
+        let say = |s: &Service, text: &str| {
+            a.put("user", json!({"text": text, "from": "you"}));
+            cli::turn_on(s, &m.chat, text, &|| false, &mut |_| {}, true).unwrap()
+        };
+        let first = tool.heard("session/new").len();
+        say(&s, "Earlier request.");
+        cli::end_service(&tool.id);
+        say(&s, "Same context.");
+        assert_eq!(tool.heard("session/resume").len(), 1, "{provider}");
+        manager::set_works(&m.seat(), true).unwrap();
+        say(&s, "Different role.");
+        assert_eq!(tool.heard("session/new").len(), first + 2, "{provider} reused a lead session");
+        let last = tool.heard("session/prompt").pop().unwrap();
+        let text = last["params"]["prompt"][0].text("text");
+        for part in ["Earlier request.", "Same context.", "Different role."] {
+            assert_eq!(text.matches(part).count(), 1, "{provider}: {part}");
+        }
+        assert!(!text.contains("YOU ARE THIS PROJECT'S MANAGER"));
+        manager::set_works(&m.seat(), false).unwrap();
+        assert!(matches!(say(&s, "write it"), Came::Told(t) if t == "allowed n, ours y"));
+        assert_eq!(tool.heard("session/new").len(), first + 3, "old write permissions must not carry over");
+        a.set_pinned_model(Some("changed-model".into()));
+        say(&s, "New model.");
+        assert_eq!(tool.heard("session/new").len(), first + 4);
+        s.program.as_mut().unwrap().env.insert("CLI_ACCOUNT".into(), "other-account-marker".into());
+        say(&s, "New account.");
+        assert_eq!(tool.heard("session/new").len(), first + 5);
+        let dir = tool.dir.join("other");
+        fs::create_dir_all(&dir).unwrap();
+        assert!(a.set_project(&dir.shown()));
+        say(&s, "New folder.");
+        let opened = tool.heard("session/new");
+        assert_eq!(opened.len(), first + 6);
+        assert_eq!(opened.last().unwrap()["params"]["cwd"], dir.shown());
+        assert_eq!(tool.heard("session/resume").len(), 1);
+        assert_eq!(tool.heard("session/prompt").len(), 7);
+        let saved = fs::read_to_string(paths::private_dir().join("cli-sessions.json")).unwrap();
+        assert!(!saved.contains("other-account-marker") && !saved.contains("Earlier request."));
+        manager::remove_one(&m.seat());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn server_cli_never_resumes_an_uninitialized_or_unscoped_session() {
+    let _s = serial();
+    let r = Rig::new("cli-first-prompt");
+    let Some(tool) = StandIn::new("Scoped", "") else { return };
+    let mut s = one(&tool.id, Clone::clone).unwrap();
+    s.program.as_mut().unwrap().id = "codex-acp".into();
+    let m = manager::add_one(&r.project, "Scoped", "coordinates", Some(&tool.id)).unwrap();
+    let say = |s: &Service, server, stop: &dyn Fn() -> bool| cli::turn_on(s, &m.chat, "Work.", stop, &mut |_| {}, server).unwrap();
+    say(&s, false, &|| false);
+    cli::end_service(&s.id);
+    let n = std::cell::Cell::new(0);
+    assert!(matches!(say(&s, true, &|| { n.set(n.get() + 1); n.get() > 1 }), Came::Stopped));
+    assert_eq!(tool.heard("session/prompt").len(), 1);
+    assert!(tool.heard("session/resume").is_empty(), "legacy session has no account or role evidence");
+    cli::end_service(&s.id);
+    say(&s, true, &|| false);
+    assert!(tool.heard("session/resume").is_empty(), "stopped before initial instructions");
+    s.program.as_mut().unwrap().login_generation = "reconnected".into();
+    say(&s, true, &|| false);
+    let prompts = tool.heard("session/prompt");
+    assert_eq!(prompts.len(), 3);
+    for prompt in prompts {
+        assert!(prompt["params"]["prompt"][0].text("text").contains("YOU ARE THIS PROJECT'S MANAGER"));
+    }
+    manager::remove_one(&m.seat());
+}
