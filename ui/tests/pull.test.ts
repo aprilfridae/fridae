@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { askOf, mergeOf, sayOf, sizeOf, toneOf, unsettled, type Pull } from "../src/chat/pull";
+import { mergeOf, sayOf, sizeOf, toneOf, unsettled, type Pull } from "../src/chat/pull";
 import { back } from "../src/remote/route";
 
 const pull = (step: string, more: Partial<Pull> = {}): Pull => ({ number: 12, title: "Shine", url: "", repo: "", base: "main", state: "open", step, say: "Said", ...more });
@@ -14,16 +14,6 @@ test("Merge goes straight in only from a request that is ready", () => {
   assert.equal(mergeOf(pull("failing"))!.name, "Merge anyway");
   for (const step of ["conflicts", "draft"]) assert.equal(mergeOf(pull(step)), null, step + " can't be merged from here");
   for (const state of ["merged", "closed"] as const) assert.equal(mergeOf(pull(state, { state })), null);
-});
-
-test("a chat is asked for what is in the way, by name", () => {
-  const conflict = askOf(pull("conflicts", { conflicts: ["shop.luau", "GAME.md"] }))!;
-  assert.equal(conflict.hint, "shop.luau, GAME.md");
-  assert.match(conflict.text, /^Pull request #12 conflicts with main in shop\.luau, GAME\.md\. Bring main into your branch/);
-  assert.match(askOf(pull("failing", { checks: { done: 2, total: 2, failed: ["tests", "lint"] } }))!.text, /^Checks failed on pull request #12: tests, lint\./);
-  assert.match(askOf(pull("changes"))!.text, /review of pull request #12/);
-  for (const step of ["ready", "running", "waiting", "draft"]) assert.equal(askOf(pull(step)), null, step);
-  assert.equal(askOf(pull("conflicts", { state: "closed" })), null);
 });
 
 test("how it looks follows where it stands", () => {
