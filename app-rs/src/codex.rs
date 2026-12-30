@@ -127,8 +127,12 @@ pub(crate) fn own_tool(kind: &str, item: &Value) -> Option<(&'static str, Option
     })
 }
 
-/// Gives a run its MCP servers and the app's own toolbox as `-c` overrides.
-fn add_servers(cmd: &mut Command, servers: &Value, toolbox: Option<&crate::app_mcp::Wire>) {
+/// Shared by the kept app-server and the one-shot exec fallback, including resumes.
+fn configure_chat(cmd: &mut Command, servers: &Value, toolbox: Option<&crate::app_mcp::Wire>) {
+    // Fridae schedules continuations. An active Codex goal can emit turn/started
+    // after turn/completed while Live is idle, triggering stray-process cleanup
+    // just as Fridae reuses that process for its own continuation.
+    cmd.args(["-c", "features.goals=false"]);
     let (overrides, extra_env) = server_overrides(servers);
     for o in overrides {
         cmd.args(["-c", &o]);
@@ -181,7 +185,7 @@ pub fn command(
     for img in images {
         cmd.arg("-i").arg(img);
     }
-    add_servers(&mut cmd, servers, toolbox);
+    configure_chat(&mut cmd, servers, toolbox);
     if let Some(id) = thread {
         cmd.arg(id);
     }
@@ -208,7 +212,7 @@ pub fn app_server_command(
         Some(l) => if !limit(&mut cmd, exe, workspace, servers, l.home) { return Err(io::Error::other("Codex did not say which tool servers its settings have.")); },
         None => { cmd.args(["-c", "sandbox_mode=\"danger-full-access\""]); }
     }
-    add_servers(&mut cmd, servers, toolbox);
+    configure_chat(&mut cmd, servers, toolbox);
     cmd.current_dir(workspace);
     Ok(cmd)
 }
@@ -729,6 +733,21 @@ mod tests {
             assert!(exec(&exe).contains(&"--ignore-user-config".to_string()), "{name}");
             assert!(app_server_command(&exe, &ws, &servers, None, Some(&limits)).is_err(), "{name}: the kept one has no such switch, so it is not started");
             assert!(app_server_command(&exe, &ws, &servers, None, None).is_ok(), "another chat asks nothing");
+        }
+    }
+
+    #[test]
+    fn fridae_owns_goal_continuations_even_on_resume_and_fallback() {
+        let ws = std::env::temp_dir().join(format!("fridae-goal-{}", std::process::id()));
+        let exe = Path::new("codex");
+        let servers = json!({});
+        for cmd in [
+            app_server_command(exe, &ws, &servers, None, None).unwrap(),
+            command(exe, &ws, &servers, None, None, None, None, &[], None),
+            command(exe, &ws, &servers, Some("thread"), None, None, None, &[], None),
+        ] {
+            let args: Vec<_> = cmd.get_args().collect();
+            assert!(args.windows(2).any(|a| a[0] == "-c" && a[1] == "features.goals=false"), "{args:?}");
         }
     }
 
