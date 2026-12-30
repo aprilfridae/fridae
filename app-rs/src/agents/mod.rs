@@ -4013,7 +4013,7 @@ impl Agent {
     /// The instructions its AI would start its next turn with.
     #[cfg(test)]
     pub fn prompt_for_test(&self, project: &str) -> String {
-        self.build_turn_prompt("claude", "", Some(project), self.role().as_deref(), None, None, &mut json!({}), Path::new(project), false, crate::manager::lock::locked(&self.id))
+        self.build_turn_prompt("claude", "", Some(project), self.role().as_deref(), None, &mut json!({}), Path::new(project), crate::manager::lock::locked(&self.id))
     }
 
     pub fn parent(&self) -> Option<String> { self.lock().parent.clone() }
@@ -4037,7 +4037,6 @@ impl Agent {
         }
         projects::touch(path);
         self.put("project", projects::describe(path));
-        crate::skills::warm(Some(path));
         true
     }
 
@@ -4382,7 +4381,6 @@ impl Agent {
         } else {
             projects::touch(to);
             self.put("project", projects::describe(to));
-            crate::skills::warm(Some(to));
         }
         self.save();
         spawn_close(left);
@@ -5889,10 +5887,8 @@ impl Agent {
         project: Option<&str>,
         role: Option<&str>,
         expert_text: Option<&str>,
-        second_dir: Option<&Path>,
         servers: &mut Value,
         workspace: &Path,
-        has_session: bool,
         manager: bool,
     ) -> String {
         if manager {
@@ -5935,10 +5931,6 @@ impl Agent {
         }
         if !self.is_subagent() {
             prompt += "\nUse cronjob for scheduled or recurring work in this chat. Use background_jobs when available for durable queued work, dependencies, verification, and retries.\n";
-        }
-        let sort = sort_for(&self.id, project);
-        if !has_session || matches!(kind, "claude" | "opencode") {
-            prompt += &crate::skills::catalog(kind, sort, project, second_dir.filter(|_| kind == "claude"));
         }
         prompt += &crate::shared_env::prompt_note();
         if let Some(obj) = servers.as_object()
@@ -6002,7 +5994,6 @@ impl Agent {
             return;
         }
         self.check_settings();
-        crate::rag::wake();
         let has_project = self.project().is_some_and(|p| Path::new(&p).is_dir());
         let ask = &full_auto(ask);
         let (selftest, mut gemini) = (ask.selftest, ask.gemini);
@@ -6190,11 +6181,6 @@ impl Agent {
         }
         if fresh && !silent && !ask.wake {
             let project = self.project().filter(|p| Path::new(p).is_dir());
-            let sort = sort_for(&self.id, project.as_deref());
-            let loaded = self.lock().loaded_skills.clone();
-            if let Some(line) = crate::skills::suggest_for(&raw, sort, &self.ai(), &loaded, project.as_deref(), None) {
-                text += &format!("\n\n[{line}]");
-            }
             if (ask.shorts_voice.is_some() || ask.shorts_guide.is_some())
                 && crate::promo_tab::access(project.as_deref()).enabled()
             {
@@ -6318,7 +6304,7 @@ impl Agent {
             (_, Some(p)) => PathBuf::from(p),
             (_, None) => paths::work(&kind).join(&self.id),
         };
-        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert_text.as_deref(), second_dir.as_deref(), &mut servers, &workspace, session.is_some(), manager);
+        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert_text.as_deref(), &mut servers, &workspace, manager);
         // from here on the AI's own folder: a worktree chat's AI reads and writes its copy, never the project's folder
         let project = here;
         let can_reuse_turn = session.is_some() && last_turn_ai.as_deref() == Some(kind.as_str()) && (last_session_seen.is_none() || last_session_seen.as_deref() == session.as_deref());
@@ -6769,7 +6755,7 @@ impl Agent {
             (_, Some(p)) => PathBuf::from(p),
             (_, None) => paths::work(&kind).join(&self.id),
         };
-        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert.as_deref(), second.as_deref(), &mut servers, &workspace, session.is_some(), manager);
+        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert.as_deref(), &mut servers, &workspace, manager);
         let (model, effort, folder) = (model.as_deref(), effort.as_deref(), here.as_deref());
         match kind.as_str() {
             "claude" => self.open_ahead(&self.claude_launch(&exe, servers, prompt, toolbox.as_ref(), folder, model, effort, second.as_deref(), manager), session.as_deref()),
@@ -7929,7 +7915,7 @@ impl Agent {
         let folder = here.map_or_else(|| paths::work("bot-cli").join(&self.id), PathBuf::from);
         let _ = fs::create_dir_all(&folder);
         let (mut servers, switches) = self.servers_for(project.as_deref(), project.as_deref(), None, String::new(), leads);
-        let told = self.build_turn_prompt("cli", &switches, project.as_deref(), None, None, None, &mut servers, &folder, false, leads);
+        let told = self.build_turn_prompt("cli", &switches, project.as_deref(), None, None, &mut servers, &folder, leads);
         let wire = self.toolbox_wire(&kind, leads);
         let told = match &wire { Some(w) => format!("{told}{}", crate::app_mcp::instructions::system_text(leads)), None => told };
         crate::bots::cli::Setting { folder, servers, wire, told, leads }
@@ -8554,7 +8540,6 @@ pub fn new_agent(ai: Option<&str>) -> Arc<Agent> {
     let ai = ai.filter(|a| paths::AIS.contains(a));
     agent.lock().ai = ai.owned();
     agent.put("agent_new", json!({"name": agent.name(), "ai": ai}));
-    crate::skills::warm(None);
     opencode::warm_on_select(ai);
     if ai == Some("gemini") && cfg!(not(test)) {
         thread::spawn(warm_gemini_standby);
@@ -8658,9 +8643,6 @@ fn spawn_in(team_id: Option<&str>, role: Option<&str>, name: &str, project: Opti
         agent.put("project", projects::describe(&p));
     }
     if role == Some(SWARM_ROLE) { agent.put_tree(); }
-    if role.is_none() {
-        crate::skills::warm(agent.project().as_deref());
-    }
     agent
 }
 
@@ -8766,7 +8748,6 @@ pub fn restore_open() -> usize {
         BUS.skip(events);
     }
     let own = || opened.iter().filter(|a| a.role().is_none());
-    crate::skills::warm_all(own().map(|a| a.project()).chain([None]).collect());
     let ais: HashSet<String> = own().map(|a| a.ai()).collect();
     if ais.contains("opencode") {
         opencode::warm_on_select(Some("opencode"));
@@ -9293,7 +9274,6 @@ pub fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<A
     if !restoring {
         BUS.put_batch(agent.opening(agent.shown(recent)));
         if agent.role().is_none() {
-            crate::skills::warm(agent.project().as_deref());
             opencode::warm_on_select(d.str("ai"));
             if d.str("ai") == Some("gemini") && cfg!(not(test)) {
                 thread::spawn(warm_gemini_standby);
@@ -10144,7 +10124,6 @@ pub fn shut_down() {
     crate::plugin::wake_sync();
     crate::promo::stop_install();
     crate::tts::stop();
-    crate::rag::shut_down();
     let all = agents_and_closing();
     let turns: Vec<Arc<TurnProc>> = all.iter().filter_map(|a| a.stop_turn()).collect();
     {
@@ -10208,10 +10187,6 @@ fn roblox_for(agent_id: &str, project: Option<&str>) -> bool {
     project.nonempty().is_some_and(projects::is_game)
 }
 
-fn sort_for(agent_id: &str, project: Option<&str>) -> &'static str {
-    if roblox_for(agent_id, project) { "game" } else { "plain" }
-}
-
 fn mcp_servers(agent_id: &str, agent_name: &str, project: Option<&str>, role: Option<&str>, manager: bool) -> Value {
     #[allow(unused_mut)]
     let role = if manager { Some(crate::manager::lock::ROLE) } else { role };
@@ -10268,7 +10243,6 @@ fn mcp_servers_with(agent_id: &str, agent_name: &str, project: Option<&str>, rol
             "FRIDAE_GEMINI_USE_API": flag(paths::gemini_api_on()),
             "FRIDAE_GEMINI_IMAGES": flag(paths::gemini_images_on()),
             "RBXKIT_BLENDER": if roblox { paths::find_blender().map(|p| p.shown()).unwrap_or_default() } else { String::new() },
-            "FRIDAE_RAG_FILE": crate::rag::endpoint_file().shown(),
             "FRIDAE_SHORTS_CONNECTIONS_FILE": crate::shorts_publish::connections_file().shown(),
             "FRIDAE_ELEVENLABS_FILE": crate::tts::elevenlabs_file().shown(),
         }}

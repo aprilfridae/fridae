@@ -25,7 +25,7 @@ class CategoryCase(unittest.TestCase):
                   mock.patch.object(rbxpaths, "CONFIG", os.path.join(self.home, "config.json")),
                   mock.patch.object(rbxpaths, "WORK", os.path.join(self.tmp, "work")),
                   mock.patch.dict(os.environ, {"RBXKIT_PROJECT": "", "RBXKIT_ROBLOX": "", "RBXKIT_AGENT_ROLE": "",
-                                               "RBXKIT_AGENT_NAME": "UI expert", "FRIDAE_RAG_FILE": ""})):
+                                               "RBXKIT_AGENT_NAME": "UI expert"})):
             p.start()
             self.addCleanup(p.stop)
 

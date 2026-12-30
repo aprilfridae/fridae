@@ -1891,23 +1891,17 @@ fn a_message_changes_accounts_on_its_own_at_most_once() {
 }
 
 #[test]
-fn a_suggestion_goes_on_the_turn_text_never_on_the_stored_message() {
-    let mut index = vec![json!({"id": "menu-polish", "description": "Make flat menus feel good.", "examples": ["make a shop menu feel juicy"],
-                                "applies": "both", "pinned": false, "claude_native": false})];
-    for (id, desc) in [("tax-notes", "Keep a tidy tax folder."), ("spawn-tuning", "Tune enemy spawns."), ("sound-design", "Pick sounds."), ("trailers", "Cut a trailer.")] {
-        index.push(json!({"id": id, "description": desc, "examples": [], "applies": "both", "pinned": false, "claude_native": false}));
-    }
-    crate::skills::stand_in_index(json!(index));
+fn a_turn_does_not_receive_automatic_skill_suggestions() {
     let a = Agent::detached_for_test("c-suggest", None);
     a.send("my shop menu looks flat", &Ask::default());
     {
         let st = a.st.lock().unwrap();
         let went = &st.went_for_test[0];
-        assert!(went.starts_with("my shop menu looks flat") && went.ends_with("\n\n[Skills that may fit: menu-polish (shop menu flat)]"), "{went}");
+        assert!(!went.contains("Skills that may fit"), "{went}");
         let user = st.log.iter().find(|e| is_user(e)).expect("the user's message");
         assert_eq!(user["text"], "my shop menu looks flat", "the stored message is the user's words alone");
     }
-    // Claude's load of it ended in an error: still suggested; once it loads, never again in this chat
+    // Explicit loads still record successful use.
     let mut st = a.st.lock().unwrap();
     st.skill_calls.insert("t1".into(), crate::skills::skill_loads("mcp__rbxkit__rbx_skill", &json!({"action": "load", "name": "menu-polish"})));
     loaded_if_ok(&mut st, "t1", true);
@@ -2199,7 +2193,7 @@ fn a_chat_in_its_own_worktree_works_in_its_copy_until_it_is_deleted_or_moved() {
     assert_eq!(a.work_folder().as_deref(), Some(here.as_str()), "its AI works in the copy");
     assert_eq!(Writer::of(&a.lock()).folder, Some(PathBuf::from(&here)), "Claude runs there and finds its sessions there");
     assert_eq!(a.project().as_deref(), Some(project.as_str()), "and the chat stays in the project: its board, notes and rules");
-    let prompt = a.build_turn_prompt("claude", "", Some(&project), None, None, None, &mut json!({}), Path::new(&here), false, false);
+    let prompt = a.build_turn_prompt("claude", "", Some(&project), None, None, &mut json!({}), Path::new(&here), false);
     assert!(prompt.contains(&format!("Its folder is your working directory: {here}")), "{prompt}");
     assert!(prompt.contains("THIS CHAT HAS ITS OWN GIT WORKTREE") && prompt.contains("`fridae/make-the-shop-cheaper`"));
     assert_eq!(a.tree_api("status")["status"]["branch"], "fridae/make-the-shop-cheaper");
@@ -5255,7 +5249,7 @@ fn one_launch_is_a_managers_as_a_whole_or_not_at_all() {
     // (as when it was switched on just after the launch had asked)
     let (mut servers, _) = a.servers_for(None, Some(&r.project), None, String::new(), false);
     assert_eq!(servers["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"], "");
-    assert!(!a.build_turn_prompt("claude", "", Some(&r.project), None, None, None, &mut servers, Path::new(&r.project), false, false).contains("You have no shell"));
+    assert!(!a.build_turn_prompt("claude", "", Some(&r.project), None, None, &mut servers, Path::new(&r.project), false).contains("You have no shell"));
     assert_eq!(with_toolbox("http://127.0.0.1:4567/mcp", || a.toolbox_wire("claude", false)).map(|w| w.manager), Some(false));
 }
 

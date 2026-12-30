@@ -21,12 +21,12 @@ const LIMIT: Duration = secs(5 * 60);
 /// ... and Overview tries such a folder again only this long after (a chat's turns still bring it up to date).
 const RETRY_TIMED_OUT_SECS: u64 = 6 * 60 * 60;
 
-/// Where every project's map lives: beside the knowledge index's folder.
+/// Each project’s map lives in the app data folder.
 pub fn root() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("codemap");
     #[allow(unreachable_code)]
-    crate::rag::dir().parent().map(Path::to_path_buf).unwrap_or_default().join("codemap")
+    paths::data_folder("codemap")
 }
 
 /// A project's path as one key: no trailing separator; on a disk that ignores case, in one case.

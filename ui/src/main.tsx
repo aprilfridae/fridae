@@ -88,7 +88,7 @@ const w = window as any;
 w.fridae = {
   mount, store, zoom, setHost, ai, windows, chat, command: runCommand, promos: promosProxy, project, newProject, api,
   overview: { stats: () => ovMod.stats?.() ?? null, knowledge: (where?: boolean, how?: string) => ovMod.kstats?.(where, how) ?? null },
-  settings: { open: openSettings, close: closeSettings, show: showPage, rag: () => import("./settings/Rag").then((m) => m.loadRag()) },
+  settings: { open: openSettings, close: closeSettings, show: showPage },
   usage: { load: loadUsage, soon: loadUsageSoon }, skills: { open: skOpen, count: skCount },
   remote: { start: startRemote, withProjects, withHistory, projectsGone, boxStatus, machineOf: remoteRoute.machineOf, bare: remoteRoute.bare, homeOf: remoteRoute.homeOf, isHome: remoteRoute.isHome, at: remoteRoute.at },
 };
