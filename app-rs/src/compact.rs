@@ -1,5 +1,5 @@
 //! Chat hand-over compaction and lightweight no-tool writer runs (summaries, Librarian answers,
-//! skill advice, and commit messages) with secret masking, strict timeouts, and cancellation.
+//! and commit messages) with secret masking, strict timeouts, and cancellation.
 
 use crate::prelude::*;
 use crate::usage;
@@ -467,41 +467,19 @@ pub fn own_writes(cmd: Command, input: String, limit: Duration, cancel: &AtomicB
     }
 }
 
-pub const ADVICE_LIMITS: Limits = Limits { all: secs(240), one: secs(120), reserve: secs(60) };
 pub const COMMIT_LIMITS: Limits = Limits { all: secs(60), one: secs(30), reserve: secs(20) };
 
-#[cfg_attr(test, allow(unused_variables))]
-fn run_once_kept(target: &str, prompt: &str, advice_plan: bool, live_limits: &Limits, stop: &dyn Fn() -> bool, log_tag: Option<&str>, log_win: bool) -> Outcome {
+/// Generate a commit message from a masked diff prompt.
+pub fn commit_message(prompt: &str, stop: &dyn Fn() -> bool) -> Outcome {
     #[cfg(test)]
     let (means, limits) = STAND_IN.with(|s| s.borrow_mut().take()).unwrap_or_else(|| (Means::none(), LIMITS));
     #[cfg(test)]
     let limits = &limits;
     #[cfg(not(test))]
-    let (means, limits) = if advice_plan {
-        (
-            Means {
-                plan: crate::opencode::advice_writers(),
-                claude: None,
-                plan_writes: Arc::new(|model, prompt, cancel| crate::opencode::write_only(model, prompt, cancel).map(|w| (w.text, w.usage))),
-                claude_writes: Arc::new(claude_writes),
-            },
-            live_limits,
-        )
-    } else {
-        (means(), live_limits)
-    };
-    let out = first_kept(tries(target, (1, None), prompt, &means, limits), limits, stop, &|_| {}, &|text| text.trim().into());
-    if let Some(tag) = log_tag {
-        for (model, why) in &out.failed { eprintln!("{tag}: {model} did not answer: {}", clamp_chars(&why, 300)); }
-        if log_win && let Some(s) = &out.summary { eprintln!("{tag}: written by {} ({})", s.model, s.ai); }
-    }
-    out
+    let (means, limits) = (means(), &COMMIT_LIMITS);
+    first_kept(tries(&paths::default_ai(), (1, None), prompt, &means, limits), limits, stop, &|_| {}, &|text| text.trim().into())
 }
 
-/// Generate a keep/replace/merge recommendation for overlapping skills using only free OpenCode models.
-pub fn skill_advice(prompt: &str, stop: &dyn Fn() -> bool) -> Outcome { run_once_kept("opencode", prompt, true, &ADVICE_LIMITS, stop, Some("skill advice"), true) }
-/// Generate a commit message from a masked diff prompt.
-pub fn commit_message(prompt: &str, stop: &dyn Fn() -> bool) -> Outcome { run_once_kept(&paths::default_ai(), prompt, false, &COMMIT_LIMITS, stop, None, false) }
 
 /// Build a safe-mode, no-tools, no-persistence Claude Code command for one-shot text writing.
 pub fn claude_command(exe: &Path, account: Option<&str>, folder: &Path, model: Option<&str>) -> Option<Command> {
@@ -607,46 +585,6 @@ mod tests {
 
     fn usage(output: u64) -> usage::Turn {
         usage::Turn { output, ..Default::default() }
-    }
-
-    /// Measured 2026-11-24 on the skill-creator / writing-skills pair (47k characters): DeepSeek flash 27 s answering
-    /// keep, and over 40 s in the app; GLM flash 89 s answering merge (a whole SKILL.md). Nobody waits on a
-    /// recommendation, so one model gets two minutes, the plan has room for a second after it, and Claude's fall-back
-    /// keeps a share of its own after the plan's.
-    #[test]
-    fn a_skill_recommendation_has_time_for_a_merge_on_the_plan() {
-        let l = ADVICE_LIMITS;
-        assert!(l.one >= Duration::from_secs(120), "one model writes a merge in 89 s, measured");
-        let plan = l.all.saturating_sub(l.reserve);
-        assert!(plan >= l.one + Duration::from_secs(60), "a second plan model is tried after a slow first");
-        assert!(l.reserve >= Duration::from_secs(45), "Claude's fall-back has time for a merge too");
-    }
-
-    #[test]
-    fn skill_advice_never_falls_back_to_claude() {
-        let asked: Asked = Default::default();
-        let asked_plan = asked.clone();
-        let asked_claude = asked.clone();
-        STAND_IN.with(|s| {
-            *s.borrow_mut() = Some((
-                Means {
-                    plan: vec!["opencode/big-pickle".into()],
-                    claude: Some(PathBuf::from("/usr/bin/claude")),
-                    plan_writes: Arc::new(move |m, _, _| {
-                        asked_plan.lock().unwrap().push(m.to_string());
-                        Err("busy".into())
-                    }),
-                    claude_writes: Arc::new(move |_, _, _, _, _| {
-                        asked_claude.lock().unwrap().push("claude".into());
-                        Ok(("should not run".into(), usage(1)))
-                    }),
-                },
-                QUICK,
-            ));
-        });
-        let out = skill_advice("compare skills", &NEVER);
-        assert!(out.summary.is_none());
-        assert_eq!(*asked.lock().unwrap(), ["opencode/big-pickle"]);
     }
 
     type Asked = Arc<Mutex<Vec<String>>>;

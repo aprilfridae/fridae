@@ -354,10 +354,10 @@ fn fast_model_for(ai: &str) -> Option<String> {
     match ai {
         "claude" => Some("haiku".into()),
         "opencode" => crate::opencode::writers().into_iter().next().or_else(|| {
-            crate::learning::review::default_model("opencode", &crate::expert_ai::models_of("opencode"))
+            crate::small_model::default_model("opencode", &crate::expert_ai::models_of("opencode"))
         }),
-        "gemini" => crate::learning::review::default_model("gemini", &crate::expert_ai::models_of("gemini")),
-        "cursor" => crate::learning::review::default_model("cursor", &crate::expert_ai::models_of("cursor")),
+        "gemini" => crate::small_model::default_model("gemini", &crate::expert_ai::models_of("gemini")),
+        "cursor" => crate::small_model::default_model("cursor", &crate::expert_ai::models_of("cursor")),
         _ => None,
     }
 }

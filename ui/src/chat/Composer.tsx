@@ -76,7 +76,6 @@ const COMMANDS: [string, string, string?][] = [
   ["/plan", "Inspect the codebase and draft a step-by-step plan before editing"],
   ["/review", "Run an adversarial correctness & security critic review"],
   ["/skills", "Browse & install Hermes-compatible SKILL.md skills"],
-  ["/learn", "Save what this chat taught fridae"],
   ["/learn <folder or link>", "Turn docs or code into one skill", "/learn "],
   ["/compact", "Summarize the conversation and reduce context usage"],
   ["/btw", "Ask a side question without interrupting the current turn"],
@@ -87,7 +86,7 @@ const GAME_COMMANDS: [string, string, string?][] = [
   ["/particle", "A white shape on clear, for particle effects"],
   ["/decal", "A coloured picture on clear: a crack, a stain, a sign"],
 ];
-const WHOLE = new Set(["/compact", "/learn", "/skills", "/voice"]);
+const WHOLE = new Set(["/compact", "/skills", "/voice"]);
 const PICTURE = new Set(["/texture", "/particle", "/decal"]);
 const slash = { on: false, sel: 0, stash: false }, MOST = 40;
 type Hit = { key: string; code: string; what: string; group: string; tip?: string; note?: boolean; pick(): void };
