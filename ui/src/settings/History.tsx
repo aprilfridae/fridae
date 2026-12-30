@@ -40,8 +40,7 @@ async function undo(c: Change) {
   await load();
 }
 async function open(c: Change) {
-  let r = await quiet("/api/knowledge-open", { path: c.path.endsWith(".md") ? c.path : c.path + "/SKILL.md" });
-  if (!r?.ok) r = await quiet("/api/reveal", { path: c.path });
+  const r = await quiet("/api/reveal", { path: c.path });
   if (!r?.ok) { note[c.id] = "That file isn't there any more."; paint(); }
 }
 
