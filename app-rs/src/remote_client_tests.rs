@@ -200,7 +200,7 @@ fn closed_port() -> u16 {
 }
 
 fn saved(id: &str, addr: &str, token: Option<&str>) -> Machine {
-    Machine { id: id.into(), name: "Desk".into(), addr: addr.into(), port: 47999, fp: fixture_fp(), token: token.map(str::to_string), online: false, last_seen: 0, two_way: false }
+    Machine { id: id.into(), name: "Desk".into(), addr: addr.into(), port: 47999, fp: fixture_fp(), token: token.map(str::to_string), online: false, last_seen: 0, two_way: false, server: None }
 }
 
 #[test]
@@ -634,4 +634,22 @@ fn ensure_remote_followers_never_rehydrates_when_hydrate_existing_is_false() {
 
     REMOTE_FOLLOWERS.lock().unwrap_or_else(|e| e.into_inner()).remove(&test_id);
     super::book().change(|list| list.retain(|x| x.id != test_id));
+}
+
+/// Whether a computer is a Linux server is what it says itself, and it is known while that computer is off.
+#[test]
+fn a_linux_server_is_told_from_a_desktop_and_stays_one_while_it_is_off() {
+    let b = book("servers");
+    b.add(Machine { online: true, ..saved("pc-1", "127.0.0.1", Some("t")) });
+    b.add(Machine { online: true, ..saved("new-1", "127.0.0.1", Some("t")) });
+    b.note_server("pc-1", false);
+    b.add(Machine { online: true, ..saved("box-1", "127.0.0.1", Some("t")) });
+    b.note_server("box-1", true);
+    b.seen("box-1", false);
+    // the app starts again, and nothing is on yet
+    let again = Book::open(&b.path);
+    assert_eq!((again.find("box-1").unwrap()["server"].clone(), again.find("pc-1").unwrap()["server"].clone(), again.find("new-1").unwrap()["server"].clone()), (json!(true), json!(false), Value::Null));
+    // paired anew it is what it was
+    again.add(saved("box-1", "127.0.0.1", Some("t2")));
+    assert_eq!(again.is_server("box-1"), Some(true));
 }

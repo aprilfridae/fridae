@@ -15,9 +15,11 @@ import { openProject } from "../project/strip";
 import { moveChat, moveTargets } from "./moveChat";
 import { stroke } from "../ui/icons";
 import { moveProjectBox } from "./ProjectBar";
-import { askManager, leadOf, managerOf, managers, takersOf, type Manager } from "../manager/model";
+import { askManager, leadOf, managers, takersOf, type Manager } from "../manager/model";
 import { canBots, bots } from "../settings/bots";
+import { kindFor, leadFor } from "../manager/place";
 import { openManager } from "../manager/ProjectManager";
+import { kindOf } from "../manager/servers";
 
 type At = Element | { x: number; y: number };
 /** Project, chat, expert or no project. A chat can open the group, move or Bot panel. */
@@ -81,7 +83,7 @@ async function handOver(id: string, name: string, bot: Manager, take: boolean) {
   busyOps.add("bot:" + id);
   const r = await askManager(bot.key, { action: take ? "take_over" : "give_back", chat: take ? bare(id) : bot.jobs.find((j) => j.chat === id)?.id || bare(id) });
   busyOps.delete("bot:" + id);
-  const who = bot.name || "the Bot";
+  const who = bot.name || "the " + kindOf(bot.project);
   host.sayTop(!r.ok ? r.error || "That did not work." : take ? `${who} looks after “${name}” now. It goes on as it was.` : `“${name}” is yours again. ${who} leaves it alone.`);
 }
 
@@ -186,8 +188,8 @@ export function ProjectMenu() {
     const chat = store.get().chats.find((x) => x.id === path);
     body = (
       <>
-        <div class="menu-sub" role="presentation">Move to Bot</div>
-        <div class="menu-moves" role="presentation">{chat && takersOf(managers.get(), chat).map((b) => item(b.name || "Bot", () => { void handOver(path, m.name, b, true); back(); }))}</div>
+        <div class="menu-sub" role="presentation">Move to a {kindOf(path)}</div>
+        <div class="menu-moves" role="presentation">{chat && takersOf(managers.get(), chat).map((b) => item(b.name || kindOf(b.project), () => { void handOver(path, m.name, b, true); back(); }))}</div>
       </>
     );
   } else if (m.kind !== "p") {
@@ -212,13 +214,13 @@ export function ProjectMenu() {
         {org && asleep && item("Wake now", () => { void wakeChat(path); back(); })}
         {here && !c!.busy && item("Archive", () => void archiveChat(path, c!.name))}
         {(org || moves.length > 0 || takers.length > 0 || led) && <hr />}
-        {takers.length === 1 && item("Move to Bot", () => { void handOver(path, c!.name, takers[0], true); back(); })}
-        {takers.length > 1 && go("Move to Bot", "b")}
-        {led && item("Take back from Bot", () => { void handOver(path, c!.name, lead!, false); back(); })}
+        {takers.length === 1 && item("Move to its " + kindOf(takers[0].project), () => { void handOver(path, c!.name, takers[0], true); back(); })}
+        {takers.length > 1 && go("Move to a " + kindOf(takers[0].project), "b")}
+        {led && item("Take back from its " + kindOf(lead!.project), () => { void handOver(path, c!.name, lead!, false); back(); })}
         {org && go("Add to group…", "g")}
         {moves.length > 0 && go("Move to", "mv")}
         {m.kind === "x" && c?.open && item(c.busy ? "Stop and close" : "Close", () => { void api("/api/remove", { agent: path }); back(); })}
-        {!isDir && c && <><hr />{item(m.kind === "x" ? "Delete expert…" : isBotChat(path) ? "Delete Bot…" : "Delete chat…", () => askDeleteChat(path), "danger")}</>}
+        {!isDir && c && <><hr />{item(m.kind === "x" ? "Delete expert…" : isBotChat(path) ? `Delete ${kindOf(path)}…` : "Delete chat…", () => askDeleteChat(path), "danger")}</>}
       </>
     );
   } else {
@@ -227,7 +229,7 @@ export function ProjectMenu() {
     body = path !== "" && (
       <>
         {item("New chat", () => { closeSidebarTray(); host.newChat(path); })}
-        {(managerOf(path) || (!machineOf(path) && canBots(bots.get()))) && item(managerOf(path) ? "Open its lead" : "Add a project lead", () => { closeSidebarTray(); void openManager(path); })}
+        {(leadFor(path) || canBots(bots.get())) && item((leadFor(path) ? "Open its " : "Add a ") + kindFor(path), () => { closeSidebarTray(); void openManager(path); })}
         <hr />
         {item("Rename", () => renameProject(path))}
         {item("Change icon…", () => openProject({ path, pickIcon: true }))}

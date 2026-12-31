@@ -33,5 +33,5 @@ export function BotHello({ m, cls }: { m: Manager; cls: string }) {
 export const MasterHello = ({ cls }: { cls: string }) => <div class={cls + " bot-hello"}>
   <BotFace size={72} />
   <h1>Master Bot</h1>
-  <p class="lede">Say what you want done. It knows what each project is for, passes the work to the Bots it belongs to, and comes back with one answer.</p>
+  <p class="lede">Say what you want done. It knows what each project is for, passes the work to whoever it belongs to, and comes back with one answer.</p>
 </div>;

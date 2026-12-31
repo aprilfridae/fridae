@@ -6,6 +6,7 @@ import { cell, store, type Chat } from "../store";
 import type { Private } from "../chat/SecretCard";
 import { at, bare, machineOf, withM } from "../remote/route";
 
+import { isServer } from "./servers";
 import type { Bill, Limits, RequestCost } from "./jobCost";
 export type JobState = "waiting" | "working" | "needs" | "done" | "stopped" | "failed";
 const STATES: readonly string[] = ["waiting", "working", "needs", "done", "stopped", "failed"];
@@ -107,7 +108,7 @@ const born = (chat: string) => Number(/^c(\d+)/.exec(bare(chat))?.[1] || Infinit
 export function unique(all: Record<string, Manager>): Record<string, Manager> {
   const near = (m: Manager) => reached(machineOf(m.key));
   const best = new Map<string, Manager>();
-  const before = (a: Manager, b: Manager) => (+near(b) - +near(a) || +b.used - +a.used || +b.made - +a.made || born(a.chat) - born(b.chat) || (a.key < b.key ? -1 : 1)) < 0;
+  const before = (a: Manager, b: Manager) => (+near(b) - +near(a) || +b.used - +a.used || +isServer(machineOf(b.key)) - +isServer(machineOf(a.key)) || +b.made - +a.made || born(a.chat) - born(b.chat) || (a.key < b.key ? -1 : 1)) < 0;
   for (const v of Object.values(all)) if (v.share && !v.id) { const b = best.get(v.share); if (!b || before(v, b)) best.set(v.share, v); }
   const out: Record<string, Manager> = {};
   for (const [k, v] of Object.entries(all)) {
@@ -145,7 +146,7 @@ function put(m: string, list: any[]) {
 /* a computer that went to sleep, or came back: another one's Bot may be the project's now */
 let online = "";
 store.subscribe(() => {
-  const now = store.get().machines.map((m) => m.id + +!!m.online).join() + store.get().hereId;
+  const now = store.get().machines.map((m) => m.id + +!!m.online + +!!m.server).join() + +!!store.get().status?.web_mode + store.get().hereId;
   if (now === online) return;
   online = now;
   show(managers.get());
@@ -205,7 +206,7 @@ export const frontAsk = (due: readonly Ask[], was: string): Ask | null => due.fi
 
 /** What a job is at, from its own state, what it asks and what its chat is doing now. */
 export function jobNow(j: Job, jobs: readonly Job[], chat?: Chat, ask?: Ask): { state: JobState; words: string; since: number } {
-  if (ask && ask.due > Date.now()) return { state: "working", words: "Asking the Bot first", since: 0 };
+  if (ask && ask.due > Date.now()) return { state: "working", words: "Looking for an answer first", since: 0 };
   if (ask) return { state: "needs", words: ask.kind === "allow" ? "Waits for your yes: " + ask.name : ask.kind === "secret" ? "Needs from you: " + ask.name : ask.question, since: 0 };
   if (chat?.asking) return { state: "needs", words: j.note && j.state === "needs" ? j.note : "Has a question for you", since: 0 };
   if (j.state === "working" && j.own) return { state: "working", words: j.note || "Working", since: j.at * 1000 };

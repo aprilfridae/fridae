@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { at, bare, machineOf } from "../remote/route";
+import { kindOf } from "../manager/servers";
 import { Segmented } from "../ui/Segmented";
 import { stroke } from "../ui/icons";
 import { host } from "../host";
@@ -137,9 +138,9 @@ function Tracker({project,provider}:{project:string;provider:Provider}) {
             const result=await request("assign",{id:selected.id,scope:connection.scope,site:connection.site,bot:owner,query});
             setNotice(`Job ${result.job} belongs to ${result.bot}.`);
             await refresh();
-          })}>Give to Bot</button>
+          })}>Give to its {kindOf(project)}</button>
           {bots.length===1 ? <small>{bots[0].name}</small> :
-            <select class="field" aria-label="Assign to Bot" value={owner} disabled={busy} onChange={e=>setOwner(e.currentTarget.value)}>
+            <select class="field" aria-label="Who gets it" value={owner} disabled={busy} onChange={e=>setOwner(e.currentTarget.value)}>
               {bots.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}
             </select>}
         </div>}

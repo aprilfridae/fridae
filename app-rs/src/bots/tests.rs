@@ -13,13 +13,13 @@ pub(crate) fn connected(code: u16) -> Bot {
     change(|all| {
         // (it does not run the app unless a test says so)
         all.services = vec![Service { id: S.into(), kind: S.into(), name: "Grok Bot".into(), hook: url, hook_key: "sekrit-hook-key".into(), key_hash: hash(&key), tasks_only: true, ..Default::default() }];
-        (all.each, all.lead) = (false, String::new());
+        (all.not_each, all.lead) = (true, String::new());
     });
     Bot { key, calls }
 }
 impl Drop for Bot {
     fn drop(&mut self) {
-        let chats: Vec<String> = change(|all| { all.each = false; all.address.clear(); mem::take(&mut all.services) }).into_iter().map(|s| s.chat).collect();
+        let chats: Vec<String> = change(|all| { all.not_each = false; all.address.clear(); mem::take(&mut all.services) }).into_iter().map(|s| s.chat).collect();
         for a in chats.iter().filter_map(|c| agents::get(c)) { drop_chat(&a); }
     }
 }
@@ -487,7 +487,7 @@ fn without_it_the_users_own_ai_is_the_projects_bot() {
     // a project nobody asked anything for has one too, from the start
     let fresh = Rig::new("fresh");
     let shown = fresh.m().json();
-    assert!(shown["ready"] == true && shown["bot"]["name"].as_str().unwrap().ends_with(" Bot") && shown["by"] == "fridae", "{shown}");
+    assert!(shown["ready"] == true && shown["bot"]["name"].as_str().unwrap().ends_with(" lead") && shown["by"] == "fridae", "{shown}");
     manager::turn_on(&off.project).unwrap();
     assert_eq!(off.m().by, "fridae", "also one that was switched off");
 }
@@ -1003,7 +1003,7 @@ impl Stand {
 impl Drop for Stand {
     fn drop(&mut self) {
         grok::sign_out();
-        let chats: Vec<String> = change(|all| { all.each = false; all.seen.clear(); mem::take(&mut all.services) }).into_iter().map(|s| s.chat).collect();
+        let chats: Vec<String> = change(|all| { all.not_each = false; all.seen.clear(); mem::take(&mut all.services) }).into_iter().map(|s| s.chat).collect();
         for a in chats.iter().filter_map(|c| agents::get(c)) { drop_chat(&a); }
         for s in lock(&self.out).iter() { let _ = s.shutdown(std::net::Shutdown::Both); }
     }
@@ -1017,7 +1017,7 @@ fn frame(s: &mut std::net::TcpStream, v: &Value) {
     let _ = s.write_all(format!("{:x}\r\n", b.len()).as_bytes()).and_then(|()| s.write_all(&b)).and_then(|()| s.write_all(b"\r\n"));
 }
 fn sign_in() {
-    change(|all| all.each = false);
+    change(|all| all.not_each = true);
     let r = api_post(&json!({"signin": true}));
     assert!(r.str("link").unwrap().starts_with("https://cursor.com/loginDeepControl?challenge="), "{r}");
     until("the sign-in", || !grok::signing().0 && lead().is_some_and(|l| direct(&l) && !one(&l, |s| s.main_id.clone()).unwrap().is_empty()));
@@ -2171,4 +2171,36 @@ fn web_login_bot_offer_is_credential_free() {
     } else {
         assert_eq!(result["result"]["isError"], true);
     }
+}
+
+#[test]
+fn a_grok_bot_becomes_one_of_the_users_own_and_keeps_all_it_has() {
+    let _s = serial();
+    let r = Rig::new("own");
+    let bot = connected(200);
+    r.by_bot();
+    let j = r.start("Footer", &[]);
+    let a = agents::get(&r.chat).unwrap();
+    let me = a.clone();
+    let t = thread::spawn(move || me.ask("fix the footer", &Ask { full: true, ..Default::default() }));
+    let (_, body) = bot.calls.recv_timeout(secs(10)).unwrap();
+    until("the turn to be open", || a.is_working());
+    answered(S, body["turn"].as_str().unwrap(), "It is blue now.", false, "").unwrap();
+    until("the turn to end", || !a.is_working());
+    t.join().unwrap();
+    let was = r.m();
+    assert!(was.bot_runs() && runs_chat(&r.chat).is_some());
+
+    assert_eq!(manager::api_post(&json!({"project": r.project, "action": "own"}))["ok"], true);
+    let now = r.m();
+    assert!(!now.bot_runs() && !now.there && runs_chat(&r.chat).is_none() && acts_in(&r.chat).is_none());
+    assert_eq!((now.chat, now.bot.name, now.jobs.len()), (was.chat, was.bot.name, was.jobs.len()));
+    assert_eq!(r.job(&j.id).chat, j.chat);
+    assert!(a.log_snapshot().iter().any(|e| e.to_string().contains("It is blue now.")), "what was said stays");
+    crate::computer::server_for_test(true);
+    assert!(crate::computer::owner(&r.chat).is_some(), "and on a server it has a computer now");
+    crate::computer::server_for_test(false);
+    // the service stays connected, and is told nothing of it
+    assert!(ready(S) && bot.calls.try_recv().is_err());
+    assert_eq!(manager::api_post(&json!({"project": r.project, "action": "own"}))["ok"], true, "twice is once");
 }

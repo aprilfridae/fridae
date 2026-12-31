@@ -6,7 +6,7 @@ import { useNavSlide } from "../ui/slide";
 import { drawn, endEase, isEasing } from "./ease";
 import { autoXpOpen, grow, redraw, xpTab } from "./fold";
 import { nameKey, rowsOf, type Row } from "./model";
-import { groupProjects, resolveActiveScope } from "./ProjectBar";
+import { botProject, groupProjects, resolveActiveScope } from "./ProjectBar";
 import { ALL_PROJECTS, projectScope, setProjectScope, sidebarSearch } from "./scope";
 import { closeMenu, openRowMenu } from "./ProjectMenu";
 import { ProjectBadgeMark } from "../ui/projectIcon";
@@ -14,6 +14,7 @@ import { DueRowView, ExpertRowView, FewRowView, MoreRowView, SecRowView, ThreadC
 import { markRead, settling } from "./org";
 import { draftMarks } from "../chat/draftMarks";
 import { due, managers } from "../manager/model";
+import { kindFor } from "../manager/place";
 import { canBots, bots } from "../settings/bots";
 import { halt, listen, noSlash } from "../util";
 
@@ -64,7 +65,7 @@ export function List() {
   if (grow.size && list.current) endEase();
   const at = document.activeElement as HTMLElement | null;
   const had = list.current && at && list.current.contains(at) ? at.dataset.k || "" : "";
-  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, here, defaultAi, scope, query, drafts, managers: runs, due: clock, homes, bots: canBots(lists) });
+  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, here, defaultAi, scope, query, drafts, managers: runs, due: clock, homes, bots: canBots(lists) ? kindFor(botProject()) : "" });
 
   useLayoutEffect(() => {
     const el = list.current;

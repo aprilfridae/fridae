@@ -5,6 +5,7 @@ import { bots, homeOf } from "../settings/bots";
 import { byBot, managerByChat, managers } from "../manager/model";
 import { AiLogo } from "../ui/AiLogo";
 import { ProjectBotFace } from "../manager/ProjectBotFace";
+import { kindOf } from "../manager/servers";
 import { Press } from "../ui/controls";
 import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -640,7 +641,7 @@ export function Dock() {
             <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title={`Add images, documents or video clips. You can also paste them or drop them on the window. Long text becomes a .txt file; ${MAC ? "⌘⇧V" : "Ctrl+Shift+V"} pastes it inline.`} onClick={pop("add")}>{stroke(16, 16, 1.5, "M8 3.5v9M3.5 8h9")}</button></span>
             <MachineChip p={p} />
             <TreeChip p={p} />
-            {botRuns ? <span class="pick"><span class="chip" id="model" title={runs ? "This Bot picks its own model. Change who runs it in the project's panel." : "It answers here, and picks its own model."}>{runs?.bot && <ProjectBotFace bot={runs.bot.name} size={20} />}{botRuns}</span></span> : (
+            {botRuns ? <span class="pick"><span class="chip" id="model" title={runs ? `This ${kindOf(runs.project)} picks its own model. Change who runs it in the project's panel.` : "It answers here, and picks its own model."}>{runs?.bot && <ProjectBotFace bot={runs.bot.name} size={20} />}{botRuns}</span></span> : (
             <span class="pick">
               <button class="chip" id="model" aria-haspopup="dialog" aria-expanded={C.pop === "model"} aria-controls={C.pop === "model" ? "settings-panel" : undefined} onClick={pop("model")}
                 title={multiActive

@@ -144,8 +144,8 @@ pub struct All {
     pub address: String,
     pub services: Vec<Service>,
     pub tasks: Vec<Task>,
-    /// the user wants a Bot for every project without asking for each. Else a project is just its chats until they add one
-    pub each: bool,
+    /// the user wants no Bot (on a Linux server) or lead (elsewhere) for a project before they add one. Else each gets it by itself
+    pub not_each: bool,
     /// who runs a Bot that is made: one of the user's AIs. Else the service they live on, and without one the AI new chats start on
     pub start_ai: String,
     /// the service new Bots live on, when the user said which
@@ -205,7 +205,7 @@ impl All {
     fn new_on(&self) -> Option<&Service> { self.get(&self.lead).filter(|s| s.ready()).or_else(|| self.lead()) }
     fn json(&self) -> Value {
         let (signing, sign_error) = grok::signing();
-        json!({"signing": signing, "sign_error": sign_error, "address": self.address, "relays": true, "door": format!("http://127.0.0.1:{}", door::PORT), "each": self.each, "start": self.start_ai, "lead": self.new_on().map(|s| s.id.clone()).unwrap_or_default(),
+        json!({"signing": signing, "sign_error": sign_error, "address": self.address, "relays": true, "door": format!("http://127.0.0.1:{}", door::PORT), "each": !self.not_each, "start": self.start_ai, "lead": self.new_on().map(|s| s.id.clone()).unwrap_or_default(),
                "services": self.services.iter().map(Service::json).collect::<Vec<_>>()})
     }
 }
@@ -287,8 +287,8 @@ pub fn waits(chat: &str) -> bool { read(|all| all.tasks.iter().any(|t| t.chat ==
 pub const AI: &str = "bot";
 /// Whether a service's bots may run the app: chats, projects and settings.
 pub fn manages(id: &str) -> bool { one(id, |s| !s.tasks_only && (s.direct || s.muse.is_some() || !s.key_hash.is_empty())) == Some(true) }
-/// Whether each project gets a Bot by itself.
-pub fn each() -> bool { read(|all| all.each) }
+/// Whether each project gets a Bot, or a lead, by itself.
+pub fn each() -> bool { read(|all| !all.not_each) }
 /// The AI the user wants new Bots to run on, when they named one.
 pub fn start_ai() -> Option<&'static str> { let ai = read(|all| all.start_ai.clone()); paths::AIS.iter().copied().find(|a| *a == ai) }
 /// The service that acts in a chat: the one whose own chat it is, or the one its project's Bot lives on.
@@ -383,7 +383,7 @@ fn new_key() -> Result<String> {
 fn set(body: &Value) -> Result<Object> {
     let mut out = Map::new();
     if let Some(a) = body.str("address") { let a = https(a, "The address")?; change(|all| all.address = a.trim_end_matches('/').to_string()); }
-    if let Some(on) = body["each"].as_bool() { change(|all| all.each = on); if !on { manager::drop_unused(""); } }
+    if let Some(on) = body["each"].as_bool() { change(|all| all.not_each = !on); if !on { manager::drop_unused(""); } }
     if let Some(l) = body.str("lead") { change(|all| all.lead = l.to_string()); }
     // who new Bots run on: an AI, or a service ("" for whichever is there)
     if let Some(s) = body.str("start") {

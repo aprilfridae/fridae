@@ -84,7 +84,7 @@ fn on_and_off() {
     let r = Rig::new("onoff");
     assert_eq!(turn_on(&r.project).unwrap().chat, r.chat, "one manager for a project");
     let a = agents::get(&r.chat).unwrap();
-    assert!(a.is_ordinary() && a.name() == r.m().bot.name && a.name().ends_with(" Bot") && a.project().is_some_and(|p| projects::same(&p, &r.project)));
+    assert!(a.is_ordinary() && a.name() == r.m().bot.name && a.name().ends_with(" lead") && a.project().is_some_and(|p| projects::same(&p, &r.project)));
     assert!(prompt(&r.chat).contains("YOU ARE THIS PROJECT'S CAPTAIN"));
     let n = bus_len();
     assert_eq!(set_for_test(&json!({"project": r.project, "action": "set", "at_once": 99}))["manager"]["at_once"], MOST_AT_ONCE);
@@ -570,7 +570,7 @@ fn every_project_has_a_bot_once_it_is_connected() {
     let project = project_dir("manager-each");
     projects::add_with_git(&project, Some("plain"), false).unwrap();
     let m = of_project(&project).expect("it got one by being added");
-    let name = format!("{} Bot", projects::name_of(&project));
+    let name = format!("{} lead", projects::name_of(&project));
     assert_eq!((m.by.as_str(), m.bot.name.as_str(), m.bot.state.as_str()), ("grok", name.as_str(), ""));
     assert_eq!((agents::get(&m.chat).unwrap().name(), m.json()["bot"]["state"].clone()), (name, json!("ready")), "one of the user's AIs answers there: nothing has to be made first");
     // switched off it stays off
@@ -1541,6 +1541,19 @@ fn combined_checks_use_pinned_commits_and_leave_the_checkout_alone() {
     assert_eq!(fs::read_to_string(dir.join("mine")).unwrap(), "untouched");
     git(&["commit", "--allow-empty", "-qm", "moved base"]);
     assert_ne!(overview(&r.project)["pullGroups"][0]["combined"]["state"], "passed");
+}
+
+#[test]
+fn a_bot_fridae_named_is_called_a_lead_where_there_is_no_server() {
+    let _s = serial();
+    let r = Rig::new("named");
+    let folder = projects::name_of(&r.project);
+    let name = |to: &str| { change(&r.m().seat(), |m| m.bot.name = to.into()); rename_leads(); r.m().bot.name };
+    assert_eq!(name(&format!("{folder} Bot")), format!("{folder} lead"));
+    assert_eq!(name("Harbour master Bot"), "Harbour master Bot", "what the user calls it stays");
+    crate::computer::server_for_test(true);
+    assert_eq!(name(&format!("{folder} Bot")), format!("{folder} Bot"), "and on the server it is one");
+    crate::computer::server_for_test(false);
 }
 
 #[test]
