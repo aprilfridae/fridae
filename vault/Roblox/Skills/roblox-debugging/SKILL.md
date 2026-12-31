@@ -89,7 +89,9 @@ Guard left: ...
 - [ ] Verified at twice the original run count under stress.
 - [ ] Guard added; debug-only code removed.
 
-## Read these vault notes
+## Project files and references
+
+Read `PROJECT.md` for project decisions. Open the relevant Markdown files below directly in the Roblox folder when available.
 
 - `23 Debugging Deep Dives/Debugging Start Here.md`
 - `23 Debugging Deep Dives/The Debugging Method - Reproduce Isolate Bisect.md`

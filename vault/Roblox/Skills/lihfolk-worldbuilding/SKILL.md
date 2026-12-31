@@ -21,9 +21,10 @@ Not this skill: modelling a single prop or building (`roblox-blender-modeling`),
 (`lihfolk-sfx`), finding assets (`lihfolk-assets`), gameplay systems (`lihfolk-systems`). This skill calls them.
 
 Files: `src/LihFolkWorld.luau` (placement and audit toolkit), `examples/VillageSquare.luau` (two-pass village square),
-`references/world-brief-template.md`, `references/budgets.md` (every number with its source label). Vault note:
-the vault note `06 World Building and Art/World Composition and Set Dressing - Designed, Not Scattered`
-(resolve to absolute before reading). Search more with `py "<vault>/_tools/vault.py" "<query>"`.
+`references/world-brief-template.md`, `references/budgets.md` (every number with its source label).
+Read `PROJECT.md` for project constraints. For composition guidance, open
+`06 World Building and Art/World Composition and Set Dressing - Designed, Not Scattered.md`
+directly in the Roblox folder when available.
 
 ## 0. Rules
 - Original assets only: the LihFolk Asset Pack, models made with `roblox-blender-modeling`, or parts built here. No

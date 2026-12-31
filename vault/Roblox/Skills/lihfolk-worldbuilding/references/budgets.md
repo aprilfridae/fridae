@@ -3,7 +3,7 @@
 Every number keeps the label its vault note gives it. **Docs** = Roblox documentation (as of October 2026).
 **Measured** = measured in the vault's one reference project (characters there were scaled to ~9 studs, so its
 distances run large). **RoT** = rule of thumb: a starting point to test, not a limit. **Computed** = worked
-from docs values. Note titles are in `LihFolk Vault V2/` (search with `_tools/vault.py`).
+from docs values. Check `PROJECT.md` for project-specific limits. Open the cited Markdown files directly in the Roblox folder when available.
 
 ## Scale and movement (default R15)
 
