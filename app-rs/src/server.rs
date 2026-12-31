@@ -1724,7 +1724,7 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
                 forbidden()
             } else if let Some(ws) = WEB.get() {
                 let body = body_json(&mut req, 1024);
-                match ws.grant_origin(body.text("digest")) {
+                match ws.paired_grant(body.text("digest"), &std::env::var("FRIDAE_WEB_LOGIN_ORIGIN").unwrap_or_default()) {
                     Ok(origin) => send_json(json!({"ok": true, "origin": origin})),
                     Err(e) => send_json(err_json(e)),
                 }
