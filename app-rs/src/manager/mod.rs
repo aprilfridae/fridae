@@ -530,9 +530,8 @@ pub(crate) fn chat_there(id: &str) -> bool { !id.is_empty() && (agents::get(id).
 fn new_chat(project: &str) -> String { new_chat_on(project, who_answers()) }
 fn new_chat_on(project: &str, ai: Option<&str>) -> String {
     let name = read(|all| all.iter().find(|m| m.sits(project)).map(|m| m.bot.name.clone())).nonempty().unwrap_or_else(|| PLAIN.into());
-    let a = agents::new_agent(ai);
+    let a = agents::new_agent_called(ai, Some(&name));
     a.set_project(folder(project));
-    a.rename(&name);
     a.save();
     a.id.clone()
 }

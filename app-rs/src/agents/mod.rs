@@ -8604,10 +8604,13 @@ pub(crate) fn next_chat_id() -> String {
 }
 
 /// Start another chat the user can give its own task to.
-pub fn new_agent(ai: Option<&str>) -> Arc<Agent> {
+pub fn new_agent(ai: Option<&str>) -> Arc<Agent> { new_agent_called(ai, None) }
+/// A new chat, with its name from the first moment when it has one: `open_chat` closes those that have none and were never used.
+pub(crate) fn new_agent_called(ai: Option<&str>, name: Option<&str>) -> Arc<Agent> {
     let agent = {
         let mut all = AGENTS.lock().unwrap();
-        let agent = Agent::new(next_chat_id(), "New chat");
+        let agent = Agent::new(next_chat_id(), name.unwrap_or("New chat"));
+        if name.is_some() { let mut st = agent.lock(); (st.named, st.title_locked) = (true, true); }
         all.push(agent.clone());
         agent
     };
