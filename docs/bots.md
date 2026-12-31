@@ -22,6 +22,24 @@ doesn't say whether it answers it. An open question holds up only the order it c
 The master's chat stands: it is in no list of chats, and nothing archives, renames or deletes it. It keeps private notes
 (`jobs/MASTER.md`) on who does what.
 
+## Where Bots live and work
+
+`bot_home.rs` holds the rule, `ui/src/manager/place.ts` the same for the page.
+
+| What is linked | A new Bot | Its jobs |
+|---|---|---|
+| no Linux server, or only a Mac or a Windows PC | where its project is | there, or on a computer the Bot names |
+| a Linux server that is on | on the server. A project it doesn't have is copied there first (the page) or named as missing (the API) | on the server, also when `machine` is left out |
+| a Linux server that is off | not made; it says why | they wait, and start by themselves when it is back |
+| several Linux servers | on one that is on and has the project | the same, or on the server the Bot names |
+
+A Linux server is a headless Linux build. It says so itself in its hello, and that is kept with the pairing, so it holds while the
+server is off. With one linked, a Bot that names another computer is refused, and so is a Bot on the server that names a desktop.
+A Bot that was on a desktop before stays there and hands its work to the server. A job whose chat had begun on the desktop goes on
+there. Chats the user starts themselves are not touched by any of this.
+
+A Bot that Grok answers for becomes the user's own with "Run it on my own AI" in its panel (`/api/manager`, action `own`).
+
 ## The page
 
 `ui/src/bots`: `page.ts` (state, and when the page is on), `Roster.tsx` (the list), `Wall.tsx` (the leads' screens), `screens.ts`

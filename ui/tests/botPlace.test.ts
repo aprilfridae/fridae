@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { makeBot, placeFor, servers } from "../src/manager/place";
+import { loadMachines } from "../src/remote/remote";
 import { setHost } from "../src/host";
 import { store } from "../src/store";
 
@@ -69,4 +70,22 @@ test("on the server's own page a project of a linked Mac gets its Bot on the ser
   assert.equal(placeFor("mac~/p/site").key, "/p/site");
   assert.deepEqual([placeFor("mac~/p/only-there").copy, placeFor("mac~/p/only-there").on?.m], [true, ""]);
   assert.equal(placeFor("/p/site").key, "/p/site");
+});
+
+test("an older app that doesn't say which computer is a server is no reason to make a Bot here", async () => {
+  const kept: Record<string, string> = {}, was = globalThis.localStorage;
+  (globalThis as any).localStorage = { getItem: (k: string) => kept[k] ?? null, setItem: (k: string, v: string) => { kept[k] = v; }, removeItem: () => {} };
+  const { server: _a, ...old } = machine("box", null), { server: _b, ...pc } = machine("pc", null);
+  let list: any[] = [old, pc];
+  world([], [project("site"), project("site", "box")]);
+  answers = (url) => (url.includes("/api/remote/machines") ? { this: { id: "me", name: "Mac" }, machines: list } : { ai: {}, always_on_capable: url.includes("/m/box/") });
+  await loadMachines();
+  assert.equal(placeFor("/p/site").key, "box~/p/site");
+  assert.deepEqual(servers().map((s) => s.m), ["box"], "the PC is none");
+  // and it is remembered while that server is off
+  store.set({ machines: [] });
+  list = [{ ...old, online: false }, pc];
+  await loadMachines();
+  assert.match(placeFor("/p/site").error!, /can't be reached/);
+  (globalThis as any).localStorage = was;
 });
