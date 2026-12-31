@@ -6,10 +6,9 @@ use crate::prelude::*;
 use sha2::{Digest, Sha256};
 
 /// What the image is made of. Its name carries a hash of these, so a new version of fridae builds its own.
-const FILES: [(&str, &str); 4] = [
+const FILES: [(&str, &str); 3] = [
     ("Dockerfile", include_str!("image/Dockerfile")),
     ("policy.json", include_str!("image/policy.json")),
-    ("rc.xml", include_str!("image/rc.xml")),
     ("start", include_str!("image/start")),
 ];
 /// Docker's own list with what a browser's sandbox needs on top (Playwright's, Apache-2.0).
@@ -225,7 +224,7 @@ mod tests {
     #[test]
     fn docker_is_the_local_one_and_the_browser_keeps_its_sandbox() {
         assert_eq!(docker().get_args().collect::<Vec<_>>(), ["--host", "unix:///var/run/docker.sock"]);
-        let start = FILES[3].1;
+        let start = FILES[2].1;
         assert!(!start.contains("--no-sandbox") && !start.contains("allow-origins") && !start.contains("0.0.0.0"));
         let rules: Value = serde_json::from_str(SECCOMP).unwrap();
         assert_eq!(rules["defaultAction"], "SCMP_ACT_ERRNO");

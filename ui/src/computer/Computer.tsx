@@ -18,7 +18,7 @@ const Keys = stroke(15, 24, 1.7, "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 1
 
 /** Who has the mouse, in a few words. */
 export const wordOf = (l: Look): string =>
-  !l.on ? (l.preparing ? "Being set up" : "Off") : l.by === "you" ? "You have control" : l.by === "other" ? "In use from another window" : l.by === "bot" ? `${l.bot} is using it` : "Nobody is using it";
+  !l.on ? (l.preparing ? "Being set up" : "Off") : l.by === "you" ? "You have control" : l.by === "other" ? "In use from another window" : l.by === "bot" ? `${l.bot} is using it` : "Idle";
 
 function Screen({ chat, l, say }: { chat: string; l: Look; say: (why: string) => void }) {
   const img = useRef<HTMLImageElement>(null), box = useRef<HTMLDivElement>(null), hand = useRef<ReturnType<typeof hands> | null>(null);
@@ -127,7 +127,7 @@ function Panel({ chat }: { chat: string }) {
   return (
     <section class="cp" aria-label={`${l.bot}'s computer`} onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) { halt(e); closeView(); document.getElementById("chat-computer")?.focus(); } }}>
       <header class="cp-head">
-        <div class="cp-name"><b>{l.bot}'s computer</b><span class={"cp-by " + (l.on ? l.by || "free" : "off")} role="status">{wordOf(l)}</span></div>
+        <div class="cp-name"><b>{l.bot}'s computer</b><span class={"cp-by by-" + (l.on ? l.by || "free" : "off")} role="status">{wordOf(l)}</span></div>
         <button type="button" class="icon cp-big" aria-label={v.big ? "Make it smaller" : "Make it bigger"} title={v.big ? "Beside the chat" : "Over the whole window"} onClick={() => view.set({ ...v, big: !v.big })}>{v.big ? Shrink : Grow}</button>
         <button type="button" class="icon" aria-label="Close" title="Close (Esc)" onClick={closeView}>{X}</button>
       </header>

@@ -36,6 +36,8 @@ struct Gate {
     busy: bool,
     /// the chat that used it last, and when
     user: Option<(String, Instant)>,
+    /// when the Bot's last step was over
+    worked: Option<Instant>,
     /// the user did something since the Bot last looked
     touched: bool,
     /// the picture the Bot saw last: a place on the screen only counts on that one
@@ -126,7 +128,7 @@ struct Step<'a>(&'a Computer);
 impl Drop for Step<'_> {
     fn drop(&mut self) {
         let mut g = lock(&self.0.gate);
-        (g.busy, g.used) = (false, Some(Instant::now()));
+        (g.busy, g.used, g.worked) = (false, Some(Instant::now()), Some(Instant::now()));
         self.0.moved.notify_all();
     }
 }
@@ -197,7 +199,7 @@ impl Computer {
     fn state(&self, viewer: &str) -> Value {
         let mut g = lock(&self.gate);
         self.look_at_hand(&mut g);
-        let by = match &g.person { Some(p) if p.viewer == viewer => "you", Some(_) => "other", None if g.busy || g.used.is_some_and(|t| t.elapsed() < secs(8)) => "bot", None => "" };
+        let by = match &g.person { Some(p) if p.viewer == viewer => "you", Some(_) => "other", None if g.busy || g.worked.is_some_and(|t| t.elapsed() < secs(8)) => "bot", None => "" };
         let on = self.on.get();
         json!({"ok": true, "has": true, "computer": self.id(), "on": on, "preparing": !on && machine::preparing(), "by": by, "bot": name_of(&self.key), "width": screen::WIDTH, "height": screen::HEIGHT})
     }
@@ -303,9 +305,14 @@ pub(crate) fn api_post(body: &Value) -> Value {
 impl Computer {
     /// The mouse is the Bot's again. `viewer`: only if that view had it.
     fn give_back(&self, viewer: Option<&str>) {
-        let mut g = lock(&self.gate);
-        if g.person.as_ref().is_some_and(|p| viewer.is_none_or(|v| p.viewer == v)) { (g.person, g.touched) = (None, true); self.moved.notify_all(); }
-        drop(g);
+        let had = {
+            let mut g = lock(&self.gate);
+            let had = g.person.as_ref().is_some_and(|p| viewer.is_none_or(|v| p.viewer == v));
+            if had { (g.person, g.touched) = (None, true); self.moved.notify_all(); }
+            had
+        };
+        // (a view that closed in the middle of a press leaves no button held down)
+        if had && self.on.get() { let _ = self.screen.act(&[Do::Up(1), Do::Up(2), Do::Up(3)]); }
         self.say();
     }
 }

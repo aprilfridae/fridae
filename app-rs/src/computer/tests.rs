@@ -146,7 +146,7 @@ fn computer_live_signs_in_does_a_job_and_is_still_signed_in_after_a_restart() {
     let run = |a: Act| c.act("chat", a, NEVER);
     let on = |a: Act| run(a).unwrap().0;
     let keep = |name: &str, jpeg: &[u8]| if let Some(d) = env::var_os("FRIDAE_TEST_SHOTS") { fs::write(Path::new(&d).join(name), jpeg).unwrap(); };
-    let look = |name: &str| { let (v, p) = run(Act::Look).unwrap(); let p = p.unwrap(); keep(name, &p); (v.text("view").to_string(), p) };
+    let look = |name: &str| { let (v, p) = run(Act::Look { show: true }).unwrap(); let p = p.unwrap(); assert_eq!(crate::attach::pictures_in(v.text("show"), None).len(), 1, "a reply can show it: {v:#}"); keep(name, &p); (v.text("view").to_string(), p) };
     c.turn_on().unwrap();
     let host = c.machine.exec(&["sh", "-c", "ip route 2>/dev/null | awk '/default/{print $3}' | grep . || awk '$2==\"00000000\"{print $3}' /proc/net/route"], None, secs(10)).unwrap();
     let host = host.trim();
@@ -217,6 +217,14 @@ fn computer_live_signs_in_does_a_job_and_is_still_signed_in_after_a_restart() {
     let (v, _) = run(at(&view)).unwrap();
     assert!(run(at(&view)).is_err());
     assert_ne!(v.text("view"), view);
+
+    // a quick click on the browser's very top edge must not leave a window move behind that holds every key
+    c.screen.act(&[Do::Move(600, 0), Do::Press(1, 1)]).unwrap();
+    sleep(millis(600));
+    c.screen.act(&[Do::Key("ctrl+l"), Do::Text(&format!("{base}/?top=1\n"))]).unwrap();
+    let there = b.wait_for("Welcome, bot", secs(8), NEVER);
+    keep("5-top-edge.jpg", &c.screen.shot().unwrap());
+    assert!(there, "the keyboard still works");
 
     // off and on again: a session cookie, which has no date, is still there
     c.close();
