@@ -111,12 +111,14 @@ fn site() -> Site {
             "/password" => form(&format!("<p>{}</p><label>Password <input name=pw type=password></label>", if get("pw").is_empty() { "" } else { "Wrong password." })),
             "/code" if (0..2).any(|b| totp::code(KEY, now - b * 30) == Some(get("otp"))) => { (to, set) = (Some("/"), Some("sid=in; Path=/; HttpOnly")); String::new() }
             "/code" => form("<label>6-digit code <input name=otp inputmode=numeric autocomplete=one-time-code></label>"),
+            "/files" => { if body.contains("harbour plan") { lock(&n).push("got the file".into()); } format!("<h1>Files</h1><p>{}</p><a href=/report.csv download>Get the report</a><form method=post enctype=multipart/form-data><input type=file name=f id=f style='display:none' onchange=\"this.form.submit()\"><button type=button onclick=\"f.click()\">Upload a plan</button></form>", if body.contains("harbour plan") { "Thank you" } else { "" }) }
+            "/report.csv" => "name,boats\nTidewater,7\n".into(),
             "/frame" => "<label>Phone <input id=p></label><button onclick=\"document.title='x';this.textContent='Got '+p.value\">Send phone</button>".into(),
             "/add" if cookie.contains("sid=in") => { lock(&n).push(format!("{}|{}|{}", get("title"), get("kind"), get("urgent"))); to = Some("/"); String::new() }
             "/" if cookie.contains("sid=in") => format!("<title>Notes</title><h1>Welcome, bot</h1><ul>{}</ul><form method=post action=/add onsubmit=\"return confirm('Add it?')\"><label>Title <input name=title></label><label>Kind <select name=kind><option value=a>Work<option value=b>Home</select></label><label><input type=checkbox name=urgent value=yes> Urgent</label><button>Add note</button></form><div style='height:1500px'></div><iframe width=400 height=120 src=\"{}\"></iframe>", lock(&n).iter().map(|t| format!("<li>{t}")).collect::<String>(), req.headers().iter().find(|h| h.field.equiv("Host")).map(|h| format!("http://{}/frame", h.value)).unwrap()),
             _ => { to = Some("/login"); String::new() }
         };
-        let mut r = tiny_http::Response::from_string(page).with_status_code(if to.is_some() { 303 } else { 200 }).with_header(tiny_http::Header::from_bytes("Content-Type", "text/html; charset=utf-8").unwrap());
+        let mut r = tiny_http::Response::from_string(page).with_status_code(if to.is_some() { 303 } else { 200 }).with_header(tiny_http::Header::from_bytes("Content-Type", if path.ends_with(".csv") { "text/csv" } else { "text/html; charset=utf-8" }).unwrap());
         if let Some(t) = to { r = r.with_header(tiny_http::Header::from_bytes("Location", t).unwrap()); }
         if let Some(c) = set { r = r.with_header(tiny_http::Header::from_bytes("Set-Cookie", c).unwrap()); }
         let _ = req.respond(r);
@@ -140,7 +142,7 @@ fn computer_live_signs_in_does_a_job_and_is_still_signed_in_after_a_restart() {
     while let Err(e) = machine::prepare() { assert!(Instant::now() < end && (machine::preparing() || e.contains("first time")), "{e}"); sleep(secs(2)); }
     let c = bare("live");
     struct Gone(Arc<Computer>);
-    impl Drop for Gone { fn drop(&mut self) { self.0.close(); self.0.machine.erase(); } }
+    impl Drop for Gone { fn drop(&mut self) { self.0.close(); let _ = self.0.machine.erase(); } }
     let _gone = Gone(c.clone());
     let site = site();
     let run = |a: Act| c.act("chat", a, NEVER);
@@ -196,6 +198,21 @@ fn computer_live_signs_in_does_a_job_and_is_still_signed_in_after_a_restart() {
     let v = on(Act::Tab { n: v["tabs"].as_array().unwrap().iter().position(|t| t.as_str().unwrap().contains("in front")).unwrap() + 1, close: true });
     assert!(v["tabs"].is_null() && v.text("page").contains("Welcome"), "{v:#}");
 
+    // files: one comes down and is brought here, one goes up by a button that hides its box
+    let v = on(Act::Open { url: format!("{base}/files"), new_tab: false });
+    let v = on(Act::Click { r: r(&v, "link|Get the report"), twice: false });
+    let v = if v["downloaded"].is_array() { v } else { sleep(secs(1)); on(Act::Read { from: 0 }) };
+    assert_eq!(v["downloaded"], json!(["report.csv"]), "{v:#}");
+    let got = on(Act::SaveFile { name: "report.csv".into() });
+    assert!(fs::read_to_string(got.text("path")).unwrap().contains("Tidewater,7") && crate::attach::pictures_in(got.text("show").rsplit("is: ").next().unwrap(), Some(&env::temp_dir())).values().any(|u| u.as_str().unwrap().starts_with("/att/")), "{got:#}");
+    assert!(run(Act::SaveFile { name: "none.csv".into() }).err().unwrap().contains("report.csv"));
+    let folder = env::temp_dir().join(format!("fridae-up-{}", rc::random_hex(4)));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("plan.txt"), "the harbour plan").unwrap();
+    let v = on(Act::GiveFile { r: Some(r(&v, "button|Upload a plan")), file: "plan.txt".into(), folder: Some(folder.clone()) });
+    assert!(v.text("page").contains("Thank you") && lock(&site.notes).contains(&"got the file".to_string()), "{v:#}");
+    fs::remove_dir_all(folder).unwrap();
+
     // the live picture moves when something does, the user takes the mouse, and the Bot waits
     let (n, _) = c.screen.picture(0, secs(10)).expect("a first picture of a still screen");
     lock(&c.gate).person = Some(Person { viewer: "v".into(), last: Instant::now(), seen: Instant::now() });
@@ -233,6 +250,15 @@ fn computer_live_signs_in_does_a_job_and_is_still_signed_in_after_a_restart() {
     let v = on(Act::Open { url: format!("{base}/"), new_tab: false });
     assert!(v.text("page").contains("# Welcome, bot"), "still signed in: {v:#}");
     look("4-after-restart.jpg");
+
+    // the user signs it out of the site, and nothing brings that sign-in back
+    assert_eq!(c.browser().unwrap().sites().unwrap(), [host.clone()]);
+    c.look_after("sign_out", &host).unwrap();
+    assert!(c.browser().unwrap().sites().unwrap().is_empty());
+    let v = on(Act::Open { url: format!("{base}/"), new_tab: false });
+    assert!(v.text("page").contains("# Sign in"), "{v:#}");
+    assert_eq!(c.browser().unwrap().sign_in(&login(PASSWORD), true).unwrap().filled.len(), 3);
+    assert!(on(Act::Read { from: 0 }).text("page").contains("# Welcome, bot"));
 
     // the browser itself dies: the next step finds a new one, still signed in
     c.machine.exec(&["pkill", "-9", "-f", "remote-debugging-port"], None, secs(10)).unwrap();

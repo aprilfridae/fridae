@@ -132,7 +132,7 @@ globalThis.fridae ??= (() => {
     if (el.disabled || el.readOnly) return { why: "it can't be changed" };
     const kind = kindOf(el);
     if (kind === "select") return { select: true };
-    if (kind === "file") return { why: "it takes a file" };
+    if (kind === "file") return { why: "it takes a file: use give_file" };
     if (/^(checkbox|radio|switch|button|link)$/.test(kind)) return { why: `it is a ${kind}: click it` };
     el.scrollIntoView({ block: "center", behavior: "instant" });
     el.focus();
@@ -162,6 +162,8 @@ globalThis.fridae ??= (() => {
     change(el, o.value);
     return { ok: true };
   }
+  /* the box for a file behind a ref: itself, or the one its label belongs to */
+  const fileBox = (id) => { const el = at(id), box = el?.matches("input") ? el : el?.closest("label")?.control || el?.querySelector?.("input[type=file]"); return box?.type === "file" ? box : undefined; };
   const holds = (id) => { const el = at(id); return el ? { is: "value" in el ? el.value : el.innerText } : { gone: true }; };
 
   /* The boxes of a sign-in form in this document: who, the password, a code. */
@@ -207,5 +209,5 @@ globalThis.fridae ??= (() => {
     el.scrollBy({ left: dx * el.clientWidth * 0.85, top: dy * el.clientHeight * 0.85, behavior: "instant" });
     return { at: Math.round(el.scrollTop), of: Math.round(el.scrollHeight - el.clientHeight) };
   };
-  return { read, aim, hold, put, choose, holds, signIn, still, has, scroll, frameOf: (id) => at(id) };
+  return { read, aim, hold, put, choose, holds, fileBox, signIn, still, has, scroll, frameOf: (id) => at(id) };
 })();

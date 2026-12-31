@@ -600,6 +600,7 @@ fn view(path: &str, url: &str) -> Option<Value> {
         })),
         "/api/manager" => crate::manager::api_get(),
         "/api/computer" => crate::computer::api_get(&qp(url, "chat"), &qp(url, "viewer")),
+        "/api/computer/sites" => crate::computer::api_sites(&qp(url, "chat")),
         "/api/computer/frame" => crate::computer::api_frame(&qp(url, "chat"), &qp(url, "viewer"), number(url, "after").unwrap_or(0)),
         "/api/bots" => crate::bots::api_get(),
         "/api/agy-fast" => crate::agy_fast::status(),
@@ -1996,6 +1997,7 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/console/logs"
             | "/api/computer"
             | "/api/computer/frame"
+            | "/api/computer/sites"
             | "/shorts/callback"
     ) || path.starts_with("/m/")
         || path.starts_with("/api/github/")

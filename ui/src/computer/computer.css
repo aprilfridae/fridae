@@ -76,3 +76,18 @@
 }
 @media (max-width: 640px) { .cp { --cp-pad: 10px; padding-bottom: max(10px, env(safe-area-inset-bottom)); } .cp-foot .pill, .cp-type > .pill { height: 40px; padding-inline: 16px; } .cp-keys .pill { height: 38px; flex: 1; } .cp-keys { width: 100%; } .cp-line input { height: 40px; font-size: 16px; } .cp-line .linkish { height: 40px; } }
 @media (prefers-reduced-motion: reduce) { #computer, #computer.on, .cp-in, #computer.on .cp-in, #chat-computer span, #chat-computer.busy span { transition: none; } #chat-computer.busy svg circle, .cp-ask { animation: none; } }
+
+/* the menu: its sign-ins, and a way out when something hangs */
+.cp-care { position: relative; }
+.cp-care .icon.on { color: var(--text); background: var(--ctl-hover); }
+.cp-menu.menu.down { left: auto; right: 0; top: calc(100% + 6px); width: 290px; transform-origin: top right; background: var(--raised, var(--bg)); -webkit-backdrop-filter: none; backdrop-filter: none; } /* solid: what lies under it is often a white page */
+.cp-none { margin: 0; padding: 2px 8px 6px; font-size: 12.5px; color: var(--dim); }
+.cp-sites { margin: 0; padding: 0 8px 4px; list-style: none; max-height: 190px; overflow-y: auto; font-size: 13px; }
+.cp-sites li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; }
+.cp-sites span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-sites i { flex: none; font-style: normal; font-size: 12px; color: var(--dim); }
+.cp-sites .linkish { flex: none; font-size: 12px; min-height: 0; }
+.cp-sure { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px 8px; animation: arrive 160ms var(--ease) backwards; }
+.cp-sure p { flex-basis: 100%; margin: 0; font-size: 12.5px; line-height: 1.4; }
+.cp-erase { color: var(--bad-ink, var(--bad)); }
+@media (prefers-reduced-motion: reduce) { .cp-sure { animation: none; } }
