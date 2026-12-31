@@ -232,6 +232,31 @@ pub(crate) fn api_get(chat: &str, viewer: &str) -> Value {
     c.state(viewer)
 }
 
+/// GET /api/computer/all: how the computers of the master Bot and every project's Bots stand, for the Bots page.
+pub(crate) fn api_all() -> Value {
+    let chats = manager::all().into_iter().map(|m| m.chat).chain([crate::master::chat_id()]);
+    let on: Vec<String> = if server() { machine::all_on().into_iter().map(|m| m.name).collect() } else { Vec::new() };
+    json!({"ok": true, "all": chats.filter(|c| !c.is_empty()).filter_map(|chat| {
+        let c = of(&owner(&chat)?);
+        if !c.on.get() && on.contains(&c.machine.name) { c.on.set(true); }
+        let mut s = c.state("");
+        s["chat"] = json!(chat);
+        Some(s)
+    }).collect::<Vec<_>>()})
+}
+
+/// GET /api/computer/still?chat=: one small picture of its screen, about now. It keeps no computer on.
+pub(crate) fn api_still(chat: &str) -> Value {
+    use base64::Engine;
+    let Some(key) = owner(chat) else { return err_json(NONE) };
+    let c = of(&key);
+    if !c.on.get() { return json!({"ok": true, "on": false}); }
+    match c.screen.glance() {
+        Ok(jpeg) => json!({"ok": true, "on": true, "jpeg": base64::engine::general_purpose::STANDARD.encode(&*jpeg)}),
+        Err(e) => { if !c.machine.running() { c.close(); } err_json(e) }
+    }
+}
+
 /// GET /api/computer/frame?chat=&viewer=&after=: the screen once it differs from picture `after`, or nothing after a while.
 pub(crate) fn api_frame(chat: &str, viewer: &str, after: u64) -> Value {
     use base64::Engine;

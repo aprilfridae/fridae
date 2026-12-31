@@ -780,11 +780,11 @@ fn row_to_stamp(r: &Row<'_>) -> rusqlite::Result<(u64, u64)> {
 }
 
 impl ChatDb {
-    /// Preserve conversations, including their ids and messages, as normal chats.
-    pub fn release_legacy_chats(&self) -> Result {
+    /// Preserve conversations, including their ids and messages, as normal chats. All but `keep`: the master Bot's is meant to stand.
+    pub fn release_legacy_chats(&self, keep: &str) -> Result {
         if !self.db_path().is_file() && !self.has_legacy_json() { return Ok(()); }
         self.with_conn(false, true, |conn| {
-            conn.execute("UPDATE chats SET persistent=0, agent_owner=NULL, rev=rev+1 WHERE persistent<>0 OR agent_owner IS NOT NULL", [])
+            conn.execute("UPDATE chats SET persistent=0, agent_owner=NULL, rev=rev+1 WHERE (persistent<>0 OR agent_owner IS NOT NULL) AND id<>?1", [keep])
                 .map(|_| ()).str_err()
         })
     }
@@ -1446,8 +1446,10 @@ mod tests {
         db.save_chat(&chat, &[json!({"kind":"user","text":"Hello"})], 0).unwrap();
         assert_eq!(db.count_for_first_run(), 1);
         let before = db.read_chat_event_payloads("c1-1").unwrap();
-        db.release_legacy_chats().unwrap();
-        db.release_legacy_chats().unwrap();
+        db.release_legacy_chats("c1-1").unwrap();
+        assert!(db.read_meta("c1-1").unwrap().persistent, "the master Bot's chat stays one");
+        db.release_legacy_chats("").unwrap();
+        db.release_legacy_chats("").unwrap();
         let row = db.read_meta("c1-1").unwrap();
         assert!(!row.persistent && row.agent_owner.is_none());
         assert_eq!(db.read_chat_event_payloads("c1-1").unwrap(), before);

@@ -1,3 +1,4 @@
+import { isMaster } from "../bots/page";
 import { Asks } from "../manager/Asks";
 import { Jobs } from "../manager/Jobs";
 import { bots, homeOf } from "../settings/bots";
@@ -706,7 +707,7 @@ export function Dock() {
           {vn.on && <VoiceDraft v={vn} />}
           <textarea id="box" ref={box} rows={1} autofocus
             aria-label={btwActive ? "Ask a side question" : undefined}
-            placeholder={btwActive ? (p.btw.draftQuote ? "Ask about the highlighted text…" : "Ask a side question…") : sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : runs ? "Tell it what you need done." : "Ask anything."}
+            placeholder={btwActive ? (p.btw.draftQuote ? "Ask about the highlighted text…" : "Ask a side question…") : sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : runs || isMaster(p?.id) ? "Tell it what you need done." : "Ask anything."}
             aria-description={!btwActive && sug ? `Suggested next message: ${sug}. Press Tab to use it.` : undefined}
             onInput={() => { slash.on = true; slash.stash = false; slash.sel = 0; typed(); }}
             onKeyUp={(e) => { if (e.key === "v" || e.key === "V") inlinePaste.current = false; if (slash.on && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) typed(); }}

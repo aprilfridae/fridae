@@ -76,6 +76,8 @@ fn change<R>(f: impl FnOnce(&mut Master) -> R) -> R {
     out
 }
 
+/// Its chat, "" until the user opened it for the first time.
+pub fn chat_id() -> String { read(|m| m.chat.clone()) }
 /// Whether this is the master's own chat.
 pub fn is(chat: &str) -> bool { !chat.is_empty() && read(|m| m.chat == chat) }
 
@@ -93,7 +95,7 @@ pub fn chat() -> Result<Arc<Agent>> {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = lock(&ONE);
     let had = read(|m| m.chat.clone());
-    if !had.is_empty() && let Some(a) = agents::get(&had).or_else(|| agents::open_chat(&had)) { return Ok(a); }
+    if !had.is_empty() && let Some(a) = agents::get(&had).or_else(|| agents::open_chat(&had)) { if !a.is_persistent() { a.set_persistent(true); a.save(); } return Ok(a); }
     if !had.is_empty() && manager::chat_there(&had) { bail!("Too many chats are open to show the master Bot. Close one and try again."); }
     let a = agents::new_agent(manager::who_answers());
     a.rename("Master Bot");
@@ -144,12 +146,21 @@ pub fn bots(leader: &str) -> Value {
     }).collect::<Vec<_>>())
 }
 
-/// Gives a Bot something to do. It arrives in the Bot's chat as the master's message, after whatever the Bot is at.
-pub fn give(leader: &str, which: &str, title: &str, message: &str) -> Result<Order> {
+/// Gives a Bot something to do. It arrives in the Bot's chat as the master's message, after whatever the Bot is at. `answers`:
+/// whether that is the user's answer to what the Bot asked them. With a question open it has to be said: the question would
+/// else stay on the page after it was answered here, or go unanswered.
+pub fn give(leader: &str, which: &str, title: &str, message: &str, answers: Option<bool>) -> Result<Order> {
     let message = message.trim();
     if message.is_empty() { bail!("Say what the Bot should do."); }
     let m = find(leader, which)?;
     let (who, bot) = (if is(leader) { "the master Bot, who passes on what the user asked for".to_string() } else { format!("{}, this project's captain", manager::of_chat(leader).map(|m| m.bot.name).unwrap_or_default()) }, agents::get(&m.chat).or_else(|| agents::open_chat(&m.chat)).ok_or("That Bot's chat can't be opened now. Close a chat and try again.")?);
+    if let Some(q) = bot.open_question() {
+        match answers {
+            None => bail!("Nothing was sent. {} waits for the user's answer to: \"{}\". Tell it again with `answers`: true if your message gives it the user's answer, false if it is about something else.", m.bot.name, clamp_chars(q.text("question"), 300)),
+            Some(true) => { bot.set_question(q.text("card"), "answered", json!({"in_chat": true})); }
+            Some(false) => {}
+        }
+    }
     let title = clamp_chars(title.split_whitespace().joined(" ").as_str(), 60);
     let order = Order { id: format!("o{}", &paths::random_hex(4)[..6]), from: leader.into(), seat: m.seat(), chat: m.chat.clone(), bot: m.bot.name.clone(), title: if title.is_empty() { crate::board::gist(message, 60) } else { title }, state: WORKING.into(), at: paths::now_secs(), ..Default::default() };
     // (noted before it is sent: a Bot may answer faster than this function returns)
@@ -206,14 +217,25 @@ pub fn chat_ended(chat: &str, state: &str, note: &str) {
     // it only handed the work on so far: its jobs and its crew wake it when they are done, and it ends another turn then. The
     // same while something of that is yet to be told to it
     if state == DONE && (at_work(&bot) || read(|m| m.orders.iter().any(|o| o.from == chat && o.news))) { return; }
-    let asks = bot.jobs.iter().any(|j| j.state == NEEDS);
-    let (state, note) = if state == DONE && asks { (NEEDS, "One of its jobs asks the user something. They see it on the Bots page and in that Bot's chat.") } else { (state, note) };
+    // what it still asks the user holds up the order that led to it, and none that was given after that
+    let asked = agents::get(chat).and_then(|a| a.open_question()).map(|q| q["asked"].as_f64().unwrap_or(0.0));
+    let job = bot.jobs.iter().filter(|j| j.state == NEEDS).map(|j| j.at).fold(f64::MIN, f64::max);
+    let how = |o: &Order| -> (String, String) {
+        let (state, note) = match state {
+            NEEDS if asked.is_some_and(|at| at > 0.0 && at < o.at) => (DONE, ""),
+            DONE if job >= o.at => (NEEDS, "One of its jobs asks the user something. They see it on the Bots page and in that Bot's chat."),
+            DONE if o.state == NEEDS && asked.is_some_and(|at| at >= o.at) => (NEEDS, o.note.as_str()),
+            _ => (state, note),
+        };
+        (state.into(), note.into())
+    };
     let givers = giving(|o| o.chat == chat);
     change(|m| for o in m.orders.iter_mut().filter(|o| o.chat == chat && matches!(o.state.as_str(), WORKING | NEEDS)) {
+        let (state, note) = how(o);
+        let (same, stopped) = (o.state == state && o.note == note, state == STOPPED);
+        (o.state, o.note, o.over) = (state, note, paths::now_secs());
         // the user stopped it, and knows
-        let same = o.state == state && o.note == note;
-        (o.state, o.note, o.over) = (state.into(), note.into(), paths::now_secs());
-        if state == STOPPED { o.news = false; } else if !same { (o.news, o.told) = (true, false); }
+        if stopped { o.news = false; } else if !same { (o.news, o.told) = (true, false); }
     });
     for g in givers { wake(&g); }
 }

@@ -88,7 +88,7 @@ fn a_bot_that_only_handed_the_work_out_is_not_done() {
     let _s = serial();
     let r = Rig::new("master-jobs");
     let top = Top::new();
-    let o = give(&top.chat.id, &name(&r), "Fix the login", "Fix it.").unwrap();
+    let o = give(&top.chat.id, &name(&r), "Fix the login", "Fix it.", None).unwrap();
     let job = r.start("Login", &[]);
     ends(&r.chat, Outcome::Done, "I started a job for it.");
     sleep(GATHER * 4);
@@ -120,8 +120,8 @@ fn a_captain_leads_its_crew_and_answers_for_it() {
     assert_eq!(call(&captain, "bots", json!({"action": "make", "projectId": "p", "name": "X"}))["isError"], true);
 
     // the master tells the captain, the captain its crew: only when the crew is done and the captain has looked is it done
-    let o = give(&top.chat.id, &name(&r), "Prices", "Find the best price.").unwrap();
-    let p = give(&r.chat, "Scout", "Prices", "Look at the shops.").unwrap();
+    let o = give(&top.chat.id, &name(&r), "Prices", "Find the best price.", None).unwrap();
+    let p = give(&r.chat, "Scout", "Prices", "Look at the shops.", None).unwrap();
     assert!(lock(&SAID).iter().any(|(c, t, _)| *c == scout.chat && t.starts_with(&format!("[From {}, this project's captain]", name(&r)))));
     ends(&r.chat, Outcome::Done, "Scout is on it.");
     sleep(GATHER * 4);
@@ -142,7 +142,7 @@ fn what_needs_the_user_is_told_once_and_what_failed_or_is_gone_as_well() {
     let _s = serial();
     let (a, b) = (Rig::new("master-asks"), Rig::new("master-gone"));
     let top = Top::new();
-    let (x, y) = (give(&top.chat.id, &name(&a), "Buy a domain", "Buy it.").unwrap(), give(&top.chat.id, &name(&b), "Clean up", "Do.").unwrap());
+    let (x, y) = (give(&top.chat.id, &name(&a), "Buy a domain", "Buy it.", None).unwrap(), give(&top.chat.id, &name(&b), "Clean up", "Do.", None).unwrap());
     ends(&a.chat, Outcome::Needs("Which name?".into()), "");
     until("the question", || top.heard().len() == 1);
     assert!(top.heard()[0].contains("needs the user. Which name?") && top.heard()[0].contains("Still at work"));
@@ -158,7 +158,7 @@ fn what_needs_the_user_is_told_once_and_what_failed_or_is_gone_as_well() {
     ends(&top.chat.id, Outcome::Done, "");
 
     // the user stops a Bot: they know, so nobody is told
-    let z = give(&top.chat.id, &name(&a), "More", "Do.").unwrap();
+    let z = give(&top.chat.id, &name(&a), "More", "Do.", None).unwrap();
     ends(&a.chat, Outcome::Stopped, "");
     sleep(GATHER * 4);
     assert!(top.order(&z.id).state == STOPPED && top.heard().len() == 3);
@@ -170,7 +170,7 @@ fn it_rests_after_many_reports_without_a_word_from_the_user() {
     let r = Rig::new("master-rest");
     let top = Top::new();
     change(|m| m.wakes.insert(top.chat.id.clone(), MOST_WAKES));
-    give(&top.chat.id, &name(&r), "One", "Do.").unwrap();
+    give(&top.chat.id, &name(&r), "One", "Do.", None).unwrap();
     ends(&r.chat, Outcome::Done, "Did.");
     sleep(GATHER * 4);
     assert!(top.heard().is_empty() && top.chat.log_snapshot().iter().any(|e| e.to_string().contains("rests now")));
@@ -185,7 +185,7 @@ fn it_is_kept_and_a_broken_file_is_put_aside() {
     let _s = serial();
     let r = Rig::new("master-file");
     let top = Top::new();
-    let o = give(&top.chat.id, &name(&r), "Keep", "Do.").unwrap();
+    let o = give(&top.chat.id, &name(&r), "Keep", "Do.", None).unwrap();
     *lock(&STORE) = None;
     assert!(is(&top.chat.id) && top.order(&o.id).title == "Keep");
     assert_eq!(api_get()["orders"][0]["title"], "Keep");
@@ -214,4 +214,33 @@ fn a_project_is_just_its_chats_until_a_lead_is_added() {
     if let Some(a) = agents::get(&lead.chat) { crate::app_mcp::drop_chat(&a); }
     crate::projects::forget(&project);
     crate::bots::api_post(&json!({"each": was}));
+}
+
+#[test]
+fn an_answer_given_to_the_master_closes_the_bots_question_and_other_work_does_not() {
+    let _s = serial();
+    let r = Rig::new("master-answer");
+    let top = Top::new();
+    let bot = agents::get(&r.chat).unwrap();
+    let x = give(&top.chat.id, &name(&r), "New hours", "We open at 8.", None).unwrap();
+    bot.put_question(json!({"card": "q1", "question": "Merge it?", "options": [{"label": "Yes"}, {"label": "No"}], "other": true, "state": "open", "asked": paths::now_secs()})).unwrap();
+    ends(&r.chat, Outcome::Needs("Merge it?".into()), "");
+    assert_eq!(top.order(&x.id).state, NEEDS);
+    // with its question open the master has to say what its message is
+    top.chat.set_running_for_test(true);
+    let tell = |more: Value| { let mut args = json!({"action": "tell", "bot": name(&r), "title": "Note", "message": "Add a note."}); if let Some(o) = more.as_object() { for (k, v) in o { args[k] = v.clone(); } } call(&top.chat, "bots", args) };
+    let no = tell(json!({}));
+    assert!(no["isError"] == true && no.to_string().contains("Merge it?") && read(|m| m.orders.len()) == 1, "{no}");
+    // other work is done on its own, and the question stays the user's
+    sleep(millis(5));
+    let y = ok(&tell(json!({"answers": false})));
+    ends(&r.chat, Outcome::Needs("Merge it?".into()), "Added.");
+    assert_eq!((top.order(y.text("order")).state.as_str(), top.order(&x.id).state.as_str()), (DONE, NEEDS));
+    assert!(bot.open_question().is_some());
+    // the answer closes it, and with it what waited for it
+    ok(&tell(json!({"message": "Yes, merge it.", "answers": true})));
+    assert!(bot.open_question().is_none());
+    ends(&r.chat, Outcome::Done, "Merged.");
+    assert_eq!(top.order(&x.id).state, DONE);
+    top.chat.set_running_for_test(false);
 }

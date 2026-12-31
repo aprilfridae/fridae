@@ -1,3 +1,4 @@
+import { isMaster } from "../bots/page";
 import { workspaceFor } from "./treePref";
 import { api, apiRaw, reqId, TOKEN } from "../api";
 import { store, type FollowUp } from "../store";
@@ -217,7 +218,7 @@ export function modelOf(p: any): string {
 }
 export const effortOf = (p: any): string => { const ai = H.chatAi(p); return chatPickOf(p, ai)?.effort || (leads(p) ? "low" : C.chosenEffort[ai] || "high"); };
 /** A Bot hands work out and answers at once: it thinks little unless the user picks otherwise in its chat. */
-const leads = (p: any) => !!p?.id && !!managerByChat(managers.get(), p.id);
+const leads = (p: any) => !!p?.id && (isMaster(p.id) || !!managerByChat(managers.get(), p.id));
 export function pickModel(ai: string, id: string) { setChatPick(ai, { model: id }); C.chosenModel[ai] = id; remember("models", C.chosenModel); poke(); }
 export function pickEffort(ai: string, id: string) { setChatPick(ai, { effort: id }); C.chosenEffort[ai] = id; remember("efforts", C.chosenEffort); poke(); }
 

@@ -1,56 +1,76 @@
 /* The live view of a Bot's computer (Computer.tsx): a column beside the chat, over the whole stage when it is made bigger or
    when there is no room beside it. */
-#computer { --cp-w: clamp(420px, 44vw, 860px); position: relative; z-index: 3; grid-column: 2; min-width: 0; min-height: 0; width: 0; overflow: clip; overflow-clip-margin: 1px; transition: width 160ms ease-in; }
+#computer { --cp-w: clamp(400px, 38vw, 760px); position: relative; z-index: 3; grid-column: 2; min-width: 0; min-height: 0; width: 0; overflow: clip; overflow-clip-margin: 1px; transition: width 160ms ease-in; }
 #computer.on { width: var(--cp-w); transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1); }
 .body:has(> #computer) { grid-template-columns: minmax(0, 1fr) auto auto; }
 .body > .main { grid-column: 1; }
 .body > .board { grid-column: 3; }
 .cp-in { position: absolute; inset: 0 auto 0 0; width: 100%; min-width: 0; border-left: 1px solid var(--line); background: var(--bg); box-shadow: 0 -1px var(--outline); }
 #computer:not(.on) .cp-in { visibility: hidden; transition: visibility 0s 160ms; }
-.cp { --cp-pad: 12px; container: cp / size; display: flex; flex-direction: column; gap: 10px; height: 100%; box-sizing: border-box; padding: var(--cp-pad); }
-.cp-head { display: flex; align-items: center; gap: 4px; min-height: 34px; }
-.cp-name { flex: 1; min-width: 0; display: grid; gap: 1px; padding-left: 2px; font-size: 13px; line-height: 17px; }
-.cp-name > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cp-name b { font-weight: 600; }
-.cp-by { color: var(--dim); font-size: 12px; }
-.cp-by::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--faint, var(--dim)); vertical-align: 0.5px; }
+.cp { --cp-pad: 16px; container: cp / size; display: flex; flex-direction: column; height: 100%; box-sizing: border-box; }
+.cp-head { flex: none; display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 10px 0 calc(var(--cp-pad) + 2px); font-size: 13.5px; }
+.cp-head b { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.cp-head > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--dim); }
+.cp-head > .icon { margin-left: auto; }
+.cp .icon { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-s); color: var(--dim); }
+.cp .icon:hover { color: var(--text); background: var(--ctl-hover); }
+.cp-all { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; padding: 0 var(--cp-pad) 24px; }
+.cp h3 { display: flex; align-items: baseline; gap: 8px; margin: 0 2px 8px; padding: 0; font-size: 13px; line-height: 20px; font-weight: 600; }
+.cp .cp-all > * + * { margin-top: 24px; }
+.cp .cp-all > h3 + section { margin-top: 0; }
+.cp h3 .linkish { margin-left: auto; font-size: 12.5px; font-weight: 400; min-height: 0; }
+.cp h3 small { font-size: 12px; font-weight: 400; color: var(--dim); }
+.cp-say { margin: 0 2px; font-size: 13px; line-height: 20px; color: var(--dim); }
+.cp-say .linkish { min-height: 0; font-size: inherit; color: var(--text); }
+.cp-list { margin: 0; padding: 0; list-style: none; }
+.cp-list li { display: flex; align-items: center; gap: 12px; min-height: 32px; padding: 0 2px; font-size: 13px; }
+.cp-list li + li { border-top: 1px solid var(--line); }
+.cp-list b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+.cp-list :is(small, time, .linkish) { flex: none; min-height: 0; font-size: 12.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.cp-list .linkish:hover { color: var(--text); }
+.cp-list .bad small { color: var(--bad-ink, var(--bad)); }
+
+/* the computer is one object: a line that says who has it, its screen, and what the user can do there */
+.cp-box { position: relative; border: 1px solid var(--outline); border-radius: var(--r-l); background: var(--panel); transition: border-color 160ms ease; }
+.cp-box.mine { border-color: var(--main); }
+.cp-bar { display: flex; align-items: center; gap: 2px; min-height: 40px; padding: 0 4px 0 14px; }
+.cp-by { flex: 1; min-width: 0; padding: 8px 8px 8px 0; color: var(--dim); font-size: 13px; line-height: 18px; }
+.cp-by::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; background: var(--faint, var(--dim)); vertical-align: 1px; }
+.cp-by:is(.by-bot, .by-you) { color: var(--text); }
 .cp-by.by-bot::before { background: #3fb67d; }
 .cp-by.by-you::before, .cp-by.by-other::before { background: var(--main); }
 .cp-by.by-off::before { background: none; box-shadow: inset 0 0 0 1.5px var(--dim); }
-.cp-head .icon { display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-s); color: var(--dim); }
-.cp-head .icon:hover { color: var(--text); background: var(--ctl-hover); }
-
-.cp-ask { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 12px; border: 1px solid var(--outline); border-radius: var(--r-m); font-size: 13px; line-height: 1.4; animation: arrive 200ms var(--ease) backwards; }
+.cp-go { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 28px; margin-right: 4px; padding: 0 12px; border: 1px solid var(--outline); border-radius: var(--r-s); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.cp-go:hover:not(:disabled) { background: var(--ctl-hover); }
+.cp-open { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 160ms ease-in; }
+.cp-open > div { min-height: 0; overflow: hidden; }
+.cp-box.on > .cp-open { grid-template-rows: 1fr; transition: grid-template-rows 280ms cubic-bezier(0.22, 1, 0.36, 1); }
+.cp-ask { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 14px; border-top: 1px solid var(--line); font-size: 13px; line-height: 1.4; animation: arrive 200ms var(--ease) backwards; }
 .cp-ask p { flex: 1; margin: 0; color: var(--dim); }
 .cp-ask b { color: var(--text); font-weight: 600; }
 .cp-ask .pill { flex: none; display: inline-flex; align-items: center; gap: 6px; }
-
-/* the picture keeps its shape and is as large as the room allows; the controls stay right under it */
-.cp-stage { position: relative; flex: 0 1 auto; display: grid; place-items: center; min-height: 0; }
-.cp-screen { position: relative; width: min(100%, calc((100cqh - 130px) * 1.6)); overflow: clip; border-radius: var(--r-m); background: color-mix(in srgb, var(--text) 6%, var(--bg)); outline: 1px solid var(--outline); outline-offset: -1px; user-select: none; -webkit-user-select: none; }
+.cp-screen { position: relative; width: 100%; margin: 0 auto; overflow: clip; background: color-mix(in srgb, var(--text) 6%, var(--bg)); border-block: 1px solid var(--outline); box-sizing: border-box; outline: none; border-radius: 0 0 calc(var(--r-l) - 1px) calc(var(--r-l) - 1px); border-bottom: 0; user-select: none; -webkit-user-select: none; }
 .cp-screen img { display: block; width: 100%; height: 100%; opacity: 0; transition: opacity 160ms ease; }
 .cp-screen.live img { opacity: 1; }
-.cp-screen::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: inset 0 0 0 1px var(--outline); transition: box-shadow 160ms ease; }
-.cp-screen.mine { cursor: none; touch-action: none; outline: none; }
-.cp-screen.mine::after { box-shadow: inset 0 0 0 2px var(--main); }
-.cp-screen.mine:not(:focus)::after { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--main) 45%, transparent); }
+.cp-screen.mine { cursor: none; touch-action: none; border-radius: 0; border-bottom: 1px solid var(--outline); }
+.cp-screen.mine:focus { border-color: var(--main); }
 @media (pointer: coarse) { .cp-screen.mine { cursor: auto; } }
-.cp-off { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 4px; padding: 16px; text-align: center; font-size: 13px; }
-.cp-off b { font-size: 14px; font-weight: 600; }
-.cp-off p { margin: 0 0 10px; max-width: 34ch; color: var(--dim); }
-
-.cp-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-height: 32px; }
-.cp-foot .pill { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.cp-foot { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 8px 0 14px; }
+.cp-foot .pill { flex: none; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .cp-foot .pill.on { background: var(--ctl-hover); }
-.cp-foot p { flex: 1 1 12rem; margin: 0; font-size: 12px; line-height: 1.4; color: var(--dim); }
-.cp-foot p.bad { color: var(--bad-ink, var(--bad)); }
-.cp-type { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cp-foot p { flex: 1; min-width: 0; margin: 0; font-size: 12.5px; line-height: 1.4; color: var(--dim); }
+.cp-err { margin: 0; padding: 8px 14px 10px; font-size: 12.5px; line-height: 1.4; color: var(--bad-ink, var(--bad)); }
+.cp-type { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 8px 0 14px; }
 .cp-line { position: relative; flex: 1 1 14rem; }
 .cp-line input { width: 100%; height: 32px; box-sizing: border-box; padding: 0 52px 0 10px; border: 1px solid var(--outline); border-radius: var(--r-s); background: var(--bg); color: var(--text); font: inherit; font-size: 13px; outline: none; }
 .cp-line input:focus { border-color: var(--focus); }
 .cp-line .linkish { position: absolute; right: 10px; top: 0; height: 32px; min-height: 0; font-size: 12px; color: var(--dim); }
 .cp-keys { display: flex; gap: 4px; }
 .cp-keys .pill { height: 28px; padding: 0 10px; font-size: 12px; }
+/* over the whole window only the computer counts */
+.cp.full .cp-head, .cp.full .cp-all > :not(.cp-box) { display: none; }
+.cp.full .cp-all { padding-top: var(--cp-pad); display: grid; place-content: center; justify-items: center; }
+.cp.full .cp-box { width: min(100cqw - 2 * var(--cp-pad), (100cqh - 180px) * 1.6); }
 
 /* bigger: over the chat, which stays where it is beneath */
 #computer.big { position: absolute; inset: 0; grid-column: 1 / -1; width: 100%; z-index: 5; }
@@ -77,16 +97,10 @@
 @media (max-width: 640px) { .cp { --cp-pad: 10px; padding-bottom: max(10px, env(safe-area-inset-bottom)); } .cp-foot .pill, .cp-type > .pill { height: 40px; padding-inline: 16px; } .cp-keys .pill { height: 38px; flex: 1; } .cp-keys { width: 100%; } .cp-line input { height: 40px; font-size: 16px; } .cp-line .linkish { height: 40px; } }
 @media (prefers-reduced-motion: reduce) { #computer, #computer.on, .cp-in, #computer.on .cp-in, #chat-computer span, #chat-computer.busy span { transition: none; } #chat-computer.busy svg circle, .cp-ask { animation: none; } }
 
-/* the menu: its sign-ins, and a way out when something hangs */
+/* the menu: a way out when something hangs */
 .cp-care { position: relative; }
 .cp-care .icon.on { color: var(--text); background: var(--ctl-hover); }
-.cp-menu.menu.down { left: auto; right: 0; top: calc(100% + 6px); width: 290px; transform-origin: top right; background: var(--raised, var(--bg)); -webkit-backdrop-filter: none; backdrop-filter: none; } /* solid: what lies under it is often a white page */
-.cp-none { margin: 0; padding: 2px 8px 6px; font-size: 12.5px; color: var(--dim); }
-.cp-sites { margin: 0; padding: 0 8px 4px; list-style: none; max-height: 190px; overflow-y: auto; font-size: 13px; }
-.cp-sites li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; }
-.cp-sites span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cp-sites i { flex: none; font-style: normal; font-size: 12px; color: var(--dim); }
-.cp-sites .linkish { flex: none; font-size: 12px; min-height: 0; }
+.cp-menu.menu.down { left: auto; right: 0; top: calc(100% + 6px); width: 248px; transform-origin: top right; background: var(--raised, var(--bg)); -webkit-backdrop-filter: none; backdrop-filter: none; } /* solid: what lies under it is often a white page */
 .cp-sure { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px 8px; animation: arrive 160ms var(--ease) backwards; }
 .cp-sure p { flex-basis: 100%; margin: 0; font-size: 12.5px; line-height: 1.4; }
 .cp-erase { color: var(--bad-ink, var(--bad)); }

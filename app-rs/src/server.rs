@@ -601,6 +601,8 @@ fn view(path: &str, url: &str) -> Option<Value> {
         "/api/manager" => crate::manager::api_get(),
         "/api/master" => crate::master::api_get(),
         "/api/computer" => crate::computer::api_get(&qp(url, "chat"), &qp(url, "viewer")),
+        "/api/computer/all" => crate::computer::api_all(),
+        "/api/computer/still" => crate::computer::api_still(&qp(url, "chat")),
         "/api/computer/sites" => crate::computer::api_sites(&qp(url, "chat")),
         "/api/computer/frame" => crate::computer::api_frame(&qp(url, "chat"), &qp(url, "viewer"), number(url, "after").unwrap_or(0)),
         "/api/bots" => crate::bots::api_get(),
@@ -1998,6 +2000,8 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/shorts/login"
             | "/api/console/logs"
             | "/api/computer"
+            | "/api/computer/all"
+            | "/api/computer/still"
             | "/api/computer/frame"
             | "/api/computer/sites"
             | "/shorts/callback"

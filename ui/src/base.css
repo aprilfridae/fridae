@@ -431,7 +431,7 @@ body.setup #sd, body.usage #ud { visibility: visible; }
 .modal > .st-nav { grid-column: 1; margin-bottom: var(--foot-h, 52px); }
 .modal > .st-main { grid-column: 2; background: transparent; }
 .modal > :is(.st-nav, .st-main), .hf-dim.on, .main > .dock > :is(.xp-bar, .composer) { pointer-events: auto; }
-body:is(.setup, .usage) :is(.stage, .side-list, .pr-side, .side > .mark), body.promos-side .side-list { visibility: hidden; }
+body:is(.setup, .usage) :is(.stage, .side-list, .pr-side, .side > .mark), body:is(.promos-side, .bots-side) #proj-list { visibility: hidden; }
 body:is(.setup, .usage) :is(.stage, .side-list, .pr-side) { content-visibility: hidden; }
 /* what the chat forces visible on its own (the hover actions under a turn, an open menu or tip) stays hidden behind a modal screen too */
 body:is(.setup, .usage) .stage :is(.turn-acts, .you-acts, .menu.on, .saytip.on, .tick) { visibility: hidden; }

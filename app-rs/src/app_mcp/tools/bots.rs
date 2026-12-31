@@ -1,8 +1,8 @@
 //! `bots`: how the master Bot leads the captains, and a captain its crew (`crate::master`). Only a chat that has Bots to lead
 //! is shown it.
-use crate::app_mcp::{Access, Call, Hints, Labels, Outcome, Summary, ToolDef, access, chat_link, fail, invalid, obj_schema, prop_enum, prop_str, prop_str_max, tool_def};
+use crate::app_mcp::{Access, Call, Hints, Labels, Outcome, Summary, ToolDef, access, chat_link, fail, invalid, obj_schema, prop_bool, prop_enum, prop_str, prop_str_max, tool_def};
 use crate::{manager, master, prelude::*};
-use super::{chat_chip, max_len, need, opt_choice, opt_text, text, words};
+use super::{chat_chip, max_len, need, opt_bool, opt_choice, opt_text, text, words};
 
 pub const NAME: &str = "bots";
 const ACTIONS: [&str; 6] = ["list", "tell", "read", "make", "stop", "status"];
@@ -18,6 +18,7 @@ fn schema() -> Value {
         ("bot", prop_str("Which one: its `bot` id from list, or its name.")),
         ("title", prop_str_max(60, "tell: the task in a few words.")),
         ("message", prop_str_max(60_000, "tell: the whole task; the Bot knows nothing else. status: your line, or \"\".")),
+        ("answers", prop_bool("tell: whether your message is the user's answer to what that Bot asked them. Needed only while it has a question open.")),
         ("projectId", prop_str("make: the project's id, from project_list.")),
         ("name", prop_str_max(40, "make.")),
         ("role", prop_str_max(300, "make: what it is for, in the user's words.")),
@@ -44,7 +45,7 @@ fn run(call: &Call, args: &Object) -> Outcome {
             access::writing_caller(call.scope)?;
             let message = opt_text(args, "message")?.unwrap_or_default();
             max_len("message", &message, 60_000)?;
-            let o = master::give(me, which()?, text(args, "title").unwrap_or(""), &message).map_err(invalid)?;
+            let o = master::give(me, which()?, text(args, "title").unwrap_or(""), &message, opt_bool(args, "answers")?).map_err(invalid)?;
             call.links(vec![chat_chip(&o.chat, &o.bot)]);
             Ok(json!({"order": o.id, "given": o.title, "link": chat_link(&o.chat, &o.bot), "next": "It reports back by itself. Tell the others that have a part, then answer the user."}))
         }
