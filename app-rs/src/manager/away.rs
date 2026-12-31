@@ -6,6 +6,7 @@
 //! computer slept. While that computer cannot be reached its job waits (`Far::asleep`): it is not stopped and not done.
 
 use super::*;
+use crate::bot_home;
 use crate::chat_relay::{self, qualify, split_qualified};
 use crate::paired::local_node_id;
 
@@ -57,15 +58,22 @@ pub(super) fn places(project: &str) -> Vec<Value> {
     static KNOWN: Mutex<Option<(Instant, Vec<Value>)>> = Mutex::new(None);
     const FRESH: Duration = if cfg!(test) { Duration::ZERO } else { secs(20) };
     let name = projects::name_of(folder(project));
+    let servers = bot_home::servers();
     let mut known = lock(&KNOWN);
     if known.as_ref().is_none_or(|(at, _)| at.elapsed() >= FRESH) { *known = Some((Instant::now(), computers().unwrap_or_default())); }
-    known.iter().flat_map(|(_, all)| all).filter(|m| m["takes"] == true).map(|m| json!({"computer": m["name"], "on": m["online"], "hasProject": has_project(m, &name)})).collect()
+    let all: Vec<&Value> = known.iter().flat_map(|(_, all)| all).filter(|m| m["takes"] == true).collect();
+    if servers.is_empty() { return all.iter().map(|m| json!({"computer": m["name"], "on": m["online"], "hasProject": has_project(m, &name)})).collect(); }
+    // (where a Bot's work may go, also while it is off; no other computer is offered)
+    servers.iter().filter(|s| !s.here).map(|s| { let m = all.iter().find(|m| m.text("id") == s.id); json!({"computer": s.name, "on": s.online, "hasProject": m.map(|m| has_project(m, &name))}) }).collect()
 }
 fn has_project(m: &Value, name: &str) -> bool { m.items("projects").any(|p| p.text("name").trim().eq_ignore_ascii_case(name.trim())) }
 
-/// The computer a new job is meant for, by its name or id; None for this one.
+/// The computer a new job is meant for, by its name or id; None for this one. With a Linux server linked it is that server,
+/// whatever was asked for: an offline one gets the job when it is back, and this computer never does.
 pub(super) fn computer(project: &str, asked: &str) -> Result<Option<Far>> {
     let asked = asked.trim();
+    let servers = bot_home::servers();
+    if !servers.is_empty() { return on_server(project, asked, &servers); }
     if asked.is_empty() || asked == local_node_id() || asked.eq_ignore_ascii_case(&chat_relay::local_machine_name()) { return Ok(None); }
     let all = computers()?;
     let Some(m) = all.iter().find(|m| m.text("id") == asked).or_else(|| all.iter().find(|m| m.text("name").eq_ignore_ascii_case(asked))) else {
@@ -76,6 +84,30 @@ pub(super) fn computer(project: &str, asked: &str) -> Result<Option<Far>> {
     let name = projects::name_of(folder(project));
     if !has_project(m, &name) { bail!("There is no project called \"{name}\" on {}. The user has to add it there, or start the job here.", m.text("name")); }
     Ok(Some(Far { machine: m.text("id").into(), name: m.text("name").into(), asleep: m["online"] != true, ..Default::default() }))
+}
+
+fn on_server(project: &str, asked: &str, servers: &[bot_home::Server]) -> Result<Option<Far>> {
+    let name = projects::name_of(folder(project));
+    let all = if servers.iter().all(|s| s.here) { Vec::new() } else { computers().unwrap_or_default() };
+    let known = |s: &bot_home::Server| all.iter().find(|m| m.text("id") == s.id);
+    let s = if asked.is_empty() { bot_home::pick(servers, |s| known(s).map(|m| has_project(m, &name))).ok_or("There is no server.")? } else { bot_home::named(servers, asked)? };
+    if s.here { return Ok(None); }
+    if let Some(m) = known(s) {
+        if s.online && m["takes"] != true { bail!("fridae on {} is too old to take a job. The user has to update it there.", s.name); }
+        if !has_project(m, &name) { bail!("There is no project called \"{name}\" on {}, where every job runs. The user has to add it there first. Don't look for another way.", s.name); }
+    }
+    Ok(Some(Far { machine: s.id.clone(), name: s.name.clone(), asleep: !s.online || known(s).is_none_or(|m| m["online"] != true), ..Default::default() }))
+}
+/// Jobs that waited from before the server was linked, and have no chat yet, go there too.
+pub(super) fn to_the_server(seat: &str) {
+    if bot_home::away().is_none() { return; }
+    let stays = |j: &Job| j.state == WAITING && j.far.is_none() && j.chat.is_empty() && j.into.is_empty() && j.own.is_empty();
+    if !of_project(seat).is_some_and(|m| m.jobs.iter().any(stays)) { return; }
+    let to = computer(seat, "");
+    change(seat, |m| for j in m.jobs.iter_mut().filter(|j| stays(j)) {
+        match &to { Ok(far) => j.far = far.clone(), Err(e) => (j.state, j.note, j.news) = (NEEDS.into(), clamp_chars(e, 300), true) }
+    });
+    if to.is_err() { wake(seat); } else { KICK.1.notify_all(); }
 }
 
 // ------------------------------------------------------------------------------------------------------ what goes there
@@ -167,6 +199,8 @@ pub(super) fn follow_all() {
     thread::spawn(|| {
         let (mut mark, mut failed, mut idle) = (String::new(), 0, 0);
         while !agents::shutting() {
+            // (linked in the meantime)
+            if bot_home::away().is_some() { for s in read(|all| all.iter().filter(|m| !m.off).map(Manager::seat).collect::<Vec<_>>()) { to_the_server(&s); } }
             if !any() {
                 // (now and then for what another computer still thinks is a job here)
                 if idle % 20 == 0 && let Ok(b) = chat_relay::job_board("", Duration::ZERO) { hear(&b); }

@@ -181,7 +181,8 @@ export async function askManager(key: string, body: Record<string, unknown>): Pr
   const m = machineOf(project);
   let r: any;
   try { r = await api(at(m, "/api/manager"), { ...body, project: bare(project), ...(bot ? { bot } : {}) }); } catch { r = null; }
-  if (r?.manager) onManagerEvent({ project, manager: r.manager });
+  // (made on the server instead, which says so)
+  if (r?.manager) onManagerEvent({ project: r.machine ? withM(String(r.machine), String(r.manager.project || "")) : project, manager: r.manager });
   return r || { ok: false, error: "The app did not answer." };
 }
 

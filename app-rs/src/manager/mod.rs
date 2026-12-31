@@ -488,6 +488,7 @@ pub fn prompt(chat: &str) -> String {
     let role = if m.works && !m.role.is_empty() { format!("\n- Your job, in the user's words: {}.\n", m.role) } else { role };
     let rank = if m.captain() { CAPTAIN } else { "" };
     let lead = if m.captain() { PROMPT.to_string() } else { PROMPT.replace("YOU ARE THIS PROJECT'S CAPTAIN.", "YOU LEAD A PART OF THIS PROJECT. Its captain runs the rest, and may give you work.") };
+    let lead = lead.replace("{where}", &crate::bot_home::told()).replace("{far}", if crate::bot_home::servers().is_empty() { ", on another computer too (`machine`)" } else { "" });
     (if m.works { WORKER.to_string() } else { lead }) + rank + &name + &role
 }
 
@@ -643,7 +644,8 @@ pub fn bot_is(project: &str, state: &str, error: &str) {
 }
 /// Every project that has no manager gets a Bot. (One the user switched off stays off.)
 pub fn one_for_each() {
-    if !bots::each() { return; }
+    // (with a server linked the Bots are its business)
+    if !bots::each() || crate::bot_home::away().is_some() { return; }
     // (without a bot of the user's, one of their AIs is it)
     let service = bots::new_on().unwrap_or_else(|| "fridae".into());
     static ONE: Mutex<()> = Mutex::new(());
@@ -664,6 +666,7 @@ const MOST_MORE: usize = 8;
 pub fn add_one(project: &str, name: &str, role: &str, by: Option<&str>) -> Result<Manager> {
     let (name, role) = (clamp_chars(name.split_whitespace().joined(" ").as_str(), 40), clamp_chars(role.split_whitespace().joined(" ").trim_end_matches('.'), 300));
     if name.is_empty() { bail!("Give it a name."); }
+    crate::bot_home::may_live_here()?;
     if !projects::known(project) || !Path::new(project).is_dir() { bail!("That project is not on this computer."); }
     let id = format!("b{}", &paths::random_hex(4)[..6]);
     // (an AI answers itself, and a service that is connected helps it with what needs a browser or an account)
@@ -752,6 +755,7 @@ pub fn turn_on(project: &str) -> Result<Manager> {
     if let Some(m) = of_project(project) && chat_there(&m.chat) { return Ok(m); }
     let had = read(|all| all.iter().find(|m| m.sits(project)).map(|m| m.chat.clone())).filter(|c| chat_there(c));
     if let Some(c) = &had && agents::get(c).is_none() { agents::open_chat(c); }
+    if !read(|all| all.iter().any(|m| m.sits(project))) { crate::bot_home::may_live_here()?; }
     let chat = had.unwrap_or_else(|| new_chat(project));
     // (written in while it was off, as an ordinary chat)
     let talk = agents::get(&chat).is_some_and(|a| a.has_talk());
@@ -950,6 +954,8 @@ fn start_from(project:&str, s:Start, issue:Option<source::Source>) -> Result<Job
     }
     let title = clamp_chars(s.title.split_whitespace().joined(" ").as_str(), 60);
     if title.is_empty() || s.message.trim().is_empty() { bail!("A job needs a title and a message."); }
+    // (a chat of this computer's would be work on it)
+    if !into.is_empty() && !there && let Some(all) = crate::bot_home::away() { bail!("That chat is on this computer, and a Bot's work runs only on the user's Linux server ({}). Start a new job without `chatId`, with all it needs to know.", crate::bot_home::names(&all)); }
     let far = away::computer(project, &machine)?;
     if far.is_some() && !into.is_empty() && !there { bail!("That chat is on this computer. Leave `machine` out to go on in it."); }
     let id = format!("j{}", &paths::random_hex(4)[..6]);
@@ -1053,6 +1059,7 @@ pub fn set_status(project: &str, text: &str) -> Result<String> {
 
 /// Start waiting jobs while chats are free.
 fn pump(project: &str) {
+    away::to_the_server(project);
     // (a chat started now would never get its message)
     while !agents::shutting() {
         // taken under the lock, so two chats that stop at once do not start the same job
@@ -1632,6 +1639,8 @@ pub fn due_changed() { if let Some(p) = read(|all| all.iter().find(|m| !m.off).m
 
 pub fn api_post(body: &Value) -> Value {
     let Some(project) = body.str("project").filter(|p| !p.contains(SEP)).nonempty() else { return err_json("Which project?") };
+    // (with a Linux server linked a new Bot is made there)
+    if body.text("action") == "add" && let Some(made) = crate::bot_home::make(project, body) { return made; }
     if body.text("action") == "add" { return match add_one(project, body.text("name"), body.text("role"), body.str("by")) { Ok(m) => json!({"ok": true, "manager": m.json()}), Err(e) => err_json(e) }; }
     // which of the project's: nothing for its first
     let seat = match body.str("bot").nonempty() { Some(b) => format!("{project}{SEP}{b}"), None => project.to_string() };
@@ -1640,6 +1649,8 @@ pub fn api_post(body: &Value) -> Value {
     match body.text("action") {
         "limits" => match cost::set(project, &body["limits"]) { Ok(()) => now(), Err(e) => err_json(&e) },
         "on" => {
+            // (one that is on here stays; one that was switched off or is new belongs on the server)
+            if of_project(project).is_none() && let Some(made) = crate::bot_home::make(folder(project), body) { return made; }
             // (one that was switched off goes on as it was; one that was deleted is a new one, as the settings say)
             let fresh = !read(|all| all.iter().any(|m| m.sits(project) && !m.chat.is_empty()));
             match turn_on(project) {

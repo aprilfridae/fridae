@@ -3,6 +3,7 @@
 import { api } from "../api";
 import { host } from "../host";
 import { managerByChat, managers, type Manager } from "../manager/model";
+import { away, servers, type Server } from "../manager/place";
 import { loadMachines } from "../remote/remote";
 import { at, machineOf, withM } from "../remote/route";
 import { remember, remembered } from "../saved";
@@ -19,17 +20,11 @@ export const isMaster = (chat: string | null | undefined) => !!chat && master.ge
 const ON = "bots-page", LAST = "bots-chat";
 export const botsPage = cell(remembered(ON) === "1");
 
-/** Which computers are servers that are always on, once they were asked. */
-const servers = new Map<string, boolean>();
-/** The Bots have their computers on such a server, so the master is that one's. Without one it is this computer's. */
-async function home(): Promise<string> {
-  if (store.get().status?.web_mode) return "";
-  if (!store.get().machines.length) await loadMachines();
-  const up = store.get().machines.filter((x) => x.online);
-  await Promise.all(up.filter((x) => !servers.has(x.id)).map(async (x) => {
-    try { const r = await api(at(x.id, "/api/status")); if (r?.ai) servers.set(x.id, !!r.web_mode); } catch {}
-  }));
-  return up.find((x) => servers.get(x.id))?.id || "";
+/** The Bots have their computers on a Linux server, so the master is that one's, also while it can't be reached. Without one it is
+ *  this computer's. */
+async function home(): Promise<Server | null> {
+  if (!store.get().status?.web_mode && !store.get().machines.length) await loadMachines();
+  return servers()[0] || null;
 }
 
 export function readMaster(m: string, r: any): Master {
@@ -41,8 +36,9 @@ export function readMaster(m: string, r: any): Master {
 
 let asked = 0;
 export async function loadMaster(action?: "open"): Promise<any> {
-  const mine = ++asked, m = await home();
+  const mine = ++asked, at_ = await home(), m = at_?.m || "";
   let r: any = null;
+  if (at_ && !at_.online) { if (mine === asked && master.get().m !== m) master.set({ ...NONE, m }); return { ok: false, error: away(at_) }; }
   try { r = await api(at(m, "/api/master"), action && { action }); } catch {}
   // (no answer at all: what was known stays)
   if (mine === asked && (r || master.get().m !== m)) master.set(readMaster(m, r));
@@ -75,7 +71,7 @@ export async function openMaster() {
   if (!botsPage.get()) return;
   if (chat) { host.openChatById(chat); return; }
   const first = Object.values(managers.get()).find((x) => x.chat && !x.twin);
-  if (first) host.openChatById(first.chat); else { leaveBots(); host.sayTop(there ? r?.error || "The master Bot could not be opened." : "The Bots need a newer Fridae on the computer they live on."); }
+  if (first) { host.openChatById(first.chat); if (r?.error) host.sayTop(r.error); } else { leaveBots(); host.sayTop(there !== false ? r?.error || "The master Bot could not be opened." : "The Bots need a newer Fridae on the computer they live on."); }
 }
 /** Back to the chats, where they were left. */
 export function leaveBots() {

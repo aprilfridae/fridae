@@ -327,6 +327,8 @@ pub fn api_get() -> Value {
 /// POST /api/master {action: open | clear}
 pub fn api_post(body: &Value) -> Value {
     match body.text("action") {
+        // (one that was made here before stays readable; a new one is the server's)
+        "open" if chat_id().is_empty() && let Some(there) = crate::bot_home::master(body) => there,
         "open" => match chat() { Ok(_) => api_get(), Err(e) => err_json(e) },
         // the list of what was given out, once it is over
         "clear" => { change(|m| m.orders.retain(|o| matches!(o.state.as_str(), WORKING | NEEDS))); api_get() }

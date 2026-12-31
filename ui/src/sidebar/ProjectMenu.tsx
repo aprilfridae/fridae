@@ -15,8 +15,9 @@ import { openProject } from "../project/strip";
 import { moveChat, moveTargets } from "./moveChat";
 import { stroke } from "../ui/icons";
 import { moveProjectBox } from "./ProjectBar";
-import { askManager, leadOf, managerOf, managers, takersOf, type Manager } from "../manager/model";
+import { askManager, leadOf, managers, takersOf, type Manager } from "../manager/model";
 import { canBots, bots } from "../settings/bots";
+import { leadFor, placeFor } from "../manager/place";
 import { openManager } from "../manager/ProjectManager";
 
 type At = Element | { x: number; y: number };
@@ -227,7 +228,7 @@ export function ProjectMenu() {
     body = path !== "" && (
       <>
         {item("New chat", () => { closeSidebarTray(); host.newChat(path); })}
-        {(managerOf(path) || (!machineOf(path) && canBots(bots.get()))) && item(managerOf(path) ? "Open its lead" : "Add a project lead", () => { closeSidebarTray(); void openManager(path); })}
+        {(leadFor(path) || (canBots(bots.get()) && (!machineOf(path) || !!placeFor(path).on))) && item(leadFor(path) ? "Open its lead" : "Add a project lead", () => { closeSidebarTray(); void openManager(path); })}
         <hr />
         {item("Rename", () => renameProject(path))}
         {item("Change icon…", () => openProject({ path, pickIcon: true }))}

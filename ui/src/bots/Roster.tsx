@@ -2,8 +2,9 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { store, useStore } from "../store";
 import { bots, canBots } from "../settings/bots";
-import { askManager, due, managerOf, managers, managersReady, projectName, type Manager } from "../manager/model";
+import { due, managerOf, managers, managersReady, projectName, type Manager } from "../manager/model";
 import { newBot } from "../manager/NewBot";
+import { makeBot, placeFor } from "../manager/place";
 import { host } from "../host";
 import { machineOf, nameOf } from "../remote/route";
 import { draftMarks } from "../chat/draftMarks";
@@ -19,7 +20,7 @@ import { groupProjects } from "../sidebar/ProjectBar";
 import { ALL_PROJECTS } from "../sidebar/scope";
 import { drawRow } from "../sidebar/List";
 import { halt } from "../util";
-import { master, masterLine, openMaster, teams } from "./page";
+import { loadMaster, master, masterLine, openMaster, teams } from "./page";
 import "./bots.css";
 
 const Plus = stroke(12, 12, 1.5, "M6 2.5v7M2.5 6h7");
@@ -27,7 +28,8 @@ const Plus = stroke(12, 12, 1.5, "M6 2.5v7M2.5 6h7");
 function Master() {
   const x = master.use(), chat = useStore((s) => s.chats.find((c) => c.id === x.chat)), on = useStore((s) => s.nav.view === "chat" && !!x.chat && s.nav.chat === x.chat);
   if (x.there === false) return null;
-  const line = masterLine(x, chat);
+  // (its server is off or out of reach: it is there, and nowhere else)
+  const off = x.there === null && !!x.m, line = off ? { words: "Its server can't be reached", needs: false } : masterLine(x, chat);
   return (
     <button type="button" class={"s-row t3-card bot bt-master" + (on ? " on" : "")} aria-current={on ? "page" : undefined} title="It knows every project, and passes your work to the Bots it belongs to." onClick={() => void openMaster()}>
       <BotFace size={40} mood={line.needs ? "needs" : chat?.busy ? "busy" : "calm"} />
@@ -39,15 +41,15 @@ function Master() {
 
 /** A project that is only chats, as it is until the user adds a lead. */
 function Alone({ path, name, badge }: { path: string; name: string; badge: any }) {
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(false), [said, setSaid] = useState("");
   const add = async () => {
     if (busy) return;
     setBusy(true);
-    const r = await askManager(path, { action: "on" }), chat = managerOf(path)?.chat;
+    const r = await makeBot(path, { action: "on" }, setSaid);
     setBusy(false);
-    if (chat) host.openChatById(chat); else host.sayTop(r?.error || "The lead could not be added.");
+    if (r.chat) host.openChatById(r.chat); else host.sayTop(r.error || "The lead could not be added.");
   };
-  return <li><ProjectBadgeMark badge={badge} size="sm" /><span title={name}>{name}</span><button type="button" disabled={busy} aria-label={`Add a lead for ${name}`} onClick={() => void add()}>{busy ? "Adding…" : "Add lead"}</button></li>;
+  return <li><ProjectBadgeMark badge={badge} size="sm" /><span title={name}>{name}</span><button type="button" disabled={busy} title={said || undefined} aria-label={`Add a lead for ${name}`} onClick={() => void add()}>{busy ? (said.startsWith("Copying") ? "Copying…" : "Adding…") : "Add lead"}</button></li>;
 }
 
 export function Roster() {
@@ -55,6 +57,8 @@ export function Roster() {
   const defaultAi = useStore((s) => s.status.ai?.default || "claude"), all = managers.use(), clock = due.use(), drafts = draftMarks.use(), lists = bots.use(), ready = managersReady.use(), x = master.use();
   const list = useRef<HTMLElement>(null), pill = useRef<HTMLDivElement>(null);
   redraw.use();
+  const up = machines.map((m) => m.id + +!!m.online + m.server).join();
+  useEffect(() => { void loadMaster(); }, [up]);
   const covered = useStore((s) => s.settings.open || s.usageOpen);
   useNavSlide(list, pill, ".s-row.on", undefined, { open: !covered });
   useEffect(() => { list.current?.querySelector(".s-row.on")?.scrollIntoView({ block: "nearest" }); }, [nav.chat]);
@@ -68,7 +72,7 @@ export function Roster() {
   }
   const rows = (m: Manager) => (by.get(m.chat) || []).map(drawRow);
   const parts = teams(all, x.m, projectName);
-  const alone = groupProjects(projects, machines).filter((g) => !g.paths.some((p) => managerOf(p)) && ready[machineOf(g.primary.path)] && (machineOf(g.primary.path) || canBots(lists)));
+  const alone = groupProjects(projects, machines).filter((g) => !g.paths.some((p) => managerOf(p)) && (placeFor(g.primary.path).on || (ready[machineOf(g.primary.path)] && (machineOf(g.primary.path) || canBots(lists)))));
 
   const keys = (e: KeyboardEvent) => {
     const row = (e.target as Element).closest<HTMLElement>("[data-k]");

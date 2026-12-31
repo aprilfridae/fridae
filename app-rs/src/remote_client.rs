@@ -74,13 +74,15 @@ pub struct Machine {
     pub online: bool,
     pub last_seen: u64,
     pub two_way: bool,
+    /// a Linux server that is always on (`bot_home`), as it said itself; None until it did. Kept, so it holds while that computer is off
+    pub server: Option<bool>,
 }
 
 impl Machine {
     /// What the page sees: everything but the token.
     fn public(&self) -> Value {
         json!({"id": self.id, "name": self.name, "addr": self.addr, "port": self.port, "fp": self.fp,
-               "online": self.online, "last_seen": self.last_seen, "paired": self.token.is_some()})
+               "online": self.online, "last_seen": self.last_seen, "paired": self.token.is_some(), "server": self.server})
     }
 }
 
@@ -101,7 +103,7 @@ impl Book {
             port: v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(LISTEN_PORT),
             fp: text(v, "fp"),
             token: v.str("token").and_then(|b| B64.decode(b).ok()).and_then(|b| unprotect(&b, &key_dir(path))).and_then(|b| String::from_utf8(b).ok()),
-            online: false, last_seen: v.uint("last_seen"), two_way: v.flag("two_way"),
+            online: false, last_seen: v.uint("last_seen"), two_way: v.flag("two_way"), server: v["server"].as_bool(),
         }).collect();
         Book { path: path.to_path_buf(), list: Mutex::new(list) }
     }
@@ -109,7 +111,7 @@ impl Book {
     fn save(&self, list: &[Machine]) {
         let out: Vec<Value> = list.iter().map(|m| {
             let token = m.token.as_ref().and_then(|t| protect(t.as_bytes(), &key_dir(&self.path))).map(|b| B64.encode(b));
-            json!({"id": m.id, "name": m.name, "addr": m.addr, "port": m.port, "fp": m.fp, "token": token, "last_seen": m.last_seen, "two_way": m.two_way})
+            json!({"id": m.id, "name": m.name, "addr": m.addr, "port": m.port, "fp": m.fp, "token": token, "last_seen": m.last_seen, "two_way": m.two_way, "server": m.server})
         }).collect();
         let _ = rc::write_private(&self.path, serde_json::to_string_pretty(&json!({"machines": out})).unwrap_or_default().as_bytes());
     }
@@ -125,6 +127,8 @@ impl Book {
     /// certificate (only that computer has its key).
     pub(crate) fn add(&self, mut m: Machine) {
         self.change(|list| {
+            // (paired anew, which says nothing of what it is)
+            m.server = m.server.or_else(|| list.iter().find(|x| x.id == m.id).and_then(|x| x.server));
             m.two_way |= list.iter().any(|x| x.id == m.id && x.two_way && same(&x.fp, &m.fp));
             list.retain(|x| x.id != m.id);
             list.push(m);
@@ -139,6 +143,14 @@ impl Book {
     pub(crate) fn token_of(&self, id: &str) -> Option<String> { self.lock().iter().find(|m| m.id == id).and_then(|m| m.token.clone()) }
     /// Where and how to reach a computer: (addr, port, fingerprint, token).
     fn route(&self, id: &str) -> Option<(String, u16, String, Option<String>)> { self.lock().iter().find(|m| m.id == id).map(|m| (m.addr.clone(), m.port, m.fp.clone(), m.token.clone())) }
+    /// The Linux servers this computer is paired with, those that are on first.
+    pub(crate) fn servers(&self) -> Vec<crate::bot_home::Server> {
+        let mut all: Vec<_> = self.lock().iter().filter(|m| m.server == Some(true) && m.token.is_some()).map(|m| crate::bot_home::Server { id: m.id.clone(), name: m.name.clone(), online: m.online, here: false }).collect();
+        all.sort_by_key(|s| !s.online);
+        all
+    }
+    fn is_server(&self, id: &str) -> Option<bool> { self.lock().iter().find(|m| m.id == id).and_then(|m| m.server) }
+    fn note_server(&self, id: &str, is: bool) { if self.is_server(id) != Some(is) { self.change(|l| l.iter_mut().filter(|m| m.id == id).for_each(|m| m.server = Some(is))); } }
     pub(crate) fn name_of(&self, id: &str) -> String { self.lock().iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap_or_default() }
     /// Whether a saved computer is there and still paired; None when it is not saved here (any more).
     pub(crate) fn there(&self, id: &str) -> Option<bool> { self.lock().iter().find(|m| m.id == id).map(|m| m.online && m.token.is_some()) }
@@ -679,7 +691,7 @@ fn save_machine(book: &Book, host_id: &str, name: &str, addr: String, port: u16,
     protect(token.as_bytes(), &key_dir(&book.path))?;
     let m = Machine {
         id: host_id.into(), name: Some(name).nonblank().unwrap_or("Other computer").into(),
-        addr, port, fp, token: Some(token.into()), online: true, last_seen: rc::unix_now(), two_way,
+        addr, port, fp, token: Some(token.into()), online: true, last_seen: rc::unix_now(), two_way, server: None,
     };
     let shown = m.public();
     book.add(m);
@@ -933,6 +945,12 @@ pub(crate) fn check_all_within(book: &Book, wait: Duration) {
                 book.seen(&id, hello.is_some());
                 if let Some(v) = hello {
                     book.renamed(&id, v.text("name"));
+                    // (one from before a hello said so is asked for its status, once)
+                    let is = v["server"].as_bool().or_else(|| book.is_server(&id).is_none().then(|| {
+                        let a = forward_within(book, &id, "GET", "/api/status", &[], &[], wait);
+                        (a.status == 200).then(|| serde_json::from_reader::<_, Value>(a.body).ok()).flatten().filter(|s| s.get("version").is_some()).map(|s| s["always_on_capable"] == true)
+                    }).flatten());
+                    if let Some(is) = is { book.note_server(&id, is); }
                 }
             });
         }
