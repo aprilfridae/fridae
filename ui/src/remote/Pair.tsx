@@ -4,6 +4,7 @@ import { cell, store, useStore, type Machine } from "../store";
 import { halt, post } from "../util";
 import { choose, forget, loadMachines, repaired } from "./remote";
 import { openSetup } from "../windows";
+import { LoginButton } from "./LoginButton";
 import { Group } from "../ui/Group";
 import { TROUBLE_LINE, troubleOf } from "./route";
 
@@ -88,6 +89,7 @@ const forgetButton = (id: string) => setTimeout(() => (document.querySelector(`#
 const needsPairing = (id: string) => { const x = store.get().machines.find((m) => m.id === id); return !!x && (x.trouble === "unpaired" || x.trouble === "changed"); };
 
 export function PairGroup() {
+  const desktop = useStore(st => !st.status?.web_mode);
   const s = pair.use(), machines = useStore("machines"), [adding, setAdding] = useState(false);
   const addr = useRef<HTMLInputElement>(null), code = useRef<HTMLInputElement>(null);
   useEffect(() => { if (s.to && s.mode === "code") code.current?.focus(); }, [!!s.to, s.mode]);
@@ -117,7 +119,7 @@ export function PairGroup() {
             ) : (
               <div class="pair-row" data-m={x.id}><span class={"pair-dot " + (troubleOf(x.id) ? "trouble" : "on")} aria-hidden="true" />
                 <span class="pair-t"><b>{x.name}</b><small class="pair-st">{(TROUBLE_LINE[troubleOf(x.id)] || "Online") + (x.addr ? " · " + x.addr : "")}</small></span>
-                <span class="pair-acts">{needsPairing(x.id) && <button class="pill sm main" onClick={() => openPair(x)}>Pair again</button>}<button class="pill sm" aria-label={"Forget " + x.name} onClick={() => put({ forgetting: x.id, error: "" })}>Forget</button></span></div>
+                <span class="pair-acts">{desktop && !troubleOf(x.id) && <LoginButton machine={x.id} />}{needsPairing(x.id) && <button class="pill sm main" onClick={() => openPair(x)}>Pair again</button>}<button class="pill sm" aria-label={"Forget " + x.name} onClick={() => put({ forgetting: x.id, error: "" })}>Forget</button></span></div>
             ))}
           </div>}
           {found.length > 0 && <div class="pair-list" id="pair-found">

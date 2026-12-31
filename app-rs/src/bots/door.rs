@@ -305,6 +305,7 @@ fn tools() -> Vec<Value> {
     let mut all = vec![
         tool("fridae_inbox", "Look for messages from Fridae", "The messages that wait for you, each with its `turn`. They are yours from then on: do what each asks and answer it with fridae_reply.", true, json!({
             "turn": s("Only the message of this turn, which an event told you of"), "wait": {"type": "integer", "minimum": 0, "maximum": MOST_WAIT, "description": "When there is none, wait this many seconds for one"}}), &[]),
+        tool("fridae_web_login", "Offer web sign-in", "Show the user a private Open web UI button on their paired desktop. On a headless server omit machine. On desktop specify the paired server name. Never ask for or send a token or URL.", false, json!({"machine": s("Paired server name or id")}), &[]),
         tool("fridae_reply", "Answer Fridae", "Say what came of what Fridae sent you. Always the last thing you do.", false, json!({
             "turn": s("The `turn` of the message you answer"), "text": s("What came of it (Markdown): the facts, links and values asked for, or what did not work"),
             "from": s("Your own name"), "undelivered": {"type": "boolean", "description": "Only when the message was for another Bot that could not be made or reached: true, with why in `text`"}}), &["turn", "text"]),
@@ -385,6 +386,34 @@ fn app_tool_in(who: &str, home: &Arc<agents::Agent>, name: &str, args: &Value) -
 /// The longest a look into the inbox may last: nothing on the way holds a silent call for much longer.
 const MOST_WAIT: u64 = 40;
 
+// Only a short-lived presentation request. The desktop creates the grant on click.
+static LOGIN_OFFER: Mutex<Option<(Instant, String, Value)>> = Mutex::new(None);
+
+pub fn login_offer() -> Value {
+    let pending = lock(&LOGIN_OFFER).clone();
+    pending.filter(|(until, who, _)| *until > Instant::now() && super::manages(who))
+        .map_or(Value::Null, |(_, _, card)| card)
+}
+
+fn offer_login(who: &str, machine: &str) -> Result<Value> {
+    if !super::manages(who) { bail!("This Bot cannot run Fridae."); }
+    let target = if crate::web_ui::ENABLED_ON_THIS_BUILD {
+        if !machine.is_empty() { bail!("Omit machine to offer sign-in to this server."); }
+        String::new()
+    } else {
+        if machine.is_empty() { bail!("Specify a paired server name."); }
+        let machines = crate::remote_client::api_machines();
+        let mut found = machines.items("machines").filter(|m| m["paired"] == true &&
+            (m.text("id") == machine || m.text("name").eq_ignore_ascii_case(machine)));
+        let id = found.next().ok_or("No matching paired server.")?.text("id");
+        if found.next().is_some() { bail!("Specify a unique computer ID."); }
+        id.to_string()
+    };
+    let card = json!({"login": true, "req": format!("login-{}", rc::random_hex(12)), "target": target});
+    *lock(&LOGIN_OFFER) = Some((Instant::now() + secs(300), who.to_string(), card));
+    Ok(json!({"ok": true}))
+}
+
 fn call(who: &str, name: &str, args: &Value) -> Option<Result<Value>> {
     let ok = json!({"ok": true});
     if name == "fridae_inbox" {
@@ -396,6 +425,7 @@ fn call(who: &str, name: &str, args: &Value) -> Option<Result<Value>> {
             sleep(millis(400));
         }
     }
+    if name == "fridae_web_login" { return Some(offer_login(who, args.text("machine"))); }
     if name == "fridae_reply" { return Some(super::answered(who, args.text("turn"), args.text("text"), args["undelivered"] == true, args.text("from")).map(|()| ok)); }
     if !name.starts_with("manager_") { return None; }
     let named = args.text("project");

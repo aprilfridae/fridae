@@ -121,7 +121,8 @@ HEADLESS_NAME = "fridae-headless"
 SERVICE = os.path.join(KIT, "packaging", "linux", "fridae-headless.service")
 HEADLESS_README = """Fridae for a server: no window, with a built-in local web UI and remote pairing (home network only).
 
-  ./fridae-headless                      start it; prints the local web UI sign-in link and pairing address
+  ./fridae-headless                      start it; prints the local web UI and pairing addresses
+  ./fridae-headless --web-login FILE     save a single-use link in a new owner-only file
   ./fridae-headless --web-url            print the running server's local web UI link and access token
   ./fridae-headless --enqueue ...        queue a verified task for an always-on agent (--agent, --project, --verify)
   ./fridae-headless --web-host 0.0.0.0   also expose the web UI on your LAN/Tailscale interface (default: 127.0.0.1)
@@ -132,8 +133,13 @@ HEADLESS_README = """Fridae for a server: no window, with a built-in local web U
   ./fridae-headless --unpair-all         forget every paired computer (while it is stopped)
 
 Local website (browser):
-  By default, the web UI listens on 127.0.0.1:47528. Open the sign-in link printed at startup, or forward it over SSH:
+  By default, the web UI listens on 127.0.0.1:47528. For a remote server, first forward it over SSH:
     ssh -L 47528:127.0.0.1:47528 <user>@<server>
+  Open the link saved by --web-login privately, then remove the file. Never send it through logs or chat.
+  Links expire after five minutes (FRIDAE_WEB_LOGIN_MINUTES, 1 to 15), after one use, or on server restart.
+  Up to five can be outstanding. For a TLS proxy, set FRIDAE_WEB_LOGIN_ORIGIN to the HTTPS origin
+  and allow its hostname with --web-allowed-hosts. For a trusted LAN only, explicitly set an HTTP origin
+  with the server's private IP and port. HTTP exposes credentials to anyone able to observe that traffic.
   Environment equivalents for systemd / Docker: FRIDAE_WEB_HOST, FRIDAE_WEB_PORT, FRIDAE_WEB_ALLOWED_HOSTS, FRIDAE_NO_WEB=1.
 
 Pairing from Fridae on your Mac or laptop:

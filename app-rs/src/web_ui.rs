@@ -139,6 +139,8 @@ pub struct WebState {
     pub allowed_hosts: Vec<String>,
     local_addrs: Vec<String>,
     host_name: String,
+    grants: LoginGrants,
+    issuance: rc::FailLimit,
     sessions: RwLock<VecDeque<String>>,
     fails: rc::FailLimit,
 }
@@ -147,7 +149,7 @@ impl WebState {
     pub fn new(bind_host: IpAddr, port: u16, access_token: String, allowed_hosts: Vec<String>) -> Self {
         let local_addrs = if bind_host.is_unspecified() { crate::headless::addresses() } else { Vec::new() };
         let host_name = rc::identity().text("name").trim().to_ascii_lowercase();
-        Self { bind_host, port, access_token, allowed_hosts, local_addrs, host_name, sessions: RwLock::new(VecDeque::new()), fails: rc::FailLimit::new(AUTH_WINDOW, MAX_AUTH_FAILS, MAX_TRACKED_IPS) }
+        Self { bind_host, port, access_token, allowed_hosts, local_addrs, host_name, grants: LoginGrants::default(), issuance: rc::FailLimit::new(secs(60), 10, 1), sessions: RwLock::new(VecDeque::new()), fails: rc::FailLimit::new(AUTH_WINDOW, MAX_AUTH_FAILS, MAX_TRACKED_IPS) }
     }
 
     pub fn base_url(&self, host_override: Option<&str>) -> String {
@@ -162,6 +164,45 @@ impl WebState {
 
     pub fn login_url(&self, host_override: Option<&str>) -> String {
         format!("{}?t={}", self.base_url(host_override), self.access_token)
+    }
+
+    fn link_origin(&self, configured: &str) -> Result<String> {
+        let invalid = "Set FRIDAE_WEB_LOGIN_ORIGIN to an allowed HTTPS origin or trusted private IP with port.";
+        if configured.is_empty() {
+            return Ok(format!("http://{}:{}", if self.bind_host.is_ipv6() { "[::1]" } else { "127.0.0.1" }, self.port));
+        }
+        let origin = configured.strip_suffix('/').unwrap_or(configured);
+        let https = origin.starts_with("https://");
+        let authority = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://")).ok_or(invalid)?;
+        if !authority.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b)) || !self.host_allowed(authority) {
+            return Err(invalid.into());
+        }
+        if !https {
+            let ip = parse_host_header(authority).and_then(|h| h.parse::<IpAddr>().ok()).ok_or(invalid)?;
+            let private = match ip {
+                IpAddr::V4(v) => v.is_private(),
+                IpAddr::V6(v) => v.is_unique_local(),
+            };
+            if !ip.is_loopback() && !private { return Err(invalid.into()); }
+        }
+        Ok(origin.to_string())
+    }
+
+    pub fn register_grant(&self, digest: &str) -> Result {
+        if self.issuance.record("login") { return Err("Too many link requests. Try again in a minute.".into()); }
+        let minutes = std::env::var("FRIDAE_WEB_LOGIN_MINUTES").ok()
+            .and_then(|v| v.parse::<u64>().ok()).unwrap_or(5).clamp(1, 15);
+        self.grants.register(digest, std::time::Instant::now(), minutes * 60)
+    }
+
+    pub fn grant_origin(&self, digest: &str) -> Result<String> {
+        let origin = self.link_origin(&std::env::var("FRIDAE_WEB_LOGIN_ORIGIN").unwrap_or_default())?;
+        self.register_grant(digest)?;
+        Ok(origin)
+    }
+
+    pub fn redeem_grant(&self, secret: &str) -> bool {
+        self.grants.consume(secret, std::time::Instant::now())
     }
 
     /// Issue a fresh 256-bit server-tracked session token (evicting oldest if `MAX_SESSIONS` reached).
@@ -308,21 +349,20 @@ pub fn csrf_ok(x_fridae_web: &str, origin_header: &str, host_header: &str) -> bo
 }
 
 /// Print-friendly startup banner lines for the headless Linux web UI.
-pub fn banner_lines(bind_host: IpAddr, port: u16, addresses: &[String], access_token: &str) -> String {
-    let (ui_list, sign_in_host) = if bind_host.is_unspecified() {
+pub fn banner_lines(bind_host: IpAddr, port: u16, addresses: &[String]) -> String {
+    let ui_list = if bind_host.is_unspecified() {
         let urls: Vec<String> = addresses.iter().map(|a| format!("http://{a}:{port}/")).collect();
-        let list = if urls.is_empty() { format!("http://127.0.0.1:{port}/") } else { urls.join(", ") };
-        (list, addresses.first().map(String::as_str).unwrap_or("127.0.0.1").to_string())
+        if urls.is_empty() { format!("http://127.0.0.1:{port}/") } else { urls.join(", ") }
     } else {
         let host = format_host_for_url(bind_host);
-        (format!("http://{host}:{port}/"), host)
+        format!("http://{host}:{port}/")
     };
     let note = if bind_host.is_loopback() {
         format!("  SSH tunnel:   ssh -L {port}:127.0.0.1:{port} <user>@<server>\n")
     } else {
         "  Note: HTTP is unencrypted on LAN — use SSH tunneling, Tailscale, or a local TLS proxy.\n".to_string()
     };
-    format!("  Local web UI: {ui_list}\n  Sign-in link: http://{sign_in_host}:{port}/?t={access_token}\n{note}  Print the web UI link anytime: fridae-headless --web-url\n")
+    format!("  Local web UI: {ui_list}\n{note}  Print the web UI link anytime: fridae-headless --web-url\n")
 }
 
 /// `--web-url`: ask the running headless copy for its active web UI URL & sign-in link via private 0600 files.
@@ -381,7 +421,7 @@ code {{ padding:1px 5px; border-radius:4px; background:var(--panel); border:1px 
 <main>
   <div class="brand"><img src="/logo.png" alt=""><strong>Fridae</strong><span class="badge">{name_html} · v{ver_html}</span></div>
   <h1>Sign in to this server</h1>
-  <p class="sub">Enter the access token printed by <code>fridae-headless</code> to open the full web interface.</p>
+  <p class="sub">Enter the access token from <code>fridae-headless --web-url</code> to open the full web interface.</p>
   <form id="f">
     <label for="tok">Access token</label>
     <input id="tok" name="token" type="password" autocomplete="current-password" placeholder="Paste access token…" required autofocus>
@@ -392,6 +432,27 @@ code {{ padding:1px 5px; border-radius:4px; background:var(--panel); border:1px 
 </main>
 <script>
 const $ = (id) => document.getElementById(id), f = $("f"), tok = $("tok"), go = $("go"), err = $("err");
+// Fragments stay out of request targets. Scrub before the first asynchronous operation.
+if (location.pathname === "/web-login") {{
+  (async () => {{
+    const token = location.hash.slice(1);
+    history.replaceState(null, "", "/");
+    go.disabled = true;
+    try {{
+      if (/^[a-f0-9]{{64}}$/.test(token)) {{
+        const r = await fetch("/api/web-redeem", {{
+          method: "POST", redirect: "error", cache: "no-store",
+          headers: {{ "Content-Type": "application/json", "X-Fridae-Web": "1" }},
+          body: JSON.stringify({{ token }})
+        }});
+        if (r.ok && (await r.json()).ok) return location.replace("/");
+      }}
+    }} catch {{}}
+    err.textContent = "This sign-in link is invalid or expired. Request a fresh link or enter your access token.";
+    err.hidden = false;
+    go.disabled = false;
+  }})();
+}}
 f.addEventListener("submit", async (e) => {{
   e.preventDefault();
   const v = tok.value.trim(); if (!v) return;
@@ -534,4 +595,97 @@ mod tests {
         assert!(html.contains("&lt;b&gt;bad&lt;/b&gt;"));
         assert!(html.contains("/api/web-auth"));
     }
+}
+
+#[test]
+fn single_use_login_grants() {
+    let grants = LoginGrants::default();
+    let now = std::time::Instant::now();
+    let first = grants.issue(now, 300).unwrap();
+    for _ in 0..4 { assert!(grants.issue(now, 300).is_some()); }
+    assert!(grants.issue(now, 300).is_none());
+    assert!(!grants.consume("invalid", now));
+    std::thread::scope(|scope| {
+        let attempts: Vec<_> = (0..8).map(|_| scope.spawn(|| grants.consume(&first, now))).collect();
+        assert_eq!(attempts.into_iter().map(|t| t.join().unwrap() as usize).sum::<usize>(), 1);
+    });
+    let last = grants.issue(now, 60).unwrap();
+    assert!(!grants.consume(&last, now + std::time::Duration::from_secs(60)));
+    assert!(grants.issue(now + std::time::Duration::from_secs(300), 300).is_some());
+}
+
+pub fn fresh_secret() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| "Could not generate a login secret.")?;
+    Ok(crate::paths::hex(&bytes))
+}
+
+type Grant = (String, std::time::Instant);
+
+#[derive(Default)]
+pub(crate) struct LoginGrants(RwLock<Vec<Grant>>);
+
+impl LoginGrants {
+    pub(crate) fn digest(secret: &str) -> String {
+        use sha2::Digest;
+        crate::paths::hex(&sha2::Sha256::digest(secret.as_bytes()))
+    }
+
+    #[cfg(test)]
+    fn issue(&self, now: std::time::Instant, seconds: u64) -> Option<String> {
+        let secret = fresh_secret().ok()?;
+        self.register(&Self::digest(&secret), now, seconds).ok()?;
+        Some(secret)
+    }
+
+    fn register(&self, digest: &str, now: std::time::Instant, seconds: u64) -> Result {
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Invalid login request.".into());
+        }
+        let mut grants = write_lock(&self.0);
+        grants.retain(|(_, until)| *until > now);
+        if grants.len() >= 5 || grants.iter().any(|(hash, _)| hash == digest) {
+            return Err("Link unavailable. Wait for an outstanding link to expire.".into());
+        }
+        grants.push((digest.to_owned(), now + std::time::Duration::from_secs(seconds.clamp(60, 900))));
+        Ok(())
+    }
+
+    fn consume(&self, secret: &str, now: std::time::Instant) -> bool {
+        if secret.len() != 64 { return false; }
+        let digest = Self::digest(secret);
+        let mut grants = write_lock(&self.0);
+        grants.retain(|(_, until)| *until > now);
+        let Some(index) = grants.iter().position(|(hash, _)| *hash == digest) else { return false; };
+        grants.swap_remove(index);
+        true
+    }
+}
+
+
+
+#[test]
+fn startup_banner_contains_no_credentials() {
+    for host in ["127.0.0.1", "0.0.0.0"] {
+        let banner = banner_lines(host.parse().unwrap(), 9999, &[]);
+        assert!(banner.contains("127.0.0.1:9999"));
+        assert!(!banner.contains("?t=") && !banner.contains('#'));
+    }
+}
+
+#[test]
+fn private_link_issuance() {
+    let ws = WebState::new("127.0.0.1".parse().unwrap(), 1234, String::new(), vec!["login.example".into()]);
+    assert!(ws.link_origin("https://login.example").is_ok());
+    for bad in ["http://login.example", "https://unexpected.example", "https://login.example@evil", "https://login.example/path"] {
+        assert!(ws.link_origin(bad).is_err());
+    }
+    assert!(ws.link_origin("http://127.0.0.1:1234").is_ok());
+    let secret = fresh_secret().unwrap();
+    let digest = LoginGrants::digest(&secret);
+    assert!(ws.register_grant(&digest).is_ok());
+    assert!(ws.register_grant(&digest).is_err());
+    assert!(!ws.redeem_grant(&digest));
+    assert!(ws.redeem_grant(&secret));
+    assert!(!ws.redeem_grant(&secret));
 }
