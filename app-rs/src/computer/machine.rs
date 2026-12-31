@@ -68,8 +68,12 @@ fn lay_out() -> Result<PathBuf> {
 
 fn build() -> Result {
     let dir = lay_out()?;
-    run(&["build", "--quiet", "--tag", &image(), &dir.shown()], None, secs(1800)).map(|_| ())
-        .map_err(|e| format!("The computer could not be set up: {e}"))
+    run(&["build", "--quiet", "--tag", &image(), &dir.shown()], None, secs(1800))
+        .map_err(|e| format!("The computer could not be set up: {e}"))?;
+    // those of earlier versions go. (Not by force: one that a machine still stands on stays until that machine is made anew)
+    let had = run(&["images", "fridae-computer", "--format", "{{.Repository}}:{{.Tag}}"], None, secs(20)).unwrap_or_default();
+    for old in had.lines().map(str::trim).filter(|t| *t != image() && !t.contains('<')) { let _ = run(&["image", "rm", old], None, secs(30)); }
+    Ok(())
 }
 
 /// The image is here, or is being made. Somebody cleaning up Docker's unused images takes it away, and then it is made anew.

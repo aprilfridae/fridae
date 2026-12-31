@@ -31,7 +31,6 @@ fn schema() -> Value {
         ("to_y", prop_int(0, Some(799), "")),
         ("view", prop_str_max(32, "The picture x and y are from.")),
         ("button", prop_enum(&["left", "right", "middle"], "click at x and y.")),
-        ("show", prop_bool("look: also returns the words that show this picture to the user in your reply.")),
         ("n", prop_int(1, Some(100), "tab, close_tab: which.")),
         ("from", prop_int(0, None, "read: the line to go on from.")),
         ("seconds", prop_int(1, Some(40), "wait.")),
@@ -45,7 +44,7 @@ fn schema() -> Value {
 
 fn labels(args: &Object) -> (crate::app_mcp::Labels, crate::app_mcp::Summary) {
     match args.text("action") {
-        "sign_in" => words("Sign in", "Signing in", "Signed in", "on its computer", "Signed in", "time", "times"),
+        "sign_in" => words("Use", "Using", "Used", "a saved login", "Used a saved login", "time", "times"),
         "ask_sign_in" => words("Ask", "Asking", "Asked", "you to sign in on its computer", "Asked for a sign-in", "time", "times"),
         "look" => words("Look at", "Looking at", "Looked at", "its screen", "Looked at its screen", "time", "times"),
         "open" => words("Open", "Opening", "Opened", "a website", "Opened", "website", "websites"),
@@ -79,7 +78,7 @@ fn act_of(args: &Object, action: &str) -> Result<Act, Failure> {
         "tab" | "close_tab" => Act::Tab { n: opt_int(args, "n", 1, 100)?.ok_or_else(|| invalid("Give the tab's number, `n`."))? as usize, close: action == "close_tab" },
         "wait" => Act::Wait { text: text(args, "text").map(str::to_string), secs: opt_int(args, "seconds", 1, 40)?.unwrap_or(10) as u64 },
         "answer" => Act::Answer { yes: opt_bool(args, "yes")?.ok_or_else(|| invalid("Give `yes`: true or false."))?, text: text(args, "text").map(str::to_string) },
-        "look" => Act::Look { show: opt_bool(args, "show")? == Some(true) },
+        "look" => Act::Look,
         "app" => Act::App { terminal: match text(args, "app") { Some("terminal") => true, Some("editor") => false, _ => return Err(invalid("Which `app`: editor or terminal?")) } },
         "logins" => Act::Logins,
         "sign_in" => Act::SignIn { login: text(args, "login").map(str::to_string), submit: opt_bool(args, "submit")? != Some(false) },

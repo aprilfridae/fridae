@@ -23,8 +23,7 @@ pub(crate) enum Act {
     Tab { n: usize, close: bool },
     Wait { text: Option<String>, secs: u64 },
     Answer { yes: bool, text: Option<String> },
-    /// `show`: kept as a file too, for the Bot to put in its reply
-    Look { show: bool },
+    Look,
     App { terminal: bool },
     Logins,
     SignIn { login: Option<String>, submit: bool },
@@ -43,11 +42,16 @@ fn page_text(lines: &[String], from: usize, most: usize) -> (String, Option<usiz
     (out, (at < lines.len()).then_some(at))
 }
 
+/// How many of these pictures stay: one that a reply shows was copied from here into the chat.
+const PICTURES: usize = 100;
+
 /// Among the pictures a reply may show (`attach::pictures_in`), as the words that show it.
 fn keep_picture(jpeg: &[u8]) -> Result<String> {
     let dir = paths::work("shots");
     let at = dir.join(format!("computer-{}-{}.jpg", paths::stamp(), rc::random_hex(3)));
     fs::create_dir_all(&dir).and_then(|()| fs::write(&at, jpeg)).map_err(|e| format!("The picture couldn't be kept: {e}"))?;
+    let mut all: Vec<PathBuf> = fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.shown().starts_with("computer-"))).collect();
+    if all.len() > PICTURES { all.sort(); for old in &all[..all.len() - PICTURES] { let _ = fs::remove_file(old); } }
     Ok(format!("![My screen](<{}>)", at.shown()))
 }
 
@@ -98,7 +102,7 @@ impl Computer {
         let _step = self.step(chat, stop)?;
         let b = self.browser()?;
         let touched = mem::take(&mut lock(&self.gate).touched);
-        if touched && !matches!(act, Act::Read { .. } | Act::Look { .. } | Act::Open { .. } | Act::Wait { .. }) {
+        if touched && !matches!(act, Act::Read { .. } | Act::Look | Act::Open { .. } | Act::Wait { .. }) {
             let mut out = self.page(&b, chat, 0, AFTER_MOST)?;
             out["note"] = json!("Not done: the user used the computer in the meantime, so the page may be another one. This is how it is now. Decide again.");
             return Ok((out, None));
@@ -106,7 +110,7 @@ impl Computer {
         let mut note = None;
         let mut most = AFTER_MOST;
         let mut from = 0;
-        let (mut see, mut show) = (false, false);
+        let mut see = false;
         let mut said = |s: Said| if let Said::No(why) = s { note = Some(format!("Not done: {why}.")); };
         match act {
             Act::Open { url, new_tab } => {
@@ -151,7 +155,7 @@ impl Computer {
                 None => { let end = Instant::now() + secs(most); while Instant::now() < end && !stop() { sleep(millis(200)); } }
             },
             Act::Answer { yes, text } => { b.answer(yes, text.as_deref())?; b.settle(secs(6)); }
-            Act::Look { show: s } => { (see, show) = (true, s); }
+            Act::Look => see = true,
             Act::ClickAt { x, y, view, button, twice } => {
                 self.seen(&view)?;
                 self.by_hand.set(true);
@@ -176,8 +180,8 @@ impl Computer {
             }
             Act::SignIn { login, submit } => {
                 self.by_hand.set(false);
-                let done = self.sign_in_with(&b, chat, login.as_deref(), submit)?;
-                note = Some(done);
+                // (that no login is saved is something to go on from, not a step that broke)
+                note = Some(self.sign_in_with(&b, chat, login.as_deref(), submit).unwrap_or_else(|why| format!("Not signed in. {why}")));
             }
             Act::Logins => {}
         }
@@ -188,7 +192,8 @@ impl Computer {
             (out["title"], out["url"]) = (json!(self.hide(title)), json!(self.hide(url)));
             if let Some(d) = b.dialog() { out["question"] = json!({"kind": d.kind, "says": self.hide(d.message)}); }
             let shot = self.screen.shot()?;
-            if show { out["show"] = json!(format!("To show the user this picture, put this in your reply as it is: {}", keep_picture(&shot)?)); }
+            // (said each time: a Bot that has to ask for it first tells the user it can't show anything)
+            if let Ok(words) = keep_picture(&shot) { out["show"] = json!(format!("To show the user this picture, put this in your reply as it is: {words}")); }
             picture = Some(shot);
             let view = rc::random_hex(4);
             out["view"] = json!(view);
