@@ -24,3 +24,20 @@ test("reject untrusted origins before delivery", async () => {
     await assert.rejects(createLogin(webcrypto as Crypto, async () => ({ ok: true, origin })));
   }
 });
+
+test("paired sign-in explains missing configuration and server limits without leaking responses", async () => {
+  for (const [response, expected] of [
+    [{ ok: true, origin: "http://127.0.0.1:47528" }, /FRIDAE_WEB_LOGIN_ORIGIN/],
+    [{ error: "Too many link requests. Try again in a minute." }, /minute/],
+    [{ error: "Link unavailable. Wait for an outstanding link to expire." }, /expire/],
+    [{ error: "offline" }, /offline/],
+  ] as const) {
+    await assert.rejects(createLogin(webcrypto as Crypto, async () => response), expected);
+  }
+});
+
+test("paired sign-in accepts configured LAN origins", async () => {
+  const origin = "http://10.0.1.8:47528";
+  const link = await createLogin(webcrypto as Crypto, async () => ({ ok: true, origin }));
+  assert.ok(new URL(link).origin === origin);
+});

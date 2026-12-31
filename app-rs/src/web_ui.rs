@@ -242,6 +242,18 @@ impl WebState {
         self.grants.register(digest, std::time::Instant::now(), grant_minutes() * 60)
     }
 
+    pub fn paired_grant(&self, digest: &str, configured: &str) -> Result<String> {
+        let origin = self.link_origin(configured)?;
+        let authority = origin.split_once("://").map_or("", |(_, host)| host);
+        let host = parse_host_header(authority).unwrap_or("");
+        if host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+            || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified()) {
+            return Err("Set FRIDAE_WEB_LOGIN_ORIGIN to an allowed HTTPS origin or trusted private IP with port.".into());
+        }
+        self.register_grant(digest)?;
+        Ok(origin)
+    }
+
     pub fn grant_origin(&self, digest: &str) -> Result<String> {
         let origin = self.link_origin(&std::env::var("FRIDAE_WEB_LOGIN_ORIGIN").unwrap_or_default())?;
         self.register_grant(digest)?;
@@ -796,4 +808,14 @@ fn private_link_issuance() {
     assert!(!ws.redeem_grant(&digest));
     assert!(ws.redeem_grant(&secret));
     assert!(!ws.redeem_grant(&secret));
+}
+
+#[test]
+fn missing_paired_origin_never_spends_a_web_grant() {
+    let ws = WebState::new("10.0.1.8".parse().unwrap(), 47528, String::new(), vec![]);
+    let digest = LoginGrants::digest(&fresh_secret().unwrap());
+    for addr in ["", "http://localhost:47528", "http://127.0.0.1:47528", "http://[::1]:47528"] {
+        assert!(ws.paired_grant(&digest, addr).unwrap_err().contains("FRIDAE_WEB_LOGIN_ORIGIN"));
+    }
+    assert!(ws.paired_grant(&digest, "http://10.0.1.8:47528").is_ok());
 }
