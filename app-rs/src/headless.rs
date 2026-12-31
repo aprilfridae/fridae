@@ -184,6 +184,62 @@ pub fn pair_main() -> i32 {
     })
 }
 
+const LOGIN_REQUEST: &str = "web-login-request";
+const LOGIN_ANSWER: &str = "web-login-answer";
+
+/// Only the digest crosses private IPC. Never print the secret, even on success.
+pub fn web_login_main(args: &[String]) -> i32 {
+    let [output] = args else {
+        eprintln!("Usage: fridae-headless --web-login <new-private-file>");
+        return 1;
+    };
+    match save_login_link(Path::new(output), &paths::private_dir(), &rc::dir()) {
+        Ok(()) => { println!("Single-use link saved privately."); 0 }
+        Err(e) => { eprintln!("{e}"); 1 }
+    }
+}
+
+fn save_login_link(path: &Path, lock_dir: &Path, dir: &Path) -> Result {
+    if path.try_exists().str_err()? { return Err("Choose a new output file.".into()); }
+    let secret = crate::web_ui::fresh_secret()?;
+    let digest = crate::web_ui::LoginGrants::digest(&secret);
+    let response = rc::ipc_ask_nonce(lock_dir, dir, LOGIN_REQUEST, LOGIN_ANSWER, secs(5), digest)?;
+    let origin = response.str("origin").ok_or("No web login address available.")?;
+    rc::write_private_new(path, format!("{origin}/web-login#{secret}").as_bytes()).str_err()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn web_login_private_file_roundtrip() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = paths::test_dir("web-login-private").join(rc::random_hex(8));
+    let guard = Lock::take(&dir).unwrap();
+    let path = dir.join("login");
+    let ws = crate::web_ui::WebState::new("127.0.0.1".parse().unwrap(), 1234, String::new(), vec![]);
+    thread::scope(|scope| {
+        let writer = scope.spawn(|| save_login_link(&path, &dir, &dir));
+        let deadline = Instant::now() + secs(5);
+        while !rc::ipc_answer_nonce(&dir, LOGIN_REQUEST, LOGIN_ANSWER, |digest| {
+            ws.register_grant(digest)?;
+            Ok(json!({"origin": ws.base_url(None).trim_end_matches('/')}))
+        }) {
+            assert!(Instant::now() < deadline);
+            sleep(millis(10));
+        }
+        writer.join().unwrap().unwrap();
+    });
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    let saved = fs::read_to_string(&path).unwrap();
+    let secret = saved.split_once('#').unwrap().1;
+    assert!(ws.redeem_grant(secret));
+    assert!(!ws.redeem_grant(secret));
+    assert!(save_login_link(&path, &dir, &dir).is_err());
+    assert!(fs::read_to_string(&path).unwrap() == saved);
+    assert!(!dir.join(LOGIN_REQUEST).exists() && !dir.join(LOGIN_ANSWER).exists());
+    drop(guard);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// `--web-url` (headless Linux): print the running server's local web UI address and sign-in link.
 pub fn web_url_main() -> i32 {
     run_ipc_cmd(crate::web_ui::ask_web_url(&paths::private_dir(), &rc::dir(), secs(5)), |v| {
@@ -246,6 +302,10 @@ fn spawn_ipc_loop(web_for_ipc: Option<Arc<crate::web_ui::WebState>>) {
                 println!("A new pairing code was asked for with --pair.");
             }
             if crate::web_ui::ENABLED_ON_THIS_BUILD {
+                rc::ipc_answer_nonce(&dir, LOGIN_REQUEST, LOGIN_ANSWER, |digest| {
+                    let ws = web_for_ipc.as_ref().ok_or("Local web UI is turned off (--no-web).")?;
+                    Ok(json!({"origin": ws.grant_origin(digest)?}))
+                });
                 crate::web_ui::answer_web_request(&dir, || match &web_for_ipc {
                     Some(ws) => {
                         let host_override = ws.bind_host.is_unspecified().then(|| addresses().into_iter().next()).flatten();
@@ -313,7 +373,7 @@ pub fn run(version: &str, args: &[String]) -> i32 {
     let code = (paired == 0).then(crate::remote_host::fresh_code).flatten();
     print!("{}", banner(version, me.str("name").unwrap_or("this computer"), &addrs, port, paired, code.as_ref()));
     if let Some(ws) = &web_state {
-        print!("{}", crate::web_ui::banner_lines(ws.bind_host, ws.port, &addrs, &ws.access_token));
+        print!("{}", crate::web_ui::banner_lines(ws.bind_host, ws.port, &addrs));
     }
     let _ = io::stdout().flush();
     spawn_ipc_loop(web_state);

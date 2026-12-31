@@ -90,3 +90,5 @@
   .pair-grow { transition: none; }
   .pair-dots i { animation: none; opacity: .6; }
 }
+.login-action { display: grid; justify-items: end; gap: 4px; }
+.login-action small { max-width: 170px; font-size: 12px; color: var(--dim); }

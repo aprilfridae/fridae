@@ -58,7 +58,8 @@ fn the_door_speaks_mcp_for_the_projects_it_manages() {
     assert_eq!(door::answer_for_test(S, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).0, 202);
     let names = || ask("tools/list", json!({}))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     let all = names();
-    assert!(all.len() == 2 + 23 + 16 && all.iter().any(|x| x == "manager_combine") && all[0] == "fridae_inbox", "{all:?}");
+    assert_eq!(at_door("fridae_web_login", json!({}))["result"]["isError"], true);
+    assert!(all.len() == 3 + 23 + 16 && all.iter().any(|x| x == "fridae_web_login") && all.iter().any(|x| x == "manager_combine") && all[0] == "fridae_inbox", "{all:?}");
     r.by_bot();
     assert_eq!(names(), all, "always the same list: it may be kept by the other side");
     let mine = crate::app_mcp::project_id(&r.project);
@@ -2154,4 +2155,20 @@ fn server_cli_quiet_tools_need_progress_or_a_waiting_answer() {
     assert!(noise.err().is_some_and(|e| e.contains("Delivery uncertain")), "noise extended the turn");
     assert_eq!(tool.heard("session/prompt").len(), 4, "never replay after a timeout");
     manager::remove_one(&m.seat());
+}
+
+#[test]
+fn web_login_bot_offer_is_credential_free() {
+    let _s = serial();
+    let _bot = connected(200);
+    change(|all| all.services[0].tasks_only = false);
+    let result = at_door("fridae_web_login", json!({}));
+    if crate::web_ui::ENABLED_ON_THIS_BUILD {
+        assert_eq!(result["result"]["structuredContent"], json!({"ok": true}));
+        let card = door::login_offer();
+        assert!(card["login"] == true && card.text("req").starts_with("login-"));
+        assert!(!card.to_string().contains('#') && card.get("token").is_none());
+    } else {
+        assert_eq!(result["result"]["isError"], true);
+    }
 }

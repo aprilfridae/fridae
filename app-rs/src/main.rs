@@ -266,6 +266,9 @@ fn main() {
     if args.iter().any(|a| a == "--pair") {
         process::exit(headless::pair_main());
     }
+    if web_ui::ENABLED_ON_THIS_BUILD && args.get(1).is_some_and(|a| a == "--web-login") {
+        process::exit(headless::web_login_main(&args[2..]));
+    }
     if web_ui::ENABLED_ON_THIS_BUILD && args.iter().any(|a| a == "--web-url") {
         process::exit(headless::web_url_main());
     }
