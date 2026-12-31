@@ -15,6 +15,7 @@ html.console.desk .side > .mark .sky { bottom: -22px; }
 .cn-bots .gb-all { padding-bottom: 8px; }
 .cn-bots > .st-note { padding: 10px 0; }
 .console #sd .sr code { font: 12px/1.4 var(--mono); color: var(--text); }
+.cn-link { width: 100%; max-width: 520px; font-family: var(--mono); font-size: 12px; }
 .cn-notes { max-height: 320px; overflow: auto; font-size: 13px; }
 
 /* the log: one line of the server's is one row, its time beside it where there is room */

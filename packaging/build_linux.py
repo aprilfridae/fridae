@@ -133,6 +133,8 @@ HEADLESS_README = """Fridae for a server: no window, with a built-in local web U
   ./fridae-headless --unpair-all         forget every paired computer (while it is stopped)
 
 Local website (browser):
+  Its address opens the server's own page: status, restart, log, storage, AI sign-ins, Bots and routines, plugins, paired
+  computers and who is signed in. The app itself is beside it, at /chat.
   By default, the web UI listens on 127.0.0.1:47528. For a remote server, first forward it over SSH:
     ssh -L 47528:127.0.0.1:47528 <user>@<server>
   Open the link saved by --web-login privately, then remove the file. Never send it through logs or chat.

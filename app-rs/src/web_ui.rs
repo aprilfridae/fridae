@@ -239,9 +239,7 @@ impl WebState {
 
     pub fn register_grant(&self, digest: &str) -> Result {
         if self.issuance.record("login") { return Err("Too many link requests. Try again in a minute.".into()); }
-        let minutes = std::env::var("FRIDAE_WEB_LOGIN_MINUTES").ok()
-            .and_then(|v| v.parse::<u64>().ok()).unwrap_or(5).clamp(1, 15);
-        self.grants.register(digest, std::time::Instant::now(), minutes * 60)
+        self.grants.register(digest, std::time::Instant::now(), grant_minutes() * 60)
     }
 
     pub fn grant_origin(&self, digest: &str) -> Result<String> {
@@ -717,6 +715,11 @@ fn single_use_login_grants() {
     let last = grants.issue(now, 60).unwrap();
     assert!(!grants.consume(&last, now + std::time::Duration::from_secs(60)));
     assert!(grants.issue(now + std::time::Duration::from_secs(300), 300).is_some());
+}
+
+/// How long a sign-in link lasts.
+pub fn grant_minutes() -> u64 {
+    std::env::var("FRIDAE_WEB_LOGIN_MINUTES").ok().and_then(|v| v.parse().ok()).unwrap_or(5).clamp(1, 15)
 }
 
 pub fn fresh_secret() -> Result<String> {

@@ -1691,10 +1691,18 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
     }
     if allowed {
         // The paired transport injects the device identity on the internal listener only.
-        // A web session may neither issue a grant nor forward issuance to a second server.
-        if web.is_some() && (path == "/api/web-grant" ||
-            crate::remote_client::split_m(&path).is_some_and(|(_, target)| target == "/api/web-grant")) {
+        // A signed-in browser makes a link for this server, on its Sign-in page: with the same proof as anything else it
+        // changes, under the same limits, and to the address it is at itself. It never forwards that to a second server.
+        if web.is_some() && crate::remote_client::split_m(&path).is_some_and(|(_, target)| target == "/api/web-grant") {
             let _ = req.respond(with_web_headers(forbidden()));
+            return;
+        }
+        if path == "/api/web-grant" && let Some(ws) = web {
+            let made = if *req.method() != Method::Post { forbidden() } else {
+                let body = body_json(&mut req, 1024);
+                send_json(ws.register_grant(body.text("digest")).map_or_else(err_json, |()| json!({"ok": true, "minutes": crate::web_ui::grant_minutes()})))
+            };
+            let _ = req.respond(with_web_headers(made));
             return;
         }
         if path == "/api/web-grant" {
@@ -2419,15 +2427,22 @@ mod tests {
         assert!(ws.valid_session(crate::web_ui::cookie_value_str(cookie, crate::web_ui::COOKIE_NAME).unwrap()));
         assert_eq!(redeem(&base).status().as_u16(), 401);
 
-        // Even a signed-in browser cannot mint a link locally or through another paired computer.
-        for route in ["/api/web-grant", "/m/device/api/web-grant"] {
-            let r = agent.post(format!("{base}{route}"))
-                .header("Cookie", cookie.split(';').next().unwrap())
-                .header("X-Fridae-Web", "1").header("Origin", &base)
-                .header("X-Remote-Device", "forged")
-                .send("{}").unwrap();
-            assert_eq!(r.status().as_u16(), 403);
-        }
+        // A signed-in browser makes a link for this server only, never through another paired computer, and nobody does who
+        // is not signed in or comes from another site. Only the digest crosses, and the link opens once.
+        let made = crate::web_ui::fresh_secret().unwrap();
+        let mint = |route: &str, cookie: &str, origin: &str| {
+            let r = agent.post(format!("{base}{route}")).header("Cookie", cookie).header("X-Fridae-Web", "1").header("Origin", origin)
+                .header("X-Remote-Device", "forged").send(json!({"digest": crate::web_ui::LoginGrants::digest(&made)}).to_string()).unwrap();
+            (r.status().as_u16(), r.into_body().read_to_string().unwrap())
+        };
+        let mine = cookie.split(';').next().unwrap();
+        assert_eq!(mint("/m/device/api/web-grant", mine, &base).0, 403);
+        assert_eq!(mint("/api/web-grant", mine, "https://evil.example").0, 403);
+        assert_eq!(mint("/api/web-grant", "fridae_web_session=nobody", &base).0, 401);
+        assert!(!ws.redeem_grant(&made), "none of those made one");
+        let (code, said) = mint("/api/web-grant", mine, &base);
+        assert!(code == 200 && said.contains("\"minutes\":") && !said.contains(&made), "{code} {said}");
+        assert!(ws.redeem_grant(&made) && !ws.redeem_grant(&made));
 
         // 2. Unauthenticated GET /api/status, GET /app.js, and POST /app.js all return 401 with web_auth_required
         let r_api = agent.get(&format!("{base}/api/status")).call().unwrap();
@@ -2460,8 +2475,10 @@ mod tests {
         assert_eq!((r_home.status().as_u16(), r_home.headers().get("location").and_then(|v| v.to_str().ok())), (302, Some("/console")));
         for page in ["/console", "/chat"] {
             let shown = agent.get(&format!("{base}{page}")).header("Cookie", &cookie_pair).call().unwrap();
-            assert_eq!((shown.status().as_u16(), shown.headers().get("x-frame-options").and_then(|v| v.to_str().ok())), (200, Some("DENY")), "{page}");
-            assert!(shown.into_body().read_to_string().unwrap().contains("id=\"sd\""), "{page}");
+            // (the page's own files are not beside a test program: it is looked for, not asked to sign in)
+            let found = crate::ui_sync::resolve_file("index.html").is_file();
+            assert_eq!((shown.status().as_u16(), shown.headers().get("x-frame-options").and_then(|v| v.to_str().ok())), (if found { 200 } else { 404 }, Some("DENY")), "{page}");
+            assert!(!shown.into_body().read_to_string().unwrap().contains("Sign in to this server"), "{page}");
             let asked = agent.get(&format!("{base}{page}")).call().unwrap();
             assert_eq!(asked.status().as_u16(), 200);
             assert!(asked.into_body().read_to_string().unwrap().contains("Sign in to this server"), "{page}");

@@ -1,9 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { accounts } from "../src/console/accounts";
 import { book, find } from "../src/console/book";
 import type { Routine, Work } from "../src/console/data";
 import { askedAt, toChat } from "../src/console/leave";
+import { makeLink, sha256 } from "../src/console/loginLink";
 import { logText } from "../src/console/Logs";
 import { updateWords } from "../src/console/Updates";
 import { failed, routineWords, runsFor, stopWords, workWords } from "../src/console/words";
@@ -104,6 +106,21 @@ test("a newer version is told, never offered to install", () => {
   assert.equal(updateWords({ status: "current" }, "3.0.41").newer, false);
   assert.equal(updateWords(undefined, "3.0.41").short, "3.0.41");
   assert.match(updateWords({ status: "error", error: "offline" }, "").long, /offline/);
+});
+
+test("a sign-in link is made here and only its digest is sent, also over plain http", async () => {
+  for (const text of ["", "abc", "x".repeat(55), "x".repeat(56), "x".repeat(64), "ä€😀".repeat(40)]) assert.equal(sha256(text), createHash("sha256").update(text).digest("hex"));
+  const sent: any[] = [], was = globalThis.fetch;
+  (globalThis as any).fetch = async (url: string, o: any) => { sent.push([url, o.body]); return { status: 200, json: async () => ({ ok: true, minutes: 5 }) }; };
+  try {
+    const r: any = await makeLink("http://192.0.2.10:47528"), secret = r.link.split("#")[1];
+    assert.match(r.link, /^http:\/\/192\.0\.2\.10:47528\/web-login#[0-9a-f]{64}$/);
+    assert.equal(r.minutes, 5);
+    assert.deepEqual(sent, [["/api/web-grant", JSON.stringify({ digest: createHash("sha256").update(secret).digest("hex") })]]);
+    assert.notEqual(((await makeLink("http://192.0.2.10:47528")) as any).link, r.link);
+    (globalThis as any).fetch = async () => ({ status: 200, json: async () => ({ ok: false, error: "Too many." }) });
+    assert.deepEqual(await makeLink("x"), { error: "Too many." });
+  } finally { globalThis.fetch = was; }
 });
 
 test("the copied log has each line's time", () => {

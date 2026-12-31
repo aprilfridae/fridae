@@ -1,13 +1,33 @@
 /* The server's page, Sign-in: who may open this page, and from where. */
 import { useState } from "preact/hooks";
 import { api } from "../api";
+import { copyText } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { CopyBtn, Press } from "../ui/controls";
 import { server } from "./data";
+import { makeLink } from "./loginLink";
 import { plural } from "./words";
 
 const COMMAND = "fridae-headless --web-url";
+
+/** A link that signs another browser in, once: copied, and only shown when it can't be. */
+function Link() {
+  const [said, setSaid] = useState(""), [shown, setShown] = useState("");
+  const make = async () => {
+    setSaid(""); setShown("");
+    const r = await makeLink();
+    if ("error" in r) { setSaid(r.error); return; }
+    const copied = await copyText(r.link);
+    setSaid(`${copied ? "Copied." : "Copy it from here."} It works once, within ${plural(r.minutes, "minute")}.`);
+    if (!copied) setShown(r.link);
+  };
+  return <SettingsRow id="cn-link" title="Sign-in link" desc="Signs in one more browser, such as your phone's, without the token. Whoever opens it first is signed in, so send it only to yourself."
+    ctl={<Press cls="pill sm main" id="cn-make-link" onPress={make}>Copy a sign-in link</Press>}>
+    {said && <p class="sr-status" role="status">{said}</p>}
+    {shown && <input class="field cn-link" readOnly aria-label="Sign-in link" value={shown} onFocus={(e) => e.currentTarget.select()} />}
+  </SettingsRow>;
+}
 
 export function Access() {
   const web = server.use()?.web, [ask, setAsk] = useState(false), [said, setSaid] = useState("");
@@ -30,6 +50,7 @@ export function Access() {
       </SettingsRow>
     </Group>
     <Group id="cn-way-in" title="Signing in">
+      <Link />
       <SettingsRow id="cn-token" title="Access token" desc={<>Run <code>{COMMAND}</code> on the server. It prints the address, a sign-in link and the token, which is new each time the server starts.</>} ctl={<CopyBtn text={COMMAND} label="Copy command" />} />
       {web && <SettingsRow id="cn-listens" title="Reached from" desc={web.listens === "network" ? `Every network this server is on, port ${web.port}.` : web.listens === "here" ? `This server itself only, port ${web.port}. From elsewhere it takes an SSH tunnel.` : `One network address, port ${web.port}.`}
         more={<><p>{web.urls.join(", ")}{web.hosts.length ? `. Also as ${web.hosts.join(", ")}` : ""}</p><p>FRIDAE_WEB_HOST, FRIDAE_WEB_PORT and FRIDAE_WEB_ALLOWED_HOSTS in the server's service set this, from its next start.</p></>} />}

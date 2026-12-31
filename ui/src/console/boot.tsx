@@ -79,9 +79,8 @@ async function listen() {
   };
   for (;;) {
     try { if ((await streamSse("/api/events/stream?after=" + after, hear)) === "unsupported") hear(await api("/api/events?after=" + after)); } catch {}
-    // the stream ended: the server stopped, or the way to it broke
-    await loadServer();
-    await new Promise((ok) => setTimeout(ok, 1200));
+    // the stream ended: the server stopped, or the way to it broke. It is asked until it answers
+    do await new Promise((ok) => setTimeout(ok, 700)); while (!(await loadServer()));
   }
 }
 

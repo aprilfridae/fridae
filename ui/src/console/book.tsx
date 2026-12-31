@@ -44,7 +44,7 @@ const OWN: Entries = {
   logs: [["cn-log", "Server log", "logs journal output problems"], ["cn-errors", "Errors", "failed problems diagnostics"]],
   bots: [["cn-routines", "Routines", "schedule cron jobs run now webhook every day"]],
   computers: [["set-computers", "Paired computers", "devices desktop laptop remove"], ["set-remote-pair", "Pairing code", "pair connect new computer"]],
-  access: [["set-web-signout", "Sign out", "browser session lock"], ["cn-everywhere", "Sign out everywhere", "browsers sessions revoke"], ["cn-token", "Access token", "login link password way in"], ["cn-listens", "Reached from", "network port host lan tailscale"]],
+  access: [["cn-link", "Sign-in link", "login one time phone another browser"], ["set-web-signout", "Sign out", "browser session lock"], ["cn-everywhere", "Sign out everywhere", "browsers sessions revoke"], ["cn-token", "Access token", "login link password way in"], ["cn-listens", "Reached from", "network port host lan tailscale"]],
 };
 const here = new Set(book.nav.flatMap((g) => g.pages.map((p) => p.id)));
 const ALL: Entries = {};

@@ -15,22 +15,24 @@ export const server = cell<Server | null>(null);
 export const line = cell<"" | "restarting" | "gone">("");
 
 let asked = 0, misses = 0;
-export async function loadServer() {
+/** Asks the server how it is; false when it did not answer. */
+export async function loadServer(): Promise<boolean> {
   const mine = ++asked;
   let r: any = null;
   try { r = await api("/api/console"); } catch {}
-  if (mine !== asked) return;
+  if (mine !== asked) return !!r?.ok;
   if (!r?.ok) {
     // (one missed answer is nothing to speak of)
     if (++misses > 1 && line.get() === "") line.set("gone");
-    return;
+    return false;
   }
   misses = 0;
   const was = server.get();
   // it started again: another version of this page may have come with it, and it knows nothing this page was told
-  if (was && was.started_at !== r.started_at) { location.reload(); return; }
+  if (was && was.started_at !== r.started_at) { location.reload(); return true; }
   if (line.get() === "gone") line.set("");
   if (JSON.stringify({ ...was, now: 0, cursor: 0 }) !== JSON.stringify({ ...r, now: 0, cursor: 0 })) server.set(r);
+  return true;
 }
 
 export async function restart(when: "idle" | "now" | "cancel"): Promise<string> {
