@@ -497,6 +497,9 @@ pub(crate) fn write_sse_end(w: &mut dyn io::Write) { let _ = w.write_all(b"0\r\n
 fn serve_events_stream(req: Request, url: &str, web_mode: bool) {
     // a page that shows only the latest turns of each chat asks for no more when it has to be told all of them again
     let recent = rc::query_param(url, "recent") == Some("1");
+    // the server's own page shows no chat: what one writes word by word stays here, that it ended or broke is told
+    let news = rc::query_param(url, "news") == Some("1");
+    let mut told = Instant::now();
     let (mut cursor, mut w) = (number(url, "after").unwrap_or(0usize), req.into_writer());
     if write_sse_head(&mut *w, web_mode).is_err() || write_sse_chunk(&mut *w, b": ok\n\n").is_err() { return; }
     let mut chunk = Vec::with_capacity(4096);
@@ -511,6 +514,17 @@ fn serve_events_stream(req: Request, url: &str, web_mode: bool) {
                 evs.extend(more);
             }
             cursor = evs.iter().map(|e| e.id).max().unwrap_or(cursor).max(cursor);
+            if news {
+                evs.retain(|e| e.is_global || e.is_terminal);
+                if evs.is_empty() {
+                    // (a word now and then still, so a page that is gone is noticed)
+                    if told.elapsed() < secs(15) { continue; }
+                    told = Instant::now();
+                    if write_sse_chunk(&mut *w, b": ping\n\n").is_err() { return; }
+                    continue;
+                }
+                told = Instant::now();
+            }
             chunk.clear();
             chunk.extend_from_slice(b"data: {\"events\":[");
             for (i, ev) in evs.iter().enumerate() {

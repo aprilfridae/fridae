@@ -14,9 +14,16 @@ export const server = cell<Server | null>(null);
 /** "": it answers. "restarting": it was asked to start again. "gone": it does not answer. */
 export const line = cell<"" | "restarting" | "gone">("");
 
-let asked = 0, misses = 0;
+let asked = 0, misses = 0, newest = 0;
+let leaving = false;
+/** Load the page again. Once: another reload would only break off the one on its way, and the page would never come. */
+export function loadAgain() { if (!leaving) { leaving = true; location.reload(); } }
+export const isLeaving = () => leaving;
+/** The number of the server's newest event when it was last asked: listening from there misses nothing that is not shown. */
+export const newestEvent = () => newest;
 /** Asks the server how it is; false when it did not answer. */
 export async function loadServer(): Promise<boolean> {
+  if (leaving) return true;
   const mine = ++asked;
   let r: any = null;
   try { r = await api("/api/console"); } catch {}
@@ -26,10 +33,10 @@ export async function loadServer(): Promise<boolean> {
     if (++misses > 1 && line.get() === "") line.set("gone");
     return false;
   }
-  misses = 0;
+  misses = 0; newest = r.cursor || 0;
   const was = server.get();
   // it started again: another version of this page may have come with it, and it knows nothing this page was told
-  if (was && was.started_at !== r.started_at) { location.reload(); return true; }
+  if (was && was.started_at !== r.started_at) { loadAgain(); return true; }
   if (line.get() === "gone") line.set("");
   if (JSON.stringify({ ...was, now: 0, cursor: 0 }) !== JSON.stringify({ ...r, now: 0, cursor: 0 })) server.set(r);
   return true;

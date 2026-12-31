@@ -22,7 +22,7 @@ import { SideHead } from "../sidebar/SideHead";
 import { store, useStore } from "../store";
 import { book, find } from "./book";
 import { views } from "./views";
-import { line, loadRoutines, loadServer, routines, server } from "./data";
+import { isLeaving, line, loadAgain, loadRoutines, loadServer, newestEvent, routines, server } from "./data";
 import { toChat } from "./leave";
 
 async function refresh() {
@@ -59,7 +59,7 @@ const lookSoon = () => { clearTimeout(soon); soon = setTimeout(() => void loadSe
 /** New files of this page are there: taken when nothing is being typed. */
 function reloadSoon() {
   const el = document.activeElement as HTMLInputElement | null;
-  if (el?.matches?.("input, textarea, select") && el.value) setTimeout(reloadSoon, 1500); else location.reload();
+  if (el?.matches?.("input, textarea, select") && el.value) setTimeout(reloadSoon, 1500); else loadAgain();
 }
 const HEARD: Record<string, (e: any) => void> = {
   console: (e) => { if (e.restarting) line.set("restarting"); lookSoon(); },
@@ -71,16 +71,19 @@ const HEARD: Record<string, (e: any) => void> = {
   ui_updated: reloadSoon, busy: lookSoon, done: lookSoon, error: lookSoon, agent_removed: lookSoon,
 };
 async function listen() {
-  let after = server.get()?.cursor ?? 0, boot: string | null = null;
+  let after = newestEvent(), boot: string | null = null;
   const hear = (r: any) => {
-    if (r?.boot && boot && r.boot !== boot) { location.reload(); return; }
+    if (r?.boot && boot && r.boot !== boot) { loadAgain(); return; }
     boot = r?.boot || boot;
     for (const e of r?.events || []) { if (e.id > after) { after = e.id; HEARD[e.kind]?.(e); } }
   };
-  for (;;) {
-    try { if ((await streamSse("/api/events/stream?after=" + after, hear)) === "unsupported") hear(await api("/api/events?after=" + after)); } catch {}
+  while (!isLeaving()) {
+    try { if ((await streamSse("/api/events/stream?news=1&after=" + after, hear)) === "unsupported") hear(await api("/api/events?after=" + after)); } catch {}
     // the stream ended: the server stopped, or the way to it broke. It is asked until it answers
     do await new Promise((ok) => setTimeout(ok, 700)); while (!(await loadServer()));
+    // what was told meanwhile is asked for instead
+    after = Math.max(after, newestEvent());
+    void refresh(); void loadManagers();
   }
 }
 

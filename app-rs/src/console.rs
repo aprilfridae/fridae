@@ -40,7 +40,7 @@ pub fn api_get() -> Value {
 /// What a restart would end: the chats that work, and the projects' scripts that run.
 fn working() -> Vec<Value> {
     let chats = agents::agents().into_iter().filter(|a| a.busy()).map(|a| json!({"kind": "chat", "name": a.name()}));
-    let scripts = project_scripts::list_runs("").into_iter().filter(|r| r.status == "running").map(|r| json!({"kind": "script", "name": r.name}));
+    let scripts = project_scripts::running().into_iter().map(|name| json!({"kind": "script", "name": name}));
     chats.chain(scripts).collect()
 }
 

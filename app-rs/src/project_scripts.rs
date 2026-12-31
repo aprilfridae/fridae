@@ -719,6 +719,10 @@ fn stop_those(which: impl Fn(&ScriptRun) -> bool) {
 
 /// Stop every running script started by this chat (when the chat is deleted).
 pub fn stop_for_chat(chat_id: &str) { stop_runs(chat_id, |_| true); }
+/// The names of those that run now.
+pub fn running() -> Vec<String> {
+    lock_runs().values().map(|run| lock(run)).filter(|r| r.status == "running").map(|r| r.name.clone()).collect()
+}
 /// Stop every running script (when the server starts again: it would know of none of them).
 pub fn stop_all() { stop_those(|_| true); }
 /// Stop every running script of a project (when the project is deleted).

@@ -527,7 +527,7 @@ f.addEventListener("submit", async (e) => {{
   try {{
     const r = await fetch("/api/web-auth", {{ method: "POST", headers: {{ "Content-Type": "application/json", "X-Fridae-Web": "1" }}, body: JSON.stringify({{ token: v }}) }});
     const j = await r.json().catch(() => ({{}}));
-    if (r.ok && j.ok) return location.replace("/");
+    if (r.ok && j.ok) return location.replace(location.pathname === "/chat" ? "/chat" : "/");
     err.textContent = j.error || (r.status === 429 ? "Too many attempts. Wait a minute and try again." : "That token did not match.");
     err.hidden = false; tok.select();
   }} catch {{
