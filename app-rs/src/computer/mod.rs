@@ -103,6 +103,12 @@ pub(crate) fn owner(chat: &str) -> Option<String> {
     manager::job_id_for_notes(chat).map(|id| format!("job/{id}"))
 }
 
+/// The computer that the page shows for a chat. A Bot that a service of the user's answers for uses none itself, but the chats it
+/// hands work to do, and that one is its.
+fn shown_for(chat: &str) -> Option<String> {
+    owner(chat).or_else(|| manager::of_chat(chat).filter(|_| server()).map(|m| format!("bot/{}", m.seat())))
+}
+
 pub(crate) fn of(key: &str) -> Arc<Computer> {
     let mut all = lock(&ALL);
     all.get_or_insert_with(HashMap::new).entry(key.to_string()).or_insert_with(|| {
@@ -284,7 +290,7 @@ const NONE: &str = "This chat's Bot has no computer here.";
 
 /// GET /api/computer?chat=&viewer=
 pub(crate) fn api_get(chat: &str, viewer: &str) -> Value {
-    let Some(key) = owner(chat) else { return json!({"ok": true, "has": false}) };
+    let Some(key) = shown_for(chat) else { return json!({"ok": true, "has": false}) };
     let c = of(&key);
     // (one that was on when fridae itself started again)
     if !c.on.get() && c.machine.running() { c.on.set(true); }
@@ -296,7 +302,7 @@ pub(crate) fn api_all() -> Value {
     let chats = manager::all().into_iter().map(|m| m.chat).chain([crate::master::chat_id()]);
     let on: Vec<String> = if server() { machine::all_on().into_iter().map(|m| m.name).collect() } else { Vec::new() };
     json!({"ok": true, "most": most(), "on": on.len(), "all": chats.filter(|c| !c.is_empty()).filter_map(|chat| {
-        let c = of(&owner(&chat)?);
+        let c = of(&shown_for(&chat)?);
         if !c.on.get() && on.contains(&c.machine.name) { c.on.set(true); }
         let mut s = c.state("");
         s["chat"] = json!(chat);
@@ -307,7 +313,7 @@ pub(crate) fn api_all() -> Value {
 /// GET /api/computer/still?chat=: one small picture of its screen, about now. It keeps no computer on.
 pub(crate) fn api_still(chat: &str) -> Value {
     use base64::Engine;
-    let Some(key) = owner(chat) else { return err_json(NONE) };
+    let Some(key) = shown_for(chat) else { return err_json(NONE) };
     let c = of(&key);
     if !c.on.get() { return json!({"ok": true, "on": false}); }
     match c.screen.glance() {
@@ -319,7 +325,7 @@ pub(crate) fn api_still(chat: &str) -> Value {
 /// GET /api/computer/frame?chat=&viewer=&after=: the screen once it differs from picture `after`, or nothing after a while.
 pub(crate) fn api_frame(chat: &str, viewer: &str, after: u64) -> Value {
     use base64::Engine;
-    let Some(key) = owner(chat) else { return err_json(NONE) };
+    let Some(key) = shown_for(chat) else { return err_json(NONE) };
     let c = of(&key);
     if let Some(p) = &mut lock(&c.gate).person && p.viewer == viewer { p.seen = Instant::now(); }
     if !c.on.get() { return c.state(viewer); }
@@ -334,7 +340,7 @@ pub(crate) fn api_frame(chat: &str, viewer: &str, after: u64) -> Value {
 
 /// GET /api/computer/sites?chat=: what the computer is signed in to. It has to be on for that.
 pub(crate) fn api_sites(chat: &str) -> Value {
-    let Some(key) = owner(chat) else { return err_json(NONE) };
+    let Some(key) = shown_for(chat) else { return err_json(NONE) };
     let c = of(&key);
     if !c.on.get() { return json!({"ok": true, "off": true, "sites": []}); }
     match c.browser().and_then(|b| b.sites()) { Ok(s) => json!({"ok": true, "sites": s}), Err(e) => err_json(e) }
@@ -365,7 +371,7 @@ fn hand(e: &Value) -> Option<Vec<Do<'_>>> {
 /// POST /api/computer {chat, viewer, action: start | take | give | input | file | sign_out | restart | erase}
 pub(crate) fn api_post(body: &Value) -> Value {
     let (chat, viewer) = (body.text("chat"), body.text("viewer"));
-    let Some(key) = owner(chat) else { return err_json(NONE) };
+    let Some(key) = shown_for(chat) else { return err_json(NONE) };
     let c = of(&key);
     if viewer.is_empty() || viewer.len() > 64 { return err_json("The view has no name."); }
     match body.text("action") {
