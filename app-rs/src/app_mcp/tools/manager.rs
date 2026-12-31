@@ -31,7 +31,7 @@ fn schema() -> Value {
         ("issueQuery", prop_str("Optional search for a Linear or Jira issue.")),
         ("after", prop_str_arr("start: ids of jobs to be finished first.")),
         ("chatId", prop_str("Open project chat to reuse or take over.")),
-        ("machine", prop_str_max(80, "start: leave it out. Only to pick among otherComputers; with a Linux server linked jobs run nowhere else.")),
+        ("machine", prop_str_max(80, "start: name in otherComputers. Offline jobs wait.")),
         ("modelSelection", model_selection_prop()),
         ("state", prop_enum(&[DONE, NEEDS, STOPPED], "update.")),
         ("itself", prop_bool("works.")),

@@ -197,22 +197,29 @@ fn it_is_kept_and_a_broken_file_is_put_aside() {
 }
 
 #[test]
-fn a_project_is_just_its_chats_until_a_lead_is_added() {
+fn a_project_on_the_server_gets_a_bot_by_itself_and_any_other_a_lead() {
     let _s = serial();
     let was = crate::bots::each();
-    crate::bots::api_post(&json!({"each": false}));
-    let project = project_dir("master-plain");
-    crate::projects::add_with_git(&project, Some("plain"), false).unwrap();
+    let new = |name: &str| { let p = project_dir(name); crate::projects::add_with_git(&p, Some("plain"), false).unwrap(); manager::one_for_each(); (manager::of_project(&p), p) };
+    crate::bots::api_post(&json!({"each": true}));
+    let (lead, here) = new("each-here");
+    let lead = lead.expect("a local project has a lead");
+    assert!(lead.captain() && lead.bot.name.ends_with(" lead") && manager::prompt(&lead.chat).contains("this project's lead."));
+    assert!(crate::computer::owner(&lead.chat).is_none(), "with no computer of its own");
+    crate::computer::server_for_test(true);
+    let (bot, there) = new("each-there");
+    let bot = bot.expect("a project on the server has a Bot");
+    assert!(bot.bot.name.ends_with(" Bot") && crate::computer::owner(&bot.chat).is_some() && manager::prompt(&bot.chat).contains("this project's Bot."));
+    crate::computer::server_for_test(false);
+    // one that was taken away doesn't come back by itself, and with the switch off none comes
+    assert_eq!(manager::api_post(&json!({"project": here, "action": "off"}))["ok"], true);
     manager::one_for_each();
-    assert!(manager::of_project(&project).is_none(), "nobody asked for one");
-    // added, and taken away again: its chats are the user's either way
-    assert_eq!(manager::api_post(&json!({"project": project, "action": "on"}))["ok"], true);
-    let lead = manager::of_project(&project).unwrap();
-    assert!(lead.captain() && lead.chat != "");
-    assert_eq!(manager::api_post(&json!({"project": project, "action": "off"}))["ok"], true);
-    assert!(manager::of_project(&project).is_none());
-    if let Some(a) = agents::get(&lead.chat) { crate::app_mcp::drop_chat(&a); }
-    crate::projects::forget(&project);
+    assert!(manager::of_project(&here).is_none());
+    crate::bots::api_post(&json!({"each": false}));
+    let (none, third) = new("each-none");
+    assert!(none.is_none());
+    for c in [&lead.chat, &bot.chat] { if let Some(a) = agents::get(c) { crate::app_mcp::drop_chat(&a); } }
+    for p in [&here, &there, &third] { crate::projects::forget(p); }
     crate::bots::api_post(&json!({"each": was}));
 }
 

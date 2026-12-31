@@ -640,21 +640,16 @@ fn ensure_remote_followers_never_rehydrates_when_hydrate_existing_is_false() {
 #[test]
 fn a_linux_server_is_told_from_a_desktop_and_stays_one_while_it_is_off() {
     let b = book("servers");
-    for (id, online) in [("box-1", true), ("pc-1", true), ("box-2", true), ("new-1", true)] { b.add(Machine { online, name: id.into(), ..saved(id, "127.0.0.1", Some("t")) }); }
-    b.note_server("box-1", true);
-    b.note_server("box-2", true);
+    b.add(Machine { online: true, ..saved("pc-1", "127.0.0.1", Some("t")) });
+    b.add(Machine { online: true, ..saved("new-1", "127.0.0.1", Some("t")) });
     b.note_server("pc-1", false);
-    let ids = |b: &Book| b.servers().into_iter().map(|s| (s.id, s.online, s.here)).collect::<Vec<_>>();
-    assert_eq!(ids(&b), [("box-1".into(), true, false), ("box-2".into(), true, false)], "neither the PC nor one that hasn't said");
+    b.add(Machine { online: true, ..saved("box-1", "127.0.0.1", Some("t")) });
+    b.note_server("box-1", true);
     b.seen("box-1", false);
-    assert_eq!(ids(&b), [("box-2".into(), true, false), ("box-1".into(), false, false)], "one that is on comes first");
     // the app starts again, and nothing is on yet
     let again = Book::open(&b.path);
-    assert_eq!(ids(&again).iter().map(|s| (s.0.as_str(), s.1)).collect::<Vec<_>>(), [("box-1", false), ("box-2", false)]);
     assert_eq!((again.find("box-1").unwrap()["server"].clone(), again.find("pc-1").unwrap()["server"].clone(), again.find("new-1").unwrap()["server"].clone()), (json!(true), json!(false), Value::Null));
-    // paired anew it is what it was; unpaired it is none of the user's
+    // paired anew it is what it was
     again.add(saved("box-1", "127.0.0.1", Some("t2")));
-    assert!(ids(&again).iter().any(|s| s.0 == "box-1"));
-    again.unpaired("box-1");
-    assert!(!ids(&again).iter().any(|s| s.0 == "box-1"));
+    assert_eq!(again.is_server("box-1"), Some(true));
 }

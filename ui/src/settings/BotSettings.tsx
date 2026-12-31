@@ -9,6 +9,7 @@ import { useStore } from "../store";
 import { BotFaceOf } from "../manager/ProjectBotFace";
 import { byBot, countJobs, countWords, managers, type Manager } from "../manager/model";
 import { openManager } from "../manager/ProjectManager";
+import { kindOf } from "../manager/servers";
 import { closeSetup } from "../windows";
 import { onConsole } from "../console/mode";
 import { toChat } from "../console/leave";
@@ -38,18 +39,18 @@ export function BotServices({ children }: { children?: ComponentChildren }) {
 }
 
 function Start({ b }: { b: Bots }) {
-  const [busy, setBusy] = useState(false), [error, setError] = useState(""), ai: any = useStore("status")?.ai || {};
+  const [busy, setBusy] = useState(false), [error, setError] = useState(""), ai: any = useStore("status")?.ai || {}, kind = kindOf("");
   const set = async (body: Record<string, unknown>) => { setBusy(true); setError(""); const r = await askBots(body); setBusy(false); if (!r.ok) setError(r.error || "That did not work."); };
   const live = b.services.filter((s) => s.ready), mine = AIS.filter((id) => ai.installed?.[id]);
   const browses = live.find((s) => !s.program);
   const now = b.start || b.lead || (mine.includes(ai.default) ? ai.default : mine[0]) || "";
   return <div class="gb-all gb-start">
     <div class="gb-may">
-      <label for="gb-each"><span>Start every project with a Bot</span><small>It runs the project's chats and looks after its routines. You can make more with the + over a project's chats.</small></label>
+      <label for="gb-each"><span>Start every project with a {kind}</span><small>It runs the project's chats and looks after its routines{kind === "Bot" ? ", with a computer of its own" : ""}. You can make more with the + over a project's chats.</small></label>
       <Switch id="gb-each" on={b.each} disabled={busy} onChange={(on) => void set({ each: on })} />
     </div>
     {b.start !== undefined && <div class="gb-may">
-      <label for="gb-start"><span>New Bots run on</span><small>{browses && now !== browses.id ? `${browses.name} still does what needs a browser or your accounts.` : "The Bots you have stay as they are. You can pick another one each time you make a Bot."}</small></label>
+      <label for="gb-start"><span>New {kind}s run on</span><small>{browses && now !== browses.id ? `${browses.name} still does what needs a browser or your accounts.` : `The ${kind}s you have stay as they are. You can pick another one each time you make a ${kind}.`}</small></label>
       <select class="r-sel" id="gb-start" value={now} disabled={busy} onChange={(e) => void set({ start: e.currentTarget.value })}>
         {live.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
         {!browses && <option value="" disabled>Grok Bot (sign in below)</option>}
@@ -88,7 +89,7 @@ function All({ b }: { b: Bots }) {
   const on = services.some((s) => s.direct && s.ready && !s.error);
   return (
     <div class="gb-all" id="bots-all">
-      <p class="gb-lede">{on ? "Each of your projects has a Bot of its own in Grok Bot, and you talk to it here." : "Sign in, and each project gets a Bot of its own in your Grok Bot, which you talk to here. Without it, your projects' Bots run on the AIs you have connected."}</p>
+      <p class="gb-lede">{on ? "Each of your projects has a Bot of its own in Grok Bot, and you talk to it here." : "Sign in, and each project gets a Bot of its own in your Grok Bot, which you talk to here. Without it, they run on the AIs you have connected."}</p>
       {services.length > 0 && <div class="sg-list gb-services">{services.map((s) => <One key={s.id} s={s} b={b} busy={busy} secret={keys[s.id] || ""} send={send} />)}</div>}
       {b.signing ? <div class="gb-add gb-wait" role="status">
         <span>Press "Sign in" on the page that opened. This carries on by itself.</span>

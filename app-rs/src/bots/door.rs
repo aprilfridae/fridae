@@ -326,7 +326,7 @@ fn tools() -> Vec<Value> {
             "ai": {"type": "string", "enum": paths::AIS, "description": "Who does it. Leave it out for the user's best"}, "model": s("One of that AI's models, from fridae_capabilities"),
             "effort": {"type": "string", "enum": agents::ALL_EFFORTS, "description": "How hard it thinks: one that fridae_capabilities lists for that AI. Leave it out for the usual"},
             "account": s("One of that AI's accounts, from fridae_capabilities. Leave it out for the usual one"),
-            "machine": s("Leave it out. Only to pick one of otherComputers in manager_overview, when the work needs that one or the user asks. With a Linux server linked jobs run nowhere else. While it is off the job waits"),
+            "machine": s("Another of the user's computers, by a name from otherComputers in manager_overview, when the work needs that one or the user asks. While it is off the job waits"),
         }), &["project", "title", "message"]),
         tool("manager_card", "Read what a job asks", "What a job asks the user: they see it as a card in the project's chat, so never ask it again.", true, json!({"project": of(), "job": job()}), &["project", "job"]),
         tool("manager_answer", "Answer a job's question", "Answer it for the user, only with what they already said. What needs their yes only they can answer.", false, json!({

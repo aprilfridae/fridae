@@ -20,22 +20,22 @@ export function explain({job:j,now}:Row,jobs:readonly Job[],ask?:Ask):Info {
   if(now.state==="waiting") {
     const blockers=j.after.map(id=>jobs.find(p=>p.id===id));
     const p=blockers.find(p=>p && (p.state!=="done" || p.checked===false || (p.verification && p.verification.state!=="passed")));
-    if(!p)return blockers.includes(undefined)?info("Missing prerequisite. Ask the Bot to check the plan.",true):info("Starts when a worker is free");
+    if(!p)return blockers.includes(undefined)?info("Missing prerequisite. Ask for the plan to be checked.",true):info("Starts when a worker is free");
     if(p.state==="failed"||p.state==="stopped")return ci(p,`${p.title} ${p.state}. Review it before retrying.`,true);
     if(p.state==="needs")return info(`Starts after you answer ${p.title} and it finishes`,true,p.chat);
-    if(p.verification?.state==="ci")return ci(p,`“${p.title}” needs green CI on #${p.verification.number} and Bot review`);
+    if(p.verification?.state==="ci")return ci(p,`“${p.title}” needs green CI on #${p.verification.number} and a review`);
     if(p.verification?.state==="testing")return info(`Starts after ${p.title} passes tests and review`,false,p.chat);
     if(p.far?.asleep)return info(`${p.title} resumes when ${p.far.name} reconnects`,true,p.chat);
-    if(p.state==="done")return info(`Waiting for the Bot to review ${p.title}`,false,p.chat);
+    if(p.state==="done")return info(`Waiting for the review of ${p.title}`,false,p.chat);
     return info(now.words,false,p.chat);
   }
   if(now.state==="failed")return ci(j,`${now.words} · Review the failure before retrying`,true);
   if(now.state==="working") {
-    if(proof?.state==="testing")return info("Running tests before Bot review");
-    if(proof?.state==="ci")return ci(j,`Waiting for green CI on #${proof.number}, then Bot review`);
+    if(proof?.state==="testing")return info("Running tests before the review");
+    if(proof?.state==="ci")return ci(j,`Waiting for green CI on #${proof.number}, then a review`);
     if(proof?.state==="repairing")return ci(j,proof.result||"Original worker repairing CI");
   }
-  if(now.state==="done" && j.checked===false)return info("Waiting for Bot review");
+  if(now.state==="done" && j.checked===false)return info("Waiting for the review");
   return info(now.words);
 }
 

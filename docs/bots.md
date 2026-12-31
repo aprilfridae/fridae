@@ -1,12 +1,19 @@
-# Bots: leads, crews and the master Bot
+# Bots, leads and the master Bot
 
-Three ways to work, each optional and all at once in one app.
+Every project has one that runs it. What it is depends on where the project is:
 
-1. **Just chats.** A project starts without a Bot. The user talks to its chats directly.
-2. **A project lead.** The user adds one Bot to a project. It is that project's captain: it hands work to the project's chats,
-   follows them, and answers for them. More Bots in the project are its crew. Any chat can still be talked to directly.
-3. **The master Bot.** One Bot above all leads, on the Bots page and nowhere else. The user says what they want; it works out
-   which projects have a part in it, tells their leads at the same time, and comes back with one answer.
+| The project is | It has a | With a computer of its own |
+|---|---|---|
+| on a Linux server | **Bot** | yes: a desktop and a browser the user can watch and take over |
+| anywhere else | **lead** | no |
+
+Nobody needs a server: without one there are leads. Otherwise the two are the same thing: the first one of a project is its captain,
+hands work to the project's chats, follows them and answers for them. More of them in a project are its crew. Any chat can still be
+talked to directly.
+
+**The master Bot** is above all of them, on the Bots page and nowhere else. The user says what they want; it works out which projects
+have a part in it, tells those at the same time, and comes back with one answer. It reaches the ones on its own computer: the
+server's when there is one.
 
 ## How work is passed on
 
@@ -22,26 +29,25 @@ doesn't say whether it answers it. An open question holds up only the order it c
 The master's chat stands: it is in no list of chats, and nothing archives, renames or deletes it. It keeps private notes
 (`jobs/MASTER.md`) on who does what.
 
-## Where Bots live and work
+## Which one, and where
 
-`bot_home.rs` holds the rule, `ui/src/manager/place.ts` the same for the page.
+`manager::kind()` says it for the program: a headless Linux build is a server. It is a fact of the build, since names are given before
+the server is up. `ui/src/manager/servers.ts` says it for the page, for every computer it knows. A computer says in its hello whether it
+is a server, and that is kept with the pairing, so a Bot is not taken for a lead while the server is off.
 
-| What is linked | A new Bot | Its jobs |
-|---|---|---|
-| no Linux server, or only a Mac or a Windows PC | where its project is | there, or on a computer the Bot names |
-| a Linux server that is on | on the server. A project it doesn't have is copied there first (the page) or named as missing (the API) | on the server, also when `machine` is left out |
-| a Linux server that is off | not made; it says why | they wait, and start by themselves when it is back |
-| several Linux servers | on one that is on and has the project | the same, or on the server the Bot names |
+- Each computer makes one for every project of its own, by itself (`bots::each`, on until the user turns it off in Settings). One the
+  user deleted doesn't come back by itself.
+- It works where its project is. Nothing is copied or sent elsewhere unless it names another computer for a job.
+- A project that is in both places has one of each and shows one: the one the user writes to, else the server's (`unique` in
+  `ui/src/manager/model.ts`). A new one for it is made on the server (`ui/src/manager/place.ts`).
+- A lead that was named "… Bot" by fridae is called "… lead" from the next start. A name the user gave stays.
 
-A Linux server is a headless Linux build. It says so itself in its hello, and that is kept with the pairing, so it holds while the
-server is off. With one linked, a Bot that names another computer is refused, and so is a Bot on the server that names a desktop.
-A Bot that was on a desktop before stays there and hands its work to the server. A job whose chat had begun on the desktop goes on
-there. Chats the user starts themselves are not touched by any of this.
-
-A Bot that Grok answers for becomes the user's own with "Run it on my own AI" in its panel (`/api/manager`, action `own`).
+One that Grok answers for becomes the user's own with "Run it on my own AI" in its panel (`/api/manager`, action `own`). Its chat,
+jobs, routines and name stay, and nothing is deleted at Grok.
 
 ## The page
 
-`ui/src/bots`: `page.ts` (state, and when the page is on), `Roster.tsx` (the list), `Wall.tsx` (the leads' screens), `screens.ts`
+`ui/src/bots`: `page.ts` (state, and when the page is on), `Roster.tsx` (the list, Bots and leads apart), `Wall.tsx` (the Bots' screens, and a line for each lead), `screens.ts`
 (small pictures, one asked for after the other, which keep no computer on). The middle is the ordinary chat. The panel on the right
-is `ui/src/computer/Computer.tsx`. A paired desktop app shows the master of the server it is paired with.
+is `ui/src/computer/Computer.tsx`. A paired desktop app shows the master of the server it is paired with. In the sidebar Bots and leads
+are two sections as well.

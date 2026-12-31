@@ -1,9 +1,9 @@
-/* The Bots page: every project's Bots in the sidebar's place, and above them the master Bot, who is to be found nowhere else
+/* The Bots page: every project's Bots and leads in the sidebar's place, and above them the master Bot, who is to be found nowhere else
    (app-rs/src/master.rs). The middle is the ordinary chat of the Bot that is picked. */
 import { api } from "../api";
 import { host } from "../host";
 import { managerByChat, managers, type Manager } from "../manager/model";
-import { away, servers, type Server } from "../manager/place";
+import { isServer, servers, type Server } from "../manager/servers";
 import { loadMachines } from "../remote/remote";
 import { at, machineOf, withM } from "../remote/route";
 import { remember, remembered } from "../saved";
@@ -20,8 +20,7 @@ export const isMaster = (chat: string | null | undefined) => !!chat && master.ge
 const ON = "bots-page", LAST = "bots-chat";
 export const botsPage = cell(remembered(ON) === "1");
 
-/** The Bots have their computers on a Linux server, so the master is that one's, also while it can't be reached. Without one it is
- *  this computer's. */
+/** With a Linux server the master is that one's, also while it can't be reached. Without one it is this computer's. */
 async function home(): Promise<Server | null> {
   if (!store.get().status?.web_mode && !store.get().machines.length) await loadMachines();
   return servers()[0] || null;
@@ -38,7 +37,7 @@ let asked = 0;
 export async function loadMaster(action?: "open"): Promise<any> {
   const mine = ++asked, at_ = await home(), m = at_?.m || "";
   let r: any = null;
-  if (at_ && !at_.online) { if (mine === asked && master.get().m !== m) master.set({ ...NONE, m }); return { ok: false, error: away(at_) }; }
+  if (at_ && !at_.online) { if (mine === asked && master.get().m !== m) master.set({ ...NONE, m }); return { ok: false, error: `${at_.name} can't be reached right now, and the master Bot is on it. Try again when it's back.` }; }
   try { r = await api(at(m, "/api/master"), action && { action }); } catch {}
   // (no answer at all: what was known stays)
   if (mine === asked && (r || master.get().m !== m)) master.set(readMaster(m, r));
@@ -111,8 +110,9 @@ export function masterLine(x: Master, chat?: Chat): { words: string; needs: bool
 /** What a Bot was given last that is not over. */
 export const orderOf = (x: Master, chat: string): Order | undefined => x.orders.filter((o) => o.chat === chat && OPEN.has(o.state)).sort((a, b) => b.at - a.at)[0];
 
-export type Part = { m: string; teams: { project: string; lead: Manager | null; crew: Manager[] }[] };
-/** By computer, the master's first; on each the projects by name, each lead with its crew. */
+/** One computer's. `bots`: it is a server, so they are Bots; else they are leads. */
+export type Part = { m: string; bots: boolean; teams: { project: string; lead: Manager | null; crew: Manager[] }[] };
+/** By computer, the master's first and servers before others; on each the projects by name, each first one with its crew. */
 export function teams(all: Record<string, Manager>, first: string, name: (path: string) => string): Part[] {
   const parts = new Map<string, Map<string, Manager[]>>();
   for (const x of Object.values(all)) {
@@ -121,8 +121,8 @@ export function teams(all: Record<string, Manager>, first: string, name: (path: 
     on.set(x.project, [...(on.get(x.project) || []), x]);
     parts.set(m, on);
   }
-  return [...parts].sort(([a], [b]) => +(b === first) - +(a === first) || a.localeCompare(b)).map(([m, on]) => ({
-    m, teams: [...on].map(([project, list]) => ({ project, lead: list.find((x) => !x.id) || null, crew: list.filter((x) => x.id).sort((a, b) => a.name.localeCompare(b.name)) }))
+  return [...parts].sort(([a], [b]) => +(b === first) - +(a === first) || +isServer(b) - +isServer(a) || a.localeCompare(b)).map(([m, on]) => ({
+    m, bots: isServer(m), teams: [...on].map(([project, list]) => ({ project, lead: list.find((x) => !x.id) || null, crew: list.filter((x) => x.id).sort((a, b) => a.name.localeCompare(b.name)) }))
       .sort((a, b) => name(a.project).localeCompare(name(b.project))),
   }));
 }

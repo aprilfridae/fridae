@@ -66,7 +66,7 @@ test("the manager's card is over the chats, and among none of them", () => {
   const s = store.get(), chats = [chat("c-lead", { started: false }), chat("c-j1", { busy: true, doing: "Reading files", since: 1 }), chat("c-other")];
   const rows = (managed: Record<string, Manager>) => rowsOf({ ...s, projects: [{ path: "/p/a", name: "A" }], chats, defaultAi: "claude", scope: "a", managers: managed });
   const with_ = rows({ "/p/a": manager([job("j1", "working")]) }), box = with_[1] as any, first = box.rows[0] as ThreadCardRow;
-  assert.deepEqual([with_[0].t, (with_[0] as any).id, box.rows.length], ["sec", "bots", 1]);
+  assert.deepEqual([with_[0].t, (with_[0] as any).id, box.rows.length], ["sec", "leads", 1]);
   assert.deepEqual([first.t, first.id, first.jobs, first.act], ["card", "c-lead", "1 working", false]);
   const inBoxes = with_.slice(2).flatMap((r) => (r.t === "box" ? r.rows : [])).filter((r) => r.t === "card").map((r) => (r as ThreadCardRow).id);
   assert.ok(inBoxes.includes("c-j1") && inBoxes.includes("c-other") && !inBoxes.includes("c-lead"));
@@ -74,7 +74,7 @@ test("the manager's card is over the chats, and among none of them", () => {
   const bot = manager([], { by: "grok", bot: { name: "A Bot", state: "ready" } } as Partial<Manager>);
   const row = (busy: boolean) => { const r = (rowsOf({ ...s, projects: [{ path: "/p/a", name: "A" }], chats: [chat("c-lead", { busy })], defaultAi: "claude", scope: "a", managers: { "/p/a": bot } })[1] as any).rows[0]; return [r.jobs, r.bot]; };
   assert.deepEqual([row(true), row(false)], [["Working", "busy"], ["Nothing to do", "calm"]]);
-  assert.ok(!rows({}).some((r) => (r as any).id === "bots"), "without one nothing stands above the sections");
+  assert.ok(!rows({}).some((r) => ["bots", "leads"].includes((r as any).id)), "without one nothing stands above the sections");
 });
 
 const service: Service = { id: "s1", kind: "grok", name: "Grok Bot", hook: "", hook_key: "", key: true, ready: false, wakes: "hook", sent: 0, heard: 0, looked: 0, error: "", chat: "c9", manages: true, main: "" };
@@ -99,12 +99,23 @@ test("a job that waits for its Bot says so", () => {
 test("Bots stand over the chats: the project's first one leads, and among all projects those that need the user", () => {
   const all = { "/p/a": manager([], { chat: "c-a", by: "s1" }), "/p/a+": manager([job("j2", "needs")], { key: "/p/a+", id: "b1", chat: "c-a2", by: "s1" }), "/p/b": manager([job("j1", "needs")], { project: "/p/b", chat: "c-b", by: "s1" }) };
   const s = store.get(), chats = [chat("c-a"), chat("c-a2"), chat("c-b", { project: "/p/b" }), chat("c-other"), chat("c-home", { project: "" })];
-  const rows = (scope: string, managers: Record<string, Manager> = all) => rowsOf({ ...s, projects: [{ path: "/p/a", name: "A" }, { path: "/p/b", name: "B" }], chats, defaultAi: "claude", scope, managers, homes: new Set(["c-home"]), bots: true }) as any[];
+  const rows = (scope: string, managers: Record<string, Manager> = all) => rowsOf({ ...s, projects: [{ path: "/p/a", name: "A" }, { path: "/p/b", name: "B" }], chats, defaultAi: "claude", scope, managers, homes: new Set(["c-home"]), bots: "lead" }) as any[];
   const ids = (r: any[]) => [r[0].id, r[0].n, r[0].plus, r[1].rows.map((x: any) => x.id)];
-  assert.deepEqual(ids(rows("a")), ["bots", 2, true, ["c-a", "c-a2"]]);
+  assert.deepEqual(ids(rows("a")), ["leads", 2, "lead", ["c-a", "c-a2"]]);
   assert.deepEqual([rows("a")[1].rows[0].bot, rows("a")[1].rows[1].bot], ["calm", "needs"]);
   const every = ids(rows("__all__")); assert.deepEqual([every[1], every[3].slice(0, 2).sort()], [4, ["c-a2", "c-b"]]);
-  assert.deepEqual([rows("b", {})[0].id, rows("b", {})[0].n], ["bots", 0], "the + is there also before there is one");
+  assert.deepEqual([rows("b", {})[0].id, rows("b", {})[0].n], ["leads", 0], "the + is there also before there is one");
+});
+test("the server's Bots and the leads of local projects are two sections, each folded by itself", () => {
+  const was = store.get();
+  store.set({ machines: [{ id: "box", name: "Box", addr: "", port: 1, fp: "", online: true, server: true }, { id: "pc", name: "PC", addr: "", port: 1, fp: "", online: true, server: false }] } as any);
+  const all = { "/p/a": manager([], { chat: "c-a" }), "box~/p/b": manager([], { key: "box~/p/b", project: "box~/p/b", chat: "box~c-b" }), "pc~/p/c": manager([], { key: "pc~/p/c", project: "pc~/p/c", chat: "pc~c-c" }) };
+  const chats = [chat("c-a"), chat("box~c-b", { project: "box~/p/b" }), chat("pc~c-c", { project: "pc~/p/c" })];
+  const rows = (bots: "Bot" | "lead" | "") => rowsOf({ ...store.get(), projects: [{ path: "/p/a", name: "A" }, { path: "box~/p/b", name: "B" }, { path: "pc~/p/c", name: "C" }], chats, defaultAi: "claude", scope: "__all__", managers: all, bots }) as any[];
+  const heads = (r: any[]) => r.filter((x) => ["bots", "leads"].includes(x.id)).map((x) => (x.t === "sec" ? [x.label, x.n, x.plus, x.first] : x.rows.map((y: any) => y.id).sort()));
+  assert.deepEqual(heads(rows("Bot")), [["Bot", 1, "Bot", true], ["box~c-b"], ["Leads", 2, "", false], ["c-a", "pc~c-c"]]);
+  assert.deepEqual(heads(rows("")).filter((x) => x.length === 4).map((x) => x[2]), ["", ""], "and no + where none can be made");
+  store.set(was);
 });
 test("what the Bot does itself says so in its own words", () => {
   const j = job("j1", "working", { own: "browser", note: "Reading the price page", at: 5 });
@@ -147,7 +158,7 @@ test("a further Bot has what is told in its own chat, the project's first one al
 test("a Bot's card says what comes next, and the open one lists the rest under it", () => {
   const now = Date.now() / 1000, s = store.get(), a = { "/p/a": manager([], { chat: "c-a", by: "s1" }) };
   const due = { "": [clockJob("1", { next: now + 7200, last: now - 3 * 86400 }), clockJob("2", { next: null, name: "Old" }), ...Array.from({ length: 9 }, (_, i) => clockJob("m" + i, { next: now + 90000 + i }))] };
-  const rows = (agent: string, more = {}) => (rowsOf({ ...s, nav: { ...s.nav, view: "chat", chat: agent }, projects: [{ path: "/p/a", name: "A" }], chats: [chat("c-a"), chat("c-b")], defaultAi: "claude", scope: "a", managers: a, homes: new Set(["x"]), bots: true, due, ...more } as any)[1] as any).rows;
+  const rows = (agent: string, more = {}) => (rowsOf({ ...s, nav: { ...s.nav, view: "chat", chat: agent }, projects: [{ path: "/p/a", name: "A" }], chats: [chat("c-a"), chat("c-b")], defaultAi: "claude", scope: "a", managers: a, homes: new Set(["x"]), bots: "lead", due, ...more } as any)[1] as any).rows;
   const [card, ...lines] = rows("c-a");
   assert.deepEqual([card.jobs, card.nextUp, Math.round(card.nextAt - now), lines.length, lines[0].first, lines.at(-1).name], ["", "Job 1", 7200, 9, true, "3 more"]);
   assert.equal(rows("c-b").length, 1, "nothing under a Bot that is not open");
@@ -160,7 +171,7 @@ test("a job's question counts as needing you once the Bot had its moment, an All
   const j = job("j1", "needs", { note: "Stripe or Paddle?" }), soon = Date.now() + 20_000;
   const m = (a: Ask[]) => manager([j, job("j2", "working")], { asks: a });
   assert.equal(countWords(countJobs(m([ask("q1", { due: soon })]), [])), "2 working", "the Bot looks at it first");
-  assert.equal(jobNow(j, [j], undefined, ask("q1", { due: soon })).words, "Asking the Bot first");
+  assert.equal(jobNow(j, [j], undefined, ask("q1", { due: soon })).words, "Looking for an answer first");
   assert.equal(countWords(countJobs(m([ask("q1")]), [])), "1 needs you · 1 working");
   // the job works on while its card waits, and its row says for what
   const held = ask("a1", { job: "j2", chat: "c-j2", kind: "allow", name: "Remove project" });

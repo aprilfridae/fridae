@@ -942,21 +942,12 @@ pub fn wait_remote_chat(machine_id: &str, raw_chat_id: &str, run_filter: Option<
 /// `RelayHub::job_board` for this computer's own Bots, from the server.
 pub(crate) fn job_board(since: &str, wait: Duration) -> Result<Value> {
     let Some(peer) = paired::primary_server_peer() else { return Ok(RelayHub::shared().job_board(&local_node_id(), since, wait)) };
-    let others: Vec<crate::bot_home::Server> = crate::bot_home::away().into_iter().flatten().filter(|s| s.online && s.id != peer.id).collect();
-    // (with more than one server the others are looked at in between)
-    let wait = if others.is_empty() { wait } else { wait.min(secs(4)) };
     let path = format!("/api/chat-relay/jobs?since={}&wait={}", encode_query_component(since), wait.as_secs());
     let ans = rcl::forward_within(rcl::book(), &peer.id, "GET", &path, &[], &[], wait + secs(15));
     if ans.status != 200 { bail!("Your server \"{}\" cannot be reached now, and work on another computer goes by way of it.", peer.name); }
     let v: Value = serde_json::from_reader(ans.body).str_err()?;
     if v["ok"] != true { bail!("fridae on your server \"{}\" is too old to pass on jobs. The user has to update it there.", peer.name); }
-    let more: Vec<Value> = others.iter().filter_map(|s| paired::remote_get(&s.id, "/api/chat-relay/jobs?wait=0")?.items("machines").find(|m| m.text("id") == s.id).cloned()).collect();
-    Ok(each_by_itself(v, more))
-}
-/// A server's own word on its jobs goes before what another one knows of it.
-fn each_by_itself(mut board: Value, own: Vec<Value>) -> Value {
-    if let Some(all) = board["machines"].as_array_mut() { all.retain(|m| !own.iter().any(|o| o["id"] == m["id"])); all.extend(own); }
-    board
+    Ok(v)
 }
 /// A Bot's word to another computer about a job (`manager::lent::command`). `lead`: the Bot's chat.
 pub(crate) fn job_command(machine: &str, payload: Value, lead: &str) -> Result<Value, (String, String)> { relay_command_from(machine, payload, lead) }
@@ -974,9 +965,7 @@ pub(crate) fn jobs_changed() {
 }
 
 fn relay_command(machine_query: &str, payload: Value) -> Result<Value, (String, String)> {
-    // (a linked server carries out itself what is for it: another one need not know it)
-    let own = crate::bot_home::away().and_then(|all| all.into_iter().find(|s| s.id == machine_query)).filter(|s| rcl::book().there(&s.id) == Some(true)).map(|s| paired::ServerPeer { id: s.id, name: s.name });
-    if let Some(peer) = own.or_else(paired::primary_server_peer) {
+    if let Some(peer) = paired::primary_server_peer() {
         let v = paired::remote_post(&peer.id, "/api/chat-relay/command", &json!({"machine": machine_query, "payload": payload}))
             .ok_or_else(|| err("capability_denied", format!("Could not reach server \"{}\" to deliver remote chat command.", peer.name)))?;
         return check_relay_reply(v, "invalid_request", "Remote computer rejected the command.");
@@ -1163,14 +1152,6 @@ fn poll_loop() {
 mod tests {
     use super::*;
     use std::sync::Arc;
-
-    #[test]
-    fn a_servers_own_word_on_its_jobs_goes_first() {
-        let board = json!({"ok": true, "mark": "m", "machines": [{"id": "a", "jobs": [1]}, {"id": "b", "online": false, "jobs": []}]});
-        let got = each_by_itself(board, vec![json!({"id": "b", "online": true, "jobs": [2]}), json!({"id": "c", "jobs": []})]);
-        assert_eq!(got["machines"], json!([{"id": "a", "jobs": [1]}, {"id": "b", "online": true, "jobs": [2]}, {"id": "c", "jobs": []}]));
-        assert_eq!(got["mark"], "m");
-    }
 
     #[test]
     fn incremental_push_delta_and_read_roundtrip() {

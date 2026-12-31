@@ -74,7 +74,8 @@ pub struct Machine {
     pub online: bool,
     pub last_seen: u64,
     pub two_way: bool,
-    /// a Linux server that is always on (`bot_home`), as it said itself; None until it did. Kept, so it holds while that computer is off
+    /// a Linux server that is always on, as it said itself; None until it did. What works for a project there is a Bot, elsewhere a lead.
+    /// Kept, so it holds while that computer is off
     pub server: Option<bool>,
 }
 
@@ -143,12 +144,6 @@ impl Book {
     pub(crate) fn token_of(&self, id: &str) -> Option<String> { self.lock().iter().find(|m| m.id == id).and_then(|m| m.token.clone()) }
     /// Where and how to reach a computer: (addr, port, fingerprint, token).
     fn route(&self, id: &str) -> Option<(String, u16, String, Option<String>)> { self.lock().iter().find(|m| m.id == id).map(|m| (m.addr.clone(), m.port, m.fp.clone(), m.token.clone())) }
-    /// The Linux servers this computer is paired with, those that are on first.
-    pub(crate) fn servers(&self) -> Vec<crate::bot_home::Server> {
-        let mut all: Vec<_> = self.lock().iter().filter(|m| m.server == Some(true) && m.token.is_some()).map(|m| crate::bot_home::Server { id: m.id.clone(), name: m.name.clone(), online: m.online, here: false }).collect();
-        all.sort_by_key(|s| !s.online);
-        all
-    }
     fn is_server(&self, id: &str) -> Option<bool> { self.lock().iter().find(|m| m.id == id).and_then(|m| m.server) }
     fn note_server(&self, id: &str, is: bool) { if self.is_server(id) != Some(is) { self.change(|l| l.iter_mut().filter(|m| m.id == id).for_each(|m| m.server = Some(is))); } }
     pub(crate) fn name_of(&self, id: &str) -> String { self.lock().iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap_or_default() }

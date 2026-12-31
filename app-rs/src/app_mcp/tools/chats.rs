@@ -519,13 +519,7 @@ fn launch(call: &Call, args: &Object) -> Outcome {
     let (scratch, user_chat) = (opt_bool(args, "scratch")?.unwrap_or(false), opt_bool(args, "userChat")?.unwrap_or(false));
     let explicit_project_id = text(args, "projectId");
     let owner_agent_id = (explicit_project_id.is_none() && !user_chat).then(|| caller.agent.agent_owner()).flatten();
-    // (a Bot starts nothing on the user's own computer while a Linux server is linked. A chat of the user's own may.)
-    let me = caller.agent.id.as_str();
-    let machine = match trim_opt_str(args, "machine")? {
-        m if crate::manager::is_manager(me) || crate::master::is(me) => crate::bot_home::for_chat(m.as_deref().unwrap_or("")).map_err(invalid)?,
-        m => m,
-    };
-    if let Some(machine) = machine {
+    if let Some(machine) = trim_opt_str(args, "machine")? {
         if explicit_project_id.is_some() && scratch { return Err(invalid("Pass projectId or scratch, not both.")); }
         let (ai, model, effort, _) = selection_arg(args)?;
         // a project of this computer goes by its name there: each computer has its own folders and ids

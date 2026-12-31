@@ -1,7 +1,9 @@
-/* Where a new Bot is made: on a linked Linux server and nowhere else, or where its project is when there is none. */
+/* A project on the Linux server has a Bot, any other a lead where it is. */
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { makeBot, placeFor, servers } from "../src/manager/place";
+import { kindFor, makeBot, placeFor } from "../src/manager/place";
+import { unique } from "../src/manager/model";
+import { heading, kindOf, servers, yours } from "../src/manager/servers";
 import { loadMachines } from "../src/remote/remote";
 import { setHost } from "../src/host";
 import { store } from "../src/store";
@@ -18,61 +20,55 @@ let calls: { url: string; body: any }[] = [], answers: (url: string, body: any) 
 };
 beforeEach(() => { calls = []; setHost({ loadProjects: async () => {}, sayTop() {} } as any); });
 
-test("a Mac, a PC and a computer that hasn't said what it is are no servers", () => {
-  world([machine("pc", false), machine("new", null), machine("gone", true, true, false)], [project("site")]);
-  assert.deepEqual(servers(), []);
-  assert.deepEqual(placeFor("/p/site"), { key: "/p/site", on: null });
+test("on the server it is a Bot, and anywhere else a lead, with or without a server", () => {
+  world([machine("pc", false), machine("new", null), machine("box", true, false)], [project("site"), project("shop", "box"), project("tool", "pc")]);
+  assert.deepEqual(["/p/site", "box~/p/shop", "pc~/p/tool", "new~/p/x", "box~c7"].map(kindOf), ["lead", "Bot", "lead", "lead", "Bot"], "also while the server is off, and for a chat");
+  assert.deepEqual([yours(), heading("Bot", 2), heading("lead"), heading("lead", 2)], ["Your Bots", "Bots", "Lead", "Leads"]);
+  world([machine("pc", false)], [project("site")]);
+  assert.deepEqual([kindOf("/p/site"), yours()], ["lead", "Your leads"]);
+  world([machine("mac", false)], [], true);
+  assert.deepEqual([kindOf("/p/site"), kindOf("mac~/p/site")], ["Bot", "lead"], "and on the server's own page");
 });
 
-test("with a server linked a project here gets its Bot there", async () => {
-  world([machine("pc", false), machine("box", true)], [project("site"), project("Site", "box")]);
-  assert.equal(placeFor("/p/site").key, "box~/p/Site");
-  assert.equal(placeFor("box~/p/Site").key, "box~/p/Site");
-  answers = () => ({ ok: true, manager: { project: "/p/Site", chat: "c7", on: true } });
-  const r = await makeBot("/p/site", { action: "on" });
-  assert.deepEqual([r.ok, r.chat, r.key], [true, "box~c7", "box~/p/Site"]);
-  assert.deepEqual(calls.map((c) => c.url), ["/m/box/api/manager"], "and this computer is not asked");
-  assert.equal(calls[0].body.project, "/p/Site");
+test("without a server a project gets its lead right here", async () => {
+  world([machine("pc", false), machine("gone", true, true, false)], [project("site")]);
+  answers = (_url, body) => ({ ok: true, manager: { project: body.project, chat: "c1", on: true } });
+  assert.deepEqual(await makeBot("/p/site", { action: "on" }), { ok: true, chat: "c1" });
+  assert.deepEqual(calls.map((c) => [c.url, c.body.project]), [["/api/manager", "/p/site"]]);
+  assert.equal(kindFor("/p/site"), "lead");
 });
 
-test("a server that is off is waited for: nothing is made here instead", async () => {
-  world([machine("box", true, false)], [project("site"), project("site", "box")]);
-  assert.equal(placeFor("/p/site").on?.m, "box");
-  const r = await makeBot("/p/site", { action: "add", name: "Scout" });
-  assert.equal(r.ok, false);
-  assert.match(r.error!, /The box can't be reached right now/);
+test("a project on this computer gets its lead here, and one on the server its Bot there", async () => {
+  world([machine("pc", false), machine("box", true)], [project("site"), project("shop", "box")]);
+  answers = (_url, body) => ({ ok: true, manager: { project: body.project, chat: "c7", on: true } });
+  assert.deepEqual(await makeBot("/p/site", { action: "on" }), { ok: true, chat: "c7" });
+  assert.deepEqual(await makeBot("box~/p/shop", { action: "add", name: "Scout" }), { ok: true, chat: "box~c7" });
+  assert.deepEqual(calls.map((c) => [c.url, c.body.project]), [["/api/manager", "/p/site"], ["/m/box/api/manager", "/p/shop"]]);
+  assert.deepEqual(["/p/site", "box~/p/shop"].map(kindFor), ["lead", "Bot"]);
+});
+
+test("a project that is in both places is the server's", async () => {
+  world([machine("a", true, false), machine("b", true)], [project("site"), project("Site", "b"), project("site", "a")]);
+  assert.equal(placeFor("/p/site"), "b~/p/Site", "and of two servers the one that is on");
+  world([machine("a", true, false)], [project("site"), project("site", "a"), project("mine")]);
+  assert.match((await makeBot("/p/site", { action: "on" })).error!, /The a can't be reached right now/);
   assert.equal(calls.length, 0);
+  assert.equal(placeFor("/p/mine"), "/p/mine", "a local one doesn't wait for the server");
 });
 
-test("of two servers the one that is on and has the project is taken", () => {
-  world([machine("a", true, false), machine("b", true), machine("c", true)], [project("site"), project("site", "a"), project("site", "c")]);
-  assert.equal(placeFor("/p/site").key, "c~/p/site");
-  world([machine("a", true, false), machine("b", true)], [project("site"), project("site", "a")]);
-  assert.match(placeFor("/p/site").error!, /The a can't be reached/, "its copy is on the one that is off");
+test("of a Bot and a lead for the same project the one that is used is shown, else the server's", () => {
+  world([machine("box", true)], [project("site"), project("site", "box")]);
+  const one = (key: string, used: boolean) => ({ key, project: key, id: "", share: "site", chat: "c1700000000000-1", used, made: true, jobs: [], asks: [] }) as any;
+  const twin = (a: boolean, b: boolean) => { const u = unique({ "/p/site": one("/p/site", a), "box~/p/site": one("box~/p/site", b) }); return [u["/p/site"].twin, u["box~/p/site"].twin]; };
+  assert.deepEqual([twin(false, false), twin(true, false), twin(true, true)], [["box~/p/site", ""], ["", "/p/site"], ["box~/p/site", ""]]);
 });
 
-test("a project the server doesn't have is copied there first, and stays without a Bot when that fails", async () => {
-  world([machine("box", true)], [project("site")]);
-  assert.equal(placeFor("/p/site").copy, true);
-  answers = (url) => (url.includes("project-copy") ? { ok: true, path: "/srv/site" } : { ok: true, manager: { project: "/srv/site", chat: "c1", on: true } });
-  const said: string[] = [], r = await makeBot("/p/site", { action: "on" }, (s) => said.push(s));
-  assert.equal(r.chat, "box~c1");
-  assert.deepEqual([calls[0].body.to, calls[0].body.path], ["box", "/p/site"]);
-  assert.equal(said[0], "Copying site to The box…");
-  calls = [];
-  answers = (url) => (url.includes("project-copy") ? { ok: false, error: "No room there." } : { ok: true });
-  assert.equal((await makeBot("/p/site", { action: "on" })).error, "No room there.");
-  assert.ok(!calls.some((c) => c.url.includes("/api/manager")));
-});
-
-test("on the server's own page a project of a linked Mac gets its Bot on the server", () => {
+test("on the server's own page it is the same", () => {
   world([machine("mac", false)], [project("site"), project("site", "mac"), project("only-there", "mac")], true);
-  assert.equal(placeFor("mac~/p/site").key, "/p/site");
-  assert.deepEqual([placeFor("mac~/p/only-there").copy, placeFor("mac~/p/only-there").on?.m], [true, ""]);
-  assert.equal(placeFor("/p/site").key, "/p/site");
+  assert.deepEqual([placeFor("mac~/p/site"), placeFor("mac~/p/only-there")], ["/p/site", "mac~/p/only-there"]);
 });
 
-test("an older app that doesn't say which computer is a server is no reason to make a Bot here", async () => {
+test("an older app doesn't say which computer is a server, so the page finds out", async () => {
   const kept: Record<string, string> = {}, was = globalThis.localStorage;
   (globalThis as any).localStorage = { getItem: (k: string) => kept[k] ?? null, setItem: (k: string, v: string) => { kept[k] = v; }, removeItem: () => {} };
   const { server: _a, ...old } = machine("box", null), { server: _b, ...pc } = machine("pc", null);
@@ -80,12 +76,12 @@ test("an older app that doesn't say which computer is a server is no reason to m
   world([], [project("site"), project("site", "box")]);
   answers = (url) => (url.includes("/api/remote/machines") ? { this: { id: "me", name: "Mac" }, machines: list } : { ai: {}, always_on_capable: url.includes("/m/box/") });
   await loadMachines();
-  assert.equal(placeFor("/p/site").key, "box~/p/site");
+  assert.equal(placeFor("/p/site"), "box~/p/site");
   assert.deepEqual(servers().map((s) => s.m), ["box"], "the PC is none");
   // and it is remembered while that server is off
   store.set({ machines: [] });
   list = [{ ...old, online: false }, pc];
   await loadMachines();
-  assert.match(placeFor("/p/site").error!, /can't be reached/);
+  assert.equal(kindOf("box~/p/site"), "Bot");
   (globalThis as any).localStorage = was;
 });

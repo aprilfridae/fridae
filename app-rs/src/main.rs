@@ -19,7 +19,6 @@ mod antigravity;
 mod agy_helpers;
 mod attach;
 mod board;
-mod bot_home;
 mod caps;
 mod carry;
 mod catalog;

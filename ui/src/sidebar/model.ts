@@ -1,3 +1,4 @@
+import { heading, kindOf, type Kind } from "../manager/servers";
 import type { Chat, Member, State } from "../store";
 import { needsCount, needsStrong } from "../review/model";
 import { ago, noSlash } from "../util";
@@ -23,7 +24,7 @@ export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "revie
   query?: string;
   /** chats with an unsent message (chat/draftMarks.ts) */ drafts?: ReadonlySet<string>;
   /** the projects' managers, by project (manager/model.ts) */ managers?: Record<string, Manager>; /** what they have running by the clock */ due?: Record<string, Due[]>;
-  /** the chats of the user's bots themselves (settings/bots.ts) */ homes?: ReadonlySet<string>; /** whether there may be Bots here at all */ bots?: boolean;
+  /** the chats of the user's bots themselves (settings/bots.ts) */ homes?: ReadonlySet<string>; /** which of the two the project on show gets another one of; "" when there may be none */ bots?: Kind | "";
   /** the Bots' own rows and nothing else, for the Bots page */ only?: "bots";
 };
 
@@ -103,7 +104,7 @@ export type ThreadCardRow = {
   /** the jobs it has finished */ finished?: number;
 };
 /** A section's or a group's heading: folds what is under it. */
-export type SecRow = { t: "sec"; key: string; id: string; label: string; n: number; open: boolean; grp: boolean; first: boolean; tip: string; /** another one can be made here */ plus?: boolean };
+export type SecRow = { t: "sec"; key: string; id: string; label: string; n: number; open: boolean; grp: boolean; first: boolean; tip: string; /** another one can be made here */ plus?: Kind | "" };
 /** "N earlier" at the end of Settled. */
 export type FewRow = { t: "few"; key: string; n: number };
 /** One thing a Bot has running by the clock, under the Bot that is open. */
@@ -314,7 +315,7 @@ export function rowsOf(s: Slice): Row[] {
   for (const g of shownGroups) g.items.sort(byTime);
   shownGroups.sort((a, b) => byTime(a.items[0], b.items[0]));
 
-  /* The Bots come before the chats: they are the ones you talk to. The project's first one leads; with every project shown,
+  /* The Bots and leads come before the chats: they are the ones you talk to. The project's first one leads; with every project shown,
      those that need the user come first, then those at work. */
   const load = (x: CardItem) => { const m = runs.get(x.id), n = m && countJobs(m, chats); return n ? (n.needs ? 2 : 0) + (n.working ? 1 : 0) : 0; };
   const later = (x: CardItem) => +!!runs.get(x.id)?.id;
@@ -322,10 +323,15 @@ export function rowsOf(s: Slice): Row[] {
   let first = true;
   if (leads.length || (s.bots && activeScope !== ALL_PROJECTS)) {
     leads.sort(activeScope === ALL_PROJECTS ? (a, b) => load(b) - load(a) || byTime(a, b) : (a, b) => later(a) - later(b) || byTime(a, b));
-    const open = !!q || secOpen("bots"), n = leads.length;
-    rows.push({ t: "sec", key: "h:bots", id: "bots", label: n === 1 ? "Bot" : "Bots", n, open, grp: false, first, tip: `Press to ${open ? "fold" : "show"}.`, plus: !!s.bots });
-    first = false;
-    if (n && (open || shrink.has("s:bots"))) rows.push({ t: "box", key: "s:bots", id: "bots", domId: "sec-bots", cls: "s-fold s-sec", label: "Bots", inert: !open, rows: leads.flatMap((x) => cardRows(x, "active")) });
+    /* the server's Bots, then the leads of projects that are elsewhere */
+    for (const kind of ["Bot", "lead"] as Kind[]) {
+      const items = leads.filter((x) => kindOf(runs.get(x.id)?.project || x.id) === kind), n = items.length, plus = s.bots === kind;
+      if (!n && (!plus || activeScope === ALL_PROJECTS)) continue;
+      const id = kind === "Bot" ? "bots" : "leads", open = !!q || secOpen(id), label = heading(kind, 2);
+      rows.push({ t: "sec", key: "h:" + id, id, label: heading(kind, n), n, open, grp: false, first, tip: `Press to ${open ? "fold" : "show"}.`, plus: plus ? kind : "" });
+      first = false;
+      if (n && (open || shrink.has("s:" + id))) rows.push({ t: "box", key: "s:" + id, id, domId: "sec-" + id, cls: "s-fold s-sec", label, inert: !open, rows: items.flatMap((x) => cardRows(x, "active")) });
+    }
   }
   for (const [id, label] of SECTIONS) {
     const items = lists[id], inGroups = id === "active" ? shownGroups.reduce((n, g) => n + g.items.length, 0) : 0;
