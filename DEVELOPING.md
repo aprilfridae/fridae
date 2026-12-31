@@ -123,7 +123,8 @@ Where things live:
     `model.ts` (what to show, worked out from the store) and `review.css`.
   - `settings/`: `Settings.tsx` (the window: the list of pages, the header; no search of its own, Command+K finds a setting), `nav.tsx` and
     `state.ts` (the pages, which one shows, what a page does when it comes into view), one file per page (`General`,
-    `Appearance`, `Connections`, `Images`, `Skills`, `Memory`, `Guide`, `About`).
+    `Appearance`, `Connections`, `Images`, `Skills`, `Memory`, `Guide`, `About`). A server's own page is this window with another list
+    (`console/`, see "Linux and headless").
     The Memory page in `Settings.tsx` uses `History.tsx`, `Chats.tsx`
     and `SkillsCleanup.tsx` for previous changes, compaction and skill recovery.
   - `usage/`: `UsageWindow.tsx` (the list of AIs in the sidebar's place, and the page: every AI together, or one AI),
@@ -3307,6 +3308,27 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
   the AIs as quitting does. The banner says the computer's name, its addresses (container bridges left out:
   `remote_client::container_bridge`) and how to pair. `--pair` asks the running copy for a code through two files in
   the remote control folder; `--unpair-all` (stopped only) forgets every paired computer.
+- **The server's own page** (`console.rs`, `ui/src/console/`, 2026-12-30). The web address of `fridae-headless` leads to
+  `/console`, a page for managing that server; the app is beside it at `/chat` ("Open chat"). Both are the one
+  `index.html`, which goes by its address (`console/mode.ts`), so the files LAN UI sync hands to the desktop apps are the
+  same and those never show it. Only the web listener has the two addresses (`server.rs`, `web_ui::is_page`).
+  - The page is Settings' window with another list: `settings/state.ts` keeps which `Book` of pages it shows,
+    `console/book.tsx` is the server's (its names, its search, and what leads back to the app), `console/views.tsx` what
+    draws each. AIs, Cleanup, Marketplace and plugins, Appearance, Bots and Integrations are Settings' own components:
+    change them there. `console/boot.tsx` fills the store with the few calls those need and starts no chat code.
+  - `GET /api/console` (version, since when, address, disk, what works, the newest event's number), `/api/console/logs`,
+    `POST /api/console/restart`, `GET|POST /api/routines` (list, switch, run, stop; making one is a Bot's to do). Paired
+    computers do not reach them (`remote_host::DEVICE_BLOCKED_ROUTES`).
+  - **Restart** stops as SIGTERM does, then runs the program again in the same process (`exec`, `console::run_again`), so
+    it comes back under any systemd `Restart=`, in a container and in a terminal, as whatever program is on the disk then.
+    "When idle" waits until no chat works and no project script runs, seen twice in a row.
+  - **The log** is the service's own from the journal (`SYSTEMD_EXEC_PID` says that this process is the service's
+    program); without a service there are only the errors chats showed. Every line goes through the diagnostic report's
+    cleaning (`diag::clean_lines`): no token, key, pairing code, email or home folder reaches the page.
+  - **Sessions** outlive a restart: `web-sessions.json` in the private folder (0600) holds their SHA-256 only, for 30 days
+    after the last visit. The access token is still new at every start.
+  - A server only looks for updates. The updater installs the app's build with a window (`update.rs`), and pressing Install
+    on a server would have ended it for good, so `/api/update` refuses that there.
 - The computer's name (`remote_common::computer_name`): COMPUTERNAME on Windows, `scutil --get ComputerName` on a Mac,
   else the host name without its domain. HOSTNAME is a shell's variable, not set for a program started by systemd,
   Docker or Finder.

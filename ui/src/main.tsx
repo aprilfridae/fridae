@@ -29,6 +29,7 @@ import "./ui/slide.css";
 import "./ui/dither.css";
 import { layDither } from "./ui/botDither";
 import "./promos/shorts.css";
+import "./console/console.css";
 import "./chat/shortsMenus.css";
 import { ChatMain, TopBar, chat } from "./chat/index";
 import { onEngine } from "./promos/engine";
@@ -37,6 +38,7 @@ import { openShort } from "./promos/library";
 import { pd, project, stripOpen } from "./project/strip";
 import { WindowBar, setUpFrame } from "./ui/WindowBar";
 import { api } from "./api";
+import { onConsole } from "./console/mode";
 import { pal } from "./palette/state";
 import { installKeys, run as runCommand } from "./palette/commands";
 import * as remoteRoute from "./remote/route";
@@ -85,14 +87,17 @@ w.fridae = {
 };
 
 setUpFrame();
-mountOverlay("pal-host", <LazyPalette />);
-installKeys();
-mountOverlay("asks-host", <Asks />);
 installCopyClean();
-bootApp();
-if (typeof w.fridaeReady === "function") w.fridaeReady();
-loadUsage();
-setInterval(() => { if (!document.hidden) loadUsage(); }, 60000);
+if (onConsole) void import("./console/boot").then((m) => m.bootConsole());
+else {
+  mountOverlay("pal-host", <LazyPalette />);
+  installKeys();
+  mountOverlay("asks-host", <Asks />);
+  bootApp();
+  if (typeof w.fridaeReady === "function") w.fridaeReady();
+  loadUsage();
+  setInterval(() => { if (!document.hidden) loadUsage(); }, 60000);
+}
 
 import "./chat/fileCard.css";
 import "./ui/coffee.css";

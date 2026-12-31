@@ -1,0 +1,38 @@
+/* A server's own page: Settings' window, without the app's switch of places. */
+html.console { --foot-h: 0px; }
+html.console.desk .modal > .st-nav > .side-head { margin-bottom: 8px; }
+html.console.desk .side > .mark .sky { bottom: -22px; }
+.console .st-head .pill { flex: none; }
+.console .cn-go + .cn-go { border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+.console .cn-go .bad, .console .cn-failed { color: var(--bad-ink); }
+.cn-bar { display: block; width: 160px; height: 6px; border-radius: 999px; background: var(--press); overflow: hidden; }
+.cn-bar b { display: block; height: 100%; border-radius: inherit; background: var(--text); }
+.cn-ask { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px; padding: 2px 0 14px; font-size: 13px; line-height: 1.5; color: var(--dim); }
+.cn-ask > span:first-child { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.cn-ask .pill:not(.danger) { color: var(--text); }
+.cn-ask .act { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+.cn-bots { padding: 6px var(--row-inset) 4px; }
+.cn-bots .gb-all { padding-bottom: 8px; }
+.cn-bots > .st-note { padding: 10px 0; }
+.console #sd .sr code { font: 12px/1.4 var(--mono); color: var(--text); }
+.cn-link { width: 100%; max-width: 520px; font-family: var(--mono); font-size: 12px; }
+.cn-notes { max-height: 320px; overflow: auto; font-size: 13px; }
+
+/* the log: one line of the server's is one row, its time beside it where there is room */
+.cn-log { max-height: min(62vh, 620px); overflow: auto; overscroll-behavior: contain; padding: 10px 0; border: 1px solid var(--outline); border-radius: var(--r-m);
+  background: color-mix(in srgb, var(--card) 40%, transparent); font: 12px/1.6 var(--mono); color: var(--dim); }
+.cn-log > div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 16px; padding: 1px 16px; }
+.cn-log > div:hover { background: var(--hover); }
+.cn-log time { color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cn-log span { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cn-log > div:not(:has(time)) { grid-template-columns: minmax(0, 1fr); }
+.cn-log .error span { color: var(--bad-ink); }
+.cn-log .warn span { color: var(--warn-ink); }
+.console .st-sec-act { gap: 8px; }
+.console .st-sec-head:has(.pill) { align-items: center; }
+.console #sd .sr:has(> .wg-grow > .wg-grow-in > .cn-ask) > .wg-grow { margin-top: 0; }
+@container settings (max-width: 520px) {
+  .cn-bar { display: none; }
+  .cn-log { max-height: 66vh; }
+  .cn-log > div { grid-template-columns: minmax(0, 1fr); padding: 3px 12px; }
+}

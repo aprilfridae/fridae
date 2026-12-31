@@ -36,11 +36,12 @@ function Sky() {
 
 const Arrow = (d: string) => stroke(15, 16, 1.5, d);
 
-export function SideHead() {
+/** `arrows`: off where the browser's own go back and forth (a server's page). */
+export function SideHead({ arrows = true }: { arrows?: boolean }) {
   const { canBack, canForward } = useHistory();
   const toBack = <button type="button" class="icon sh-btn" aria-label="Back" title={`Back (${labelOf("back")})`} disabled={!canBack} onClick={back}>{Arrow("M13 8H3.5M7.5 4 3.5 8l4 4")}</button>;
   const toForward = <button type="button" class="icon sh-btn" aria-label="Forward" title={`Forward (${labelOf("forward")})`} disabled={!canForward} onClick={forward}>{Arrow("M3 8h9.5M8.5 4l4 4-4 4")}</button>;
-  if (macFrame()) {
+  if (arrows && macFrame()) {
     return (
       <div class="side-top mac">
         <Sky />
@@ -53,9 +54,9 @@ export function SideHead() {
   return (
     <div class="side-top">
       <Sky />
-      {toBack}
+      {arrows && toBack}
       <Brand />
-      {toForward}
+      {arrows && toForward}
     </div>
   );
 }

@@ -614,6 +614,9 @@ pub(crate) fn start_watcher() {
 
 // ------------------------------------------------------------ HTTP API handlers
 
+/// Free and total space where Fridae keeps its work, without a scan.
+pub(crate) fn disk_of_work() -> Value { json!(scan::disk_space(&PATHS.work)) }
+
 /// `GET /api/cleanup/scan` — read-only dry-run scan + settings + recent logs.
 pub(crate) fn api_scan() -> Value {
     let (env, chats) = live_context(None);

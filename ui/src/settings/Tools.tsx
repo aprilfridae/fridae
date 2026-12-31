@@ -12,6 +12,10 @@ import { SettingsRow } from "../ui/SettingsRow";
 import { CopyBtn, DotRow } from "../ui/controls";
 import { Switch } from "../ui/Switch";
 import { BotSettings } from "./BotSettings";
+import { openPage } from "../chat/appTools";
+
+/* (on a server's page the browser opens it: the server has none) */
+const openGithub = async (what: string) => { const r = await api("/api/github/open", { what }); if (r?.url) openPage(r.url); };
 
 function GitHub() {
   const gh = useStore("gh"), note = useStore("ghNote"), busy = useStore("ghBusy");
@@ -26,10 +30,10 @@ function GitHub() {
             : "Not connected. Connect to put your projects on GitHub and to have your chats open their pull requests there. fridae asks GitHub to let it make and update your repositories (private ones too) and to see your username."}</small>}
         <div class="gh-code" hidden={gh.connected || !p}>{!gh.connected && p ? p.user_code : ""}</div>
         <small class="gh-note">{gh.configured !== false ? "An AI runs commands as you and could read this sign-in." : ""}</small>
-        <div class={gh.error ? "notice coffee-inline" : "notice"}>{note || gh.error ? note || gh.error : gh.forgot ? <><span>fridae forgot your sign-in. To fully remove access, revoke Fridae Studios on GitHub.</span>{act("Open GitHub settings", () => api("/api/github/open", { what: "settings" }))}</> : null}</div>
+        <div class={gh.error ? "notice coffee-inline" : "notice"}>{note || gh.error ? note || gh.error : gh.forgot ? <><span>fridae forgot your sign-in. To fully remove access, revoke Fridae Studios on GitHub.</span>{act("Open GitHub settings", () => void openGithub("settings"))}</> : null}</div>
         <div class="act">
           {gh.connected ? act("Disconnect", () => ghAct("disconnect"))
-            : p ? <><CopyBtn text={p.user_code} disabled={busy} />{act("Open GitHub", () => api("/api/github/open", { what: "device" }))}{act("Cancel", () => ghAct("cancel"))}</>
+            : p ? <><CopyBtn text={p.user_code} disabled={busy} />{act("Open GitHub", () => void openGithub("device"))}{act("Cancel", () => ghAct("cancel"))}</>
             : act("Connect", () => ghAct("connect"), gh.configured === false)}
         </div>
       </DotRow>
@@ -147,11 +151,12 @@ function Check() {
   );
 }
 
-export function Tools() {
+/** `bots`: off where they have a page of their own (a server's). */
+export function Tools({ bots = true }: { bots?: boolean }) {
   const [checkFast, setCheckFast] = useState(false);
   return <Group title="Tools">
     <Fold title="GitHub"><div class="sg" id="set-github"><GitHub /></div></Fold>
-    <Fold title="Bots"><div class="sg" id="set-bots"><BotSettings /></div></Fold>
+    {bots && <Fold title="Bots"><div class="sg" id="set-bots"><BotSettings /></div></Fold>}
     <Fold title="Antigravity accelerator" onOpenChange={setCheckFast}><AgyFast open={checkFast} /></Fold>
     <Fold title="Check tools and connect apps"><Check /></Fold>
   </Group>;

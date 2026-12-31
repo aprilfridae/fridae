@@ -7,7 +7,10 @@
 //! - Default bind is loopback `127.0.0.1:47528` (`--web-host` / `FRIDAE_WEB_HOST`, `--web-port` / `FRIDAE_WEB_PORT`,
 //!   `--web-allowed-hosts` / `FRIDAE_WEB_ALLOWED_HOSTS`, `--no-web` / `--web` / `FRIDAE_NO_WEB=1`).
 //! - 256-bit access token (`rc::random_hex(32)`) + per-login 256-bit HttpOnly SameSite=Strict session cookies
-//!   (`fridae_web_session`) tracked server-side so `POST /api/web-signout` revokes sessions immediately.
+//!   (`fridae_web_session`) tracked server-side so `POST /api/web-signout` revokes sessions immediately. Only their
+//!   SHA-256 is kept, also on the disk (`web-sessions.json`, 0600, in the private folder), so a browser stays signed in
+//!   when the server starts again; one that was not used for 30 days is forgotten.
+//! - Two pages, both behind the sign-in: `/console` (the server's own, where `/` leads) and `/chat` (the app).
 //! - Visiting `/?t=<token>` sets the session cookie and 302-redirects to `/` so the token leaves the URL bar/history.
 //! - Cookie-authenticated mutating requests (`POST`) must carry `X-Fridae-Web: 1` (blocking cross-origin simple forms)
 //!   and pass `Origin` == `Host` validation when `Origin` is present.
@@ -29,6 +32,13 @@ const MAX_AUTH_FAILS: usize = 10;
 const AUTH_WINDOW: Duration = secs(60);
 const MAX_TRACKED_IPS: usize = 512;
 const MAX_SESSIONS: usize = 64;
+const SESSIONS_FILE: &str = "web-sessions.json";
+const SESSION_KEPT_SECS: u64 = 30 * 86_400;
+/// How often the use of a session is written down.
+const SESSION_SEEN_SECS: u64 = 86_400;
+
+/// The pages themselves, as opposed to what they load: not signed in, a browser gets the sign-in page there.
+pub fn is_page(path: &str) -> bool { matches!(path, "/" | "/console" | "/chat") }
 
 /// Parsed web-server options for `fridae-headless`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,6 +141,15 @@ pub fn peer_rate_key(ip: Option<IpAddr>) -> String {
     }
 }
 
+/// A signed-in browser: what its cookie holds, hashed, and when it was last here (to the day).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Session {
+    hash: String,
+    seen: u64,
+}
+
+fn now_secs() -> u64 { paths::now_secs() as u64 }
+
 /// Live runtime state shared by the headless Linux web UI server.
 pub struct WebState {
     pub bind_host: IpAddr,
@@ -141,7 +160,9 @@ pub struct WebState {
     host_name: String,
     grants: LoginGrants,
     issuance: rc::FailLimit,
-    sessions: RwLock<VecDeque<String>>,
+    sessions: RwLock<VecDeque<Session>>,
+    /// Where they are kept from one start to the next; nowhere in a test that does not ask for it.
+    kept_in: Option<PathBuf>,
     fails: rc::FailLimit,
 }
 
@@ -149,8 +170,28 @@ impl WebState {
     pub fn new(bind_host: IpAddr, port: u16, access_token: String, allowed_hosts: Vec<String>) -> Self {
         let local_addrs = if bind_host.is_unspecified() { crate::headless::addresses() } else { Vec::new() };
         let host_name = rc::identity().text("name").trim().to_ascii_lowercase();
-        Self { bind_host, port, access_token, allowed_hosts, local_addrs, host_name, grants: LoginGrants::default(), issuance: rc::FailLimit::new(secs(60), 10, 1), sessions: RwLock::new(VecDeque::new()), fails: rc::FailLimit::new(AUTH_WINDOW, MAX_AUTH_FAILS, MAX_TRACKED_IPS) }
+        Self { bind_host, port, access_token, allowed_hosts, local_addrs, host_name, grants: LoginGrants::default(), issuance: rc::FailLimit::new(secs(60), 10, 1), sessions: RwLock::new(VecDeque::new()), kept_in: None, fails: rc::FailLimit::new(AUTH_WINDOW, MAX_AUTH_FAILS, MAX_TRACKED_IPS) }
     }
+
+    /// The same, with the browsers that were signed in when the server last ran.
+    pub fn keeping_sessions(mut self, dir: &Path) -> Self {
+        let file = dir.join(SESSIONS_FILE);
+        let (mut kept, now): (VecDeque<Session>, _) = (crate::store_util::read_json_or_default(&file), now_secs());
+        kept.retain(|s| s.hash.len() == 64 && s.hash.is_hex() && s.seen <= now + SESSION_SEEN_SECS && now.saturating_sub(s.seen) < SESSION_KEPT_SECS);
+        kept.truncate(MAX_SESSIONS);
+        self.sessions = RwLock::new(kept);
+        self.kept_in = Some(file);
+        self
+    }
+
+    fn keep(&self, sessions: &VecDeque<Session>) {
+        let Some(file) = &self.kept_in else { return };
+        let bytes = serde_json::to_vec(sessions).unwrap_or_default();
+        if let Err(e) = paths::write_atomic_file(file, &bytes, true) { eprintln!("warning: could not keep the signed-in browsers: {e}"); }
+    }
+
+    /// How many browsers are signed in.
+    pub fn signed_in(&self) -> usize { read_lock(&self.sessions).len() }
 
     pub fn base_url(&self, host_override: Option<&str>) -> String {
         let host = host_override.owned().unwrap_or_else(|| format_host_for_url(self.bind_host));
@@ -160,6 +201,14 @@ impl WebState {
     /// Its address for others on the network, when it listens to them.
     pub fn reached_at(&self) -> String {
         self.base_url(self.local_addrs.iter().find(|a| a.contains('.')).filter(|_| self.bind_host.is_unspecified()).map(String::as_str))
+    }
+
+    /// Its settings and addresses for the console. No token is in it.
+    pub fn facts(&self) -> Value {
+        let mut urls: Vec<String> = self.local_addrs.iter().map(|a| self.base_url(Some(&if a.contains(':') { format!("[{a}]") } else { a.clone() }))).collect();
+        if urls.is_empty() { urls.push(self.base_url(None)); }
+        let listens = if self.bind_host.is_unspecified() { "network" } else if self.bind_host.is_loopback() { "here" } else { "one" };
+        json!({"listens": listens, "port": self.port, "urls": urls, "hosts": self.allowed_hosts, "signed_in": self.signed_in()})
     }
 
     pub fn login_url(&self, host_override: Option<&str>) -> String {
@@ -190,9 +239,7 @@ impl WebState {
 
     pub fn register_grant(&self, digest: &str) -> Result {
         if self.issuance.record("login") { return Err("Too many link requests. Try again in a minute.".into()); }
-        let minutes = std::env::var("FRIDAE_WEB_LOGIN_MINUTES").ok()
-            .and_then(|v| v.parse::<u64>().ok()).unwrap_or(5).clamp(1, 15);
-        self.grants.register(digest, std::time::Instant::now(), minutes * 60)
+        self.grants.register(digest, std::time::Instant::now(), grant_minutes() * 60)
     }
 
     pub fn grant_origin(&self, digest: &str) -> Result<String> {
@@ -212,7 +259,8 @@ impl WebState {
         while sessions.len() >= MAX_SESSIONS {
             sessions.pop_front();
         }
-        sessions.push_back(id.clone());
+        sessions.push_back(Session { hash: paths::sha256(&id), seen: now_secs() });
+        self.keep(&sessions);
         id
     }
 
@@ -221,17 +269,36 @@ impl WebState {
         if candidate.is_empty() {
             return false;
         }
-        let sessions = read_lock(&self.sessions);
-        sessions.iter().fold(false, |acc, s| acc | rc::same(candidate, s))
+        let (hash, now) = (paths::sha256(candidate), now_secs());
+        let find = |sessions: &VecDeque<Session>| sessions.iter().enumerate().fold(None, |at, (i, s)| if rc::same(&hash, &s.hash) { Some(i) } else { at });
+        let (at, stale) = {
+            let sessions = read_lock(&self.sessions);
+            let at = find(&sessions);
+            (at, at.is_some_and(|i| now.saturating_sub(sessions[i].seen) >= SESSION_SEEN_SECS))
+        };
+        if stale {
+            let mut sessions = write_lock(&self.sessions);
+            // (looked for again: it may have been signed out in between)
+            let Some(i) = find(&sessions) else { return false };
+            if now.saturating_sub(sessions[i].seen) >= SESSION_KEPT_SECS {
+                sessions.remove(i);
+                self.keep(&sessions);
+                return false;
+            }
+            sessions[i].seen = now;
+            self.keep(&sessions);
+        }
+        at.is_some()
     }
 
     /// Revoke the presented session token (or all sessions if `candidate` is `None`).
     pub fn revoke_session(&self, candidate: Option<&str>) {
         let mut sessions = write_lock(&self.sessions);
         match candidate {
-            Some(tok) if !tok.is_empty() => sessions.retain(|s| !rc::same(tok, s)),
+            Some(tok) if !tok.is_empty() => { let hash = paths::sha256(tok); sessions.retain(|s| !rc::same(&hash, &s.hash)); }
             _ => sessions.clear(),
         }
+        self.keep(&sessions);
     }
 
     /// Validate HTTP `Host` header against bind address, local addresses/hostname (on `0.0.0.0`/`::`), and `--web-allowed-hosts`.
@@ -460,7 +527,7 @@ f.addEventListener("submit", async (e) => {{
   try {{
     const r = await fetch("/api/web-auth", {{ method: "POST", headers: {{ "Content-Type": "application/json", "X-Fridae-Web": "1" }}, body: JSON.stringify({{ token: v }}) }});
     const j = await r.json().catch(() => ({{}}));
-    if (r.ok && j.ok) return location.replace("/");
+    if (r.ok && j.ok) return location.replace(location.pathname === "/chat" ? "/chat" : "/");
     err.textContent = j.error || (r.status === 429 ? "Too many attempts. Wait a minute and try again." : "That token did not match.");
     err.hidden = false; tok.select();
   }} catch {{
@@ -588,6 +655,42 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_stays_signed_in_when_the_server_starts_again() {
+        let dir = paths::test_dir("web-sessions");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let start = || WebState::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 47528, rc::random_hex(32), vec![]).keeping_sessions(&dir);
+        let (first, file) = (start(), dir.join(SESSIONS_FILE));
+        let (one, two) = (first.issue_session(), first.issue_session());
+        // what is kept opens nothing by itself, and only its owner reads it
+        let kept = fs::read_to_string(&file).unwrap();
+        assert!(!kept.contains(&one) && !kept.contains(&two), "{kept}");
+        assert!(!first.valid_session(&paths::sha256(&one)));
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
+        let second = start();
+        assert!(second.valid_session(&one) && second.valid_session(&two) && second.signed_in() == 2);
+        // signed out stays signed out
+        second.revoke_session(Some(&one));
+        let third = start();
+        assert!(!third.valid_session(&one) && third.valid_session(&two));
+        third.revoke_session(None);
+        assert_eq!(start().signed_in(), 0);
+        // left alone for a month, or a file that is no list: nobody is signed in
+        let id = "ab".repeat(32);
+        let write = |seen: u64| fs::write(&file, json!([{"hash": paths::sha256(&id), "seen": seen}]).to_string()).unwrap();
+        write(now_secs() - SESSION_KEPT_SECS - 1);
+        assert!(!start().valid_session(&id));
+        write(now_secs() - 3 * SESSION_SEEN_SECS);
+        assert!(start().valid_session(&id));
+        let seen: Vec<Session> = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(now_secs() - seen[0].seen < 60, "its use is written down");
+        fs::write(&file, "{oops").unwrap();
+        assert_eq!(start().signed_in(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn login_page_escapes_host_name_and_error() {
         let html = login_page_html("<script>'x'</script>", "1.0.0", Some("<b>bad</b>"));
         assert!(!html.contains("<script>'x'</script>"));
@@ -612,6 +715,11 @@ fn single_use_login_grants() {
     let last = grants.issue(now, 60).unwrap();
     assert!(!grants.consume(&last, now + std::time::Duration::from_secs(60)));
     assert!(grants.issue(now + std::time::Duration::from_secs(300), 300).is_some());
+}
+
+/// How long a sign-in link lasts.
+pub fn grant_minutes() -> u64 {
+    std::env::var("FRIDAE_WEB_LOGIN_MINUTES").ok().and_then(|v| v.parse().ok()).unwrap_or(5).clamp(1, 15)
 }
 
 pub fn fresh_secret() -> Result<String> {

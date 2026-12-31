@@ -61,6 +61,7 @@ mod multi_send;
 mod notes;
 mod accounts;
 mod compact;
+mod console;
 mod ed25519_verify;
 mod night_undo;
 mod opencode;

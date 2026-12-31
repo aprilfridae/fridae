@@ -1,4 +1,5 @@
 /* Settings, Tools: the user's bots. The web address they come in by, the services they live on, and the projects' Bots. */
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { copyText } from "../util";
 import { DotRow } from "../ui/controls";
@@ -6,9 +7,11 @@ import { Switch } from "../ui/Switch";
 import { AI_NAME, AiLogo } from "../ui/AiLogo";
 import { useStore } from "../store";
 import { BotFaceOf } from "../manager/ProjectBotFace";
-import { byBot, countJobs, countWords, managers } from "../manager/model";
+import { byBot, countJobs, countWords, managers, type Manager } from "../manager/model";
 import { openManager } from "../manager/ProjectManager";
 import { closeSetup } from "../windows";
+import { onConsole } from "../console/mode";
+import { toChat } from "../console/leave";
 import { openLink } from "../ai";
 import { askBots, bots, connectorMessage, serviceSays, type Bots, type Service } from "./bots";
 import { CliBots } from "./CliBots";
@@ -20,12 +23,20 @@ const AIS = ["claude", "chatgpt", "gemini", "opencode", "cursor"];
 
 export function BotSettings() {
   const b = bots.use();
-  useEffect(() => { void askBots(); }, []);
-  if (!b) return <div class="sg-list"><DotRow dot="" name="Grok Bot"><small>{b === null ? "Checking…" : "Update fridae on this computer to connect it."}</small></DotRow></div>;
-  return <><Start b={b} /><All b={b} />{b.services.every((s) => s.tools !== undefined) && <><OtherBots b={b} /><CliBots b={b} /></>}<List /><RequestLimits /></>;
+  return <><BotServices><BotStart /></BotServices>{b && <><BotList /><RequestLimits /></>}</>;
 }
 
 /** Whether projects start with a Bot, and who runs a new one. */
+export function BotStart() { const b = bots.use(); return b ? <Start b={b} /> : null; }
+
+/** The services Bots live on. `children` come first, once they can be asked. */
+export function BotServices({ children }: { children?: ComponentChildren }) {
+  const b = bots.use();
+  useEffect(() => { void askBots(); }, []);
+  if (!b) return <div class="sg-list"><DotRow dot="" name="Grok Bot"><small>{b === null ? "Checking…" : "Update fridae on this computer to connect it."}</small></DotRow></div>;
+  return <>{children}<All b={b} />{b.services.every((s) => s.tools !== undefined) && <><OtherBots b={b} /><CliBots b={b} /></>}</>;
+}
+
 function Start({ b }: { b: Bots }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), ai: any = useStore("status")?.ai || {};
   const set = async (body: Record<string, unknown>) => { setBusy(true); setError(""); const r = await askBots(body); setBusy(false); if (!r.ok) setError(r.error || "That did not work."); };
@@ -134,15 +145,16 @@ function Remote({ s, b, busy, secret, to, send }: { s: Service; b: Bots; busy: b
   </>;
 }
 
-/** The projects' Bots, and how each stands. */
-function List() {
+/** The projects' Bots, and how each stands. Pressed, one opens its chat. `none`: shown where there are none. */
+export function BotList({ none }: { none?: ComponentChildren } = {}) {
   const all = managers.use(), projects = useStore("projects"), chats = useStore("chats"), b = bots.use();
   const mine = projects.flatMap((p) => Object.values(all).filter((m) => m.project === p.path && byBot(m) && !m.twin));
-  if (!mine.length) return null;
+  if (!mine.length) return <>{none}</>;
+  const open = (m: Manager) => { if (onConsole) toChat({ chat: m.chat }); else { closeSetup(); void openManager(m.key); } };
   const many = !!b && b.services.length > 1;
   return <ul class="gb-list">{mine.map((m) => {
     const on = many && b ? b.services.find((s) => s.id === m.by)?.name || "" : "", st = m.bot?.state, words = st === "making" ? "Being made" : st === "failed" ? "Could not be made" : countWords(countJobs(m, chats)) || (st === "new" ? "Made when you first write to it" : "Nothing to do");
-    return <li key={m.key}><button type="button" onClick={() => { closeSetup(); void openManager(m.key); }}>
+    return <li key={m.key}><button type="button" onClick={() => open(m)}>
       <BotFaceOf m={m} size={26} /><b>{m.bot?.name}</b><small class={st === "failed" ? "bad" : ""}>{(on ? on + " · " : "") + words}</small>
     </button></li>;
   })}</ul>;

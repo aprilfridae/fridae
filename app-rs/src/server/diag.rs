@@ -149,7 +149,10 @@ fn version_in_path(path: &Path) -> Option<String> {
 // ------------------------------------------------------------------ cleaning
 
 /// The report's text with nothing private left in it.
-pub fn clean(text: &str) -> String {
+pub fn clean(text: &str) -> String { clean_lines(vec![text.to_string()]).pop().unwrap_or_default() }
+
+/// Each text on its own, so nothing cleaned in one takes a word of the next with it.
+pub fn clean_lines(texts: Vec<String>) -> Vec<String> {
     let home = paths::home_dir();
     let user = env::var("USER")
         .or_else(|_| env::var("USERNAME"))
@@ -157,9 +160,10 @@ pub fn clean(text: &str) -> String {
         .nonblank()
         .or_else(|| home.name_text().owned())
         .unwrap_or_default();
-    crate::compact::known_secrets().into_iter().fold(clean_with(text, &home.to_string_lossy(), &user), |acc, secret| {
-        if acc.contains(&secret) { acc.replace(&secret, "[secret]") } else { acc }
-    })
+    let (home, secrets) = (home.to_string_lossy(), crate::compact::known_secrets());
+    texts.iter().map(|text| secrets.iter().fold(clean_with(text, &home, &user), |acc, secret| {
+        if acc.contains(secret) { acc.replace(secret, "[secret]") } else { acc }
+    })).collect()
 }
 
 /// Rules applied in order: a found secret is replaced by its kind in brackets, and a home folder by "~".
@@ -186,6 +190,8 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r#"(?i)([A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|api[_\-]?key|apikey|cookie|credential|private[_\-]?key)[A-Za-z0-9_\-]*["']?\s*[:=]\s*["']?)[^\s"'&,;]+"#, "${1}[secret]"),
         // in an address: ?t=..., &code=..., &key=...
         (r"(?i)([?&](?:t|token|key|code|access_token|auth|sig|signature)=)[^&\s#]+", "${1}[secret]"),
+        // a code that pairs a computer, as headless.rs prints it
+        (r"(?i)(pairing code:?\s+)[A-Z0-9]{5}-?[A-Z0-9]{5}\b", "${1}[code]"),
         (r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}", "[email]"),
     ]
     .into_iter()
@@ -244,6 +250,7 @@ mod tests {
             ("aws AKIAIOSFODNN7EXAMPLE and secret wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "aws [secret] and secret [secret]"),
             ("https://alice:s3cr!t@git.example.com/repo", "https://[secret]@git.example.com/repo"),
             ("cookie _|WARNING:-DO-NOT-SHARE-THIS.abc123def456", "cookie [secret]"),
+            ("Pairing code: ABCDE-FGHJK (works once)", "Pairing code: [code] (works once)"),
             ("robin's laptop went to sleep", "[user]'s laptop went to sleep"),
         ];
         for (from, to) in cases {

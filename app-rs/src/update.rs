@@ -928,7 +928,7 @@ fn run_with(download_too: Option<bool>, force_github: bool) {
             }
             return Ok("current");
         };
-        let installable = paths::packaged() && can_install_asset(this_build(), &info.name);
+        let installable = paths::packaged() && !crate::remote_host::headless() && can_install_asset(this_build(), &info.name);
         set("can_install", json!(installable));
         set("latest", json!(info.version));
         set("notes", json!(info.notes));
