@@ -9,6 +9,7 @@
 //!   since any computer on the network could ask. `Fridae --pair` asks the running copy for a fresh code through two
 //!   files in remote control's private folder (`pair-request`, `pair-answer`): no port of its own, and only this
 //!   user can write there.
+//! - Starting again from its web page: stopped the same way, then its program anew in this process (console.rs).
 //! - Stopping: SIGTERM, SIGINT or SIGHUP (on Windows Ctrl+C, the console closed, signing out or shutting down) end it
 //!   as quitting the app does (`agents::shut_down`: every agent's turn ended, nothing left running).
 
@@ -290,7 +291,8 @@ pub fn run(version: &str, args: &[String]) -> i32 {
     // the app starts inherits them blocked
     #[cfg(unix)]
     let signals = block_stop_signals();
-    let _lock = match Lock::take(&paths::private_dir()) {
+    crate::console::started();
+    let held = match Lock::take(&paths::private_dir()) {
         Ok(l) => l,
         Err(e) => { eprintln!("{e}"); return EXIT_CODE_STATE_DIR_OWNED; }
     };
@@ -325,6 +327,9 @@ pub fn run(version: &str, args: &[String]) -> i32 {
     crate::remote_host::stop_for_exit();
     agents::shut_down();
     println!("Stopped.");
+    drop(held);
+    // (asked for on the server's page; it is this process again, so whoever started it sees it go on)
+    if let Err(e) = crate::console::run_again() { eprintln!("{e}"); return 1; }
     stopped();
     0
 }

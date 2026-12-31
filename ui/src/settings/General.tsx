@@ -37,10 +37,12 @@ export function General() {
               <Switch id="alerts-on" on={st.alerts !== false} onChange={toggle("/api/alerts")} /></>} />
           <SettingsRow id="set-background" labelFor="background-on" title="Keep running when closed"
             ctl={<Switch id="background-on" on={!!st.background_mode} onChange={toggle("/api/background-mode")} />} />
-        </> : (
+        </> : <>
+          <SettingsRow id="set-console" title="Server page" desc="Status, updates, log, sign-ins and restarting this server."
+            ctl={<a class="pill" id="b-console" href="/console">Open</a>} />
           <SettingsRow id="set-web-signout" title="Browser session" desc="Signing out locks this browser until you enter the access token again."
             ctl={<button type="button" class="pill" id="b-web-signout" onClick={async () => { try { await api("/api/web-signout", {}); } catch {} location.replace("/"); }}>Sign out</button>} />
-        )}
+        </>}
         <Fold title="Files and notes" id="set-files">
           <div class="sg">
             <SettingsRow id="set-output" title="Output folder" desc={webMode && st.web_work_dir ? `Saved on this server at ${st.web_work_dir}.` : "Models, textures, icons and renders are saved in one folder."}

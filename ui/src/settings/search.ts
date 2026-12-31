@@ -1,7 +1,8 @@
 // Only index labels and synonyms. Account names, paths, keys and notes stay out of search.
 export type Hit = { page: string; target: string; title: string };
-type Entry = [id: string, title: string, keywords: string];
-const entries: Record<string, Entry[]> = {
+export type Entry = [id: string, title: string, keywords: string];
+export type Entries = Record<string, Entry[]>;
+export const entries: Entries = {
   general: [
     ["set-default-ai", "Default AI", "new chats start general assistant"],
     ["set-followup", "When a chat is busy", "follow up steer queue interrupt"],
@@ -9,6 +10,7 @@ const entries: Record<string, Entry[]> = {
     ["set-alert", "Chat notifications", "desktop alerts example finished needs me"],
     ["set-background", "Keep running when closed", "background tray menu bar quit"],
     ["set-web-signout", "Browser session", "sign out lock web server"],
+    ["set-console", "Server page", "console status restart log updates"],
     ["set-files", "Files and notes", "folders project notes"],
     ["set-output", "Output folder", "saved files models textures renders"],
     ["set-notes", "Original notes", "project folder house rules corrections"],
@@ -81,15 +83,16 @@ const entries: Record<string, Entry[]> = {
   ],
 };
 const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-export function searchSettings(query: string, web?: boolean): Hit[] {
+const APP_ONLY = ["set-alert", "set-background", "set-import-export"], WEB_ONLY = ["set-web-signout", "set-console"];
+export const searchSettings = (query: string, web?: boolean): Hit[] => search(entries, query, web ? APP_ONLY : web === false ? WEB_ONLY : []);
+export function search(entries: Entries, query: string, without: string[] = []): Hit[] {
   const q = words(query);
   if (!q) return [];
   const parts = q.split(" ");
   const matches = [];
   for (const [page, items] of Object.entries(entries)) {
     for (const [target, title, aliases] of items) {
-      if (web && (target === "set-alert" || target === "set-background" || target === "set-import-export")) continue;
-      if (web === false && target === "set-web-signout") continue;
+      if (without.includes(target)) continue;
       const name = words(title), full = name + " " + aliases;
       if (!parts.every(part => (part.length <= 2 ? full.split(" ").some(word => word.startsWith(part)) : full.includes(part)))) continue;
       matches.push({ page, target, title, rank: page === q ? -1 : name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : 3 });

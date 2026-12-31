@@ -651,6 +651,9 @@ fn learning_get(path: &str, url: &str) -> Option<Value> {
         "/api/skills/cleanup" => crate::skill_usage::summary(),
         "/api/cleanup/scan" => crate::cleanup::api_scan(),
         "/api/hooks" => crate::server_hooks::list_json(),
+        "/api/console" => crate::console::api_get(),
+        "/api/console/logs" => crate::console::api_logs(),
+        "/api/routines" => crate::console::routines_get(),
         "/api/marketplace" => {
             let (q, cat) = (rc::query_param(url, "q").map(|s| rc::unescape_url(s, true)), rc::query_param(url, "category").map(|s| rc::unescape_url(s, true)));
             let refresh = matches!(rc::query_param(url, "refresh"), Some("1" | "true"));
@@ -1199,14 +1202,15 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         }
         "/api/update" => {
             match text_of("action").as_str() {
-                "check" => { thread::spawn(|| update::run(Some(true))); }
+                // (a server only looks: the releases hold no build it could put in its own place yet)
+                "check" => { thread::spawn(|| update::run(Some(!crate::remote_host::headless()))); }
                 "auto" => update::set_auto(flag("value")),
                 "channel" => {
                     update::set_channel(&text_of("value"));
                     thread::spawn(|| update::run(None));
                 }
                 "page" => { update::open_page(); }
-                "install" if update::ready() => { thread::spawn(restart_into_update); }
+                "install" if update::ready() && !crate::remote_host::headless() => { thread::spawn(restart_into_update); }
                 _ => {}
             }
             json!({"ok": true, "update": update::state()})
@@ -1398,6 +1402,8 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
             res
         }
         "/api/hooks" => crate::server_hooks::handle_post(body),
+        "/api/console/restart" => crate::console::api_restart(body),
+        "/api/routines" => crate::console::routines_post(body),
         "/api/open" => {
             let _ = fs::create_dir_all(&PATHS.work);
             if is_headless_web() {
@@ -1566,7 +1572,8 @@ fn authorize_web(req: &mut Request, url: &str, path: &str, is_read: bool, x_toke
         if !token_ok && !(cookie_ok && csrf) {
             return Err(with_web_headers(forbidden()));
         }
-        ws.revoke_session(crate::web_ui::cookie_value_str(head_str(req, "Cookie"), crate::web_ui::COOKIE_NAME));
+        let everywhere = body_json(req, 1_024)["everywhere"] == true;
+        ws.revoke_session(crate::web_ui::cookie_value_str(head_str(req, "Cookie"), crate::web_ui::COOKIE_NAME).filter(|_| !everywhere));
         let is_https = peer_is_loopback(req) && head_str(req, "X-Forwarded-Proto").eq_ignore_ascii_case("https");
         return Err(with_web_headers(json_ok()).with_header(header("Set-Cookie", &crate::web_ui::WebState::clear_session_cookie(is_https))));
     }
@@ -1574,8 +1581,8 @@ fn authorize_web(req: &mut Request, url: &str, path: &str, is_read: bool, x_toke
         let (code, body) = fs::read(PATHS.kit.join("ui").join("logo.png")).map_or((204, Vec::new()), |b| (200, b));
         return Err(with_web_headers(reply(code, body, "image/png")));
     }
-    if *req.method() == Method::Get && path == "/" {
-        if let Some(qtok) = rc::query_param(url, "t") {
+    if *req.method() == Method::Get && crate::web_ui::is_page(path) {
+        if path == "/" && let Some(qtok) = rc::query_param(url, "t") {
             let cross_site_sub = head_str(req, "Sec-Fetch-Site").eq_ignore_ascii_case("cross-site")
                 && !head_str(req, "Sec-Fetch-Mode").eq_ignore_ascii_case("navigate");
             if cross_site_sub {
@@ -1649,6 +1656,18 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
         is_local(&req) && (open_file || rc::same(given, token))
     };
 
+    // the web side has a page more than the app's window: the server's own, which its address opens (the login pages lead
+    // to `/` too), and the app at /chat. Both are the one index.html, which tells them apart by its address
+    let mut path = path;
+    if web.is_some() && is_read && crate::web_ui::is_page(&path) {
+        if path == "/" {
+            let _ = req.respond(with_web_headers(
+                Response::from_data(Vec::new()).with_status_code(302).with_header(header("Location", "/console")).with_header(header("Cache-Control", "no-store")),
+            ));
+            return;
+        }
+        path = "/".into();
+    }
     if allowed {
         if path.starts_with("/m/") { return crate::remote_client::serve(req, &url); }
         if *req.method() == Method::Get && path == "/api/events/stream" { return serve_events_stream(req, &url, web.is_some()); }
@@ -1827,6 +1846,12 @@ pub fn begin_shutdown() {
 
 pub fn local() -> Option<(u16, String)> { LOCAL.get().cloned() }
 
+/// What the console says of the web side: where it listens, its addresses for a browser, and who is signed in.
+pub fn web_facts() -> Value { WEB.get().map_or(Value::Null, |ws| ws.facts()) }
+
+/// Words for a page or a report, with nothing private left in them.
+pub fn clean_lines(texts: Vec<String>) -> Vec<String> { diag::clean_lines(texts) }
+
 /// Where a path of this server is reached from another computer, else on this one.
 pub fn address_of(path: &str) -> Option<String> {
     if let Some(ws) = WEB.get() { return Some(format!("{}{path}", ws.reached_at().trim_end_matches('/'))); }
@@ -1900,6 +1925,7 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/official-plugins"
             | "/api/shorts/stats"
             | "/api/shorts/login"
+            | "/api/console/logs"
             | "/shorts/callback"
     ) || path.starts_with("/m/")
         || path.starts_with("/api/github/")
@@ -1949,7 +1975,7 @@ pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) 
         // so `/mcp` is NEVER exposed on the web listener (even on `0.0.0.0` or behind a local TLS reverse proxy).
         let (internal, internal_port) = bind_listener(loopback, Some(0)).context("Could not open internal loopback port")?;
         let (web_srv, web_port) = bind_listener(cfg.host, cfg.port)?;
-        let ws = Arc::new(crate::web_ui::WebState::new(cfg.host, web_port, token.clone(), cfg.allowed_hosts));
+        let ws = Arc::new(crate::web_ui::WebState::new(cfg.host, web_port, token.clone(), cfg.allowed_hosts).keeping_sessions(&paths::private_dir()));
         (internal, Some(web_srv), internal_port, Some(ws))
     } else {
         // one fixed port when it is free, so the page keeps one address from launch to launch: what it remembers on this
@@ -2356,6 +2382,20 @@ mod tests {
         assert!(set_cookie.contains("fridae_web_session=") && set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Strict"), "{set_cookie}");
         let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
 
+        // 4b. Signed in, the address opens the server's own page, with the app beside it at /chat; signed out, all three
+        // ask to sign in. The app's window has neither: only this side does
+        let r_home = agent.get(&format!("{base}/")).header("Cookie", &cookie_pair).call().unwrap();
+        assert_eq!((r_home.status().as_u16(), r_home.headers().get("location").and_then(|v| v.to_str().ok())), (302, Some("/console")));
+        for page in ["/console", "/chat"] {
+            let shown = agent.get(&format!("{base}{page}")).header("Cookie", &cookie_pair).call().unwrap();
+            assert_eq!((shown.status().as_u16(), shown.headers().get("x-frame-options").and_then(|v| v.to_str().ok())), (200, Some("DENY")), "{page}");
+            assert!(shown.into_body().read_to_string().unwrap().contains("id=\"sd\""), "{page}");
+            let asked = agent.get(&format!("{base}{page}")).call().unwrap();
+            assert_eq!(asked.status().as_u16(), 200);
+            assert!(asked.into_body().read_to_string().unwrap().contains("Sign in to this server"), "{page}");
+        }
+        assert!(resolve_static_file("/console").is_none() && resolve_static_file("/chat").is_none());
+
         // 5. Cookie-authenticated GET /api/status succeeds; /chunks/ rejects path traversal
         let r_ok = agent.get(&format!("{base}/api/status")).header("Cookie", &cookie_pair).call().unwrap();
         assert_eq!(r_ok.status().as_u16(), 200);
@@ -2408,6 +2448,16 @@ mod tests {
         assert!(clear_cookie.contains("Max-Age=0"), "{clear_cookie}");
         let r_reused = agent.get(&format!("{base}/api/status")).header("Cookie", &cookie_pair).call().unwrap();
         assert_eq!(r_reused.status().as_u16(), 401);
+
+        // 8a. Signing out everywhere ends every browser's session, and takes the same proof as signing out here
+        let (mine, other) = (ws.issue_session(), ws.issue_session());
+        let mine_pair = format!("fridae_web_session={mine}");
+        let out = |cookie: &str| agent.post(&format!("{base}/api/web-signout")).header("Cookie", cookie).header("X-Fridae-Web", "1")
+            .header("Origin", &base).header("Content-Type", "application/json").send(r#"{"everywhere":true}"#).unwrap().status().as_u16();
+        assert_eq!(out("fridae_web_session=nobody"), 403);
+        assert!(ws.valid_session(&mine) && ws.valid_session(&other));
+        assert_eq!(out(&mine_pair), 200);
+        assert_eq!(ws.signed_in(), 0);
 
         // 8b. Cross-site subresource GET /?t=bad does NOT count toward lockout DoS
         for _ in 0..12 {

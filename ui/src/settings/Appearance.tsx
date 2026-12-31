@@ -42,6 +42,7 @@ const syncUtObj = (r: any): UserThemeState => ({
 export function Appearance() {
   const again = useAgain(), theme = useStore("theme"), scale = useStore("scale"), sideW = useStore("sideW"), moves = motion.use(), t = host.themes();
   useEffect(() => { const fn = (window as any).loadExtraThemes; if (typeof fn === "function") void fn().then(() => again()); }, []);
+  const web = useStore((s) => !!s.status?.web_mode); // a browser's window is not the app's to change
   const [ut, setUt] = useState<UserThemeState | null>(null), [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ where: "css" | "transparent" | "frameless"; text: string } | null>(null);
 
@@ -145,9 +146,9 @@ export function Appearance() {
                 </div>
                 {said?.where === "css" && <p class="sub ut-said" role="status">{said.text}</p>}
               </div>} />
-            {restartToggle("set-transparent", "ut-transparent", "transparent blur glass hyprland niri compositor acrylic mica wallpaper", "Window transparency",
+            {!web && restartToggle("set-transparent", "ut-transparent", "transparent blur glass hyprland niri compositor acrylic mica wallpaper", "Window transparency",
               "Show blur or wallpaper through a translucent theme background. Restart to apply.", "transparent", "transparent_env", "FRIDAE_TRANSPARENT", "transparent", "Restart fridae to apply window transparency.")}
-            {ut && (ut.is_linux || ut.tiling_wm || ut.frameless_linux) && restartToggle("set-frameless-linux", "ut-frameless", "frameless titlebar csd decorations hyprland niri sway i3 tiling", "Hide Linux titlebar",
+            {!web && ut && (ut.is_linux || ut.tiling_wm || ut.frameless_linux) && restartToggle("set-frameless-linux", "ut-frameless", "frameless titlebar csd decorations hyprland niri sway i3 tiling", "Hide Linux titlebar",
               "Remove window decorations for tiling window managers. Restart to apply.", "frameless_linux", "frameless_linux_env", "FRIDAE_NO_CSD", "frameless", "Restart fridae to apply window decorations.")}
           </div>
         </Fold>

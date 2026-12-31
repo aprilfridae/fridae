@@ -113,7 +113,7 @@ impl Bus {
         self.cond.notify_all();
     }
 
-    #[cfg(test)]
+    /// The newest event's number: a page that starts listening here hears only what comes.
     pub fn cursor(&self) -> usize {
         self.state.lock().unwrap().next_id.saturating_sub(1)
     }

@@ -18,6 +18,7 @@ import { SlideTabs } from "../ui/SlideTabs";
 import { Grow, hueOf, initialOf, MorphPane } from "../ui/MorphPane";
 import { at, nameOf, troubleOf } from "../remote/route";
 import { halt } from "../util";
+import { thisComputer } from "../console/mode";
 
 const accBusy = cell(false);
 const SignIn = ({ ai, label, action, busy, main }: { ai: string; label: string; action: string; busy?: boolean; main?: boolean }) => {
@@ -295,7 +296,7 @@ export function Connections() {
   const status = useStore("status"), paired = useStore(s => s.machines.length);
   return (
     <>
-      <Group id="set-ais" title={paired ? "Computers" : "This computer"}>
+      <Group id="set-ais" title={paired ? "Computers" : thisComputer}>
         <Ais />
       </Group>
       <div class="sg">

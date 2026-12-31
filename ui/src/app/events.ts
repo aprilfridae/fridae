@@ -25,6 +25,8 @@ import {
   showDraft, showNewProject, showProject, sideToStore } from "./nav";
 import { checkFresh, freshPage, takePlace, watchHands, type Place } from "./fresh";
 import { openUsage } from "../windows";
+import { askedAt } from "../console/leave";
+import { themeHost } from "./themes";
 
 function onPromo(e: any) {
   const c = e.card || {}; fridaeApp().promos.add(c);
@@ -104,12 +106,7 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects
     fridaeApp().chat.keepDrafts();
     sayTop(`Installing fridae ${e.version || "update"} — reopening…`);
   },
-  theme_set: (e, live) => {
-    if (!live) return;
-    const id = THEME_ORDER.includes(e.themeId) ? e.themeId : themeChoice.id;
-    const mode = ["light", "dark", "system"].includes(e.appearance) ? e.appearance : themeChoice.mode;
-    if (id !== themeChoice.id || mode !== themeChoice.mode) { setTheme({ id, mode }); fridaeApp().store.set({ theme: { ...themeChoice } }); }
-  },
+  theme_set: (e, live) => { if (live) themeHost.take(e); },
 };
 
 const SIDE_KINDS = new Set(["busy", "done", "agent_new", "project", "error", "handed_back", "tree"]);
@@ -191,14 +188,17 @@ function bootView() {
   const list = app.projects.projects || [], hasLoose = [...app.agents.values()].some((p) => isChat(p) && !p.project && p.started);
   if (!list.length && !app.status?.first_run && !hasLoose) { showNewProject(); return; }
   const known = (k: string) => (k === "" ? !!(app.status?.first_run || hasLoose) : list.some((x: any) => x.path === k));
-  const place = takePlace();
-  if (place && backTo(place, known)) return place;
+  const asked = askedAt(), place = takePlace();
+  if (!asked && place && backTo(place, known)) return place;
   let key = app.curProj !== null && known(app.curProj) ? app.curProj : null;
   if (key === null) {
     const p = [...app.agents.values()].filter((x) => isChat(x) && x.started && x.project).pop();
     key = p ? projKey(p) : list.length ? list[0].path : "";
   }
   showProject(key, isPage(app.view) ? "chat" : app.view);
+  /* it was opened from the server's own page, at something */
+  if (asked?.chat) openChatById(asked.chat);
+  if (asked?.settings) openSetup(asked.settings);
 }
 
 async function poll() {
@@ -335,18 +335,17 @@ export function bootApp() {
       if (app.current === id) select(id); else sideToStore();
     },
     newChat: (key: string) => { closeWindows(); showProject(key, "chat"); showDraft(key); f.chat.front(true); },
-    ink: () => INK_RGB,
+    ink: themeHost.ink,
     anyBusy: () => [...app.agents.values()].some((x) => x.busy),
     example: (example: string) => {
       closeWindows();
       if (example === "@newproj") showNewProject(); else if (example === "@promos") setView("promos");
       else { setView("chat"); f.chat.setBox(example); }
     },
-    setTheme: (next: { id: string; mode: string }) => { setTheme(next); f.store.set({ theme: { ...themeChoice } }); },
-    themes: () => ({ THEMES, ORDER: THEME_ORDER, colors: themeColors }),
+    setTheme: themeHost.setTheme, themes: themeHost.themes,
   });
 
-  f.store.set({ theme: { ...themeChoice } });
+  f.store.set({ theme: themeHost.theme() });
   for (const [name, id] of MOUNTS) f.mount(name, docEl(id));
   setScale(app.scale);
   bindBoardAndGlobalListeners(); watchHands();

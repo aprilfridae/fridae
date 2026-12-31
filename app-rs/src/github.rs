@@ -1143,8 +1143,11 @@ fn page_of(body: &Value) -> Option<String> {
 fn open(body: &Value) -> Value {
     let url = page_of(body);
     let ok = url.as_deref().is_some_and(|u| u.starts_with(&format!("{}/", web_base())));
-    if let Some(u) = url.filter(|_| ok) { open_page(&u); }
-    json!({"ok": ok})
+    let Some(u) = url.filter(|_| ok) else { return json!({"ok": false}) };
+    // (a server has no browser of its own: the page that asks opens it)
+    if crate::remote_host::headless() { return json!({"ok": true, "url": u}); }
+    open_page(&u);
+    json!({"ok": true})
 }
 
 pub fn post(path: &str, body: &Value) -> Value {

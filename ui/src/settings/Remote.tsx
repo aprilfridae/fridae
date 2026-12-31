@@ -11,10 +11,12 @@ import { Switch } from "../ui/Switch";
 import { CopyBtn, ListRow, Press } from "../ui/controls";
 import { PairGroup, pairShown } from "../remote/Pair";
 import { loadMachines } from "../remote/remote";
+import { thisComputer } from "../console/mode";
 
 type Device = { id: string; name: string; paired_at: number; last_seen: number };
 type Host = { on: boolean; port: number | null; name: string; system_name?: string; devices: Device[]; code: { text: string; expires: number } | null; error: string | null };
 
+const it = thisComputer.toLowerCase();
 const host = cell<Host | null>(null);
 const FIREWALL = "If another computer can’t find this one, check that both are on the same network and that your firewall allows Fridae connections.";
 
@@ -52,7 +54,7 @@ function NameRow({ h }: { h: Host }) {
   const save = async () => { setTyping(false); if (text.trim() === given) return; await load({ action: "rename", name: text }); await loadMachines(); };
   return (
     <SettingsRow id="set-remote-name" title="Name" labelFor="remote-name"
-      desc={sys ? `How this computer shows here and on your other computers. Leave it empty to use its own name, ${sys}.` : "How this computer shows here and on your other computers."}
+      desc={sys ? `How ${it} shows here and on your other computers. Leave it empty to use its own name, ${sys}.` : `How ${it} shows here and on your other computers.`}
       ctl={<input class="field" id="remote-name" type="text" autocomplete="off" spellcheck={false} maxLength={60} placeholder={sys || "Name"} value={text}
         onInput={(e) => { setTyping(true); setText(valOf(e)); }}
         onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") { halt(e); setText(given); setTyping(false); } }}
@@ -60,19 +62,32 @@ function NameRow({ h }: { h: Host }) {
   );
 }
 
-export function Remote() {
+/** How this computer is reached, asked again while the page about it is in front. */
+function useHost() {
   const _s = useStore("settings"), h = host.use();
   const here = !!_s && shown("remote");
+  useEffect(() => { if (!here) return; load(); const t = setInterval(() => { if (!document.hidden) load(); }, 4000); return () => clearInterval(t); }, [here]);
+  return { h, here };
+}
+const PairFold = ({ here }: { here: boolean }) => {
   const [pairing, setPairing] = useState(false);
   useEffect(() => {
     if (here && pairing) pairShown(true);
     return () => pairShown(false);
   }, [here, pairing]);
-  useEffect(() => { if (!here) return; load(); const t = setInterval(() => { if (!document.hidden) load(); }, 4000); return () => clearInterval(t); }, [here]);
-  const on = !!h?.on, devices = h?.devices || [];
+  return <Fold title="Pair another computer" onOpenChange={setPairing}><PairGroup /></Fold>;
+};
+const PairRow = ({ h }: { h: Host }) => (
+  <SettingsRow id="set-remote-pair" title="Pairing" desc={`Your other computers reach ${it} on port ${h.port}.`}
+    ctl={h.code ? undefined : <Press cls="pill" onPress={() => load({ action: "code" })}>Show a pairing code</Press>}
+    after={h.code ? <Code code={h.code} /> : undefined} />
+);
+
+export function Remote() {
+  const { h, here } = useHost(), on = !!h?.on, devices = h?.devices || [];
   return (
     <Group id="set-computers" title="Computers">
-      <Fold title="Pair another computer" onOpenChange={setPairing}><PairGroup /></Fold>
+      <PairFold here={here} />
       <Fold title="This computer" hint={h?.name}><Group id="set-remote-host" find="network tailscale pair remote laptop devices name rename" title="This computer">
         {h && <NameRow h={h} />}
         <SettingsRow id="set-remote-on" title="Let my other computers connect" labelFor="remote-on"
@@ -81,13 +96,26 @@ export function Remote() {
           {on && <p class="sr-status">{FIREWALL}</p>}
           {h?.error && <p class="sr-status rm-error">{h.error}</p>}
         </SettingsRow>
-        {on && h && h.port !== null && (
-          <SettingsRow id="set-remote-pair" title="Pairing" desc={`Your other computers reach this one on port ${h.port}.`}
-            ctl={h.code ? undefined : <Press cls="pill" onPress={() => load({ action: "code" })}>Show a pairing code</Press>}
-            after={h.code ? <Code code={h.code} /> : undefined} />
-        )}
+        {on && h && h.port !== null && <PairRow h={h} />}
         {on && <div class="sg-list" id="remote-devices">{devices.map((d) => <DeviceRow d={d} />)}</div>}
       </Group></Fold>
     </Group>
   );
+}
+
+/** The same on a server's own page, where it is always on: who is paired comes first. */
+export function ServerComputers({ onReady }: { onReady?: () => void }) {
+  const { h, here } = useHost();
+  useEffect(() => { if (h) onReady?.(); }, [!h]);
+  if (!h) return null;
+  return <>
+    <Group id="set-computers" title="Paired computers">
+      {h.devices.length > 0 ? <div class="sg-list" id="remote-devices">{h.devices.map((d) => <DeviceRow key={d.id} d={d} />)}</div>
+        : <SettingsRow title="No computer is paired yet" desc="On your computer, open fridae, then Settings, Computers & Tools, Pair another computer. Pick this server there and type a pairing code from here." />}
+      {h.port !== null && <PairRow h={h} />}
+      {h.error && <p class="sr-status rm-error">{h.error}</p>}
+    </Group>
+    <Group id="set-remote-host" title={thisComputer}><NameRow h={h} /></Group>
+    <Group title="Other fridae computers"><PairFold here={here} /></Group>
+  </>;
 }

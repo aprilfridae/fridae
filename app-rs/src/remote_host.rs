@@ -831,6 +831,8 @@ const DEVICE_BLOCKED_ROUTES: &[&str] = &[
     "/api/open-link", "/api/open-url", "/api/reveal", "/api/open", "/api/notes-open", "/api/knowledge-open",
     "/api/pick-files", "/api/copy", "/api/github/open", "/api/export-chat", "/api/user-theme", "/api/web-auth",
     "/api/web-signout", "/api/chat-import", "/api/project-delete",
+    // the server's own page (console.rs)
+    "/api/console", "/api/console/logs", "/api/console/restart", "/api/routines",
 ];
 
 /// Whether a path is remote control's own, which a paired device may not use: managing this host's network access
@@ -1598,6 +1600,7 @@ mod tests {
         assert!(kept_from_devices("/api/open-link") && kept_from_devices("/api/open-url") && kept_from_devices("/api/reveal") && !kept_from_devices("/api/signin") && !kept_from_devices("/api/opencode"));
         assert!(kept_from_devices("/api/open") && kept_from_devices("/api/export-chat") && kept_from_devices("/api/copy") && kept_from_devices("/api/notes-open") && kept_from_devices("/api/knowledge-open") && kept_from_devices("/api/pick-files") && kept_from_devices("/api/github/open"));
         assert!(kept_from_devices("/api/github//api/github/open"));
+        assert!(["/api/console", "/api/console/logs", "/api/console/restart", "/api/routines", "/api/web-signout"].iter().all(|p| kept_from_devices(p)), "the server's own page only");
         assert!(kept_action_from_devices("/api/project", br#"{"action":"open"}"#) && kept_action_from_devices("/api/project", br#"{"action":"pick"}"#) && !kept_action_from_devices("/api/project", br#"{"action":"list"}"#));
         // reading PROJECT.md into the app's reader is how a paired computer shows it (it may not open it here)
         assert!(!kept_action_from_devices("/api/project", br#"{"action":"read"}"#));

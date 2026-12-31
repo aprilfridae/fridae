@@ -1,4 +1,4 @@
-import type { ComponentType } from "preact";
+import type { ComponentChildren, ComponentType } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useStore } from "../store";
 import { host } from "../host";
@@ -8,10 +8,10 @@ import { match } from "../palette/keys";
 import { closeSetup } from "../windows";
 import { SearchBar } from "../sidebar/SearchBar";
 import { SideHead } from "../sidebar/SideHead";
+import { onConsole } from "../console/mode";
 import { Grip } from "../sidebar/Grip";
-import { NAV, PAGES } from "./nav";
-import { resolvePage, showPage } from "./state";
-import { searchSettings } from "./search";
+import { resolvePage, showPage, theNav, thePages } from "./state";
+import { searchSettings, type Hit } from "./search";
 import { changed, skillsWaiting } from "./skills-data";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Group } from "../ui/Group";
@@ -24,7 +24,7 @@ import "./sheet.css";
 import { halt, listen, still } from "../util";
 
 /* `asks`: the page has to ask what it shows, and says itself when that is there. */
-function lazyPage(load: () => Promise<ComponentType<any>>, asks?: boolean): ComponentType<{ onReady?: () => void }> {
+export function lazyPage(load: () => Promise<ComponentType<any>>, asks?: boolean): ComponentType<{ onReady?: () => void }> {
   let Cached: ComponentType<any> | null = null, pending: Promise<ComponentType<any>> | null = null;
   return function LazySettingsPage({ onReady }: { onReady?: () => void }) {
     const [Comp, setComp] = useState<ComponentType<any> | null>(() => Cached);
@@ -89,7 +89,8 @@ const LazyMemoryPage = lazyPage(async () => {
   };
 });
 
-const VIEWS: Record<string, ComponentType<{ onReady?: () => void }>> = {
+export type Views = Record<string, ComponentType<{ onReady?: () => void }>>;
+export const VIEWS: Views = {
   general: General, appearance: LazyAppearance, import: LazyImport, ais: LazyConnections, plugins: Marketplace, workspaces: Workspaces,
   ...Object.fromEntries(catalog.map(item => [item.id, PluginPage])),
   memory: LazyMemoryPage, skills: LazySkills, computers: LazyComputersToolsPage, cleanup: LazyCleanup, about: LazyAbout,
@@ -118,7 +119,12 @@ function reveal(body: HTMLElement, id: string) {
   else focusNow();
 }
 
-export function Settings() {
+/** The window. A server's own page is the same one with its own pages: `views` draws them, `root` names it, `end` is what
+ *  the bar ends in and `find` its search. */
+export function Settings({ views = VIEWS, root = "Settings", end, find = searchSettings }: {
+  views?: Views; root?: string; end?: ComponentChildren; find?: (query: string, web?: boolean) => Hit[];
+}) {
+  const NAV = theNav(), PAGES = thePages();
   const s = useStore("settings"), status = useStore("status"), waiting = skillsWaiting.use();
   const { open, n } = s;
   const body = useRef<HTMLDivElement>(null), nav = useRef<HTMLDivElement>(null), navPill = useRef<HTMLSpanElement>(null);
@@ -129,7 +135,7 @@ export function Settings() {
   const installed = installs.use();
   const plugin = catalog.find(p => p.id === here.id);
   const navId = plugin && !installed[plugin.id] ? "plugins" : here.id;
-  const results = searchSettings(query, !!status.web_mode);
+  const results = find(query, !!status.web_mode);
   const selected = results[index];
   const go = (id: string, target?: string) => {
     setQuery(""); setIndex(0);
@@ -156,7 +162,7 @@ export function Settings() {
   useEffect(() => {
     if (!open) return;
     let frame = 0;
-    const find = (e: KeyboardEvent) => {
+    const toSearch = (e: KeyboardEvent) => {
       if (e.defaultPrevented || match(e)?.cmd !== "find") return;
       if (document.querySelector(".pal[aria-modal=true], .dlg-wrap:not([hidden])")) return;
       e.preventDefault();
@@ -165,13 +171,13 @@ export function Settings() {
         frame = requestAnimationFrame(() => search.current?.select());
       } else search.current?.select();
     };
-    const off = listen(window, "keydown", find, true);
+    const off = listen(window, "keydown", toSearch, true);
     return () => { off(); cancelAnimationFrame(frame); };
   }, [open]);
   if (!open) return null;
 
   const navKey = navListKey(nav, "[data-s]");
-  const Page = VIEWS[here.id] || General;
+  const Page = views[here.id] || General;
   const keys = (e: KeyboardEvent) => {
     if (e.isComposing || e.defaultPrevented) return;
     if (e.key === "Escape" && query) { halt(e); setQuery(""); search.current?.focus(); }
@@ -185,8 +191,8 @@ export function Settings() {
     }
   };
   return <>
-    <nav class="st-nav sf-nav" aria-label="Settings sections" onKeyDown={keys}>
-      <div class="side-head" data-drag><SideHead /></div>
+    <nav class="st-nav sf-nav" aria-label={root + " sections"} onKeyDown={keys}>
+      <div class="side-head" data-drag><SideHead arrows={!onConsole} /></div>
       <div class="sb-morph sf-search">
         <SearchBar id="settings-search" inputRef={search} label="Search settings" value={query}
           onValue={value => { setQuery(value); setIndex(0); }} onKeyDown={searchKey} />
@@ -224,9 +230,9 @@ export function Settings() {
     </nav>
     <div class="st-main sf-panel" onKeyDown={keys}>
       <header class="st-head" data-drag>
-        <nav aria-label="Settings breadcrumb">
+        <nav aria-label={root + " breadcrumb"}>
           <ol class="st-crumb">
-            <li class={plugin ? "pl-root" : ""}>Settings</li>
+            <li class={plugin ? "pl-root" : ""}>{root}</li>
             {(plugin || here.id === "plugins") && <>
               <li aria-hidden="true" class="st-sep pl-root">{Chevron}</li>
               <li>{plugin ? <button type="button" class="pl-back" data-back-plugins="" onClick={() => go("plugins")}>Plugins</button> : "Plugins"}</li>
@@ -236,7 +242,7 @@ export function Settings() {
           </ol>
         </nav>
         <span class="grow" />
-        <button class="icon sf-close" aria-label="Close settings" onClick={closeSetup}>{X}</button>
+        {end === undefined ? <button class="icon sf-close" aria-label="Close settings" onClick={closeSetup}>{X}</button> : end}
       </header>
       <div class="su-body sf-main" data-settings-page-scroll="" ref={body}>
         <section key={here.id} data-s={here.id} data-name={here.name} class="on">
