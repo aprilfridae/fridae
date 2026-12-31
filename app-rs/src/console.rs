@@ -71,10 +71,9 @@ fn wait_for_idle() {
     *waiting = Some(mine);
     drop(waiting);
     thread::spawn(move || {
-        if idle_before(|| *lock(&WAITING) == Some(mine) && !agents::shutting(), || working().is_empty(), LOOK_EVERY) {
-            *lock(&WAITING) = None;
-            begin();
-        }
+        let idle = idle_before(|| *lock(&WAITING) == Some(mine) && !agents::shutting(), || working().is_empty(), LOOK_EVERY);
+        // (looked at once more as it is taken: it may have been called off just now)
+        if idle && lock(&WAITING).take_if(|w| *w == mine).is_some() { begin(); }
     });
 }
 
