@@ -154,7 +154,7 @@
 }
 @media(max-width:600px) {
   .settings-crumbs .pname { padding-inline:4px }
-  .st-crumb.settings-crumbs { gap:0; margin-left:-4px }
+  .st-crumb.settings-crumbs { gap:0; margin-left:-4px; min-width:0; overflow:hidden }
   .ps-tools { gap:1px }
 }
 .project-name-edit { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:4px; align-items:center; font-size:13px; white-space:normal; letter-spacing:normal }

@@ -9,10 +9,12 @@ pub(super) const WIDTH: i64 = 1280;
 pub(super) const HEIGHT: i64 = 800;
 /// Nobody asked for a picture for this long: nobody looks.
 const LOOKED: Duration = secs(15);
+/// A small picture is as good as new for this long.
+const STILL: Duration = millis(1500);
 const FRAME_MOST: usize = 4 * 1024 * 1024;
 
 #[derive(Default)]
-struct Picture { n: u64, jpeg: Arc<Vec<u8>>, on: bool, asked: Option<Instant> }
+struct Picture { n: u64, jpeg: Arc<Vec<u8>>, on: bool, asked: Option<Instant>, /** a small one, for a list of computers */ small: Option<(Instant, Arc<Vec<u8>>)> }
 
 pub(super) struct Screen { machine: Machine, picture: Arc<(Mutex<Picture>, Condvar)>, hands: Mutex<Option<Child>> }
 
@@ -124,9 +126,23 @@ impl Screen {
     }
 
     /// One picture, made now, for the Bot.
-    pub(super) fn shot(&self) -> Result<Vec<u8>> {
+    pub(super) fn shot(&self) -> Result<Vec<u8>> { self.snap(&["-q:v", "3"]) }
+
+    /// How it looks about now, small. Asking for one does not count as watching: a computer nobody uses still turns off.
+    pub(super) fn glance(&self) -> Result<Arc<Vec<u8>>> {
+        {
+            let p = lock(&self.picture.0);
+            if p.on && p.n != 0 { return Ok(p.jpeg.clone()); }
+            if let Some((at, jpeg)) = &p.small && at.elapsed() < STILL { return Ok(jpeg.clone()); }
+        }
+        let jpeg = Arc::new(self.snap(&["-vf", "scale=560:-2", "-q:v", "5"])?);
+        lock(&self.picture.0).small = Some((Instant::now(), jpeg.clone()));
+        Ok(jpeg)
+    }
+
+    fn snap(&self, how: &[&str]) -> Result<Vec<u8>> {
         use base64::Engine;
-        let how = format!("ffmpeg -loglevel error -nostdin -f x11grab -draw_mouse 1 -video_size {WIDTH}x{HEIGHT} -i :91 -frames:v 1 -c:v mjpeg -q:v 3 -f image2pipe - | base64 -w0");
+        let how = format!("ffmpeg -loglevel error -nostdin -f x11grab -draw_mouse 1 -video_size {WIDTH}x{HEIGHT} -i :91 -frames:v 1 -c:v mjpeg {} -f image2pipe - | base64 -w0", how.join(" "));
         let data = self.machine.exec(&["sh", "-c", &how], None, secs(15))?;
         base64::engine::general_purpose::STANDARD.decode(data.trim()).ok().filter(|j| j.starts_with(&[0xff, 0xd8]) && j.len() > 200).ok_or_else(|| "The screen couldn't be photographed.".into())
     }

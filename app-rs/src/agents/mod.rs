@@ -3725,7 +3725,6 @@ impl Agent {
     /// The folder the chat's AI works in (`work_of`).
     pub fn work_folder(&self) -> Option<String> { work_of(&self.lock()) }
     pub fn is_persistent(&self) -> bool { self.lock().persistent }
-    #[cfg(test)]
     pub fn set_persistent(&self, on: bool) {
         self.lock().persistent = on;
         BUS.put("agent_persistent", json!({"agent": self.id, "persistent": on}));
@@ -6306,7 +6305,7 @@ impl Agent {
         // (what a change of limits hands over may be too long to go whole; `before_it_goes_for` has been past already)
         if !self.compact_handover(&kind) { return self.stopped_before_start(); }
         text = expand_feature_command(&text);
-        if manager && compacting.is_none() && !text.trim_start().starts_with('/') { text += crate::manager::lock::REMINDER; }
+        if manager && compacting.is_none() && !text.trim_start().starts_with('/') { text += crate::manager::lock::reminder(&self.id); }
         let body = text.clone();
         text = with_handover(&self.lock(), &text);
         let switches = if manager { manager_switches(ask.overnight) } else { switches_for(selftest, gemini, ask.overnight) };
@@ -8367,7 +8366,7 @@ impl Agent {
             self.keep_held(mem::take(&mut held));
         }
         let mut night_over: Option<&str> = None;
-        let manages = crate::manager::is_manager(&self.id) || crate::bots::home_of(&self.id).is_some();
+        let manages = crate::manager::is_manager(&self.id) || crate::bots::home_of(&self.id).is_some() || crate::master::is(&self.id);
         let carry_on: Option<(Ask, &str)> = {
             let mut st = self.lock();
             let next = Ask { kickoff: Some("auto".to_string()), from: Sender::App, ..st.last_ask.clone() };
@@ -8605,10 +8604,13 @@ pub(crate) fn next_chat_id() -> String {
 }
 
 /// Start another chat the user can give its own task to.
-pub fn new_agent(ai: Option<&str>) -> Arc<Agent> {
+pub fn new_agent(ai: Option<&str>) -> Arc<Agent> { new_agent_called(ai, None) }
+/// A new chat, with its name from the first moment when it has one: `open_chat` closes those that have none and were never used.
+pub(crate) fn new_agent_called(ai: Option<&str>, name: Option<&str>) -> Arc<Agent> {
     let agent = {
         let mut all = AGENTS.lock().unwrap();
-        let agent = Agent::new(next_chat_id(), "New chat");
+        let agent = Agent::new(next_chat_id(), name.unwrap_or("New chat"));
+        if name.is_some() { let mut st = agent.lock(); (st.named, st.title_locked) = (true, true); }
         all.push(agent.clone());
         agent
     };
@@ -8964,7 +8966,7 @@ pub fn org(saved: &[Value]) -> Value {
 pub fn move_chat_project(chat_id: &str, to: &str) -> Result<bool> {
     let chat_id = paths::base_name(chat_id);
     if is_protected_standing_chat(&chat_id) {
-        bail!("Director's standing chat cannot be moved to a project.");
+        bail!("The master Bot belongs to no project.");
     }
     let was_open = get(&chat_id).is_some();
     let a = open_chat(&chat_id).ok_or("That chat is gone, or too many chats are open to move it now.")?;
@@ -9024,7 +9026,7 @@ pub fn saved_chat_meta(chat_id: &str) -> Option<(String, bool, f64)> {
 pub fn archive_chat(chat_id: &str) -> Result {
     let chat_id = paths::base_name(chat_id);
     if is_protected_standing_chat(&chat_id) {
-        bail!("Director's permanent conversation cannot be archived. Use Clear conversation to reset it.");
+        bail!("The master Bot stays. Its chat can't be archived.");
     }
     if let Some(a) = get(&chat_id) {
         {
