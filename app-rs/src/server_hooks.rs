@@ -859,6 +859,14 @@ pub struct HookStore {
 }
 
 impl HookStore {
+    /// The address and app password of the Gmail the user connected as an app.
+    pub fn gmail_login(&self) -> Option<(String, String)> {
+        self.mcp_servers.iter().filter(|s| s.enabled).find_map(|s| {
+            let of = |k: &str| s.env.get(k).map(|v| v.trim().to_string()).nonempty();
+            Some((of("GMAIL_EMAIL")?, of("GMAIL_APP_PASSWORD")?))
+        })
+    }
+
     fn creds_path(&self) -> PathBuf {
         self.path.with_file_name(CREDENTIALS_FILE)
     }

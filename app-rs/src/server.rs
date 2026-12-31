@@ -601,6 +601,7 @@ fn view(path: &str, url: &str) -> Option<Value> {
         "/api/manager" => crate::manager::api_get(),
         "/api/master" => crate::master::api_get(),
         "/api/computer" => crate::computer::api_get(&qp(url, "chat"), &qp(url, "viewer")),
+        "/api/vaults" => crate::computer::vaults::api_get(),
         "/api/computer/all" => crate::computer::api_all(),
         "/api/computer/still" => crate::computer::api_still(&qp(url, "chat")),
         "/api/computer/sites" => crate::computer::api_sites(&qp(url, "chat")),
@@ -1209,6 +1210,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/master" => crate::master::api_post(body),
         "/api/bots" => crate::bots::api_post(body),
         "/api/computer" => crate::computer::api_post(body),
+        "/api/vaults" => crate::computer::vaults::api_post(body),
         "/api/git" => projects::git(&text_of("path"), &text_of("action"), body),
         "/api/pick-files" => json!({"paths": promo::pick_files(&text_of("kind"))}),
         "/api/copy" => ok_if(textures::set_clipboard_text(&text_of("text"))),
@@ -2000,6 +2002,7 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/shorts/login"
             | "/api/console/logs"
             | "/api/computer"
+            | "/api/vaults"
             | "/api/computer/all"
             | "/api/computer/still"
             | "/api/computer/frame"

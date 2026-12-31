@@ -837,7 +837,7 @@ pub fn app_secrets() -> Vec<PathBuf> {
     push(private_dir().join("site-credentials.json"));
     push(private_dir().join("shorts-connections.json"));
     push(private_dir().join("elevenlabs.json"));
-    for name in ["shorts-login.json", "elevencreative.json", "shorts-audio.json"] {
+    for name in ["shorts-login.json", "elevencreative.json", "shorts-audio.json", "vaults.json", "vault-tools"] {
         push(private_dir().join(name));
     }
     for p in accounts::sign_in_files().into_iter().chain(crate::opencode::sign_in_files()) {
