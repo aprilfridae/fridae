@@ -1,47 +1,96 @@
 //! Signing in on a Bot's computer: with a login the user saved, typed for the Bot and never shown to it, or by the user, on
 //! the Bot's screen, asked for with a card in the chat.
-use super::browser::{Login, belongs, host_of};
+use super::browser::{Login, SignIn, belongs, host_of};
+use super::vaults::Linked;
 use super::*;
 use crate::app_mcp::card::{self, Answer, CardSpec, Field, Private};
 use crate::server_hooks::{SiteCredential, with_store};
 
-/// The saved logins a Bot may use: those for everybody, and those for it.
-pub(super) fn logins(key: &str, chat: &str) -> Vec<SiteCredential> {
-    let agent = crate::server_hooks::chat_agent(chat);
-    with_store(|s| s.site_credentials.iter().filter(|c| c.agent_ids.is_empty() || c.agent_ids.iter().any(|a| a == key || Some(a) == agent.as_ref())).cloned().collect())
+/// A login a Bot may use: one saved here, or one of the user's password manager.
+pub(super) enum Known { Saved(SiteCredential), Linked(Linked) }
+impl Known {
+    fn names(&self) -> (&str, &str) { match self { Known::Saved(c) => (&c.label, &c.username), Known::Linked(l) => (&l.title, &l.username) } }
+    /// Whether it is for the site that is open.
+    pub(super) fn fits(&self, url: &str) -> bool { match self { Known::Saved(c) => belongs(url, &c.domain), Known::Linked(l) => l.pages.iter().any(|p| belongs(url, &host_of(p))) } }
+    fn called(&self, w: &str) -> bool {
+        let (label, user) = self.names();
+        let site = |d: &str| d.to_lowercase() == w;
+        label.to_lowercase() == w || user.to_lowercase() == w || match self { Known::Saved(c) => site(&c.domain), Known::Linked(l) => l.pages.iter().any(|p| site(host_of(p).trim_start_matches("www."))) }
+    }
+    /// The site it goes to and the page to sign in on.
+    fn place(&self, url: &str) -> (String, String) {
+        match self { Known::Saved(c) => (c.domain.clone(), c.login_url.clone()), Known::Linked(l) => l.page_for(url).map(|p| (host_of(p), p.clone())).unwrap_or_default() }
+    }
+    fn secrets(&self) -> Result<(String, String)> { match self { Known::Saved(c) => Ok((c.password.clone(), c.totp_secret.clone())), Known::Linked(l) => l.secrets() } }
+    /// One as the Bot may know it.
+    pub(super) fn shown(&self) -> Value {
+        let ((label, username), (site, page)) = (self.names(), self.place(""));
+        let mut v = json!({"site": site, "label": label, "username": username, "page": page});
+        match self { Known::Saved(c) => v["secondFactor"] = json!(!c.totp_secret.is_empty()), Known::Linked(l) => v["from"] = json!(l.kind.name()) }
+        v
+    }
 }
 
-/// One as the Bot may know it.
-pub(super) fn shown(c: &SiteCredential) -> Value {
-    json!({"site": c.domain, "label": c.label, "username": c.username, "page": c.login_url, "secondFactor": !c.totp_secret.is_empty()})
+/// The logins a Bot may use: those saved for everybody, those saved for it, and what the user's password manager lets it see.
+pub(super) fn logins(key: &str, chat: &str) -> Vec<Known> {
+    let agent = crate::server_hooks::chat_agent(chat);
+    let saved = with_store(|s| s.site_credentials.iter().filter(|c| c.agent_ids.is_empty() || c.agent_ids.iter().any(|a| a == key || Some(a) == agent.as_ref())).cloned().collect::<Vec<_>>());
+    saved.into_iter().map(Known::Saved).chain(vaults::logins().into_iter().filter(|l| !l.pages.is_empty()).map(Known::Linked)).collect()
 }
+
+/// How long a code that a site sends by mail is waited for.
+const MAIL: Duration = secs(45);
 
 impl Computer {
-    pub(super) fn sign_in_with(&self, b: &Browser, chat: &str, which: Option<&str>, submit: bool) -> Result<String> {
-        let all = logins(&self.key, chat);
+    pub(super) fn sign_in_with(&self, b: &Browser, chat: &str, which: Option<&str>, submit: bool, stop: &dyn Fn() -> bool) -> Result<String> {
         let url = b.whereabouts().1;
-        let fits: Vec<&SiteCredential> = match which {
-            Some(w) => { let w = w.trim().to_lowercase(); all.iter().filter(|c| [&c.label, &c.username, &c.domain].iter().any(|x| x.to_lowercase() == w)).collect() }
-            None => all.iter().filter(|c| belongs(&url, &c.domain)).collect(),
-        };
-        // (one that was saved for this Bot comes before one for everybody)
-        let own: Vec<&SiteCredential> = fits.iter().copied().filter(|c| !c.agent_ids.is_empty()).collect();
-        let fits = if own.is_empty() { fits } else { own };
-        let login = match fits[..] {
+        let named = which.map(|w| w.trim().to_lowercase());
+        let find = || logins(&self.key, chat).into_iter().filter(|k| match &named { Some(w) => k.called(w), None => k.fits(&url) }).collect::<Vec<_>>();
+        let mut fits = find();
+        if fits.is_empty() { vaults::look_again(); fits = find(); }
+        // (one that was saved for this Bot comes before one for everybody, and one saved here before the password manager's)
+        let own = |k: &Known| match k { Known::Saved(c) if !c.agent_ids.is_empty() => 0, Known::Saved(_) => 1, Known::Linked(_) => 2 };
+        if named.is_none() && let Some(best) = fits.iter().map(own).min() { fits.retain(|k| own(k) == best); }
+        let since = paths::now_secs() as i64;
+        let login = match &fits[..] {
             [one] => one,
+            // a site that only wants the code it mailed: the user's address may have gone in before, by hand or by `fill`
+            [] if submit && b.asks_for() == Some("code") && let Some(m) = vaults::mailbox() => {
+                let host = host_of(&url);
+                return Ok(match mail::wait_for_code(&m, &host, since - 240, MAIL, stop)? {
+                    Some(code) => { let done = b.sign_in(&Login { domain: host, code: Some(code), ..Default::default() }, true)?; format!("Filled in and sent: {}, from the user's mailbox. Look at the page to see whether you are signed in.", done.filled.join(", ")) }
+                    None => "No code from this site came to the user's mailbox. If it went elsewhere, use ask_sign_in.".into(),
+                });
+            }
             [] => bail!("No login is saved for {}. Use ask_sign_in: the user signs in on your screen, or saves one there.", which.map(str::to_string).or_else(|| Some(host_of(&url)).nonempty()).unwrap_or_else(|| "this page".into())),
-            _ => bail!("Several logins fit: {}. Say which one with `login`.", fits.iter().map(|c| c.username.as_str()).collect::<Vec<_>>().join(", ")),
+            _ => bail!("Several logins fit: {}. Say which one with `login`.", fits.iter().map(|k| k.names().1).collect::<Vec<_>>().join(", ")),
         };
+        let (domain, page) = login.place(&url);
         // (a login that is named, with another site's page in front: its own page is opened)
-        if !belongs(&url, &login.domain) && !login.login_url.is_empty() { b.go(&login.login_url)?; }
-        lock(&self.held).insert(login.password.clone());
-        let done = b.sign_in(&Login { domain: login.domain.clone(), username: login.username.clone(), password: login.password.clone(), totp: login.totp_secret.clone() }, submit)?;
+        if !belongs(&url, &domain) && !page.is_empty() { b.go(&page)?; }
+        let (password, totp) = login.secrets()?;
+        lock(&self.held).insert(password.clone());
+        let mailbox = vaults::mailbox();
+        let mut login = Login { domain, username: login.names().1.into(), password, totp, code: None, by_mail: mailbox.is_some() };
+        let mut done = b.sign_in(&login, submit)?;
+        let mut from_mail = "";
+        let go_on = |done: &mut SignIn, login: &Login| b.sign_in(login, true).map(|more| *done = SignIn { filled: [mem::take(&mut done.filled), more.filled].concat(), left: more.left });
+        // the code it now wants may have gone to the user's mailbox: from there it goes into the page, past the Bot
+        if let Some(m) = mailbox.filter(|_| submit && done.left == Some("code")) && (b.mailed() || !done.filled.contains(&"code")) {
+            let host = host_of(&b.whereabouts().1);
+            let most = match (b.mailed(), login.totp.is_empty()) { (true, true) => MAIL, (true, false) => secs(25), _ => secs(10) };
+            let code = mail::wait_for_code(&m, &host, since, most, stop).unwrap_or_else(|e| { eprintln!("[computer] mailbox: {e}"); None });
+            if code.is_some() { (login.code, from_mail) = (code, " The code came from the user's mailbox."); }
+            // (none came, and an authenticator's was held back for it: that is tried now)
+            login.by_mail = false;
+            if login.code.is_some() || (!login.totp.is_empty() && !done.filled.contains(&"code")) { go_on(&mut done, &login)?; }
+        }
         let what = done.filled.join(", ");
         Ok(match done.left {
             _ if !submit => format!("Filled in: {what}. Not sent."),
-            None => format!("Filled in and sent: {what}. Look at the page to see whether you are signed in."),
-            Some("code") => format!("Filled in and sent: {what}. The page now wants a code, and none is saved for this login: use ask_sign_in."),
-            Some("password") if done.filled.contains(&"password") => format!("Filled in and sent: {what}. The page still asks for the password, so the site may have refused it. Read what it says. Don't send it again: use ask_sign_in."),
+            None => format!("Filled in and sent: {what}.{from_mail} Look at the page to see whether you are signed in."),
+            Some("code") => format!("Filled in and sent: {what}.{from_mail} The page still wants a code, and none was found for it: use ask_sign_in."),
+            Some("password") if done.filled.contains(&"password") => format!("Filled in and sent: {what}. The page still asks for the password, so the site may have refused it. Read what it says. Don't try the same login again and again: use ask_sign_in."),
             Some(_) => format!("Filled in and sent: {what}. The page still asks for a sign-in: read what it says."),
         })
     }
@@ -104,7 +153,7 @@ pub(crate) fn ask(c: &Arc<Computer>, agent: &Arc<agents::Agent>, ai: &str, reaso
     let _step = c.step(&agent.id, &stop)?;
     let b = c.browser()?;
     lock(&c.gate).touched = false;
-    let note = if end == Answer::Given { c.sign_in_with(&b, &agent.id, None, true).unwrap_or_else(|e| e) } else { "The user says their part is done. This is the page now.".into() };
+    let note = if end == Answer::Given { c.sign_in_with(&b, &agent.id, None, true, &stop).unwrap_or_else(|e| e) } else { "The user says their part is done. This is the page now.".into() };
     let mut out = c.page(&b, &agent.id, 0, 8_000)?;
     out["note"] = json!(note);
     b.keep();

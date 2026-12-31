@@ -164,7 +164,7 @@ fn computer_live_signs_in_does_a_job_and_is_still_signed_in_after_a_restart() {
 
     // three steps of a sign-in in one, and neither the password nor the code is in anything the Bot hears
     let b = c.browser().unwrap();
-    let login = |p: &str| browser::Login { domain: host.clone(), username: "bot@test.invalid".into(), password: p.into(), totp: KEY.into() };
+    let login = |p: &str| browser::Login { domain: host.clone(), username: "bot@test.invalid".into(), password: p.into(), totp: KEY.into(), code: None, by_mail: false };
     let elsewhere = browser::Login { domain: "example.com".into(), ..login(PASSWORD) };
     assert!(b.sign_in(&elsewhere, true).err().unwrap().contains("not filled in"));
     lock(&c.held).insert(PASSWORD.into());

@@ -16,7 +16,7 @@ import { Check, stroke, X } from "../ui/icons";
 import { halt, quiet, still } from "../util";
 import { signInAsk } from "./ask";
 import { Care, SignedIn } from "./Care";
-import { act, closeView, frame, hands, keyMove, look, lookAgain, openView, placeOf, view, type Look, type Move } from "./state";
+import { act, closeView, frame, handFile, hands, keyMove, look, lookAgain, noFile, openView, placeOf, view, type Look, type Move } from "./state";
 import "./computer.css";
 
 const Grow = stroke(14, 14, 1.4, "M8.5 2H12v3.5M12 2 8 6M5.5 12H2V8.5M2 12l4-4");
@@ -119,6 +119,20 @@ function TypeLine({ chat, say }: { chat: string; say: (why: string) => void }) {
   );
 }
 
+/** The page there asks for a file: one of this device's goes to it. */
+function FileAsk({ chat, say }: { chat: string; say: (why: string) => void }) {
+  const box = useRef<HTMLInputElement>(null), [busy, setBusy] = useState("");
+  const give = async (f?: File | null) => { if (!f || busy) return; setBusy(f.name); say(""); const why = await handFile(chat, f); setBusy(""); if (why) say(why); };
+  return (
+    <div class="cp-ask" role="group" aria-label="The page asks for a file" onDragOver={halt} onDrop={(e) => { halt(e); void give(e.dataTransfer?.files[0]); }}>
+      <p role="status">{busy ? <>Giving it <b>{busy}</b>…</> : <><b>The page asks for a file.</b> Choose one here, or drop it on the screen.</>}</p>
+      <input ref={box} type="file" hidden onChange={(e) => { const el = e.currentTarget as HTMLInputElement; void give(el.files?.[0]); el.value = ""; }} />
+      <button type="button" class="pill" disabled={!!busy} onClick={() => void noFile(chat)}>Not now</button>
+      <button type="button" class="pill main" disabled={!!busy} onClick={() => box.current?.click()}>Choose a file</button>
+    </div>
+  );
+}
+
 /** The computer itself: how it stands, its screen, and what the user can do there, as one thing. */
 function Machine({ chat, l }: { chat: string; l: Look }) {
   useTick();
@@ -143,7 +157,12 @@ function Machine({ chat, l }: { chat: string; l: Look }) {
         {l.on && <button type="button" class="icon cp-big" aria-label={v.big ? "Make it smaller" : "Make it bigger"} title={v.big ? "Beside the chat" : "Over the whole window"} onClick={() => view.set({ ...v, big: !v.big })}>{v.big ? Shrink : Grow}</button>}
       </header>
       {ask && <div class="cp-ask" role="note"><p><b>{ask.title}</b> {ask.text}</p><button type="button" class="pill main" onClick={() => void done()}>{Check}I'm done</button></div>}
-      <div class="cp-open" inert={!l.on}><div>
+      {mine && l.file && <FileAsk chat={chat} say={setErr} />}
+      <div class="cp-open" inert={!l.on}><div onDragOver={mine ? halt : undefined} onDrop={mine ? (e) => {
+        halt(e);
+        const f = e.dataTransfer?.files[0];
+        if (f) void (l.file ? handFile(chat, f) : Promise.resolve("The page doesn't ask for a file right now. Press its upload button first.")).then(setErr);
+      } : undefined}>
         <Screen chat={chat} l={l} say={setErr} />
         <CardFold face={typing && mine ? "type" : "none"}>{typing && mine ? <TypeLine chat={chat} say={setErr} /> : <span />}</CardFold>
         <CardFold face={mine ? "mine" : "none"}>{mine ? <footer class="cp-foot">
