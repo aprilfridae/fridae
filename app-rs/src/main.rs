@@ -61,6 +61,7 @@ mod multi_send;
 mod notes;
 mod accounts;
 mod compact;
+mod computer;
 mod console;
 mod ed25519_verify;
 mod night_undo;
@@ -206,6 +207,7 @@ fn app_start() -> Option<String> {
     cleanup::start_watcher();
     pulls::start_watcher();
     manager::start_up();
+    computer::start_up();
     bots::start_up();
     trash::start_up();
     project_delete::start_up();

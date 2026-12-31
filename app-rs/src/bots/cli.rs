@@ -103,8 +103,8 @@ fn take(which: impl Fn(&str, &Open) -> bool) -> Vec<Arc<Open>> {
     let gone: Vec<String> = all.iter().filter(|(c, o)| which(c, o)).map(|(c, _)| c.clone()).collect();
     gone.iter().filter_map(|c| all.remove(c)).collect()
 }
-#[cfg(target_os = "linux")]
-pub(crate) fn desktop_service(chat: &str) -> Option<String> {
+/// The installed program that was started for the turn a chat is at.
+pub(crate) fn service_at_work(chat: &str) -> Option<String> {
     let launched = lock(&AT_WORK).as_ref()?.get(chat)?.clone()?;
     super::acts_in(chat).filter(|id| *id == launched)
 }

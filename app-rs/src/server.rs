@@ -599,6 +599,8 @@ fn view(path: &str, url: &str) -> Option<Value> {
             "refresh": rc::query_param(url, "refresh").as_deref() == Some("1"),
         })),
         "/api/manager" => crate::manager::api_get(),
+        "/api/computer" => crate::computer::api_get(&qp(url, "chat"), &qp(url, "viewer")),
+        "/api/computer/frame" => crate::computer::api_frame(&qp(url, "chat"), &qp(url, "viewer"), number(url, "after").unwrap_or(0)),
         "/api/bots" => crate::bots::api_get(),
         "/api/agy-fast" => crate::agy_fast::status(),
         "/api/skills" => crate::skills::api_get(),
@@ -1201,6 +1203,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/pulls" => crate::pulls::api(body),
         "/api/manager" => crate::manager::api_post(body),
         "/api/bots" => crate::bots::api_post(body),
+        "/api/computer" => crate::computer::api_post(body),
         "/api/git" => projects::git(&text_of("path"), &text_of("action"), body),
         "/api/pick-files" => json!({"paths": promo::pick_files(&text_of("kind"))}),
         "/api/copy" => ok_if(textures::set_clipboard_text(&text_of("text"))),
@@ -1991,6 +1994,8 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/shorts/stats"
             | "/api/shorts/login"
             | "/api/console/logs"
+            | "/api/computer"
+            | "/api/computer/frame"
             | "/shorts/callback"
     ) || path.starts_with("/m/")
         || path.starts_with("/api/github/")

@@ -24,7 +24,7 @@ const MAX_STDOUT_BYTES: usize = 32 * 1024;
 const MAX_STDERR_BYTES: usize = 16 * 1024;
 
 // The script bridge returns only structured JSON. A desktop action needs its preceding image.
-const BLOCKED_INNER_TOOLS: [&str; 6] = ["execute_code", "tool_call", "tool_search", "ask_user", super::secret::NAME, "private_desktop"];
+const BLOCKED_INNER_TOOLS: [&str; 6] = ["execute_code", "tool_call", "tool_search", "ask_user", super::secret::NAME, "computer"];
 
 /// Minimal pure-stdlib Python bootstrap that reads the user script from stdin and exposes
 /// `call()`, `try_call()`, `tools()`, `fridae.<tool>(...)`, and `ToolError`.
@@ -443,7 +443,7 @@ print(json.dumps({
     "has_ai": "ais" in caps or "providers" in caps or isinstance(caps, dict),
     "proj_list": isinstance(projs.get("projects"), list),
     "chat_list": isinstance(chats.get("chats"), list),
-    "no_self": "execute_code" not in avail and "private_desktop" not in avail,
+    "no_self": "execute_code" not in avail and "computer" not in avail,
     "no_director": all(not n.startswith("director_") for n in avail),
 }))
 "#;
@@ -469,7 +469,7 @@ import json
 r1, e1 = try_call("execute_code", {"code": "print(1)"})
 r2, e2 = try_call("tool_call", {"name": "project_list"})
 r3, e3 = try_call("director_overview")
-r4, e4 = try_call("private_desktop", {"action":"observe"})
+r4, e4 = try_call("computer", {"action":"observe"})
 print(json.dumps({"e1": e1["code"], "e2": e2["code"], "e3": e3["code"], "e4": e4["code"]}))
 "#;
         let v = ok(&call(&a, "execute_code", json!({"code": script})));

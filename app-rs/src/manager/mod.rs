@@ -442,6 +442,8 @@ fn tell(project: &str, now: &Value) { BUS.put("manager", json!({"project": folde
 fn gone_json(seat: &str) -> Value { json!({"project": folder(seat), "id": seat.split_once(SEP).map_or("", |(_, i)| i), "on": false}) }
 
 pub fn of_project(project: &str) -> Option<Manager> { find(|m| m.sits(project)) }
+/// Whether any project has a Bot.
+pub(crate) fn any() -> bool { read(|all| all.iter().any(|m| !m.off)) }
 /// The manager whose chat this is.
 pub fn of_chat(chat: &str) -> Option<Manager> { find(|m| !chat.is_empty() && m.chat == chat) }
 /// A Bot's chat that nobody has written in: it waits there for the user, and in a list of chats it would only mislead.
@@ -688,6 +690,7 @@ pub fn remove_one(seat: &str) -> bool {
         at.map(|i| { let m = list.remove(i); save(list); m })
     };
     let Some(m) = gone else { return false };
+    crate::computer::forget(&format!("bot/{}", m.seat()));
     tell(seat, &gone_json(seat));
     delete_there(&m, &format!("The user deleted your Bot \"{}\" in Fridae.", m.bot.name));
     match agents::get(&m.chat) {
@@ -707,6 +710,7 @@ fn let_go(m: &Manager) {
         *x = Manager { project: x.project.clone(), by: x.by.clone(), there: x.there, bot: Bot { name: x.bot.name.clone(), ..Default::default() }, off: true, ..Default::default() };
         save(list);
     }
+    crate::computer::forget(&format!("bot/{}", m.seat()));
     tell(&m.seat(), &gone_json(&m.seat()));
     bots::take_back(&m.chat);
     // (nothing on the page shows what still runs without a Bot. Paused it is not lost: a new one finds it and can go on)

@@ -257,7 +257,7 @@ fn a_secret_goes_to_that_computer_and_stays_nowhere_else() {
     let a = agents::get(&raw(&j)).unwrap();
     a.set_running_for_test(true);
     let b = a.clone();
-    let private = card::Private { about: "stripe".into(), fields: vec![card::Field { label: "Key".into(), lines: false, plain: false }], url: String::new() };
+    let private = card::Private { about: "stripe".into(), fields: vec![card::Field { label: "Key".into(), lines: false, plain: false }], url: String::new(), site: String::new() };
     let h = thread::spawn(move || card::ask_private(&b, "claude", card::CardSpec { title: "Stripe key".into(), text: "To take payments.".into(), allow: "Save".into() }, private, &AtomicBool::new(false)));
     until("the card", || !card::waiting(&a.id).is_empty());
     l.tells();
