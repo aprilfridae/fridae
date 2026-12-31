@@ -123,7 +123,6 @@ impl Registry {
         lock(&self.inner)
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn current(&self, scope: &Scope) -> bool {
         self.lock().live.get(&scope.chat).is_some_and(|(current, _)| current == scope)
     }

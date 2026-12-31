@@ -109,6 +109,6 @@ fn run(call: &Call, args: &Object) -> Outcome {
     Ok(out)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "computer_tests.rs"]
 mod tests;
