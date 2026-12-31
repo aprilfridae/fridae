@@ -1549,13 +1549,25 @@ fn authorize_web(req: &mut Request, url: &str, path: &str, is_read: bool, x_toke
 
     let csrf = !is_read && crate::web_ui::csrf_ok(head_str(req, "X-Fridae-Web"), head_str(req, "Origin"), head_str(req, "Host"));
 
-    if path == "/api/web-auth" && *req.method() == Method::Post {
+    if path == "/web-login" && *req.method() == Method::Get {
+        return Err(login_reply(200, None));
+    }
+    if matches!(path, "/api/web-auth" | "/api/web-redeem") && *req.method() == Method::Post {
         if !csrf {
             return Err(with_web_headers(forbidden()));
         }
         let peer = peer_rate_key(req);
         let is_https = peer_is_loopback(req) && head_str(req, "X-Forwarded-Proto").eq_ignore_ascii_case("https");
         let submitted = body_json(req, 4_096).text("token").trim().to_string();
+        if path == "/api/web-redeem" {
+            if ws.is_rate_limited(&peer) { return Err(rate_err()); }
+            if ws.redeem_grant(&submitted) {
+                ws.clear_failures(&peer);
+                return Err(make_session_cookie(json_ok(), is_https));
+            }
+            if ws.check_and_record_failure(&peer) { return Err(rate_err()); }
+            return Err(with_web_headers(refuse(401, "Invalid or expired sign-in link.")));
+        }
         return Err(match check_web_token(ws, &peer, &submitted) {
             TokenCheck::Ok => make_session_cookie(json_ok(), is_https),
             TokenCheck::Limited => rate_err(),
@@ -1650,6 +1662,28 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
     };
 
     if allowed {
+        // The paired transport injects the device identity on the internal listener only.
+        // A web session may neither issue a grant nor forward issuance to a second server.
+        if web.is_some() && (path == "/api/web-grant" ||
+            crate::remote_client::split_m(&path).is_some_and(|(_, target)| target == "/api/web-grant")) {
+            let _ = req.respond(with_web_headers(forbidden()));
+            return;
+        }
+        if path == "/api/web-grant" {
+            let response = if *req.method() != Method::Post || head_str(&req, "X-Remote-Device").is_empty() {
+                forbidden()
+            } else if let Some(ws) = WEB.get() {
+                let body = body_json(&mut req, 1024);
+                match ws.grant_origin(body.text("digest")) {
+                    Ok(origin) => send_json(json!({"ok": true, "origin": origin})),
+                    Err(e) => send_json(err_json(e)),
+                }
+            } else {
+                send_json(err_json("The web UI is unavailable on this computer."))
+            };
+            let _ = req.respond(response);
+            return;
+        }
         if path.starts_with("/m/") { return crate::remote_client::serve(req, &url); }
         if *req.method() == Method::Get && path == "/api/events/stream" { return serve_events_stream(req, &url, web.is_some()); }
         if *req.method() == Method::Get && path == "/api/remote/events/stream" {
@@ -2331,6 +2365,35 @@ mod tests {
         let body = r_root.into_body().read_to_string().unwrap();
         assert!(body.contains("Sign in to this server") && body.contains("/api/web-auth"));
 
+        // Visiting the landing page cannot spend a grant. Only same-origin POST can.
+        let landing = agent.get(format!("{base}/web-login")).call().unwrap();
+        assert_eq!(landing.status().as_u16(), 200);
+        let html = landing.into_body().read_to_string().unwrap();
+        assert!(html.contains("history.replaceState") && html.contains("/api/web-redeem"));
+        let secret = crate::web_ui::fresh_secret().unwrap();
+        ws.register_grant(&crate::web_ui::LoginGrants::digest(&secret)).unwrap();
+        let redeem = |origin: &str| agent.post(format!("{base}/api/web-redeem"))
+            .header("X-Fridae-Web", "1").header("Origin", origin)
+            .header("Content-Type", "application/json")
+            .send(json!({"token": &secret}).to_string()).unwrap();
+        assert_eq!(redeem("https://evil.example").status().as_u16(), 403);
+        let success = redeem(&base);
+        assert_eq!(success.status().as_u16(), 200);
+        let cookie = success.headers()["set-cookie"].to_str().unwrap();
+        assert!(cookie.contains("HttpOnly") && !cookie.contains(&secret));
+        assert!(ws.valid_session(crate::web_ui::cookie_value_str(cookie, crate::web_ui::COOKIE_NAME).unwrap()));
+        assert_eq!(redeem(&base).status().as_u16(), 401);
+
+        // Even a signed-in browser cannot mint a link locally or through another paired computer.
+        for route in ["/api/web-grant", "/m/device/api/web-grant"] {
+            let r = agent.post(format!("{base}{route}"))
+                .header("Cookie", cookie.split(';').next().unwrap())
+                .header("X-Fridae-Web", "1").header("Origin", &base)
+                .header("X-Remote-Device", "forged")
+                .send("{}").unwrap();
+            assert_eq!(r.status().as_u16(), 403);
+        }
+
         // 2. Unauthenticated GET /api/status, GET /app.js, and POST /app.js all return 401 with web_auth_required
         let r_api = agent.get(&format!("{base}/api/status")).call().unwrap();
         assert_eq!(r_api.status().as_u16(), 401);
@@ -2440,6 +2503,7 @@ mod tests {
             .send(r#"{"token":"super-secret-web-token"}"#)
             .unwrap();
         assert_eq!(r_429.status().as_u16(), 429);
+        assert_eq!(redeem(&base).status().as_u16(), 429);
         let r_xtok_429 = agent
             .get(&format!("{base}/api/status"))
             .header("X-Token", "super-secret-web-token")

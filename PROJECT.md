@@ -50,3 +50,4 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 - 2026-12-30 — For native headless Linux CLI Bots, count distinct provider events and measured child work during quiet tools. Pause timeout checks for pending answers. Only attribute OpenCode process activity to an exclusive session because multiple chats can share a server. Test stale events, silent tool completion, answer waits and cancellation.
 
 - One-time login plan: keep five hashed grants in WebState so restart revokes them. Exchange browser fragments via CSRF-checked POST, then connect trusted desktop, CLI and Bot delivery and verify all six jobs.
+- Generate secrets on the requesting device and register only SHA-256 digests via private CLI IPC or paired desktop transport. Use a new owner-only file for CLI output and keep credentials out of the startup banner. The legacy explicit --web-url command remains compatible.

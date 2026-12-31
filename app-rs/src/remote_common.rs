@@ -330,10 +330,13 @@ pub(crate) fn no_response_body(method: &str, status: u16) -> bool { method == "H
 
 /// Private 0600 file-based request/response IPC used by `--pair` and `--web-url`.
 pub(crate) fn ipc_ask(lock_dir: &Path, dir: &Path, req_file: &str, ans_file: &str, wait: Duration) -> Result<Value> {
+    ipc_ask_nonce(lock_dir, dir, req_file, ans_file, wait, random_hex(8))
+}
+
+pub(crate) fn ipc_ask_nonce(lock_dir: &Path, dir: &Path, req_file: &str, ans_file: &str, wait: Duration, nonce: String) -> Result<Value> {
     if !crate::headless::Lock::held(lock_dir) {
         return Err(crate::headless::NOT_RUNNING.into());
     }
-    let nonce = random_hex(8);
     let (req_path, ans_path) = (dir.join(req_file), dir.join(ans_file));
     let _ = fs::remove_file(&ans_path);
     write_private(&req_path, nonce.as_bytes()).str_err()?;
@@ -357,6 +360,10 @@ pub(crate) fn ipc_ask(lock_dir: &Path, dir: &Path, req_file: &str, ans_file: &st
 
 /// Running copy's side of `ipc_ask`: answers a waiting nonce request in `dir`.
 pub(crate) fn ipc_answer(dir: &Path, req_file: &str, ans_file: &str, describe: impl FnOnce() -> Result<Value>) -> bool {
+    ipc_answer_nonce(dir, req_file, ans_file, |_| describe())
+}
+
+pub(crate) fn ipc_answer_nonce(dir: &Path, req_file: &str, ans_file: &str, describe: impl FnOnce(&str) -> Result<Value>) -> bool {
     let req_path = dir.join(req_file);
     let Ok(raw) = fs::read_to_string(&req_path) else { return false };
     let _ = fs::remove_file(&req_path);
@@ -364,7 +371,7 @@ pub(crate) fn ipc_answer(dir: &Path, req_file: &str, ans_file: &str, describe: i
     if nonce.is_empty() {
         return false;
     }
-    let mut payload = match describe() {
+    let mut payload = match describe(nonce) {
         Ok(Value::Object(m)) => Value::Object(m),
         Ok(_) => json!({}),
         Err(e) => json!({"error": e}),
