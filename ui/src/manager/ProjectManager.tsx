@@ -3,7 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { host } from "../host";
 import { machineOf, nameOf } from "../remote/route";
 import { askDeleteChat } from "../sidebar/DeleteChat";
-import { BotFaceOf, ProjectFace } from "./ProjectBotFace";
+import { BotFaceOf } from "./ProjectBotFace";
 import { bots, canBots } from "../settings/bots";
 import { newBot } from "./NewBot";
 import { kindFor, leadFor, makeBot } from "./place";
@@ -27,24 +27,18 @@ export function ProjectManager({ project }: { project: string }) {
   useEffect(() => { void loadManagers(machineOf(project)); setError(""); }, [project]);
   if (ready === false || (!m && !canBots(lists))) return null;
   const add = async () => { setBusy(true); setError(""); const r = await makeBot(project, { action: "on" }); setBusy(false); if (!r.ok) setError(r.error || "That did not work."); };
-  const change = async (body: Record<string, unknown>) => {
-    setBusy(true); setError("");
-    const r = await askManager(m?.key || project, body);
-    setBusy(false);
-    if (!r.ok) setError(r.error || "That did not work.");
-    return r;
-  };
-  const bot = m ? byBot(m) : true, kind = kindFor(project), name = m?.bot?.name || `${projectName(project)} ${kind}`, making = m?.bot?.state === "making";
+  const bot = !!m && byBot(m), kind = kindFor(project), name = m?.bot?.name || `${projectName(project)} ${kind}`, making = m?.bot?.state === "making";
   const lives = m && lists ? lists.services.find((s) => s.id === m.by)?.name || "" : "", more = managersOf(all, project).filter((x) => x.id);
   const about = making ? `It is being made${lives ? " on " + lives : ""}.`
     : m && m.bot?.state === "failed" ? m.bot.error || "It could not be made. Write to it to try again."
     : far ? `This project's ${kind}, for all your computers. It lives on ${nameOf(machineOf(m!.project))}.`
-    : `${m ? `This project's ${kind}` : kind === "Bot" ? "A Bot runs this project for you, on the server and with a computer of its own" : "A lead runs this project for you"}. You tell it what you need; it runs the chats and routines here${lives && !m?.there ? `, and ${lives} does what needs a browser or your accounts` : ""}.`;
+    : m ? `This project's ${kind}. You tell it what you need; it runs the chats and routines here${lives && !m.there ? `, and ${lives} does what needs a browser or your accounts` : ""}.`
+    : `Add one to look after the chats and routines here${kind === "Bot" ? ", on the server and with a computer of its own" : ""}.`;
   return (
     <div class="ps-settings"><div class="pmg-block" id="pd-manager-part">
       <div class="ps-line">
-        {bot && (m ? <BotFaceOf m={m} size={40} /> : <ProjectFace project={project} size={40} mood="asleep" />)}
-        <div class="pmg-say"><span>{bot ? name : "Project manager"}</span><small role="status" class={m?.bot?.state === "failed" ? "bad" : ""}>{about}</small></div>
+        {bot && <BotFaceOf m={m} size={40} />}
+        <div class="pmg-say"><span>{!m ? `No ${kind} runs this project` : bot ? name : "Project manager"}</span><small role="status" class={m?.bot?.state === "failed" ? "bad" : ""}>{about}</small></div>
         {m ? <>
           <button type="button" class="pd-btn sm" id="pd-manager-open" onClick={() => { closeProject(); void openManager(project); }}>Open</button>
           <button type="button" class="pd-btn sm" onClick={() => askDeleteChat(m.chat)}>Delete…</button>
@@ -56,7 +50,7 @@ export function ProjectManager({ project }: { project: string }) {
         <button type="button" class="pd-btn sm" onClick={() => { closeProject(); void openManager(x.key); }}>Open</button>
         <button type="button" class="pd-btn sm" disabled={busy} title="It leaves the project. Its chat stays in your history, and it stays where it lives until you delete it there." onClick={() => void askManager(x.key, { action: "remove" })}>Remove</button>
       </div>)}
-      <div class="ps-line pmg-plus"><button type="button" class="pd-btn sm" id="pd-manager-more" onClick={() => newBot(m?.project || project)}>{Plus}<span>{m ? "Add to its crew" : "Another " + kind}</span></button></div>
+      {(m || more.length > 0) && <div class="ps-line pmg-plus"><button type="button" class="pd-btn sm" id="pd-manager-more" onClick={() => newBot(m?.project || project)}>{Plus}<span>{m ? "Add to its crew" : "Another " + kind}</span></button></div>}
       {error && <p class="pmg-said bad" role="alert">{error}</p>}
     </div></div>
   );
