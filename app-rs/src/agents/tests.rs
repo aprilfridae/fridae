@@ -5186,9 +5186,9 @@ fn a_manager_has_no_hands_on_any_ai_and_gets_them_back_when_it_is_none() {
         }
         if ai != "cursor" { assert_ne!(its.0, after.0, "{ai}: a process that is kept is not used for the other"); }
         // what it is told, with every message once more
-        if ai != "claude" { assert!(its.4.contains("YOU ARE THIS PROJECT'S MANAGER") && !its.4.contains("FULL AUTO IS ON"), "{ai}"); }
-        assert!(its.4.contains("Edit the README yourself") && its.4.contains("[You are this project's manager:"), "{ai}: {}", its.4);
-        assert!(!after.4.contains("[You are this project's manager:"), "{ai}: {}", after.4);
+        if ai != "claude" { assert!(its.4.contains("YOU ARE THIS PROJECT'S CAPTAIN") && !its.4.contains("FULL AUTO IS ON"), "{ai}"); }
+        assert!(its.4.contains("Edit the README yourself") && its.4.contains("[You are this project's captain:"), "{ai}: {}", its.4);
+        assert!(!after.4.contains("[You are this project's captain:"), "{ai}: {}", after.4);
         // it goes on where a conversation can change, and else in a new one that is handed the talk
         let st = a.st.lock().unwrap();
         assert_eq!(st.limited, ai == "chatgpt", "{ai}: Codex has heard it once a turn went well");

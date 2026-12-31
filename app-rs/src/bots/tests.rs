@@ -13,13 +13,13 @@ pub(crate) fn connected(code: u16) -> Bot {
     change(|all| {
         // (it does not run the app unless a test says so)
         all.services = vec![Service { id: S.into(), kind: S.into(), name: "Grok Bot".into(), hook: url, hook_key: "sekrit-hook-key".into(), key_hash: hash(&key), tasks_only: true, ..Default::default() }];
-        (all.not_each, all.lead) = (true, String::new());
+        (all.each, all.lead) = (false, String::new());
     });
     Bot { key, calls }
 }
 impl Drop for Bot {
     fn drop(&mut self) {
-        let chats: Vec<String> = change(|all| { all.not_each = false; all.address.clear(); mem::take(&mut all.services) }).into_iter().map(|s| s.chat).collect();
+        let chats: Vec<String> = change(|all| { all.each = false; all.address.clear(); mem::take(&mut all.services) }).into_iter().map(|s| s.chat).collect();
         for a in chats.iter().filter_map(|c| agents::get(c)) { drop_chat(&a); }
     }
 }
@@ -1003,7 +1003,7 @@ impl Stand {
 impl Drop for Stand {
     fn drop(&mut self) {
         grok::sign_out();
-        let chats: Vec<String> = change(|all| { all.not_each = false; all.seen.clear(); mem::take(&mut all.services) }).into_iter().map(|s| s.chat).collect();
+        let chats: Vec<String> = change(|all| { all.each = false; all.seen.clear(); mem::take(&mut all.services) }).into_iter().map(|s| s.chat).collect();
         for a in chats.iter().filter_map(|c| agents::get(c)) { drop_chat(&a); }
         for s in lock(&self.out).iter() { let _ = s.shutdown(std::net::Shutdown::Both); }
     }
@@ -1017,7 +1017,7 @@ fn frame(s: &mut std::net::TcpStream, v: &Value) {
     let _ = s.write_all(format!("{:x}\r\n", b.len()).as_bytes()).and_then(|()| s.write_all(&b)).and_then(|()| s.write_all(b"\r\n"));
 }
 fn sign_in() {
-    change(|all| all.not_each = true);
+    change(|all| all.each = false);
     let r = api_post(&json!({"signin": true}));
     assert!(r.str("link").unwrap().starts_with("https://cursor.com/loginDeepControl?challenge="), "{r}");
     until("the sign-in", || !grok::signing().0 && lead().is_some_and(|l| direct(&l) && !one(&l, |s| s.main_id.clone()).unwrap().is_empty()));
@@ -1842,14 +1842,14 @@ fn a_program_here_is_a_bot_like_any_other() {
     assert!(matches!(&got, Ok(Came::Told(t)) if t == "Hello there."), "{:?}", got.err());
     assert!(out.iter().any(|o| matches!(o, crate::antigravity::Out::TextDelta(_))), "it is shown as it is said");
     let first = tool.heard("session/prompt")[0]["params"]["prompt"][0]["text"].as_str().unwrap().to_string();
-    assert!(first.contains("YOU ARE THIS PROJECT'S MANAGER") && first.contains("coordinates the chats") && first.contains("Hi.") && first.ends_with(manager::lock::REMINDER), "{first}");
+    assert!(first.contains("YOU LEAD A PART OF THIS PROJECT") && first.contains("coordinates the chats") && first.contains("Hi.") && first.ends_with(manager::lock::REMINDER), "{first}");
     let new = tool.heard("session/new").pop().unwrap();
     assert!(new["params"]["mcpServers"].as_array().unwrap().iter().any(|s| s["name"] == "rbxkit") && new["params"]["cwd"] == r.project.as_str(), "{new}");
 
     // the same process and talk goes on, and is not told again what it is
     let _ = say("And now?");
     assert_eq!((tool.heard("session/new").len(), tool.heard("session/prompt").len()), (2, 2), "one look when it was connected, one talk");
-    assert!(!tool.heard("session/prompt")[1].to_string().contains("YOU ARE THIS PROJECT'S MANAGER"));
+    assert!(!tool.heard("session/prompt")[1].to_string().contains("YOU LEAD A PART OF THIS PROJECT"));
     // what it asks: one that leads may use our tools, and no shell
     let (got, out) = say("write it");
     assert!(matches!(got, Ok(Came::Told(t)) if t == "allowed n, ours y"));
@@ -1873,7 +1873,7 @@ fn a_program_here_is_a_bot_like_any_other() {
     assert!(matches!(say("write it").0, Ok(Came::Told(t)) if t == "allowed y, ours y"));
     // (in the same talk, which hears what it is there for now, and is put in the mode for it)
     let last = tool.heard("session/prompt").pop().unwrap()["params"]["prompt"][0]["text"].as_str().unwrap().to_string();
-    assert!(last.contains("What you are here for has changed") && !last.contains("YOU ARE THIS PROJECT'S MANAGER") && last.ends_with("write it"), "{last}");
+    assert!(last.contains("What you are here for has changed") && !last.contains("YOU LEAD A PART OF THIS PROJECT") && last.ends_with("write it"), "{last}");
     assert_eq!(tool.heard("session/set_mode").pop().unwrap()["params"]["modeId"], "bypassPermissions");
     let _ = say("And on.");
     assert!(!tool.heard("session/prompt").pop().unwrap().to_string().contains("has changed"), "once");
@@ -2048,7 +2048,7 @@ fn server_cli_resumes_only_in_the_same_context() {
         for part in ["Earlier request.", "Same context.", "Different role."] {
             assert_eq!(text.matches(part).count(), 1, "{provider}: {part}");
         }
-        assert!(!text.contains("YOU ARE THIS PROJECT'S MANAGER"));
+        assert!(!text.contains("YOU LEAD A PART OF THIS PROJECT"));
         manager::set_works(&m.seat(), false).unwrap();
         assert!(matches!(say(&s, "write it"), Came::Told(t) if t == "allowed n, ours y"));
         assert_eq!(tool.heard("session/new").len(), first + 3, "old write permissions must not carry over");
@@ -2097,7 +2097,7 @@ fn server_cli_never_resumes_an_uninitialized_or_unscoped_session() {
     let prompts = tool.heard("session/prompt");
     assert_eq!(prompts.len(), 3);
     for prompt in prompts {
-        assert!(prompt["params"]["prompt"][0].text("text").contains("YOU ARE THIS PROJECT'S MANAGER"));
+        assert!(prompt["params"]["prompt"][0].text("text").contains("YOU LEAD A PART OF THIS PROJECT"));
     }
     manager::remove_one(&m.seat());
 }

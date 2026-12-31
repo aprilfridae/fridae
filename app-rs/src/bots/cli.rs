@@ -487,7 +487,7 @@ fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut
         if pending.is_some() { close(take(|c, current| c == chat && std::ptr::eq(current, o.as_ref()))); }
         return Ok(Came::Stopped);
     }
-    let text = if set.leads { text + crate::manager::lock::REMINDER } else { text };
+    let text = if set.leads { text + crate::manager::lock::reminder(chat) } else { text };
 
     let mut gone = false;
     let submitted = || {

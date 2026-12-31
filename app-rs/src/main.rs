@@ -56,6 +56,7 @@ mod media;
 mod bots;
 mod cli_bot;
 mod manager;
+mod master;
 mod memory_files;
 mod multi_send;
 mod notes;
@@ -207,6 +208,7 @@ fn app_start() -> Option<String> {
     cleanup::start_watcher();
     pulls::start_watcher();
     manager::start_up();
+    master::start_up();
     computer::start_up();
     bots::start_up();
     trash::start_up();

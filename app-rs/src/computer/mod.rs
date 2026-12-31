@@ -86,6 +86,7 @@ pub(crate) fn owner(chat: &str) -> Option<String> {
     } else if !matches!(agents::get(chat)?.ai().as_str(), "claude" | "chatgpt" | "gemini" | "opencode") {
         return None;
     }
+    if crate::master::is(chat) { return Some("master/".into()); }
     let bot = |seat: String| Some(format!("bot/{seat}"));
     if let Some(m) = manager::of_chat(chat) { return bot(m.seat()); }
     if let Some(seat) = manager::leader_of(chat) { return bot(seat); }
@@ -118,7 +119,7 @@ pub(crate) fn forget(key: &str) {
 /// What a Bot is told of it, with its other instructions.
 pub(crate) fn told(chat: &str) -> String {
     if owner(chat).is_none() { return String::new(); }
-    let leads = manager::lock::locked(chat);
+    let leads = manager::lock::locked(chat) && !crate::master::is(chat);
     include_str!("../text/computer.txt").replace("{who}", if leads { "You have a computer of your own on this server, and so have your jobs: it is the same one, used by one chat at a time. What needs only a website you do there yourself, at once; it is not project work and needs no job." } else { "You have a computer of your own on this server." })
 }
 
@@ -212,6 +213,7 @@ fn name_of(key: &str) -> String {
         "bot" => manager::of_project(id).map(|m| m.bot.name).unwrap_or_default(),
         "agent" => crate::server_agents::list().into_iter().find(|a| a.id == id).map(|a| a.name).unwrap_or_default(),
         "installed" => bots::name_of(id),
+        "master" => "Master Bot".into(),
         _ => String::new(),
     };
     Some(name).nonempty().unwrap_or_else(|| "The Bot".into())
