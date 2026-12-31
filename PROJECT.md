@@ -51,3 +51,4 @@ Use the six jobs in `.github/workflows/checks.yml`. Test desktop and headless Ru
 
 - One-time login plan: keep five hashed grants in WebState so restart revokes them. Exchange browser fragments via CSRF-checked POST, then connect trusted desktop, CLI and Bot delivery and verify all six jobs.
 - Generate secrets on the requesting device and register only SHA-256 digests via private CLI IPC or paired desktop transport. Use a new owner-only file for CLI output and keep credentials out of the startup banner. The legacy explicit --web-url command remains compatible.
+- Paired desktop Settings copies a fresh link. Authorized Bots can offer a five-minute sign-in button. The click creates the secret locally so neither Bot output nor conversation history receives it. Set FRIDAE_WEB_LOGIN_ORIGIN on the server for paired use.

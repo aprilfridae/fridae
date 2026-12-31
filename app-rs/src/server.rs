@@ -444,6 +444,7 @@ pub(crate) fn status() -> Value {
     let gem_default = antigravity::default_model_in(&gem_models);
     let (any_busy, slots_used) = agents::busy_and_slots();
     json!({
+        "login_offer": crate::bots::door::login_offer(),
         "agent": agent_ok,
         "ai": {
             "default": default_ai,
@@ -588,7 +589,15 @@ fn view(path: &str, url: &str) -> Option<Value> {
         "/api/agy-fast" => crate::agy_fast::status(),
         "/api/skills" => crate::skills::api_get(),
         "/api/remote/host" => crate::remote_host::api_get(),
-        "/api/remote/asks" => crate::remote_host::asks_waiting(),
+        "/api/remote/asks" => {
+            let mut asks = crate::remote_host::asks_waiting();
+            if crate::web_ui::ENABLED_ON_THIS_BUILD && qp(url, "login") == "1"
+                && let Some(items) = asks.as_array_mut() {
+                let card = crate::bots::door::login_offer();
+                if !card.is_null() { items.push(card); }
+            }
+            asks
+        },
         "/api/remote/machines" => crate::remote_client::api_machines(),
         "/api/mentions" => mentions(&qp(url, "path")),
         "/api/chat-usage" => usage::chat_total(&qp(url, "chat")),
