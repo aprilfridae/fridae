@@ -20,6 +20,7 @@ A computer takes up to 2 GB of memory while it is on. After 30 minutes without u
 | `browser.rs`, `page.js` | Reads the page in front as lines with refs, across frames. Presses, fills in, signs in. |
 | `screen.rs` | The live picture (only while somebody looks, only when it changes), and the mouse and keyboard. |
 | `work.rs` | One step of the Bot's, and what it is told afterwards. |
+| `files.rs` | What the browser downloaded, and what a page is given. |
 | `sign_in.rs` | Saved logins, and the card that asks the user. |
 | `mod.rs` | Whose computer it is, one operator at a time, turning off. |
 
@@ -49,8 +50,8 @@ Read at `e1db4f9` (Apache-2.0). Nothing was copied. The seccomp profile is Playw
 | Undated sign-ins survive a crash and a restart | Yes |
 | Turns off when idle, comes back by itself | Yes |
 | The Bot can show its screen in the chat | Yes |
-| Files in and out of the browser | Not yet |
-| A list of signed-in sites with Sign out | Not yet |
+| Files in and out of the browser, up to 30 MB | Yes. Only the chat's own files, and none that by its name holds a secret |
+| A list of signed-in sites with Sign out, restart, start over | Yes, in the live view's menu |
 | Codes read from the user's mailbox, 1Password, Bitwarden | Not planned: the card covers it |
 | The user's own Chrome or computer | Left out on purpose: a server Bot never controls the user's computer |
 

@@ -171,9 +171,9 @@ impl Machine {
     pub(super) fn turn_off(&self) { let _ = run(&["stop", &self.name], None, secs(30)); }
 
     /// The machine and its home, for good.
-    pub(super) fn erase(&self) {
+    pub(super) fn erase(&self) -> Result {
         let _ = run(&["rm", "--force", &self.name], None, secs(30));
-        let _ = run(&["volume", "rm", "--force", &self.name], None, secs(30));
+        run(&["volume", "rm", "--force", &self.name], None, secs(30)).map(|_| ()).map_err(|e| format!("The computer couldn't be erased: {e}"))
     }
 
     /// A program in it, to its end. What is typed never becomes an argument: it goes in as `input`.
