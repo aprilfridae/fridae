@@ -126,7 +126,9 @@ Combat (follow `24 Worked Builds/Melee Combat System End to End.md` with `Net` +
 - Treat policy facts as "as of October 2026" and tell the user to recheck the Creator Hub before shipping.
 - Label results "reviewed, not run" until the specs and Play tests pass.
 
-## Read these vault notes
+## Project files and references
+
+Read `PROJECT.md` for project decisions. Open the relevant Markdown files below directly in the Roblox folder when available.
 
 - `24 Worked Builds/LihFolk Systems Library.md` (this library) and `24 Worked Builds/LihFolk Systems - Data and Purchase Guarantees.md`
 - `24 Worked Builds/Saved Inventory End to End.md`, `Shop with Game Passes and Developer Products End to End.md`, `Pet Hatching and Following End to End.md`, `Codes Redemption System End to End.md`, `Daily Rewards System End to End.md`, `Global Leaderboards End to End.md`, `Quest Chain System End to End.md`, `Rebirth and Prestige System End to End.md`

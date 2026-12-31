@@ -87,7 +87,9 @@ A feature is finished when its decisions are written down, the server owns every
 - [ ] Persistence, fresh key, load failure, lock, two-client and spam tests run.
 - [ ] Exploits table written.
 
-## Read these vault notes
+## Project files and references
+
+Read `PROJECT.md` for project decisions. Open the relevant Markdown files below directly in the Roblox folder when available.
 
 - `24 Worked Builds/Saved Inventory End to End.md` (foundation)
 - `24 Worked Builds/Daily Rewards System End to End.md`

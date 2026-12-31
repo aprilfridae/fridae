@@ -98,7 +98,9 @@ Most import problems are decided before the file reaches Studio: units, applied 
 - [ ] Textures sized; SurfaceAppearances shared; normal maps OpenGL.
 - [ ] Audit run and numbers recorded.
 
-## Read these vault notes
+## Project files and references
+
+Read `PROJECT.md` for project decisions. Open the relevant Markdown files below directly in the Roblox folder when available.
 
 - `14 3D Modeling/Exporting and Validating Models for Roblox.md`
 - `14 3D Modeling/Blender Workflow for Roblox Creators.md`
