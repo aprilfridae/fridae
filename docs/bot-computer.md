@@ -9,7 +9,9 @@ fridae on a computer with a person at it has none.
 
 Docker on the server, with fridae's user in the `docker` group. The image is built by fridae itself (`app-rs/src/computer/image`),
 once for each version, ahead of the first use. Somebody who cleans up unused images costs one rebuild and nothing else.
-A computer takes up to 2 GB of memory while it is on. After 30 minutes without use it turns off and keeps its home.
+A computer takes up to 2 GB of memory while it is on. After 30 minutes without use it turns off and keeps its home. One runs
+for every 4 GB the server has, at least two; `FRIDAE_BOT_COMPUTERS` says another number. When another one starts past that, the
+one idle longest turns off first. None that a Bot used in the last 90 seconds, or that the user watches, is taken away.
 
 ## How it is put together
 
@@ -21,7 +23,9 @@ A computer takes up to 2 GB of memory while it is on. After 30 minutes without u
 | `screen.rs` | The live picture (only while somebody looks, only when it changes), and the mouse and keyboard. |
 | `work.rs` | One step of the Bot's, and what it is told afterwards. |
 | `files.rs` | What the browser downloaded, and what a page is given. |
-| `sign_in.rs` | Saved logins, and the card that asks the user. |
+| `sign_in.rs` | Which login fits, how it is typed, and the card that asks the user. |
+| `vaults.rs` | 1Password and Bitwarden, read with their makers' own programs. |
+| `mail.rs` | The code a site mails, taken from the user's mailbox. |
 | `mod.rs` | Whose computer it is, one operator at a time, turning off. |
 
 The right to use it belongs to a turn (`agents/computer.rs`) and is checked before each step.
@@ -30,7 +34,13 @@ The right to use it belongs to a turn (`agents/computer.rs`) and is checked befo
 
 - A login saved in Agents, Connections, Website Logins is typed by the server, on that site only and over https (or on the
   home network). Codes of an authenticator app are made from the saved setup key. The Bot learns which boxes were filled in.
-- Without one, or for a passkey, a CAPTCHA or an approval, the Bot asks with a card. The user does it on the Bot's screen, or
+- 1Password (a service account's token) and Bitwarden (the personal API key and the master password, any server) are linked in the
+  same place. The server fetches their official command-line programs, one version by its hash. It keeps the key to them in a file
+  only fridae's user can read. The names of the logins are kept in memory, a password is read when it is typed and not kept.
+  Every Bot may use what is linked: give the service account one vault meant for Bots, or the Bots a Bitwarden account of their own.
+- When a site mails a code, the server reads it from the linked mailbox over IMAP, or from the connected Gmail, and types it in.
+  The inbox is only looked at. The mail has to come from the site's own domain or name it in full, so no other page gets a code.
+- Without a login, or for a passkey, a CAPTCHA or an approval, the Bot asks with a card. The user does it on the Bot's screen, or
   saves a login on the card, which is then for that Bot alone.
 - A page that shows a password as plain text shows it on the picture too. Save logins only for sites the Bot may act on.
 
@@ -51,8 +61,10 @@ Read at `e1db4f9` (Apache-2.0). Nothing was copied. The seccomp profile is Playw
 | Turns off when idle, comes back by itself | Yes |
 | The Bot can show its screen in the chat | Yes |
 | Files in and out of the browser, up to 30 MB | Yes. Only the chat's own files, and none that by its name holds a secret |
-| A list of signed-in sites with Sign out, restart, start over | Yes, in the live view's menu |
-| Codes read from the user's mailbox, 1Password, Bitwarden | Not planned: the card covers it |
+| A list of signed-in sites with Sign out, restart, start over | Yes, in the Bot's panel |
+| Codes read from the user's mailbox, 1Password, Bitwarden | Yes |
+| A file from the user's own device for a page, in the live view | Yes: choose it or drop it when the page asks |
+| Several Bots at once, seen side by side | Yes: the master Bot's panel shows every lead's screen. See bots.md |
 | The user's own Chrome or computer | Left out on purpose: a server Bot never controls the user's computer |
 
 ## Checking it

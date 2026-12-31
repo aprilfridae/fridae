@@ -58,11 +58,11 @@ impl Computer {
         Ok(json!({"path": to.shown(), "bytes": size, "show": format!("To offer it to the user, put this in your reply as it is: [{name}](<attachment:{}>)", to.shown())}))
     }
 
-    /// Puts a file on the computer for a page to take, and says where it lies there.
-    pub(super) fn bring_file(&self, path: &str, folder: Option<&Path>) -> Result<String> {
+    /// Puts a file on the computer for a page to take, and says where it lies there. `name`: what the page sees it called.
+    pub(super) fn bring_file(&self, path: &str, folder: Option<&Path>, name: Option<&str>) -> Result<String> {
         use base64::Engine;
         let real = may_leave(Path::new(path), folder)?;
-        let name = real.file_name().map(|n| n.shown()).unwrap_or_default();
+        let name = name.map(str::to_string).nonempty().unwrap_or_else(|| real.file_name().map(|n| n.shown()).unwrap_or_default());
         let to = format!("{UPLOADS}/{}/{}", rc::random_hex(3), plain(&name)?);
         let data = fs::read(&real).map_err(|e| format!("The file couldn't be read: {e}"))?;
         // (name and place go in as arguments, never as words of the script)

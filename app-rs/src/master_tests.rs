@@ -239,8 +239,26 @@ fn an_answer_given_to_the_master_closes_the_bots_question_and_other_work_does_no
     assert!(bot.open_question().is_some());
     // the answer closes it, and with it what waited for it
     ok(&tell(json!({"message": "Yes, merge it.", "answers": true})));
-    assert!(bot.open_question().is_none());
+    assert!(bot.open_question().is_none() && top.order(&x.id).state == WORKING);
     ends(&r.chat, Outcome::Done, "Merged.");
     assert_eq!(top.order(&x.id).state, DONE);
     top.chat.set_running_for_test(false);
+}
+
+#[test]
+fn after_a_start_what_was_cut_off_is_told_and_what_is_being_read_is_not_told_again() {
+    let _s = serial();
+    let (a, b) = (Rig::new("master-start-a"), Rig::new("master-start-b"));
+    let top = Top::new();
+    let x = give(&top.chat.id, &name(&a), "Old", "Do.", None).unwrap();
+    sleep(millis(5));
+    let began = paths::now_secs();
+    sleep(millis(5));
+    // one given since then, which is just starting, and one whose end is being read
+    let y = give(&top.chat.id, &name(&b), "New", "Do.", None).unwrap();
+    change(|m| m.orders.push(Order { id: "read".into(), from: top.chat.id.clone(), state: NEEDS.into(), news: true, told: true, ..Default::default() }));
+    catch_up(began);
+    until("the old one", || top.heard().len() == 1);
+    assert_eq!((top.order(&x.id).state.as_str(), top.order(&y.id).state.as_str()), (DONE, WORKING));
+    assert!(top.heard()[0].contains("\"Old\"") && !top.heard()[0].contains("order read"), "{}", top.heard()[0]);
 }

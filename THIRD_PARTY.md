@@ -289,3 +289,9 @@ are vendored; Fridae maintains its own compact offline table updated with each r
 `app-rs/src/computer/image/seccomp.json` is the seccomp profile that Playwright publishes for Chromium in Docker
 (https://github.com/microsoft/playwright, `utils/docker/seccomp_profile.json`, Apache License 2.0, Copyright (c) Microsoft
 Corporation), itself Docker's default profile (Apache License 2.0) with user namespaces allowed. Fridae adds `chroot`.
+
+## 1Password CLI and Bitwarden CLI
+
+Not part of fridae. When the user links their password manager on a headless server, fridae downloads the maker's own program for
+them: `op` from AgileBits (https://developer.1password.com/docs/cli, under its own terms) or the open-source build of `bw` from Bitwarden
+(https://github.com/bitwarden/clients, GPL-3.0). They run as separate programs.

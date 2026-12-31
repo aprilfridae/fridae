@@ -94,7 +94,8 @@ impl Computer {
         let check = lines.iter().map(|l| l.to_lowercase()).any(|l| CHECKS.iter().any(|c| l.contains(c)) && (short || l.starts_with("(frame of")));
         if check && short { return Some("This page checks that a person is there. Don't try to pass it: use ask_sign_in, and the user does it on your screen.".into()); }
         if !matches!(b.asks_for(), Some("password" | "code")) { return None; }
-        Some(match sign_in::logins(&self.key, chat).iter().filter(|l| browser::belongs(url, &l.domain)).count() {
+        Some(match sign_in::logins(&self.key, chat).iter().filter(|l| l.fits(url)).count() {
+            0 if b.asks_for() == Some("code") && vaults::mailbox().is_some() => "This page wants a code. If the site mails it, use sign_in: the code is taken from the user's mailbox. Else use ask_sign_in.".into(),
             0 => "This page asks for a sign-in, and no login is saved for this site. If you need to be signed in, use ask_sign_in.".into(),
             _ => "This page asks for a sign-in, and a login is saved for this site: use sign_in.".to_string(),
         })
@@ -102,7 +103,7 @@ impl Computer {
 
     /// Does one step. The picture, if there is one, goes beside the words.
     pub(crate) fn act(&self, chat: &str, act: Act, stop: &dyn Fn() -> bool) -> Result<(Value, Option<Vec<u8>>)> {
-        if let Act::Logins = act { return Ok((json!({"logins": sign_in::logins(&self.key, chat).iter().map(sign_in::shown).collect::<Vec<_>>()}), None)); }
+        if let Act::Logins = act { return Ok((json!({"logins": sign_in::logins(&self.key, chat).iter().map(sign_in::Known::shown).collect::<Vec<_>>()}), None)); }
         let _step = self.step(chat, stop)?;
         let b = self.browser()?;
         let touched = mem::take(&mut lock(&self.gate).touched);
@@ -185,10 +186,10 @@ impl Computer {
             Act::SignIn { login, submit } => {
                 self.by_hand.set(false);
                 // (that no login is saved is something to go on from, not a step that broke)
-                note = Some(self.sign_in_with(&b, chat, login.as_deref(), submit).unwrap_or_else(|why| format!("Not signed in. {why}")));
+                note = Some(self.sign_in_with(&b, chat, login.as_deref(), submit, stop).unwrap_or_else(|why| format!("Not signed in. {why}")));
             }
             Act::GiveFile { r, file, folder } => {
-                let there = self.bring_file(&file, folder.as_deref())?;
+                let there = self.bring_file(&file, folder.as_deref(), None)?;
                 said(b.give_file(r.as_deref(), &there)?);
                 b.settle(secs(6));
             }

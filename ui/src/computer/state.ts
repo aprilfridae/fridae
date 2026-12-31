@@ -2,13 +2,13 @@
    open. The computer is the server's (app-rs/src/computer); a chat on a paired server is asked there. */
 import { api } from "../api";
 import { H } from "../chat/host";
-import { machineOf } from "../remote/route";
+import { at as at_, machineOf } from "../remote/route";
 import { cell } from "../store";
 import { newId, quiet } from "../util";
 
 export type Hand = "bot" | "you" | "other" | "";
-export type Look = { chat: string; has: boolean; id: string; on: boolean; preparing: boolean; by: Hand; bot: string; w: number; h: number };
-const NONE: Look = { chat: "", has: false, id: "", on: false, preparing: false, by: "", bot: "The Bot", w: 1280, h: 800 };
+export type Look = { chat: string; has: boolean; id: string; on: boolean; preparing: boolean; by: Hand; bot: string; w: number; h: number; /** the page there asks for a file */ file: boolean };
+const NONE: Look = { chat: "", has: false, id: "", on: false, preparing: false, by: "", bot: "The Bot", w: 1280, h: 800, file: false };
 
 export const look = cell<Look>(NONE);
 /** The chat whose computer is in view, or "". `n` counts the times it was opened, so that one can be opened from a card. */
@@ -21,7 +21,7 @@ const at = (chat: string, more = "") => `?chat=${encodeURIComponent(chat)}&viewe
 /** What the server said of a chat's computer. A server from before there were any says nothing of use. */
 export function readLook(chat: string, r: any): Look {
   if (!r?.has) return { ...NONE, chat };
-  return { chat, has: true, id: r.computer || "", on: !!r.on, preparing: !!r.preparing, by: ["bot", "you", "other"].includes(r.by) ? r.by : "", bot: r.bot || NONE.bot, w: r.width || NONE.w, h: r.height || NONE.h };
+  return { chat, has: true, id: r.computer || "", on: !!r.on, preparing: !!r.preparing, by: ["bot", "you", "other"].includes(r.by) ? r.by : "", bot: r.bot || NONE.bot, w: r.width || NONE.w, h: r.height || NONE.h, file: !!r.wants_file };
 }
 export function take(chat: string, r: any): Look {
   const next = readLook(chat, r), was = look.get();
@@ -56,6 +56,18 @@ export async function act(chat: string, action: "start" | "take" | "give") {
   if (r) take(chat, r);
   return r;
 }
+
+/** A file from the device in front, for the page that asked for one. "" when it took it, else why not. */
+export async function handFile(chat: string, file: File): Promise<string> {
+  if (file.size > 30_000_000) return "That file is larger than 30 MB.";
+  const data = await new Promise<any>((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ok(null); r.readAsDataURL(file); });
+  const up = data && (await quiet(at_(machineOf(chat), "/api/attach"), { data, filename: file.name }));
+  if (!up?.name) return "The file couldn't be sent to your server. Try again.";
+  const r = await quiet("/api/computer", { chat, viewer: VIEWER, action: "file", name: up.name, label: file.name });
+  if (r?.ok) take(chat, r);
+  return r?.ok ? "" : r?.error || "The page didn't take the file. Try again.";
+}
+export const noFile = async (chat: string) => { const r = await quiet("/api/computer", { chat, viewer: VIEWER, action: "no_file" }); if (r) take(chat, r); };
 
 /** The next picture after number `n`. The server holds the call until there is one. */
 export async function frame(chat: string, n: number): Promise<{ n: number; jpeg: string; look: Look } | null> {
@@ -103,7 +115,7 @@ export function pack(all: Move[]): Move[] {
 
 /** Sends what is pressed in order, one call at a time, so a slow line never turns two keys round. */
 export function hands(chat: string, lost: (why: string) => void) {
-  let due: Move[] = [], busy = false, over = false;
+  let due: Move[] = [], busy = false, over = false, then = 0;
   const go = async () => {
     if (busy) return;
     busy = true;
@@ -112,6 +124,8 @@ export function hands(chat: string, lost: (why: string) => void) {
       due = [];
       const r = await quiet("/api/computer", { chat, viewer: VIEWER, action: "input", events });
       if (!r?.ok) { due = []; lost(r?.error || "That didn't reach the computer."); if (r?.lost) void lookAgain(chat); break; }
+      // (what was pressed may ask for a file, which no picture shows)
+      if (events.some((m) => m.t === "up" || m.t === "key")) { clearTimeout(then); then = window.setTimeout(() => void lookAgain(chat), 450); }
       await new Promise((f) => setTimeout(f, 24));
     }
     busy = false;
