@@ -22,7 +22,8 @@ fn may_leave(path: &Path, folder: Option<&Path>) -> Result<PathBuf> {
     let root = folder.and_then(|f| f.canonicalize().ok()).filter(|r| real.starts_with(r))
         .or_else(|| [paths::work("attachments"), paths::work("downloads")].iter().filter_map(|p| p.canonicalize().ok()).find(|r| real.starts_with(r))).ok_or(NO)?;
     let inside = real.strip_prefix(&root).map_err(|_| NO)?;
-    if inside.components().any(|c| c.as_os_str().shown().starts_with('.')) || crate::chat_tree::looks_secret(&real.shown()) { bail!("That file may hold secrets, so it isn't given to a website."); }
+    let parts: Vec<String> = inside.components().map(|c| c.as_os_str().shown()).collect();
+    if parts.iter().any(|p| p.starts_with('.')) || crate::chat_tree::looks_secret(&parts.join("/")) { bail!("That file may hold secrets, so it isn't given to a website."); }
     let meta = real.metadata().map_err(|_| "There is no such file.")?;
     if !meta.is_file() || meta.len() == 0 { bail!("There is no such file, or it is empty."); }
     if meta.len() > MOST { bail!("That file is larger than 30 MB."); }
