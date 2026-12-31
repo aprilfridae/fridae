@@ -7,7 +7,7 @@ import { halt, quiet } from "../util";
 import "./cards.css";
 
 /** What a card asks for that no chat may hold: the server keeps it in a file for the chat that asked. */
-export type Private = { fields: { label: string; lines?: boolean; /** no secret itself, as a user name */ plain?: boolean }[]; url: string };
+export type Private = { fields: { label: string; lines?: boolean; /** no secret itself, as a user name */ plain?: boolean }[]; url: string; /** a sign-in on the Bot's own computer (SignInCard): the site */ site?: string };
 
 /** What is typed stays in the fields until it is sent, and is in nothing the page keeps. `chat`: the one that asks. `by`: another way it goes. */
 export function SecretCard({ pt, chat, by, waiting }: { pt: Part; chat: string; waiting: boolean; by?: (body: Record<string, unknown>) => Promise<any> }) {

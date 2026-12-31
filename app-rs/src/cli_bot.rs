@@ -80,8 +80,6 @@ pub(crate) fn uncertain(chat: &str, reason: &str) -> String {
 }
 
 pub(crate) mod progress;
-#[cfg(target_os = "linux")]
-pub(crate) mod desktop;
 
 #[test]
 fn native_delivery_only_for_server_bot_work() {

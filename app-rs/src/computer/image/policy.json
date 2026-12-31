@@ -1,0 +1,20 @@
+{
+  "RestoreOnStartup": 5,
+  "NewTabPageLocation": "about:blank",
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "PasswordManagerEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "AutofillAddressEnabled": false,
+  "DefaultBrowserSettingEnabled": false,
+  "MetricsReportingEnabled": false,
+  "PromotionsEnabled": false,
+  "TranslateEnabled": false,
+  "BackgroundModeEnabled": false,
+  "DefaultNotificationsSetting": 2,
+  "DefaultGeolocationSetting": 2,
+  "DownloadDirectory": "/home/bot/Downloads",
+  "PromptForDownloadLocation": false,
+  "ExtensionInstallBlocklist": ["*"],
+  "URLBlocklist": ["file://*"]
+}

@@ -134,12 +134,12 @@ pub struct Call<'a> {
     pub exposure: exposure::Mode,
     links: Mutex<Vec<Value>>,
     // Sent only as an MCP image block, never as tool-row text or structured JSON.
-    png: Mutex<Option<Vec<u8>>>,
+    picture: Mutex<Option<(&'static str, Vec<u8>)>>,
 }
 
 impl<'a> Call<'a> {
     pub fn new(scope: &'a keys::Scope, cancelled: &'a AtomicBool, exposure: exposure::Mode) -> Call<'a> {
-        Call { scope, cancelled, exposure, links: Mutex::new(Vec::new()), png: Mutex::new(None) }
+        Call { scope, cancelled, exposure, links: Mutex::new(Vec::new()), picture: Mutex::new(None) }
     }
     /// Chips for this call's tool row: `{"kind": "chat"|"project", "id", "title"}` each.
     pub fn links(&self, links: Vec<Value>) { lock(&self.links).extend(links); }
@@ -384,9 +384,9 @@ fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Object, cancelled: &Atomi
         Some(Ok(v)) => {
             row("done", format!("{} {}", labels.done, labels.detail), links);
             let mut answer = ok_result(&v);
-            if let Some(png) = lock(&call.png).take() {
+            if let Some((kind, picture)) = lock(&call.picture).take() {
                 use base64::{Engine, engine::general_purpose::STANDARD};
-                answer["content"].as_array_mut().unwrap().push(json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(png)}));
+                answer["content"].as_array_mut().unwrap().push(json!({"type":"image","mimeType":kind,"data":STANDARD.encode(picture)}));
                 return (answer, false);
             }
             (answer, true)

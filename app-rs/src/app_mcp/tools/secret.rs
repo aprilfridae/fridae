@@ -90,7 +90,7 @@ fn run(call: &Call, args: &Object) -> Outcome {
     let (fields, url) = (fields_of(args, &label)?, page(&line(args, "url", URL_MOST)?)?);
     // (two services may both call theirs "API key": the card's name, its fields and the site together say which one it is)
     let about = std::iter::once(label.as_str()).chain(url.split('/').nth(2)).chain(fields.iter().map(|f| f.label.as_str())).joined("\n").to_lowercase();
-    let private = Private { about: about.clone(), fields, url };
+    let private = Private { about: about.clone(), fields, url, site: String::new() };
     let again = opt_bool(args, "again")? == Some(true);
     let (agent, began) = (caller.agent, Instant::now());
     let turn = card::turn_of(&agent);

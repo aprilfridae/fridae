@@ -1,0 +1,40 @@
+#!/bin/sh
+# The computer's own first process: the screen, the window manager, and a browser that is always there.
+set -eu
+umask 077
+mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/Downloads" "$HOME/.browser"
+mkdir -p -m 1777 /tmp/.X11-unix
+# (left behind when the machine lost its power; the profile itself is fine)
+rm -f "$HOME"/.browser/Singleton*
+# This X server and every client share only this container's private namespaces.
+Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp -noreset &
+display=$!
+until xdpyinfo >/dev/null 2>&1; do kill -0 "$display"; sleep 0.1; done
+openbox &
+wm=$!
+until xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id'; do kill -0 "$wm"; sleep 0.1; done
+
+browser=
+over() {
+    # The browser is asked first, so it writes down the sign-ins it holds.
+    trap - TERM INT
+    if [ -n "$browser" ]; then
+        kill -TERM "$browser" 2>/dev/null || true
+        n=0
+        while kill -0 "$browser" 2>/dev/null && [ "$n" -lt 80 ]; do sleep 0.1; n=$((n + 1)); done
+    fi
+    exit 0
+}
+trap over TERM INT
+# Closed or crashed, it comes back. fridae then gives it the pages and the sign-ins it had (computer/browser.rs).
+while kill -0 "$display" && kill -0 "$wm"; do
+    rm -f "$HOME/.browser/DevToolsActivePort"
+    chromium --user-data-dir="$HOME/.browser" --remote-debugging-port=0 \
+        --password-store=basic --disable-dev-shm-usage --disable-gpu --no-first-run --no-default-browser-check \
+        --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding \
+        --disable-session-crashed-bubble --hide-crash-restore-bubble \
+        --window-position=0,0 --window-size=1280,800 about:blank >/dev/null 2>&1 &
+    browser=$!
+    wait "$browser" || true
+    sleep 1
+done

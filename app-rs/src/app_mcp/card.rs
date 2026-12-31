@@ -25,6 +25,9 @@ pub struct Private {
     pub fields: Vec<Field>,
     /// the page where the user gets it
     pub url: String,
+    /// a sign-in on a Bot's computer: the site. The user does it on that screen and says so, or fills this in as a login
+    /// to save there, which goes to no file and no AI (`crate::computer::sign_in`)
+    pub site: String,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field { pub label: String, /// a key of several lines
@@ -32,7 +35,11 @@ pub struct Field { pub label: String, /// a key of several lines
     pub plain: bool }
 impl Private {
     /// As the page has it.
-    pub fn json(&self) -> Value { json!({"fields": self.fields.iter().map(|f| json!({"label": f.label, "lines": f.lines, "plain": f.plain})).collect::<Vec<_>>(), "url": self.url}) }
+    pub fn json(&self) -> Value {
+        let mut out = json!({"fields": self.fields.iter().map(|f| json!({"label": f.label, "lines": f.lines, "plain": f.plain})).collect::<Vec<_>>(), "url": self.url});
+        if !self.site.is_empty() { out["site"] = json!(self.site); }
+        out
+    }
 }
 
 /// How a card ended.
@@ -88,7 +95,7 @@ pub fn wait_for(ai: &str) -> Duration {
 
 /// A waiting card: its chat, what it says (a project's Bot shows its jobs' cards too: `crate::manager`), and the answer
 /// once given.
-struct Waiting { chat: String, spec: CardSpec, private: Option<Private>, at: f64, answer: Option<bool>, kept: Option<Kept> }
+struct Waiting { chat: String, spec: CardSpec, private: Option<Private>, at: f64, answer: Option<bool>, kept: Option<Kept>, /** a login was saved with it */ saved: bool }
 
 /// By card id.
 static PENDING: Mutex<Option<HashMap<String, Waiting>>> = Mutex::new(None);
@@ -120,7 +127,7 @@ fn hold(agent: &Arc<agents::Agent>, ai: &str, spec: CardSpec, private: Option<Pr
     // (as every event of a chat is, since a Bot's chat shows this copy)
     super::keys::global().redact_value(&mut shown);
     let kept = CardSpec { title: shown.text("title").into(), text: shown.text("text").into(), allow: shown.text("allow").into() };
-    pending(|p| p.insert(card.clone(), Waiting { chat: agent.id.clone(), spec: kept, private: private.clone(), at: paths::now_secs(), answer: None, kept: None }));
+    pending(|p| p.insert(card.clone(), Waiting { chat: agent.id.clone(), spec: kept, private: private.clone(), at: paths::now_secs(), answer: None, kept: None, saved: false }));
     shown["card"] = json!(card);
     // the page takes a card in a chat that is not at work for one left over from an earlier run: not a bot's
     if ai == crate::bots::AI { shown["outside"] = json!(true); }
@@ -136,9 +143,9 @@ fn hold(agent: &Arc<agents::Agent>, ai: &str, spec: CardSpec, private: Option<Pr
         if cancelled.get() || agent.is_closed() || run_over {
             break Answer::Cancelled;
         }
-        match pending(|p| p.get(&card).and_then(|w| w.answer)) {
-            Some(true) => break if private.is_some() { Answer::Given } else { Answer::Allowed },
-            Some(false) => break Answer::Declined,
+        match pending(|p| p.get(&card).and_then(|w| Some((w.answer?, w.saved || w.kept.is_some())))) {
+            Some((true, given)) => break if given { Answer::Given } else { Answer::Allowed },
+            Some((false, _)) => break Answer::Declined,
             None => {}
         }
         if started.elapsed() >= wait {
@@ -156,7 +163,7 @@ fn hold(agent: &Arc<agents::Agent>, ai: &str, spec: CardSpec, private: Option<Pr
 /// private one: that takes what it asks for (`give`).
 pub fn answer(agent_id: &str, card_id: &str, allow: bool) -> bool {
     pending(|p| match p.get_mut(card_id) {
-        Some(w) if w.chat == agent_id && w.answer.is_none() && !(allow && w.private.is_some()) => {
+        Some(w) if w.chat == agent_id && w.answer.is_none() && !(allow && w.private.as_ref().is_some_and(|p| p.site.is_empty())) => {
             w.answer = Some(allow);
             true
         }
@@ -171,8 +178,16 @@ pub fn give(agent_id: &str, card_id: &str, values: &Value) -> Result {
     let open = |w: &Waiting| w.chat == agent_id && w.answer.is_none();
     let (private, reason) = pending(|p| p.get(card_id).filter(|w| open(w)).and_then(|w| Some((w.private.clone()?, w.spec.text.clone())))).ok_or(OVER)?;
     let given: Vec<&str> = values.as_array().map(|v| v.iter().map(|x| x.as_str().unwrap_or("")).collect()).unwrap_or_default();
-    if given.len() != private.fields.len() || given.iter().any(|v| v.trim().is_empty()) { bail!("Fill in every field."); }
+    // (a login's setup key for codes is the one thing that may stay empty)
+    let must = if private.site.is_empty() { private.fields.len() } else { 2 };
+    if given.len() != private.fields.len() || given.iter().take(must).any(|v| v.trim().is_empty()) { bail!("Fill in every field."); }
     if given.iter().any(|v| v.len() > VALUE_MOST) { bail!("That is too long. A private card takes up to 64 KB."); }
+    if !private.site.is_empty() {
+        crate::computer::sign_in::save(agent_id, &private, &given)?;
+        let mut open_yet = false;
+        pending(|p| if let Some(w) = p.get_mut(card_id).filter(|w| open(w)) { (w.answer, w.saved, open_yet) = (Some(true), true, true); });
+        return if open_yet { Ok(()) } else { Err("The login is saved, but this card is no longer open.".into()) };
+    }
     let given: Vec<secrets::Given> = private.fields.iter().zip(given).map(|(f, v)| secrets::Given { label: f.label.clone(), value: v.to_string(), plain: f.plain }).collect();
     let kept = secrets::keep(agent_id, &private.about, &reason, &given)?;
     let mut kept = Some(kept);

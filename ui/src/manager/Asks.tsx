@@ -7,6 +7,7 @@ import { CardFold } from "../chat/CardFold";
 import type { Part } from "../chat/chatStore";
 import { Question } from "../chat/Question";
 import { SecretCard } from "../chat/SecretCard";
+import { SignInCard } from "../chat/SignInCard";
 import { useStore } from "../store";
 import { AiLogo, AI_NAME } from "../ui/AiLogo";
 import { Chevron } from "../ui/icons";
@@ -24,11 +25,11 @@ function Card({ a, bot, n, of, next }: { a: Ask; /** the Bot that shows it */ bo
       <div class="mg-ask-head">
         <button type="button" class="mg-ask-job" disabled={!a.chat} title={`Open the chat of ${a.title}`} onClick={() => host.openChatById(a.chat)}>
           {ai && <span class="mg-ai" title={AI_NAME[ai] || ai}><AiLogo ai={ai} size={14} /></span>}
-          <b>{a.title}</b><span>{a.kind === "allow" ? "needs your yes" : a.kind === "secret" ? "needs a secret" : "asks you"}</span>
+          <b>{a.title}</b><span>{a.kind === "allow" ? "needs your yes" : a.private?.site ? "needs you to sign in" : a.kind === "secret" ? "needs a secret" : "asks you"}</span>
         </button>
         {of > 1 && <button type="button" class="mg-ask-next" title="Show the next one. This one stays open." onClick={next}>{n} of {of}{Chevron}</button>}
       </div>
-      {a.kind === "allow" ? <AppCard pt={pt} chat={a.chat} by={by} waiting={false} /> : a.kind === "secret" ? <SecretCard pt={pt} chat={a.chat} by={by} waiting={false} /> : <Question pt={pt} chat={a.chat} foot="Your answer goes straight to this job" by={by} waiting={false} />}
+      {a.kind === "allow" ? <AppCard pt={pt} chat={a.chat} by={by} waiting={false} /> : a.private?.site ? <SignInCard pt={pt} chat={a.chat} by={by} waiting={false} /> : a.kind === "secret" ? <SecretCard pt={pt} chat={a.chat} by={by} waiting={false} /> : <Question pt={pt} chat={a.chat} foot="Your answer goes straight to this job" by={by} waiting={false} />}
     </>
   );
 }
