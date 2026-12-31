@@ -32,6 +32,25 @@ impl Drop for Rig {
 }
 fn needs(why: &str) -> Outcome { Outcome::Needs(why.into()) }
 
+/// Opening a chat closes the new ones that nobody used. One that is just being made for a Bot is none of those.
+#[test]
+fn a_bots_new_chat_stays_while_other_chats_are_opened() {
+    let _s = serial();
+    let r = Rig::new("new-chat");
+    let old = crate::app_mcp::test_chat("claude");
+    old.put("user", json!({"text": "Hello", "n": 1}));
+    old.save();
+    let (id, over) = (old.id.clone(), Arc::new(AtomicBool::new(false)));
+    let (other, stop) = (id.clone(), over.clone());
+    let opens = thread::spawn(move || while !stop.get() { agents::unregister_open_for_test(&other); assert!(agents::open_chat(&other).is_some()); });
+    let made: Vec<String> = (0..60).map(|_| new_chat(&r.project)).collect();
+    over.set(true);
+    opens.join().unwrap();
+    let gone = made.iter().filter(|c| agents::get(c).is_none()).count();
+    for c in made.iter().chain([&id]) { if let Some(a) = agents::get(c) { drop_chat(&a); } }
+    assert_eq!(gone, 0, "of {}", made.len());
+}
+
 #[test]
 fn retry_keeps_the_worker_and_a_durable_record_of_the_failed_attempt() {
     let _s = serial();

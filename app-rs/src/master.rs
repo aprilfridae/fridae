@@ -97,8 +97,7 @@ pub fn chat() -> Result<Arc<Agent>> {
     let had = read(|m| m.chat.clone());
     if !had.is_empty() && let Some(a) = agents::get(&had).or_else(|| agents::open_chat(&had)) { if !a.is_persistent() { a.set_persistent(true); a.save(); } return Ok(a); }
     if !had.is_empty() && manager::chat_there(&had) { bail!("Too many chats are open to show the master Bot. Close one and try again."); }
-    let a = agents::new_agent(manager::who_answers());
-    a.rename("Master Bot");
+    let a = agents::new_agent_called(manager::who_answers(), Some("Master Bot"));
     a.set_persistent(true);
     a.save();
     agents::remember_open();
