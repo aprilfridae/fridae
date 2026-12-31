@@ -9,7 +9,8 @@ import { useStore } from "../store";
 import { botsPage, isMaster, master } from "../bots/page";
 import { Crew, Wall } from "../bots/Wall";
 import "../bots/bots.css";
-import { dueLine, dueOf, due, managerByChat, managers, managersOf, type Manager } from "../manager/model";
+import { bots, serviceOf } from "../settings/bots";
+import { askManager, dueLine, dueOf, due, managerByChat, managers, managersOf, type Manager } from "../manager/model";
 import { newBot } from "../manager/NewBot";
 import { remember, remembered } from "../saved";
 import { Check, stroke, X } from "../ui/icons";
@@ -189,6 +190,14 @@ function ComingUp({ m }: { m: Manager }) {
   );
 }
 
+/** One that Grok (or another service) answers for can become the user's own: then it uses this computer itself. */
+function OwnIt({ m, name }: { m: Manager; name: string }) {
+  const [busy, setBusy] = useState(false), [err, setErr] = useState(""), who = serviceOf(bots.use(), m.by);
+  if (who?.program) return null;
+  const go = async () => { if (busy) return; setBusy(true); setErr(""); const r = await askManager(m.key, { action: "own" }); setBusy(false); if (!r?.ok) setErr(r?.error || "That didn't work. Try again."); };
+  return <section><p class="cp-say">{name} is answered by {who?.name || "another service"}, so only its chats use this computer. <button type="button" class="linkish" disabled={busy} onClick={() => void go()}>{busy ? "Moving…" : "Run it on my own AI"}</button> to have it use the computer itself. Its chat, jobs and routines stay.</p>{err && <p class="cp-err" role="alert">{err}</p>}</section>;
+}
+
 function Panel({ chat }: { chat: string }) {
   const l = look.use(), v = view.use(), all = managers.use(), top = isMaster(chat), m = managerByChat(all, chat);
   master.use();
@@ -204,6 +213,7 @@ function Panel({ chat }: { chat: string }) {
         {top && <Wall />}
         {has && top && <h3>The master Bot's own computer</h3>}
         {has && <Machine chat={chat} l={l} />}
+        {m?.there && <OwnIt key={m.key} m={m} name={name} />}
         {m && !m.id && <section aria-label="Crew">
           <h3>Crew{crew.length > 0 && <button type="button" class="linkish" onClick={() => newBot(m.project)}>Add a Bot</button>}</h3>
           {crew.length ? <Crew crew={crew} /> : <p class="cp-say">{name} works alone. <button type="button" class="linkish" onClick={() => newBot(m.project)}>Add a Bot to its crew</button> for work it should hand on.</p>}

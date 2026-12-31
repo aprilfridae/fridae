@@ -2172,3 +2172,35 @@ fn web_login_bot_offer_is_credential_free() {
         assert_eq!(result["result"]["isError"], true);
     }
 }
+
+#[test]
+fn a_grok_bot_becomes_one_of_the_users_own_and_keeps_all_it_has() {
+    let _s = serial();
+    let r = Rig::new("own");
+    let bot = connected(200);
+    r.by_bot();
+    let j = r.start("Footer", &[]);
+    let a = agents::get(&r.chat).unwrap();
+    let me = a.clone();
+    let t = thread::spawn(move || me.ask("fix the footer", &Ask { full: true, ..Default::default() }));
+    let (_, body) = bot.calls.recv_timeout(secs(10)).unwrap();
+    until("the turn to be open", || a.is_working());
+    answered(S, body["turn"].as_str().unwrap(), "It is blue now.", false, "").unwrap();
+    until("the turn to end", || !a.is_working());
+    t.join().unwrap();
+    let was = r.m();
+    assert!(was.bot_runs() && runs_chat(&r.chat).is_some());
+
+    assert_eq!(manager::api_post(&json!({"project": r.project, "action": "own"}))["ok"], true);
+    let now = r.m();
+    assert!(!now.bot_runs() && !now.there && runs_chat(&r.chat).is_none() && acts_in(&r.chat).is_none());
+    assert_eq!((now.chat, now.bot.name, now.jobs.len()), (was.chat, was.bot.name, was.jobs.len()));
+    assert_eq!(r.job(&j.id).chat, j.chat);
+    assert!(a.log_snapshot().iter().any(|e| e.to_string().contains("It is blue now.")), "what was said stays");
+    crate::computer::server_for_test(true);
+    assert!(crate::computer::owner(&r.chat).is_some(), "and on a server it has a computer now");
+    crate::computer::server_for_test(false);
+    // the service stays connected, and is told nothing of it
+    assert!(ready(S) && bot.calls.try_recv().is_err());
+    assert_eq!(manager::api_post(&json!({"project": r.project, "action": "own"}))["ok"], true, "twice is once");
+}

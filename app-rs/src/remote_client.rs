@@ -683,7 +683,10 @@ pub fn pair_with(book: &Book, me: &Value, body: &Value) -> Value {
     if !same(answer.text("confirm"), &proof.confirm(token)) {
         return rc::err_json("That computer couldn't show it knows the code, so it wasn't paired. Make sure it's your own computer, then make a new code there and try again.");
     }
-    keep(book, host_id, hello.text("name"), addr, port, fp, token, true)
+    let mut saved = keep(book, host_id, hello.text("name"), addr, port, fp, token, true);
+    // (known from the first moment: a Bot may be made right after)
+    if saved["ok"] == true && let Some(is) = hello["server"].as_bool() { book.note_server(host_id, is); saved["machine"]["server"] = json!(is); }
+    saved
 }
 
 #[allow(clippy::too_many_arguments)]

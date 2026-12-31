@@ -807,6 +807,19 @@ pub(crate) fn left_bot(chat: String, name: String) {
     });
 }
 
+/// A Bot that a service of the user's answered for is one of their own from now on: one of their AIs answers in its chat, here,
+/// and is handed what was said. Its chat, jobs, routines, name and notes stay, and nothing is deleted at the service.
+pub fn make_own(seat: &str) -> Result {
+    let m = of_project(seat).ok_or("This project has no Bot.")?;
+    if !m.by_bot() { return Ok(()); }
+    if bots::runs_here(&m.by) { bail!("That Bot is a program on this computer already."); }
+    let answered = m.there;
+    change(seat, |m| { (m.by, m.there) = ("fridae".into(), false); m.bot.forget_state(); });
+    if answered { changed_hands(seat); left_bot(m.chat, m.bot.name); }
+    pump(seat);
+    Ok(())
+}
+
 /// A bot takes work for a project on by itself: it gets the project, unless somebody else has it.
 pub fn for_bot(project: &str, service: &str) -> Result {
     match of_project(project) {
@@ -1667,6 +1680,7 @@ pub fn api_post(body: &Value) -> Value {
         }
         // what a job asks, answered in the Bot's chat: the job may be on a computer that the page does not reach
         "answer" => match answer_as_user(project, body) { Ok(()) => now(), Err(e) => err_json(e) },
+        "own" => match make_own(project) { Ok(()) => now(), Err(e) => err_json(e) },
         "take_over" => match adopt(project, body.text("chat"), true) { Ok(_) => now(), Err(e) => err_json(e) },
         "give_back" => match release(project, body.text("chat"), true) { Ok(_) => now(), Err(e) => err_json(e) },
         _ => err_json("Unknown action."),
