@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mine, named, offered, says, type Account, type App } from "../src/apps/model";
+import { mine, named, offered, says, whoMay, type Account, type App } from "../src/apps/model";
 import { find } from "../src/console/book";
+import { lineOf, listsOf } from "../src/settings/Earlier";
 import { searchSettings } from "../src/settings/search";
 
 const app = (slug: string, name: string, line = ""): App => ({ slug, name, line });
@@ -34,6 +35,24 @@ test("an app's line says how it stands", () => {
 test("it is found by the words people use, in Settings and on a server's page, and the old one is gone", () => {
   for (const look of [(q: string) => searchSettings(q), find]) {
     for (const q of ["gmail", "integrations", "connected apps"]) assert.ok(look(q).some((h) => h.page === "apps" && h.target === "set-apps"), q);
-    assert.ok(!look("webhooks").some((h) => h.target === "set-connections"));
+    assert.ok(look("webhooks").every((h) => h.target !== "set-connections" && h.page !== "apps"), "the old page is gone");
+    assert.ok(look("telegram").some((h) => h.target === "set-earlier"), "what was set up there is still found");
   }
+});
+
+test("nobody may use an app until picked, and that is said", () => {
+  const bots = ["Ana", "Ben", "Cy"].map((name, i) => ({ id: "b" + i, name, project: "", chief: false }));
+  assert.equal(whoMay(undefined, bots), "No Bot may use it yet");
+  assert.equal(whoMay({ gone: "act" }, bots), "No Bot may use it yet");
+  assert.equal(whoMay({ b0: "look", b1: "act" }, bots), "Ana and Ben");
+  assert.equal(whoMay({ b0: "look", b1: "act", b2: "act" }, bots), "3 Bots");
+});
+
+test("earlier connections are read whole, and an answer that failed is none", () => {
+  assert.equal(listsOf(null), null);
+  assert.equal(listsOf({ ok: false }), null);
+  const l = listsOf({ ok: true, mcp_servers: [{ id: "1", name: "files", transport: "stdio", command: "npx" }], site_credentials: [{ id: "2", domain: "example.com", username: "me", has_totp: true }] })!;
+  assert.deepEqual([l.mcp.length, l.outbound.length, l.inbound.length, l.cred.length], [1, 0, 0, 1]);
+  assert.equal(lineOf("mcp", l.mcp[0]), "npx");
+  assert.equal(lineOf("cred", l.cred[0]), "example.com · me · two-step code");
 });

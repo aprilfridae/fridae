@@ -37,7 +37,7 @@ export const book: Book = {
 };
 
 /* The search: Settings' entries, on the page they are on here, and the server's own. */
-const MOVED: Record<string, string> = { "set-bots": "bots", "set-github": "github", "set-agy-fast": "github", "set-check": "github" };
+const MOVED: Record<string, string> = { "set-bots": "bots", "set-github": "github", "set-agy-fast": "github", "set-check": "github", "set-earlier": "github" };
 const GONE = new Set(["set-computers", "set-rice"]);
 const OWN: Entries = {
   server: [["cn-server", "Server status", "overview running uptime chats working health"], ["cn-running", "Restart", "start again stop reboot idle"], ["cn-address", "Address", "url link web open"], ["cn-disk", "Disk", "space free full"]],

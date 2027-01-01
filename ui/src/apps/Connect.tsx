@@ -7,13 +7,14 @@ import { useStore } from "../store";
 import { Check, X } from "../ui/icons";
 import { listen, valOf } from "../util";
 import { Mark } from "./Mark";
-import { look, tell, type Account, type App, type Said, type State } from "./model";
+import { Who } from "./Who";
+import { look, tell, type May, type Account, type App, type Said, type State } from "./model";
 
 type Step = { at: "ask" } | { at: "composio" | "app"; url: string; account: string; /** the browser kept the page from opening */ blocked: boolean } | { at: "done" };
 
 export function Connect({ m, app, old, state, reload, onClose }: { m: string; app: App; old?: Account; state: State; reload(): Promise<unknown>; onClose(): void }) {
   const web = useStore((s) => !!s.status?.web_mode), box = useRef<HTMLDivElement>(null);
-  const [step, setStep] = useState<Step>({ at: "ask" }), [busy, setBusy] = useState(false), [error, setError] = useState(""), [label, setLabel] = useState("");
+  const [step, setStep] = useState<Step>({ at: "ask" }), [busy, setBusy] = useState(false), [error, setError] = useState(""), [label, setLabel] = useState(""), [may, setMay] = useState<May>(state.may?.[app.slug] || {});
   const has = (state.services?.[app.slug] || []).filter((a) => a.id !== old?.id && a.state === "on"), more = has.length > 0 && !old;
   const first = state.state === "new" || state.state === "signing" || !!state.again, choose = state.state === "choose";
   const [wasFirst] = useState(first || choose);
@@ -32,7 +33,7 @@ export function Connect({ m, app, old, state, reload, onClose }: { m: string; ap
   const next = () => {
     if (first) return go("composio", { do: "sign-in" });
     if (more && !label.trim()) { setError("Give this account a name, so that you and your Bots can tell them apart."); box.current?.querySelector("input")?.focus(); return; }
-    return go("app", { do: "connect", app: app.slug, name: app.name, label: label.trim(), account: old?.id || "" });
+    return go("app", { do: "connect", app: app.slug, name: app.name, label: label.trim(), account: old?.id || "", ...(old ? {} : { bots: may }) });
   };
 
   /* what came of the page: asked every few seconds, and at once when the user is back here */
@@ -62,7 +63,7 @@ export function Connect({ m, app, old, state, reload, onClose }: { m: string; ap
     e.stopPropagation();
     if (e.key === "Escape") { e.preventDefault(); onClose(); return; }
     if (e.key !== "Tab") return;
-    const stops = [...box.current!.querySelectorAll<HTMLElement>("button:not(:disabled), input, a[href]")], i = stops.indexOf(document.activeElement as HTMLElement);
+    const stops = [...box.current!.querySelectorAll<HTMLElement>("button:not(:disabled), input, select, a[href]")], i = stops.indexOf(document.activeElement as HTMLElement);
     e.preventDefault();
     stops[(i + (e.shiftKey ? stops.length - 1 : 1)) % stops.length]?.focus();
   };
@@ -84,15 +85,16 @@ export function Connect({ m, app, old, state, reload, onClose }: { m: string; ap
         <button type="button" class="icon ba-x" aria-label="Close" onClick={onClose}>{X}</button>
         <div class={"ba-top" + (step.at === "done" ? " done" : "")}><Mark slug={app.slug} name={app.name} size={44} />{step.at === "done" && <i>{Check}</i>}</div>
         <h2 id="ba-h">{title}</h2>
-        {step.at === "done" ? <p class="sub" role="status">Your Bots can use it from now on. Just ask one.</p>
+        {step.at === "done" ? <p class="sub" role="status">{old || Object.keys(may).length ? "Just ask the Bot for what you need." : "No Bot may use it yet. Pick one with Bots, beside the app."}</p>
           : choose ? <><p class="sub">You have more than one workspace at Composio. Which one should keep your apps?</p>
             <div class="ba-places">{(state.places || []).map((p, i) => <button key={p.id} type="button" class="pill" data-first={i === 0 || undefined} disabled={busy} onClick={() => void pick(p.id)}>{p.name}</button>)}</div></>
           : wasFirst ? <ol class="ba-steps">
             <Row n={1} on={first} done={!first} title="Sign in to Composio">Only this once. It keeps the sign-ins of all your apps, so neither fridae nor your Bots ever see a password.</Row>
             <Row n={2} on={!first} done={false} title={`Sign in to ${app.name}`}>On its own page, which says what you allow.</Row>
           </ol>
-          : <p class="sub">{old ? "The sign-in ran out. Do it once more and your Bots can go on." : `You sign in on ${app.name}'s own page, which says what you allow. Your Bots can use it then.`}</p>}
+          : <p class="sub">{old ? "The sign-in ran out. Do it once more and your Bots can go on." : `You sign in on ${app.name}'s own page, which says what you allow.`}</p>}
         {more && step.at === "ask" && !first && !choose && <div class="ba-label"><label for="ba-name">Name this account</label><input id="ba-name" class="field" data-first maxLength={40} placeholder="Work" autocomplete="off" value={label} onInput={(e) => { setLabel(valOf(e)); setError(""); }} onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) void next(); }} /></div>}
+        {!old && !first && !choose && step.at === "ask" && <div class="ba-pick"><h3>Which Bots may use it?</h3><Who bots={state.bots || []} may={may} asked={state.asked?.[app.slug]} onPick={setMay} /></div>}
         {waiting}
         {error && <div class="notice coffee-inline" role="alert">{error}</div>}
         {!choose && <div class="act">

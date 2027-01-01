@@ -1,5 +1,5 @@
-/* Connected apps: what the user's Bots may use, Gmail and Slack and the like. Connect, sign in again, disconnect, and which Bots
-   may. The same page in Settings and on a server's own page; what it shows is on the computer that the Bots live on. */
+/* Connected apps: what the user's Bots may use, Gmail and Slack and the like. Connect, sign in again, disconnect, and which Bot
+   may use which. The same page in Settings and on a server's own page; what it shows is on the computer that the Bots live on. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { engines, home, loadEngines } from "../bots/page";
 import { nameOf } from "../remote/route";
@@ -9,12 +9,12 @@ import { showPage } from "../settings/state";
 import { ModalShell } from "../sidebar/DeleteChat";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
-import { Switch } from "../ui/Switch";
 import { Lens, stroke, X } from "../ui/icons";
 import { valOf } from "../util";
 import { Connect } from "./Connect";
 import { Mark } from "./Mark";
-import { connecting, load, loadCatalog, mine, offered, says, tell, type Account, type App, type State } from "./model";
+import { Who } from "./Who";
+import { connecting, load, loadCatalog, mine, offered, says, tell, whoMay, type Account, type App, type May, type State } from "./model";
 import "./apps.css";
 
 const Plus = stroke(14, 14, 1.5, "M7 2.500v9M2.500 7h9");
@@ -35,6 +35,7 @@ function Page({ m, on, open }: { m: string; on: boolean; open: boolean }) {
   const [s, setS] = useState<State | null>(null), [all, setAll] = useState<App[]>([]), pick = connecting.use();
   const [query, setQuery] = useState(""), [most, setMost] = useState(FIRST), [said, setSaid] = useState("");
   const [ask, setAsk] = useState<Ask | null>(null), [busy, setBusy] = useState(false), [askErr, setAskErr] = useState(""), wrap = useRef<HTMLDivElement>(null);
+  const [who, setWho] = useState<{ app: App; may: May } | null>(null), whoWrap = useRef<HTMLDivElement>(null);
   const live = useRef(true), from = useRef<HTMLElement | null>(null);
   const reload = useCallback(async () => { const now = await load(m); if (live.current) setS(now); }, [m]);
   useEffect(() => { live.current = true; void reload(); return () => { live.current = false; connecting.set(null); }; }, [m, on]);
@@ -56,14 +57,12 @@ function Page({ m, on, open }: { m: string; on: boolean; open: boolean }) {
   const goAsk = async () => { setBusy(true); setAskErr(""); const r = await tell(m, ask!.body); await reload(); setBusy(false); if (r.ok) setAsk(null); else setAskErr(r.error!); };
   const off = (app: App, a: Account) => confirm({ title: `Disconnect ${a.label ? `${a.label} from ${app.name}` : app.name}?`, go: "Disconnect", going: "Disconnecting…", body: { do: "disconnect", app: app.slug, name: app.name, account: a.id },
     text: `Your Bots can't use it any more, and routines that need it will stop working. It is signed out at Composio too, for everything that uses your apps there. Nothing in ${app.name} is deleted.` });
-  const allow = async (bot: string, yes: boolean) => {
-    setS((c) => c && { ...c, bots: c.bots?.map((b) => (b.id === bot ? { ...b, on: yes } : b)) });
-    const r = await tell(m, { do: "access", bot, on: yes });
-    if (!r.ok) { setSaid(r.error!); void reload(); }
-  };
+  const choose = (app: App) => { from.current = document.activeElement as HTMLElement; setAskErr(""); setWho({ app, may: { ...(s?.may?.[app.slug] || {}) } }); requestAnimationFrame(() => whoWrap.current?.querySelector<HTMLElement>("select, button")?.focus()); };
+  const shutWho = () => { if (!busy) { setWho(null); from.current?.isConnected && from.current.focus(); } };
+  const save = async () => { setBusy(true); setAskErr(""); const r = await tell(m, { do: "bots", app: who!.app.slug, name: who!.app.name, bots: who!.may }); await reload(); setBusy(false); if (r.ok) shutWho(); else setAskErr(r.error!); };
 
   if (!s) return <Group id="set-apps" title="Connected apps"><SettingsRow title="Loading your apps…" /></Group>;
-  if (!s.ok || s.state === "off") return <Group id="set-apps" title="Connected apps"><SettingsRow title={s.ok ? "Your Bots are starting" : "Your apps can't be shown"} desc={s.error} ctl={<button type="button" class="pill sm" onClick={() => void reload()}>Try again</button>} /></Group>;
+  if (!s.ok || s.state === "off" || s.state === "no") return <Group id="set-apps" title="Connected apps"><SettingsRow title={s.state === "no" ? "Apps can't be connected on this server" : s.ok ? "Your Bots are starting" : "Your apps can't be shown"} desc={s.error} ctl={<button type="button" class="pill sm" onClick={() => void reload()}>Try again</button>} /></Group>;
   const button = (words: string, name: string, f: () => void, cls = "") => <button type="button" class={"pill sm" + cls} aria-label={`${words}: ${name}`} onClick={f}>{words}</button>;
   const one = (app: App, a: Account) => a.state === "waiting" ? button("Cancel", app.name, () => void tell(m, { do: "disconnect", app: app.slug, name: app.name, account: a.id }).then(reload))
     : <>{a.state === "out" && button("Sign in again", `${app.name} ${a.label}`, () => start(app, a), " main")}{button("Disconnect", `${app.name} ${a.label}`, () => off(app, a))}</>;
@@ -74,15 +73,16 @@ function Page({ m, on, open }: { m: string; on: boolean; open: boolean }) {
       {have.length > 0 ? <ul class="ba-list">{have.map(({ app, accounts }) => {
         const line = says(accounts), many = accounts.length > 1;
         return <li key={app.slug}>
-          <div class="ba-app"><Mark slug={app.slug} name={app.name} /><div class="ba-text"><b>{app.name}</b><small class={line.bad ? "bad" : ""}>{line.text}</small></div><div class="ba-acts">{more(app, accounts)}{!many && one(app, accounts[0])}</div></div>
+          <div class="ba-app"><Mark slug={app.slug} name={app.name} /><div class="ba-text"><b>{app.name}</b><small class={line.bad ? "bad" : ""}>{line.text}{!line.bad && accounts.some((a) => a.state === "on") && " · " + whoMay(s.may?.[app.slug], s.bots || [])}</small></div><div class="ba-acts">{accounts.some((a) => a.state !== "waiting") && button("Bots", app.name, () => choose(app))}{more(app, accounts)}{!many && one(app, accounts[0])}</div></div>
           {many && <ul class="ba-accounts">{accounts.map((a) => <li key={a.id}><div class="ba-text"><b>{a.label || "First account"}</b>{a.state !== "on" && <small class={a.state === "out" ? "bad" : ""}>{a.state === "out" ? "Signed out" : "Waiting for you to sign in"}</small>}</div><div class="ba-acts">{one(app, a)}</div></li>)}</ul>}
         </li>;
-      })}</ul> : !s.error && <SettingsRow title="Nothing connected yet" desc="Pick an app below. You sign in on its own page, and your Bots can use it right after." />}
+      })}</ul> : !s.error && <SettingsRow title="Nothing connected yet" desc="Pick an app below. You sign in on its own page, and pick which Bots may use it." />}
+      {have.length > 0 && <p class="ba-part">Only the Bots you pick for an app can use it. They ask you in their chat before they send, post, share, pay or delete.</p>}
       {s.whole === false && !s.error && <p class="ba-part">Some accounts could not be read just now, so this list may not be complete.</p>}
     </Group>}
 
     <Group id={ready || have.length > 0 || s.error ? "set-apps-add" : "set-apps"} title={ready || have.length ? "Add an app" : "Connect an app"} bare>
-      {!ready && !have.length && !s.again && <p class="ba-lede">Connect your mail, calendar or anything else you work with, and your Bots can use it for you: answer a message, plan a day, look something up.</p>}
+      {!ready && !have.length && !s.again && <p class="ba-lede">Connect your mail, calendar or anything else you work with, and pick which Bots may use it for you: answer a message, plan a day, look something up.</p>}
       <div class="mp-search-box">
         <span class="mp-search-ico">{Lens}</span>
         <input type="search" class="field mp-search-in" id="ba-find" placeholder={ready && all.length > 40 ? `Search ${all.length} apps` : "Search apps"} aria-label="Search apps" autocomplete="off" value={query} onInput={(ev) => { setQuery(valOf(ev)); setMost(FIRST); }} />
@@ -93,16 +93,14 @@ function Page({ m, on, open }: { m: string; on: boolean; open: boolean }) {
       {can.length > most && <button type="button" class="pill sm ba-all" onClick={() => setMost(most + MORE)}>{most === FIRST ? `Show more apps` : "Show more"}</button>}
     </Group>
 
-    {ready && !!s.bots?.length && <Group id="set-apps-bots" title="Who can use them">
-      <SettingsRow title="Your Bots use connected apps by themselves" desc="That includes sending, changing and deleting, without asking you first. Switch off a Bot that should not." />
-      {s.bots.map((b) => <SettingsRow key={b.id} title={b.name} labelFor={"ba-bot-" + b.id} desc={b.chief ? "Knows all your Bots" : b.project && b.project !== b.name ? b.project : undefined} cls="ba-bot" ctl={<Switch id={"ba-bot-" + b.id} on={b.on} label={`${b.name} can use connected apps`} onChange={(yes) => void allow(b.id, yes)} />} />)}
-    </Group>}
     {(ready || s.again) && <Group id="set-apps-composio" title="Sign-ins">
       <SettingsRow title="Kept by Composio" desc={`A service that holds the sign-in of each app${s.place ? `, in your workspace ${s.place}` : ""}. Neither fridae nor your Bots see a password.`}
         ctl={<button type="button" class="pill sm" onClick={() => confirm({ title: "Sign out of Composio?", go: "Sign out", going: "Signing out…", body: { do: "sign-out" }, text: "Your Bots can't use any connected app until you sign in again. The apps stay connected at Composio, so they are back when you do." })}>Sign out</button>} />
     </Group>}
 
     {pick && <Connect key={pick.app.slug + (pick.old?.id || "")} m={m} app={pick.app} old={pick.old} state={s} reload={reload} onClose={close} />}
+    {who && <ModalShell id="ba-may" on busy={busy} title={`Which Bots may use ${who.app.name}?`} err={askErr} okLabel={busy ? "Saving…" : "Save"} descId="ba-may-h" onClose={shutWho} onConfirm={() => void save()} wrapRef={whoWrap}
+      getStops={(el) => [...el.querySelectorAll<HTMLElement>("select, button:not(:disabled)")]}><Who bots={s.bots || []} may={who.may} asked={s.asked?.[who.app.slug]} onPick={(may) => setWho({ ...who, may })} /></ModalShell>}
     {ask && <ModalShell id="ba-ask" on busy={busy} title={ask.title} err={askErr} descId="ba-ask-say" okLabel={busy ? ask.going : ask.go} onClose={shut} onConfirm={() => void goAsk()} wrapRef={wrap}
       getStops={() => [document.getElementById("ba-ask-no"), document.getElementById("ba-ask-go")]}><p class="sub" id="ba-ask-say">{ask.text}</p></ModalShell>}
   </>;

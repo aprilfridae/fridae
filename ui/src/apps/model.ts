@@ -5,11 +5,14 @@ import { cell } from "../store";
 
 export type Account = { id: string; label: string; /** `out`: its sign-in ran out */ state: "on" | "waiting" | "out" };
 export type App = { slug: string; name: string; line: string; kinds?: string[] };
-export type BotRow = { id: string; name: string; project: string; chief: boolean; on: boolean };
-/** `new`: nobody signed in to Composio yet. `choose`: they did, and have several places there. `off`: the Bots' engine isn't running. */
+export type BotRow = { id: string; name: string; project: string; chief: boolean };
+/** What a Bot may do in an app: only look, or also act. One that is not named may do nothing. */
+export type May = Record<string, "look" | "act">;
+/** `new`: nobody signed in to Composio yet. `choose`: they did, and have several places there. `off`: the Bots' engine isn't running.
+ *  `no`: this server can't keep connected apps safe, and `error` says why. */
 export type State = {
-  ok: boolean; has?: boolean; state?: "off" | "new" | "signing" | "choose" | "ready"; error?: string; /** signing in again helps */ again?: boolean;
-  url?: string; places?: { id: string; name: string }[]; place?: string; services?: Record<string, Account[]>; /** false: not all of them could be read */ whole?: boolean; bots?: BotRow[];
+  ok: boolean; has?: boolean; state?: "off" | "no" | "new" | "signing" | "choose" | "ready"; error?: string; /** signing in again helps */ again?: boolean;
+  url?: string; places?: { id: string; name: string }[]; place?: string; services?: Record<string, Account[]>; /** false: not all of them could be read */ whole?: boolean; bots?: BotRow[]; /** by app */ may?: Record<string, May>; /** by app, the Bot that asked for it */ asked?: Record<string, string>;
 };
 export type Said = { ok: boolean; error?: string; url?: string; account?: string; state?: string };
 
@@ -50,4 +53,9 @@ export function says(l: Account[]): { text: string; bad: boolean } {
   const out = l.filter((a) => a.state === "out").length, waits = l.some((a) => a.state === "waiting");
   if (l.length === 1) return out ? { text: "Signed out. Your Bots can't use it until you sign in again.", bad: true } : waits ? { text: "Waiting for you to sign in", bad: false } : { text: l[0].label ? `Connected · ${l[0].label}` : "Connected", bad: false };
   return out ? { text: `${out} of ${l.length} accounts signed out`, bad: true } : { text: `${l.length} accounts`, bad: false };
+}
+/** Who may use it, in a few words. A Bot that is gone is not counted. */
+export function whoMay(may: May | undefined, bots: BotRow[]): string {
+  const l = bots.filter((b) => may?.[b.id]);
+  return !l.length ? "No Bot may use it yet" : l.length > 2 ? `${l.length} Bots` : l.map((b) => b.name).join(" and ");
 }

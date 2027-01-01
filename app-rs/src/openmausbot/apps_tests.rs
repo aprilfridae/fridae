@@ -1,7 +1,7 @@
 use super::*;
 
 fn gmail(list: &[(&str, &str, &str)]) -> Value { json!({"connected": list.iter().any(|a| a.1 == "ACTIVE"), "accounts": list.iter().map(|(id, status, alias)| json!({"id": id, "status": status, "alias": alias})).collect::<Vec<_>>()}) }
-fn begun(id: &str, old: &str, at: f64) -> Book { Book { began: [(id.to_string(), Began { slug: "gmail".into(), old: old.into(), at })].into(), names: [(id.to_string(), "Work".to_string())].into() } }
+fn begun(id: &str, old: &str, at: f64) -> Book { Book { began: [(id.to_string(), Began { slug: "gmail".into(), old: old.into(), at })].into(), names: [(id.to_string(), "Work".to_string())].into(), ..Default::default() } }
 
 #[test]
 fn only_a_page_of_composios_is_opened() {
@@ -75,4 +75,24 @@ fn signing_out_leaves_the_key_in_no_old_copy() {
     assert!(v["composio"]["apiKey"] == "" && v["composio"]["userId"] == "u" && v["localVm"]["cpus"] == 2);
     assert!(read("config.json.bak.2") == r#"{"localVm":{}}"# && read("config.json.bak.3") == "no json" && read("other.json").contains("uak_x"));
     let _ = fs::remove_dir_all(&at);
+}
+#[test]
+fn a_bot_has_the_apps_it_was_given_and_asks_before_it_sends() {
+    let b = Book { may: [("gmail".to_string(), [("b1".to_string(), "look".to_string()), ("b2".to_string(), "act".to_string())].into()), ("slack".to_string(), [("b2".to_string(), "look".to_string())].into())].into(), ..Default::default() };
+    assert_eq!(allowed("b1", &b), json!({"composio": true, "connectorScopes": {"apps": {"gmail": "read"}}, "outbound": {"policy": "ask"}}));
+    assert_eq!(allowed("b2", &b)["connectorScopes"]["apps"], json!({"gmail": "write", "slack": "read"}));
+    // one that nobody gave anything, also one that another Bot made
+    for (bot, b) in [("b3", &b), ("b1", &Book::default())] { assert_eq!(allowed(bot, b), json!({"composio": false, "connectorScopes": {"apps": {}}, "outbound": {"policy": "ask"}}), "{bot}"); }
+}
+#[test]
+fn what_it_wants_to_send_or_delete_is_asked_with_what_it_is() {
+    let card = |tool: &str, label: &str, sub: &str| json!({"role": "bot", "card": {"requestId": "r1", "subtitle": sub, "outboundRequest": {"tool": tool, "app": "Gmail", "calls": [{"app": "Gmail", "label": label}]}}});
+    let m = card("GMAIL_SEND_EMAIL", "Send email", "Gmail · Send email\n{\"recipient_email\":\"ana@example.com\",\"body\":\"See you\\nat 9\",\"cc\":null}");
+    assert!(to_allow(&m));
+    let (q, why) = to_decide(&m["card"]);
+    assert_eq!((q.as_str(), why.as_str()), ("May I send this in Gmail?", "Gmail · Send email\nbody: See you at 9\nrecipient email: ana@example.com"));
+    for (tool, label) in [("GMAIL_DELETE_MESSAGE", "Delete message"), ("GMAIL_MOVE_TO_TRASH", "Move to trash"), ("GMAIL_BATCH", "Batch delete messages")] { assert_eq!(to_decide(&card(tool, label, "x")["card"]).0, "May I delete something in Gmail?", "{tool}"); }
+    // one that is cut off is shown as it is, and never left out
+    assert_eq!(to_decide(&card("GMAIL_SEND_EMAIL", "Send email", "Gmail · Send email\n{\"body\":\"long… [arguments truncated]")["card"]).1, "Gmail · Send email\n{\"body\":\"long… [arguments truncated]");
+    for (k, v) in [("answered", json!("allow")), ("dismissed", json!(true)), ("requestId", json!("")), ("outboundRequest", Value::Null)] { let mut m = m.clone(); m["card"][k] = v; assert!(!to_allow(&m), "{k}"); }
 }

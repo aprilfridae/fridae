@@ -1,3 +1,4 @@
+import { Earlier } from "./Earlier";
 import { VoiceEngine } from "./VoiceEngine";
 import { Fold } from "./Fold";
 /* Settings, Tools: GitHub, Roblox Studio + plugin + Blender, promo engine, agy-fast, and full check. */
@@ -161,5 +162,6 @@ export function Tools({ bots = true }: { bots?: boolean }) {
     {bots && <Fold title="Bots"><div class="sg" id="set-bots"><BotSettings /></div></Fold>}
     <Fold title="Antigravity accelerator" onOpenChange={setCheckFast}><AgyFast open={checkFast} /></Fold>
     <Fold title="Check tools"><Check /></Fold>
+    <Earlier />
   </Group>;
 }
