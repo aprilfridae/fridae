@@ -572,6 +572,7 @@ fn get(path: &str, url: &str) -> Reply {
             reply(200, events_json_bytes(&evs, &BOOT), "application/json; charset=utf-8")
         }
         "/api/history" => reply(200, agents::history_reply(), "application/json"),
+        "/api/computer/frame" if rc::query_param(url, "raw") == Some("1") => reply(200, crate::openmausbot::desk::api_frame_raw(&qp(url, "chat"), &qp(url, "viewer"), number(url, "after").unwrap_or(0), rc::query_param(url, "more") == Some("1")), "application/octet-stream"),
         "/api/tasks" => {
             let tasks = crate::task_queue::list_json_bytes(rc::query_param(url, "agent_id"), rc::query_param(url, "state"), rc::query_param(url, "project"));
             reply(200, tasks, "application/json; charset=utf-8")

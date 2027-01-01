@@ -1,6 +1,6 @@
 /* A Bot's own computer, as the page knows it: whether the chat in front has one, who has its mouse, and whether its view is
    open. It runs on the server (app-rs/src/openmausbot/desk.rs); a chat on a paired server is asked there. */
-import { api } from "../api";
+import { api, apiBytes } from "../api";
 import { H } from "../chat/host";
 import { cell } from "../store";
 import { newId, quiet } from "../util";
@@ -56,11 +56,56 @@ export async function act(chat: string, action: "start" | "stop" | "take" | "giv
   return r;
 }
 
-/** The next picture after number `n`. The server holds the call until there is one. */
-export async function frame(chat: string, n: number): Promise<{ n: number; jpeg: string; look: Look } | null> {
-  const r = await api("/api/computer/frame" + at(chat, `&after=${n}`)).catch(() => null);
-  if (!r || r.ok === false) return null;
-  return { n: r.n || n, jpeg: r.jpeg || "", look: take(chat, r) };
+export type Frame = { n: number; pic: Blob | null; look: Look; /** the server can have two calls of one view at once */ two: boolean; /** how long the picture took to come in (ms) */ slow: number };
+/** What came for a picture: the length of the JSON (4 bytes), the JSON, the JPEG. */
+export function readFrame(bytes: ArrayBuffer): { said: any; pic: Blob | null } {
+  const from = 4 + new DataView(bytes).getUint32(0);
+  return { said: JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 4, from - 4))), pic: bytes.byteLength > from ? new Blob([new Uint8Array(bytes, from)], { type: "image/jpeg" }) : null };
+}
+/** The next picture after number `n`. The server holds the call until there is one. `more`: another call is still out. */
+export async function frame(chat: string, n: number, more = false): Promise<Frame | null> {
+  try {
+    const { type, bytes, slow } = await apiBytes("/api/computer/frame" + at(chat, `&after=${n}&raw=1${more ? "&more=1" : ""}`));
+    /* a server from before says it all in JSON, the picture too, and has one call at a time */
+    const old = type === "application/json", { said, pic } = old ? { said: JSON.parse(new TextDecoder().decode(bytes)), pic: null } : readFrame(bytes);
+    if (said.ok === false) return null;
+    return { n: said.n || n, pic: old && said.jpeg ? new Blob([Uint8Array.from(atob(said.jpeg), (c) => c.charCodeAt(0))], { type: "image/jpeg" }) : pic, look: take(chat, said), two: !old, slow };
+  } catch { return null; }
+}
+
+/** A picture that takes this long to come in fills the line: a second call would only make each one later. */
+const SLOW = 60;
+/** Brings the pictures to `show`, the newest first and never an older one after it, for as long as `seen` says somebody looks.
+    Two calls take turns, so the next picture is on its way while this one arrives; `show` is not waited for by either, and what
+    came meanwhile is skipped for the newest. `off` is told when the computer is off. */
+export function film(chat: string, o: { seen: () => boolean; show: (pic: Blob) => Promise<void>; off: () => void; get?: typeof frame; wait?: (ms: number) => Promise<unknown> }) {
+  const get = o.get || frame, wait = o.wait || ((ms: number) => new Promise((f) => setTimeout(f, ms)));
+  let over = false, last = 0, out = 0, lone = false, due: Blob | null = null, showing = false;
+  const show = async (pic: Blob) => {
+    due = pic;
+    if (showing) return;
+    showing = true;
+    while (due && !over) { const next = due; due = null; await o.show(next).catch(() => {}); }
+    showing = false;
+  };
+  const lane = async (second: boolean) => {
+    while (!over) {
+      if (!o.seen() || (second && (lone || !out))) { await wait(second ? 100 : 400); continue; }
+      const began = performance.now(), more = out > 0, asked = last;
+      out++;
+      const got = await get(chat, asked, more);
+      out--;
+      if (over) return;
+      /* (a lower number is an older picture, or, with none in between, a server that began again) */
+      if (got?.pic && (got.n > last || asked === last)) { last = got.n; void show(got.pic); }
+      lone = !got || !got.two || !got.look.on || got.slow > SLOW;
+      if (got && !got.look.on) { last = 0; o.off(); await wait(1500); }
+      else if (!got) await wait(1500);
+      else if (!got.pic && performance.now() - began < 500) await wait(500);
+    }
+  };
+  void lane(false); void lane(true);
+  return () => { over = true; };
 }
 
 // ------------------------------------------------------------------------------------------------ mouse and keyboard
