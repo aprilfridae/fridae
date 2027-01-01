@@ -138,3 +138,150 @@ fn a_tool_is_known_by_its_name_and_in_a_line_of_code() {
     let late = json!({"type": "item.updated", "itemType": "tool", "title": "execute", "input": "{\"code\": \"const r = await tools.agents.select_computer({ surface: \\\"vm\\\" });\"}"});
     assert!(calls(&late, "agents", "select_computer"), "as it really came");
 }
+
+// ------------------------------------------------------------------------------------------- what is said while it works
+
+/// A stand-in for the engine: what it was asked, and its answer to each message (None: it takes it, and the receipt gets lost).
+struct Engine { port: u16, heard: Arc<Mutex<Vec<(String, Value, Instant)>>>, busy: Arc<AtomicBool> }
+impl Engine {
+    fn new(says: impl Fn(usize) -> Option<(u16, Value)> + Send + 'static) -> Engine {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (port, heard, busy) = (l.local_addr().unwrap().port(), Arc::new(Mutex::new(vec![])), Arc::new(AtomicBool::new(true)));
+        let (h, on) = (heard.clone(), busy.clone());
+        thread::spawn(move || for c in l.incoming().flatten() {
+            let mut r = io::BufReader::new(c);
+            let (mut head, mut size) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                if io::BufRead::read_line(&mut r, &mut line).unwrap_or(0) == 0 || line == "\r\n" { break; }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") { size = n.trim().parse().unwrap(); }
+                if head.is_empty() { head = line; }
+            }
+            let mut body = vec![0; size];
+            let _ = r.read_exact(&mut body);
+            let path = head.split(' ').nth(1).unwrap_or("").to_string();
+            if path.is_empty() { continue; }
+            let answer = if path.ends_with("/messages") && head.starts_with("POST") {
+                let n = { let mut all = lock(&h); all.push((path, serde_json::from_slice(&body).unwrap(), Instant::now())); all.iter().filter(|x| x.0.ends_with("/messages")).count() };
+                says(n)
+            } else {
+                if head.starts_with("POST") { lock(&h).push((path, Value::Null, Instant::now())); }
+                Some((200, json!({"bots": [{"id": "b1", "mainThreadId": "t", "tasks": [{"threadId": "t", "busy": on.load(Ordering::SeqCst)}]}], "messages": [{"role": "user"}]})))
+            };
+            let Some((status, v)) = answer else { continue };
+            let v = v.to_string();
+            let _ = write!(r.get_mut(), "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{v}", v.len());
+        });
+        Engine { port, heard, busy }
+    }
+    fn messages(&self) -> Vec<(Value, Instant)> { lock(&self.heard).iter().filter(|x| x.0.ends_with("/messages")).map(|x| (x.1.clone(), x.2)).collect() }
+    fn interrupted(&self) -> bool { lock(&self.heard).iter().any(|x| x.0.ends_with("/interrupt")) }
+    fn until(&self, n: usize) { let end = Instant::now() + secs(10); while self.messages().len() < n { assert!(Instant::now() < end, "only {} messages came", self.messages().len()); sleep(millis(5)); } }
+}
+/// A Bot at work in a chat: the chat, its conversation there, and what comes of the turn with all that was said in it.
+type Working = (Arc<agents::Agent>, String, thread::JoinHandle<(Result<Came>, Vec<String>)>);
+fn at_work_on(e: &Engine, text: &str) -> Working {
+    let a = agents::new_agent(None);
+    a.bot_turn_for_test();
+    let (thread_, port, me, text) = (format!("t{}", paths::random_hex(1)), e.port, a.clone(), text.to_string());
+    let b = Bot { id: "b1".into(), thread: thread_.clone() };
+    let turn = thread::spawn(move || {
+        super::super::PORT_FOR_TEST.set(Some(port));
+        let mut said = vec![];
+        let came = super::turn(&b, &me.id, &text, &|| me.stopped_for_test(), &mut |h| if let Heard::Out(Out::Text(t)) = h { said.push(t); });
+        (came, said)
+    });
+    e.until(1);
+    (a, thread_, turn)
+}
+fn happens(thread: &str, e: Value) { let mut e = e; e["threadId"] = json!(thread); take(e); }
+fn says(thread: &str, text: &str) { happens(thread, json!({"type": "item.completed", "itemType": "assistant_text", "text": text})); }
+fn steer() -> agents::Ask { agents::Ask { steer: Some(true), ..Default::default() } }
+fn steered_rows(a: &agents::Agent) -> Vec<String> { a.log_snapshot().iter().filter(|e| e["steered"] == true).map(|e| e.text("text").to_string()).collect() }
+
+#[test]
+fn what_is_said_while_a_bot_works_reaches_it_at_once_and_stops_nothing() {
+    let e = Engine::new(|n| Some((200, if n == 1 { json!({"ok": true}) } else { json!({"ok": true, "steered": true}) })));
+    let (a, t, turn) = at_work_on(&e, "[Jobs] one is done");
+    happens(&t, json!({"type": "turn.started"}));
+    let sent = Instant::now();
+    a.ask("make sure everyone is on task", &steer());
+    let shown = sent.elapsed();
+    assert_eq!(steered_rows(&a), ["make sure everyone is on task"], "it stands in the chat when it is sent");
+    e.until(2);
+    let all = e.messages();
+    let reached = all[1].1 - sent;
+    println!("shown after {shown:?}, at the engine after {reached:?}");
+    assert!(shown < millis(500) && reached < secs(2), "{shown:?} {reached:?}");
+    assert_eq!(all[1].0["text"], "make sure everyone is on task");
+    assert!(all[0].0["sendId"] != all[1].0["sendId"] && all[1].0["sendId"].as_str().is_some_and(|i| (16..=80).contains(&i.len())), "{all:?}");
+    says(&t, "All three are at it.");
+    e.busy.store(false, Ordering::SeqCst);
+    happens(&t, json!({"type": "turn.completed", "ok": true}));
+    let (came, said) = turn.join().unwrap();
+    assert!(matches!(came, Ok(Came::Told(_))) && said == ["All three are at it."], "{said:?}");
+    assert!(!e.interrupted() && !a.stopped_for_test(), "nothing was stopped for it");
+    assert!(a.end_for_test().is_empty() && e.messages().len() == 2, "and it is not said a second time");
+    agents::remove_agent(&a.id);
+}
+#[test]
+fn a_bot_whose_engine_ends_the_turn_for_the_user_answers_in_the_same_reply() {
+    let e = Engine::new(|n| Some((200, if n == 1 { json!({"ok": true}) } else { json!({"ok": true, "queued": true}) })));
+    let (a, t, turn) = at_work_on(&e, "Do the long thing");
+    happens(&t, json!({"type": "turn.started"}));
+    a.ask("how is it going?", &steer());
+    e.until(2);
+    sleep(millis(300));
+    happens(&t, json!({"type": "turn.completed", "ok": false, "stopReason": "interrupted"}));
+    sleep(millis(300));
+    happens(&t, json!({"type": "turn.started"}));
+    says(&t, "Half of it is done.");
+    e.busy.store(false, Ordering::SeqCst);
+    happens(&t, json!({"type": "turn.completed", "ok": true}));
+    let (came, said) = turn.join().unwrap();
+    assert!(matches!(came, Ok(Came::Told(_))) && said == ["Half of it is done."], "{said:?}");
+    assert!(a.end_for_test().is_empty() && e.messages().len() == 2);
+    agents::remove_agent(&a.id);
+}
+#[test]
+fn a_message_whose_receipt_got_lost_is_sent_again_as_the_same_one() {
+    let e = Engine::new(|n| (n != 1 && n != 3).then(|| (200, json!({"ok": true}))));
+    let (a, t, turn) = at_work_on(&e, "Begin");
+    happens(&t, json!({"type": "turn.started"}));
+    e.until(2);
+    a.ask("and use blue", &steer());
+    e.until(4);
+    let id = |n: usize| e.messages()[n].0["sendId"].clone();
+    assert!(id(0) == id(1) && id(2) == id(3) && id(1) != id(2), "the engine knows them by it: {:?}", e.messages());
+    e.busy.store(false, Ordering::SeqCst);
+    happens(&t, json!({"type": "turn.completed", "ok": true}));
+    assert!(turn.join().unwrap().0.is_ok());
+    assert!(a.end_for_test().is_empty() && e.messages().len() == 4);
+    agents::remove_agent(&a.id);
+}
+#[test]
+fn what_a_bot_did_not_get_goes_first_when_its_turn_ends() {
+    let e = Engine::new(|n| Some(if n == 1 { (200, json!({"ok": true})) } else { (409, json!({"error": "not now"})) }));
+    let (a, t, turn) = at_work_on(&e, "Begin");
+    happens(&t, json!({"type": "turn.started"}));
+    a.ask("and use blue", &steer());
+    e.until(2);
+    e.busy.store(false, Ordering::SeqCst);
+    happens(&t, json!({"type": "turn.completed", "ok": true}));
+    assert!(turn.join().unwrap().0.is_ok());
+    assert_eq!(e.messages().len(), 2, "it is not tried over and over");
+    let left = a.end_for_test();
+    assert!(left.len() == 1 && left[0].0 == "and use blue" && left[0].1.shown, "it stands in the chat already");
+    assert!(a.next_steer(&[]).is_none(), "and no later turn hears it a second time");
+    agents::remove_agent(&a.id);
+}
+#[test]
+fn stop_still_stops_a_bot_and_interrupt_too() {
+    let e = Engine::new(|_| Some((200, json!({"ok": true}))));
+    let (a, t, turn) = at_work_on(&e, "Begin");
+    happens(&t, json!({"type": "turn.started"}));
+    a.ask("no, this first", &agents::Ask { interrupt: true, ..steer() });
+    assert!(matches!(turn.join().unwrap().0, Ok(Came::Stopped)) && e.interrupted());
+    assert_eq!(a.end_for_test().iter().map(|q| q.0.as_str()).collect::<Vec<_>>(), ["no, this first"]);
+    agents::remove_agent(&a.id);
+}

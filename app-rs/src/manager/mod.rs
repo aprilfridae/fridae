@@ -1477,12 +1477,12 @@ fn flush(project: &str) {
 pub(crate) fn keep_service_for_test(project: &str, service: &str) { change(project, |m| m.by = service.into()); }
 
 #[cfg(test)]
-pub(crate) static SAID: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+pub(crate) static SAID: Mutex<Vec<(String, String, Ask)>> = Mutex::new(Vec::new());
 
 /// A message to a chat, which its turn answers in its own time. (Tests only write down who was told what.)
 pub(crate) fn say(a: Arc<Agent>, text: String, ask: Ask) {
     #[cfg(test)]
-    { lock(&SAID).push((a.id.clone(), text, ask.from.as_str())); }
+    { lock(&SAID).push((a.id.clone(), text, ask)); }
     #[cfg(not(test))]
     thread::spawn(move || a.ask(&text, &ask));
 }

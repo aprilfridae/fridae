@@ -3958,6 +3958,37 @@ fn interrupt_and_send_stops_a_turn_that_could_have_been_steered() {
 }
 
 #[test]
+fn a_file_goes_to_a_bot_while_it_works_and_stands_with_the_message() {
+    let a = new_background_chat("Bot at work", None);
+    let name = attach::save_chat_image(&[0x89, b'P', b'N', b'G', 13, 10, 26, 10]).unwrap_or_else(|| "x.png".into());
+    let name = paths::base_name(&name).to_string();
+    // written while the turn was only getting ready: it is heard when that begins, and a later one that waits its turn is not
+    {
+        let mut st = a.st.lock().unwrap();
+        st.queue.push(("q-1".into(), "early".into(), Ask { steer: Some(true), ..Default::default() }));
+        st.queue.push(("q-2".into(), "later".into(), Ask::default()));
+    }
+    a.bot_turn_for_test();
+    assert_eq!(steers_that_waited(&mut a.st.lock().unwrap()).iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["early"]);
+    a.ask("get rid of this", &Ask { steer: Some(true), attachments: vec![name.clone()], ..Default::default() });
+    {
+        let st = a.st.lock().unwrap();
+        assert!(!st.stopped, "a file is no reason to stop it");
+        assert!(crate::steer::take_steer(&a.id).is_empty(), "no Bot looks where an AI's own hook does: it would be lost there");
+        assert_eq!(st.queue.iter().map(|q| q.1.as_str()).collect::<Vec<_>>(), ["later"]);
+        let shown = st.log.iter().find(|e| e["text"] == "get rid of this").unwrap();
+        assert!(shown["steered"] == true && shown["att"].is_array(), "{shown}");
+    }
+    let (first, text) = a.next_steer(&[]).unwrap();
+    assert_eq!(text, "early", "in the order written");
+    a.steer_told(&first);
+    let (_, text) = a.next_steer(&[]).unwrap();
+    assert!(text.starts_with("get rid of this"));
+    if attach::info(&name).is_some() { assert!(text.contains("[The user attached 1 file(s)."), "{text}"); }
+    remove_agent(&a.id.clone());
+}
+
+#[test]
 fn interrupt_and_send_works_on_a_queued_message() {
     let a = steerable_chat("Interrupt from the queue");
     a.st.lock().unwrap().queue.push(("q-1".into(), "Use blue instead".into(), Ask::default()));
@@ -5070,6 +5101,26 @@ fn settled_chats_go_for_good_after_their_time_and_no_others() {
 }
 
 #[test]
+fn a_chat_closed_while_the_open_ones_are_written_down_is_not_among_them() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let a = new_agent(Some("claude"));
+    a.add_user_event_for_test("hello");
+    a.save();
+    // another chat's first message has listed the open chats, and is slow to write them
+    let (listed, heard) = mpsc::channel();
+    let slow = thread::spawn(move || {
+        BEFORE_OPEN_SAVED_FOR_TEST.with(|f| *f.borrow_mut() = Some(Box::new(move || { listed.send(()).unwrap(); sleep(millis(400)); })));
+        remember_open();
+    });
+    heard.recv().unwrap();
+    remove_agent(&a.id);
+    slow.join().unwrap();
+    let store = crate::chat_db::ChatDb::shared();
+    assert!(!store.load_open_ids().contains(&a.id), "it would open again at the next start, and never be swept");
+    store.purge_chat(&a.id);
+}
+
+#[test]
 fn restored_open_chats_keep_their_updated_timestamp_instead_of_zero() {
     let _s = crate::app_mcp::tools::testing::serial();
     let store = crate::chat_db::ChatDb::shared();
@@ -5238,6 +5289,52 @@ fn a_long_chat_that_becomes_a_manager_goes_with_what_its_summary_needs() {
     launches(&a, "Go on");
     let (due, handed) = { let st = a.st.lock().unwrap(); (st.compact.is_some(), st.handover.is_some()) };
     assert!(!due && handed, "its summary was asked for before it went");
+}
+
+#[test]
+fn manager_start_keeps_astra_ultra_on_launch_and_after_reopening() {
+    use crate::bots::tests::{at_door, connected};
+    use crate::manager::{SAID, tests::Rig};
+
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = Rig::new("astra-ultra");
+    let _bot = connected(200);
+    r.by_bot();
+    let made = at_door("manager_start", json!({
+        "project": crate::app_mcp::project_id(&r.project), "title": "Footer", "message": "Fix it.",
+        "ai": "chatgpt", "model": "gpt-6.3-astra", "effort": "ultra"
+    }));
+    assert_eq!(made["result"]["isError"], false, "{made}");
+    let job = r.job(made["result"]["structuredContent"]["job"].as_str().unwrap());
+    let chat = get(&job.chat).unwrap();
+    assert_eq!(chat.ai(), "chatgpt");
+    let check = |ask: &Ask| {
+        assert_eq!(ask.model.as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(ask.effort.as_deref(), Some("ultra"));
+    };
+    check(&chat.last_ask());
+    // Run the actual message captured at manager::say, stopping at the provider command.
+    let captured = || lock(&SAID).iter().rev().find(|(id, _, _)| id == &job.chat).unwrap().clone();
+    let (_, text, ask) = captured();
+    check(&ask);
+    LAUNCHES_FOR_TEST.with(|l| *l.borrow_mut() = Some(Vec::new()));
+    chat.ask(&text, &ask);
+    let launches = LAUNCHES_FOR_TEST.with(|l| l.borrow_mut().take()).unwrap();
+    assert_eq!(launches.len(), 1);
+    assert!(launches[0].3.windows(2).any(|pair| pair == ["--model", "gpt-6.3-astra"]));
+    assert!(launches[0].3.windows(2).any(|pair| pair == ["-c", r#"model_reasoning_effort="ultra""#]));
+    let event = chat.last_user_event_for_test().unwrap();
+    assert_eq!(event["ai"], "chatgpt");
+    assert_eq!(event["model"], "gpt-6.3-astra");
+    assert_eq!(event["effort"], "ultra");
+    chat.save();
+    unregister_open_for_test(&job.chat);
+    crate::manager::message_job(&r.project, &job.id, "Check it.").unwrap();
+    let (_, text, follow_up) = captured();
+    assert_eq!(text, "Check it.");
+    check(&follow_up);
+    let back = get(&job.chat).unwrap();
+    assert_eq!(back.last_user_event_for_test().unwrap()["effort"], "ultra");
 }
 
 /// What a launch gives and what it says go by one answer to whether the chat is a manager's, asked once.

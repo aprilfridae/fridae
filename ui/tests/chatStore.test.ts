@@ -8,7 +8,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cleanStreamingText, event, loadOlder, parseStatusText, tlOf } from "../src/chat/chatStore.ts";
-import { setChatHost } from "../src/chat/host.ts";
+import { H, setChatHost } from "../src/chat/host.ts";
+import { counted } from "../src/chat/appTools.ts";
+import { doingOf } from "../src/chat/doing.ts";
+import { C, effortChoice, effortOf, modelOf, pickEffort, pickRow, rowOf, sendOpts } from "../src/chat/compose.ts";
 import { store } from "../src/store.ts";
 
 function setupPane(id = "c-test") {
@@ -48,6 +51,51 @@ function setupPane(id = "c-test") {
   agents.set(id, p);
   return p;
 }
+
+test("a manager launch keeps its effort in the composer, replay and next send until changed", () => {
+  const ai = "chatgpt", model = "gpt-6.3-astra";
+  const prev = C.chosenEffort[ai];
+  try {
+    for (const replay of [false, true]) {
+      const p = setupPane("managed-" + replay);
+      Object.assign(p, { ai, replay });
+      H.caps = () => ({ effort: true });
+      H.status.ai = {};
+      C.chosenEffort[ai] = "low";
+      const shown = () => effortChoice(ai, modelOf(p), effortOf(p))?.on;
+      event(p, { agent: p.id, kind: "user", text: "Investigate", from: "chat:manager", model, effort: "ultra" });
+      assert.equal(modelOf(p), model);
+      assert.equal(shown(), "ultra", "catalog still loading");
+      H.status.ai.models = { [ai]: [["other", "Other"], [model, "GPT-6.3-Astra"]] };
+      H.status.ai.model_efforts = { [ai]: { [model]: ["low", "high", "ultra"], other: ["low", "high"] } };
+      event(p, { agent: p.id, kind: "user", text: "One more detail", steered: true });
+      assert.equal(shown(), "ultra");
+      assert.equal(C.chosenEffort[ai], "low", "opening a job must not change defaults");
+      assert.equal(sendOpts(p).effort, "ultra");
+      pickRow(ai, rowOf(ai, "other")!, effortOf(p), model);
+      assert.equal(shown(), "high", "new model clamps the chat's effort");
+      pickEffort(ai, "low");
+      assert.equal(shown(), "low");
+      assert.equal(sendOpts(p).effort, "low");
+    }
+  } finally {
+    if (prev === undefined) delete C.chosenEffort[ai]; else C.chosenEffort[ai] = prev;
+  }
+});
+
+test("legacy events retain defaults and a sent effort never crosses providers", () => {
+  const p = setupPane("legacy");
+  p.ai = "chatgpt";
+  event(p, { agent: p.id, kind: "user", text: "Legacy", model: "gpt-6.3-astra" });
+  assert.equal(effortOf(p), "high");
+  event(p, { agent: p.id, kind: "user", text: "Next", effort: "ultra" });
+  assert.equal(effortOf(p), "ultra");
+  event(p, { agent: p.id, kind: "ai", ai: "claude" });
+  assert.equal(effortOf(p), "high");
+  // A reopened chat starts on its current provider even when replay begins with a different one.
+  event(p, { agent: p.id, kind: "user", text: "Earlier", ai: "chatgpt", effort: "ultra" });
+  assert.equal(effortOf(p), "high");
+});
 
 const proseTexts = (p: any): string[] => {
   const out: string[] = [];
@@ -187,6 +235,87 @@ test("only speak new completed replies in the active chat when Caramel is enable
     stopVoice();
     tts.set(null);
   }
+});
+
+function note(p: any, call: string, status = "done", extra = {}) {
+  event(p, { kind: "apptool", agent: p.id, id: 1, tool: "memory_file", call, status,
+    label: status === "running" ? "Reading notes" : "Read notes",
+    summary: { verb: "Read", one: "file", many: "files" }, ...extra });
+}
+
+test("16 paginated note reads form one live group and retain each call through turn completion", () => {
+  const p = setupPane();
+  const pages = Array.from({ length: 16 }, (_, i) => "page-" + i);
+  for (const call of pages.slice(0, 2)) {
+    note(p, call, "running");
+    note(p, call);
+  }
+  const group = p.turn.parts[0];
+  assert.equal(group.k, "appgroup");
+  assert.equal(group.open, false);
+  const version = group.v;
+  group.open = true;
+  for (const call of pages.slice(2)) {
+    note(p, call, "running");
+    assert.equal(p.turn.parts.at(-1).status, "running");
+    note(p, call);
+  }
+  assert.equal(p.turn.parts.length, 1);
+  assert.equal(doingOf(p).now, "Thinking");
+  assert.ok(group.v > version);
+  assert.equal(counted(group), "Read notes · 16 times");
+  assert.deepEqual(group.items.map(x => x.call), pages);
+  assert.deepEqual(Object.keys(p.appCalls), []);
+  event(p, { kind: "done", agent: p.id, id: 2 });
+  assert.equal(p.lastTurn.parts.length, 1);
+  assert.equal(p.lastTurn.parts[0], group);
+  assert.equal(group.open, true);
+});
+
+test("only consecutive successful note reads group, including across invisible steps and settled thinking", () => {
+  const p = setupPane();
+  note(p, "a");
+  event(p, { kind: "tool", agent: p.id, id: 1, label: "Running a command", call: "cmd" });
+  event(p, { kind: "thinking", agent: p.id, id: 2, text: "More pages" });
+  note(p, "b", "done", { links: [{ kind: "chat", id: "linked" }] });
+  event(p, { kind: "tool_out", agent: p.id, id: 3, call: "cmd", tail: "output" });
+  note(p, "save", "done", { label: "Saved notes", summary: { verb: "Saved", one: "file", many: "files" } });
+  note(p, "c");
+  note(p, "failure", "failed", { label: "Failed to read notes" });
+  note(p, "d");
+  event(p, { kind: "text", agent: p.id, id: 4, text: "Checking another file." });
+  note(p, "e");
+  event(p, { kind: "done", agent: p.id, id: 5 });
+  const parts = p.lastTurn.parts;
+  assert.equal(parts.find(pt => pt.k === "steps").list[0].out, "output");
+  const visible = parts.filter(pt => pt.k !== "steps" && pt.k !== "thinking");
+  assert.deepEqual(visible.map(pt => pt.call || pt.k), ["appgroup", "save", "c", "failure", "d", "prose", "e"]);
+  assert.deepEqual(visible[0].items.map(x => x.call), ["a", "b"]);
+  assert.equal(visible[0].items[1].links[0].id, "linked");
+});
+
+test("note reads finishing out of order stay in call order without hiding pending calls", () => {
+  const p = setupPane();
+  const calls = ["a", "b", "c", "d", "e"];
+  for (const call of calls) note(p, call, "running");
+  for (const call of ["e", "b", "d", "a"]) note(p, call);
+  assert.deepEqual(p.turn.parts.map(pt => pt.call || pt.k), ["appgroup", "c", "appgroup"]);
+  assert.equal(p.appCalls.c, p.turn.parts[1]);
+  note(p, "c");
+  assert.equal(p.turn.parts.length, 1);
+  assert.deepEqual(p.turn.parts[0].items.map(x => x.call), calls);
+});
+
+test("note reads separated by streaming thought group once that thought disappears", () => {
+  const p = setupPane();
+  note(p, "one", "done", { summary: null });
+  event(p, { kind: "thinking_delta", agent: p.id, id: 1, text: "Checking the next page" });
+  note(p, "two");
+  note(p, "three");
+  assert.deepEqual(p.turn.parts.map(pt => pt.k), ["apptool", "thinking", "appgroup"]);
+  event(p, { kind: "done", agent: p.id, id: 2 });
+  assert.deepEqual(p.lastTurn.parts.map(pt => pt.k), ["thinking", "appgroup"]);
+  assert.deepEqual(p.lastTurn.parts[1].items.map(x => x.call), ["one", "two", "three"]);
 });
 
 test("a burst of identical app failures takes one part, even before done", () => {

@@ -114,6 +114,30 @@ fn default_of(models: &Models) -> Option<&str> {
 /// Default ChatGPT model: newest Astra, else first listed.
 pub fn default_model() -> Option<String> { CATALOG.with(|models, _| default_of(models).owned()) }
 
+/// A manager can launch before the background catalog arrives. Keep an explicit GPT slug
+/// then, but defer to the provider's list once available, as for Claude's full model IDs.
+fn resolve_model(models: &Models, asked: Option<&str>) -> Option<String> {
+    if models.is_empty() {
+        return asked.filter(|id| id.len() <= 120 && id.strip_prefix("gpt-").is_some_and(|s| !s.is_empty() && s.is_plain("-._"))).owned();
+    }
+    asked.filter(|id| models.iter().any(|(slug, _)| slug == id)).owned().or_else(|| default_of(models).owned())
+}
+
+pub fn pick_model(asked: Option<&str>) -> Option<String> {
+    CATALOG.with(|models, _| resolve_model(models, asked))
+}
+
+#[test]
+fn explicit_gpt_model_survives_a_cold_catalog_but_not_a_known_mismatch() {
+    let astra = Some("gpt-6.3-astra");
+    assert_eq!(resolve_model(&vec![], astra).as_deref(), astra);
+    for invalid in [None, Some("--flag"), Some("gpt-"), Some("gpt-bad name")] {
+        assert_eq!(resolve_model(&vec![], invalid), None);
+    }
+    let list = vec![("gpt-6.2-astra".into(), "Astra".into())];
+    assert_eq!(resolve_model(&list, astra).as_deref(), Some("gpt-6.2-astra"));
+}
+
 /// What a step of Codex's own tools is called in the chat, and what it was given. `codex exec` and the app server name
 /// the same steps in their own way.
 pub(crate) fn own_tool(kind: &str, item: &Value) -> Option<(&'static str, Option<Value>)> {
