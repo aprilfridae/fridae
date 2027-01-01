@@ -9,6 +9,7 @@ use crate::prelude::*;
 const NAME: &str = "OpenMausBot";
 pub const CHIEF: &str = "Chief of Staff";
 const GONE: &str = "This Bot is not there any more.";
+const SILENT: &str = "The Bots' engine did not answer. Try again.";
 
 fn web(limit: u64) -> ureq::Agent { rc::http_client(limit).proxy(None).max_redirects(0).build().new_agent() }
 pub(super) fn healthy(port: u16) -> bool { ask_at(port, "GET", "/api/health", None, 2).is_ok_and(|v| v["app"] == "openmausbot") }
@@ -23,7 +24,7 @@ fn ask_at(port: u16, method: &str, path: &str, body: Option<&Value>, limit: u64)
         "DELETE" => w.delete(url).call(),
         "PATCH" => w.patch(url).send_json(body.unwrap_or(&none)),
         _ => w.post(url).send_json(body.unwrap_or(&none)),
-    }.map_err(|_| "The Bots' engine did not answer. Try again.".to_string())?;
+    }.map_err(|_| SILENT.to_string())?;
     let status = r.status().as_u16();
     let v: Value = serde_json::from_reader(r.into_body().into_reader().take(64 << 20)).unwrap_or_default();
     if (200..300).contains(&status) { return Ok(v); }
@@ -455,48 +456,81 @@ fn take_turn(b: &Bot, a: &Arc<agents::Agent>, text: &str, first_time: bool, news
     let nothing = || Ok(Came::Told(String::new()));
     if !text.starts_with("[Jobs] ") { follow::heard_user(); }
     let button = pressed(&a.id, text);
-    let mut answered = false;
-    if button.is_none() && let Some((q, card)) = a.last_question().and_then(|c| answers(&c, text)) {
-        answered = answer(&q, text);
-        a.question_told(&card);
-        let next = put_next(a);
-        if answered && q.thread != b.thread {
-            a.said_by("fridae", "Passed on. The Bot goes on with it, and what comes of it goes to whoever asked for it.");
-            return nothing();
-        }
-        // (it waits for that one too)
-        if answered && next.is_some_and(|t| t == b.thread) { return nothing(); }
-    }
+    let answered = if button.is_none() { answers_card(b, a, text) } else { None };
+    if answered == Some(Then::Nothing) { return nothing(); }
     // (it is at something else already: that ends first)
     let mut first = false;
-    if !answered {
+    if answered.is_none() {
         // one that was made anew, for a chat that is older than it, knows nothing of what was said there
         let text = if first_time && unheard(b) { a.said_so_far(&crate::bots::name_in(&a.id)) + text } else { text.to_string() };
-        let mut m = json!({"text": text});
-        if let Some(w) = button { (m["widgetAction"], m["sendId"], m["threadId"]) = (w, json!(format!("fridae-{}", rc::random_hex(12))), json!(b.thread)); }
-        first = ask("POST", &format!("/api/bots/{}/messages", b.id), Some(m))?["queued"] == true;
+        first = say(b, &format!("fridae-{}", rc::random_hex(12)), &text, button)?["queued"] == true;
         if first && a.open_question().and_then(|c| asked(&c)).is_some_and(|q| q.thread == b.thread && q.what != What::Hand) {
             a.said_by("fridae", "The Bot reads this once its question above is answered.");
             return nothing();
         }
     }
-    listen_to(b, a, first, news, hand, over, hear)
+    listen_to(b, a, first, true, news, hand, over, hear)
+}
+/// What is heard of the Bot after an answer to its question: it goes on, or it waits for another answer or works for somebody else.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then { GoesOn, Nothing }
+/// The message, when it is the answer to what the Bot asked. None: it is a message like any other.
+fn answers_card(b: &Bot, a: &Arc<agents::Agent>, text: &str) -> Option<Then> {
+    let (q, card) = a.last_question().and_then(|c| answers(&c, text))?;
+    let taken = answer(&q, text);
+    a.question_told(&card);
+    let next = put_next(a);
+    if !taken { return None; }
+    if q.thread != b.thread {
+        a.said_by("fridae", "Passed on. The Bot goes on with it, and what comes of it goes to whoever asked for it.");
+        return Some(Then::Nothing);
+    }
+    // (it waits for that one too)
+    Some(if next.is_some_and(|t| t == b.thread) { Then::Nothing } else { Then::GoesOn })
+}
+/// The user's words go to the Bot. While it works they reach it at its next step, or wait there until it is done, as its AI allows.
+/// The engine knows a message by `id`: one whose receipt got lost is sent again and still counts once.
+fn say(b: &Bot, id: &str, text: &str, button: Option<Value>) -> Result<Value> {
+    let (path, mut m) = (format!("/api/bots/{}/messages", b.id), json!({"text": text, "sendId": id, "threadId": b.thread}));
+    if let Some(w) = button { m["widgetAction"] = w; }
+    ask("POST", &path, Some(m.clone())).or_else(|e| if e == SILENT { ask("POST", &path, Some(m)) } else { Err(e) })
 }
 /// What a conversation says and does, until the Bot is done there or asks something. `first`: something else is done there before.
-fn listen_to(b: &Bot, a: &Arc<agents::Agent>, mut first: bool, news: &mpsc::Receiver<News>, hand: &mut Option<Value>, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
+/// `talks`: it is the one with the user, and what they say meanwhile goes to the Bot while it works.
+#[allow(clippy::too_many_arguments)]
+fn listen_to(b: &Bot, a: &Arc<agents::Agent>, mut first: bool, talks: bool, news: &mpsc::Receiver<News>, hand: &mut Option<Value>, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
     let (mut said, mut ended): (Vec<String>, Option<Instant>) = (vec![], None);
     // (when the last word came, and how often it was seen doing nothing since)
     let (mut heard, mut idle) = (Instant::now(), 0);
     // (it picked its computer: the engine ends the turn for that, turns it on, and goes on by itself)
     let (mut switching, mut patience) = (false, millis(1500));
+    // (the user said more: the engine may end the turn for it, and answers in the one after. And what it would not take, for its own turn)
+    let (mut more, mut failed, mut refused) = (false, false, Vec::new());
     let all_of = |said: &[String]| Ok(Came::Told(said.join("\n\n")));
     loop {
         if over() {
             if !agents::shutting() { let _ = ask("POST", &format!("/api/bots/{}/interrupt", b.id), Some(json!({"threadId": b.thread}))); }
             return Ok(Came::Stopped);
         }
+        if talks && let Some((id, text)) = a.next_steer(&refused) {
+            follow::heard_user();
+            let button = pressed(&a.id, &text);
+            if button.is_some() || answers_card(b, a, &text).is_none() {
+                if let Err(e) = say(b, &id, &text, button) {
+                    eprintln!("[openmausbot] a message while it works: {e}");
+                    refused.push(id);
+                    continue;
+                }
+                (more, ended) = (true, ended.map(|_| Instant::now()));
+            }
+            a.steer_told(&id);
+            continue;
+        }
         // (what waited behind that turn has one of its own, which takes a moment to start)
-        if ended.is_some_and(|t| t.elapsed() > patience) { if !at_work(b)? { return all_of(&said); } ended = Some(Instant::now()); }
+        if ended.is_some_and(|t| t.elapsed() > patience) {
+            if !at_work(b)? { return if failed { Err(trouble(b)) } else { all_of(&said) }; }
+            ended = Some(Instant::now());
+        }
         let e = match news.recv_timeout(millis(200)) {
             Ok(News::Event(e)) => e,
             Ok(News::Widget(w)) => { said.push(w.text("text").into()); hear(Heard::Said(w)); continue }
@@ -512,11 +546,12 @@ fn listen_to(b: &Bot, a: &Arc<agents::Agent>, mut first: bool, news: &mpsc::Rece
         };
         (heard, idle) = (Instant::now(), 0);
         match e.text("type") {
-            "turn.started" => (ended, patience) = (None, millis(1500)),
+            "turn.started" => (ended, patience, failed) = (None, millis(1500), false),
             "turn.completed" if e["ok"] == true && switching => {
                 hear(Heard::Doing("Turning on its computer".into()));
                 (switching, patience, ended) = (false, secs(20), Some(Instant::now()));
             }
+            "turn.completed" if more => (ended, patience, failed) = (Some(Instant::now()), millis(1500), e["ok"] != true && e["stopReason"] != "interrupted"),
             "turn.completed" if e["ok"] == true && first => { first = false; ended = Some(Instant::now()); }
             "turn.completed" => {
                 if e["ok"] != true && e["stopReason"] != "interrupted" { return Err(trouble(b)); }
@@ -553,7 +588,7 @@ pub fn errand(seat: &str, who: &str, title: &str, task: &str, over: &dyn Fn() ->
     loop {
         let mut hand = None;
         let over = || over() || Instant::now() > end;
-        let came = listen_to(&b, &a, false, &news, &mut hand, &over, &mut |h| if let Heard::Out(Out::Text(t)) = h && !t.trim().is_empty() { last = t; });
+        let came = listen_to(&b, &a, false, false, &news, &mut hand, &over, &mut |h| if let Heard::Out(Out::Text(t)) = h && !t.trim().is_empty() { last = t; });
         let waits = hand.is_some();
         if let Some(e) = hand { put(&a, &b.id, &e); }
         match came {

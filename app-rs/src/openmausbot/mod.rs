@@ -50,7 +50,14 @@ struct Now { /// what it is at while it is not on, in words for the user
 static NOW: Mutex<Now> = Mutex::new(Now { doing: "", error: String::new(), pid: 0, port: 0 });
 
 /// Its port, while it runs.
-pub(super) fn port() -> Option<u16> { Some(lock(&NOW).port).filter(|p| *p != 0) }
+pub(super) fn port() -> Option<u16> {
+    #[cfg(test)]
+    if let Some(p) = PORT_FOR_TEST.get() { return Some(p); }
+    Some(lock(&NOW).port).filter(|p| *p != 0)
+}
+#[cfg(test)]
+thread_local! { /// a stand-in for the engine, for what this thread does
+    static PORT_FOR_TEST: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) }; }
 pub fn on() -> bool { port().is_some() }
 /// What is the matter with it, for somebody who wants to talk to a Bot now.
 pub fn why_not() -> String {

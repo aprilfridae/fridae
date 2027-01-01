@@ -48,5 +48,29 @@ fn one_that_goes_off_lets_go_of_everything_and_its_next_picture_counts_from_the_
     d.went_off();
     assert_eq!(d.state("v")["by"], "");
     assert!(lock(&d.person).is_none() && lock(&d.picture.0).n == 0);
-    assert!(d.picture(0, secs(5)).is_none(), "nobody waits for a screen that is off");
+    assert!(d.picture("v", 0, false, secs(5)).is_none(), "nobody waits for a screen that is off");
+}
+#[test]
+fn two_calls_of_one_view_never_bring_the_same_picture_and_a_lost_one_comes_again() {
+    let mut p = Picture::default();
+    assert!(!p.fresh("v", 0, false), "there is none yet");
+    p.put(vec![1]);
+    let first = p.give("v").0;
+    assert!(!p.fresh("v", first, false) && !p.fresh("v", 0, true), "the other call has it");
+    assert!(p.fresh("v", 0, false), "it never arrived, and no other call is out");
+    assert!(p.fresh("w", 0, true), "another view has its own");
+    p.given.get_mut("v").unwrap().1 -= LOST;
+    assert!(p.fresh("v", 0, true), "lost on its way, and the screen stands still: it comes again though another call is out");
+    assert!(!p.fresh("v", first, true), "but not when it arrived");
+    p.put(vec![2]);
+    assert!(p.n > first && p.fresh("v", first, true));
+    for i in 0..2 * VIEWS { p.give(&i.to_string()); }
+    assert!(p.given.len() <= VIEWS);
+}
+#[test]
+fn a_picture_goes_out_as_it_is_behind_what_is_said_of_it() {
+    let b = framed(&json!({"n": 7}), &[0xff, 0xd8, 0xff]);
+    assert_eq!(b, [&[0, 0, 0, 7][..], br#"{"n":7}"#, &[0xff, 0xd8, 0xff]].concat());
+    let none = api_frame_raw("nobody", "v", 0, false);
+    assert_eq!(serde_json::from_slice::<Value>(&none[4..]).unwrap()["ok"], false);
 }

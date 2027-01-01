@@ -73,3 +73,12 @@ test("a message steered in at the very end leaves no empty row", () => {
   event(p, { id: 5, kind: "done" });
   assert.equal(turnsOf(p).length, 1);
 });
+
+test("the files of a message steered in stand with it", () => {
+  const p = setupPane("c-steered-files");
+  event(p, { id: 1, kind: "user", text: "Build it" });
+  event(p, { id: 2, kind: "busy", value: true });
+  event(p, { id: 3, kind: "user", text: "Like this", steered: true, images: ["/att/a.png"], files: ["notes.txt"], voice: [], att: ["a.png", "n.txt"] });
+  const you = tlOf(p).rows.filter((r: any) => r.k === "you").pop() as any;
+  assert.deepEqual([you.text, you.images, you.files, you.downloads], ["Like this", ["/att/a.png"], ["notes.txt"], ["/att/n.txt"]]);
+});

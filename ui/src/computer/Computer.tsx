@@ -12,7 +12,7 @@ import { remember, remembered } from "../saved";
 import { stroke, X } from "../ui/icons";
 import { Switch } from "../ui/Switch";
 import { halt, listen, quiet, still } from "../util";
-import { act, closeView, frame, hands, keyMove, look, lookAgain, openView, placeOf, view, type Look, type Move } from "./state";
+import { act, closeView, film, hands, keyMove, look, lookAgain, openView, placeOf, view, type Look, type Move } from "./state";
 import { atOnce, Edge } from "./Edge";
 import "./computer.css";
 
@@ -28,30 +28,29 @@ export const wordOf = (l: Look, bot: string): string =>
     : l.preparing ? "Its computer is being set up. This happens once and takes a few minutes." : l.starting ? "Turning on" : "Its computer is off, and turns on when it needs it";
 
 function Screen({ chat, bot, l, say }: { chat: string; bot: string; l: Look; say: (why: string) => void }) {
-  const img = useRef<HTMLImageElement>(null), box = useRef<HTMLDivElement>(null), hand = useRef<ReturnType<typeof hands> | null>(null);
+  const img = useRef<HTMLImageElement>(null), below = useRef<HTMLImageElement>(null), box = useRef<HTMLDivElement>(null), hand = useRef<ReturnType<typeof hands> | null>(null);
   const [there, setThere] = useState(false), mine = l.by === "you", at = useRef({ x: 0, y: 0 });
 
-  /* one picture after the other, for as long as somebody can see it */
+  /* one picture after the other, for as long as somebody can see it. Each is made ready in the image below and then laid on top:
+     WebKit shows nothing while an image that is in view loads its next picture */
   useEffect(() => {
-    let over = false, n = 0;
-    const wait = (ms: number) => new Promise((f) => setTimeout(f, ms));
-    void (async () => {
-      while (!over) {
-        if (document.hidden) { await wait(400); continue; }
-        const began = performance.now(), got = await frame(chat, n);
+    const two = [img.current!, below.current!], urls = ["", ""];
+    let top = 0, over = false;
+    const end = film(chat, {
+      seen: () => !document.hidden,
+      show: async (pic) => {
+        const next = 1 - top, el = two[next], old = urls[next];
+        el.src = urls[next] = URL.createObjectURL(pic);
+        URL.revokeObjectURL(old);
+        await el.decode();
         if (over) return;
-        if (got?.jpeg && img.current) {
-          img.current.src = "data:image/jpeg;base64," + got.jpeg;
-          n = got.n;
-          setThere(true);
-          await img.current.decode?.().catch(() => {});
-        }
-        if (got && !got.look.on) { n = 0; setThere(false); await wait(1500); }
-        else if (!got) await wait(1500);
-        else if (!got.jpeg && performance.now() - began < 500) await wait(500);
-      }
-    })();
-    return () => { over = true; };
+        el.style.zIndex = "1"; two[top].style.zIndex = "0";
+        top = next;
+        setThere(true);
+      },
+      off: () => setThere(false),
+    });
+    return () => { over = true; end(); urls.forEach((u) => URL.revokeObjectURL(u)); };
   }, [chat]);
 
   useEffect(() => {
@@ -97,6 +96,7 @@ function Screen({ chat, bot, l, say }: { chat: string; bot: string; l: Look; say
       onPaste={mine ? (e) => { const s = e.clipboardData?.getData("text/plain"); halt(e); if (s) send({ t: "text", s: s.slice(0, 8000) }); } : undefined}
     >
       <img ref={img} alt="" draggable={false} />
+      <img ref={below} alt="" draggable={false} />
     </div>
   );
 }

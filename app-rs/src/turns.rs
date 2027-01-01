@@ -576,6 +576,14 @@ pub fn begin_async(chat: &str, project: Option<&str>, n: u64) {
     });
 }
 
+/// The same for a chat whose next turn doesn't wait for this (a Bot's): each picture, before and after, takes its turn in the chat's lane.
+/// `n` is asked for only then, when the turn before has its own.
+pub fn begin_in_turn(chat: &str, project: Option<String>, n: impl FnOnce() -> u64 + Send + 'static) {
+    if cfg!(test) { return; }
+    let id = chat.to_string();
+    crate::orchestrator::EFFECTS.enqueue_capture(chat, move || begin(&id, project.as_deref(), n()));
+}
+
 /// Whether a chat currently has an in-flight turn snapshot waiting for `end()`.
 pub fn has_pending(chat: &str) -> bool {
     PENDING.lock().unwrap().contains_key(chat) || IN_FLIGHT.lock().unwrap().contains_key(chat) || MISSED.lock().unwrap().contains_key(chat)
