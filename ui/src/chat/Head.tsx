@@ -22,7 +22,6 @@ import { askDeleteChat, isBotChat } from "../sidebar/DeleteChat";
 import { exportChat } from "./convo";
 import { Stars } from "./Twinkle";
 import { RunState } from "./RunState";
-import { look as computer, toggleView, view as computerView } from "../computer/state";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { pal } from "../palette/state";
@@ -82,8 +81,6 @@ export function TopBar() {
   connections.watch();
   lib.use();
   const actOpen = stripOpen.use(),
-    comp = computer.use(),
-    compOpen = computerView.use().chat,
     csOpen = changesShown(sheet.use());
   const nav = useStore("nav"),
     projectsList = useStore("projects");
@@ -141,13 +138,6 @@ export function TopBar() {
         <div class="ps-tools">
           <RunState key={cur?.id || ""} p={cur} />
           <ContextTop p={cur} />
-          {cur && comp.has && comp.chat === cur.id && (
-            <button type="button" id="chat-computer" class={"icon" + (compOpen === cur.id ? " on" : "") + (comp.by === "bot" && compOpen !== cur.id ? " busy" : "")} aria-pressed={compOpen === cur.id}
-              aria-label={`${comp.bot}'s computer`} title={comp.by === "bot" ? `${comp.bot} is using its computer. Watch it live.` : `${comp.bot}'s computer, live`}
-              onClick={(ev) => { ev.stopPropagation(); closePops(); toggleView(cur.id); }}>
-              {ComputerIcon}<span aria-hidden="true"><i>Watch</i></span>
-            </button>
-          )}
           <button
             type="button"
             class={"icon" + (csOpen ? " on" : "")}
@@ -172,8 +162,6 @@ export function TopBar() {
     </>
   );
 }
-
-const ComputerIcon = stroke(17, 24, 1.7, <><path d="M3 4.500h18v12H3zM9 20.500h6M12 16.500v4" /><circle cx="12" cy="10.500" r="3" /></>);
 
 function metaOf(p: any): string {
   const live = p?.overnight && p.overnight > Date.now() / 1000;

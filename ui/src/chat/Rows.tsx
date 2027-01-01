@@ -28,7 +28,6 @@ import { StartCard } from "./StartCard";
 import { AppCard } from "./AppCard";
 import { Question } from "./Question";
 import { SecretCard } from "./SecretCard";
-import { SignInCard } from "./SignInCard";
 import { legacyGrok } from "./grok";
 import { GrokCard, Pages, RecentCards } from "./GrokCard";
 import { counted, known, openLink, openPage, wireChips, type Link } from "./appTools";
@@ -308,7 +307,7 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
       const result = await api("/api/send", { agent: p.id, grok_agent: pt.card.agent, text, ...sendOpts(p), attachments: [], client_request_id: reqId() });
       return !!result?.ok;
     }} />;
-    case "appcard": { const Card = pt.private?.site ? SignInCard : pt.private ? SecretCard : AppCard; return <Card pt={pt} chat={p.id} waiting={!pt.said && !pt.shut && frontCard(p) !== pt} />; }
+    case "appcard": { const Card = pt.private ? SecretCard : AppCard; return <Card pt={pt} chat={p.id} waiting={!pt.said && !pt.shut && frontCard(p) !== pt} />; }
     case "question": return <Question pt={pt} p={p} waiting={pt.state === "open" && frontCard(p) !== pt} />;
     case "apptool": return <AppTool pt={pt} from={p.id || ""} />;
     case "appgroup": return <AppGroup pt={pt} row={row} from={p.id || ""} />;

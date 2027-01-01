@@ -32,7 +32,6 @@ import "./promos/shorts.css";
 import "./console/console.css";
 import "./chat/shortsMenus.css";
 import { ChatMain, TopBar, chat } from "./chat/index";
-import { ComputerSide } from "./computer/Computer";
 import { onEngine } from "./promos/engine";
 import { upsert } from "./promos/lib";
 import { openShort } from "./promos/library";
@@ -95,8 +94,6 @@ else {
   installKeys();
   mountOverlay("asks-host", <Asks />);
   bootApp();
-  const side = document.getElementById("computer");
-  if (side) render(<ComputerSide />, side);
   if (typeof w.fridaeReady === "function") w.fridaeReady();
   loadUsage();
   setInterval(() => { if (!document.hidden) loadUsage(); }, 60000);

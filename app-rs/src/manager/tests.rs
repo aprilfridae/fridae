@@ -831,7 +831,7 @@ fn a_manager_has_fridaes_tools_for_handing_out_and_none_for_doing() {
     a.set_running_for_test(true);
     // each tool is one or the other, so a new one is a decision
     for d in crate::app_mcp::listable() {
-        if d.name.starts_with("director_") { assert!(lock::refuses(&r.chat, d.name), "{}", d.name); continue; }
+        if d.name.starts_with("director_") || d.name == "private_desktop" { assert!(lock::refuses(&r.chat, d.name), "{}", d.name); continue; }
         assert_eq!(lock::refuses(&r.chat, d.name), NOT_ITS.contains(&d.name), "{}: may a manager have it?", d.name);
     }
     for (name, args) in [("execute_code", json!({"code": "print(1)"})), ("worktree_swarm", json!({"action": "start", "tasks": [{"title": "a", "message": "b"}]})), ("background_jobs", json!({"action": "list"})), ("chat_wait", json!({"chatId": r.chat}))] {

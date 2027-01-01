@@ -327,7 +327,8 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
         return None;
     }
     st.halted = false;
-    st.computer = None;
+    #[cfg(target_os = "linux")]
+    { st.desktop = None; }
     st.near_window = None;
     cancel_ahead_in(st, true);
     st.ctx_fresh = false;
@@ -807,7 +808,8 @@ static TEXTURE_COMMAND: Pattern = Pattern::new(r"(?is)^/(texture|surface|particl
 static WORDS: Pattern = Pattern::new(r"[A-Za-z0-9]+");
 
 mod bus;
-mod computer;
+#[cfg(target_os = "linux")]
+mod desktop;
 mod history_window;
 mod log;
 pub use bus::*;
@@ -831,7 +833,8 @@ enum TurnPhase {
 // ------------------------------------------------------------------- agents
 #[derive(Default)]
 struct State {
-    computer: Option<Arc<computer::Lease>>,
+    #[cfg(target_os = "linux")]
+    desktop: Option<Arc<desktop::Lease>>,
     name: String,
     named: bool,
     title_locked: bool,
@@ -5932,7 +5935,7 @@ impl Agent {
             // what else a chat is told is of doing the work: it would contradict what a manager is told
             if kind != "claude" { let _ = fs::create_dir_all(workspace); }
             let here = project.and(self.work_folder()).filter(|h| Path::new(h).is_dir());
-            return crate::manager::lock::instructions(&self.id, kind, here.as_deref().or(project)) + &crate::computer::told(&self.id) + switches;
+            return crate::manager::lock::instructions(&self.id, kind, here.as_deref().or(project)) + switches;
         }
         let mut prompt = SYSTEM_PROMPT.to_string() + switches;
         let roblox = roblox_for(&self.id, project);
@@ -5963,7 +5966,6 @@ impl Agent {
         prompt += &team_prompt(self, roblox);
         prompt += &crate::manager::prompt(&self.id);
         if project.is_some() && !self.is_subagent() { prompt += crate::bots::for_chats(&self.id); }
-        if !self.is_subagent() { prompt += &crate::computer::told(&self.id); }
         if role.is_none() {
             prompt += FEATURES_PROMPT;
         }
@@ -7094,8 +7096,9 @@ impl Agent {
             return Some(crate::app_mcp::Wire { url, raw, deferred: kind == "gemini", manager });
         }
         let wire = crate::app_mcp::wire_for(&self.id, kind, self.is_subagent(), manager)?;
-        if let Ok(scope) = crate::app_mcp::keys::global().resolve(&wire.raw) {
-            self.bind_computer(&scope);
+        #[cfg(target_os = "linux")]
+        if !manager && crate::cli_bot::server() && let Ok(scope) = crate::app_mcp::keys::global().resolve(&wire.raw) {
+            self.bind_desktop(&scope);
         }
         Some(wire)
     }
@@ -7513,7 +7516,8 @@ impl Agent {
     fn finish_turn_state(&self, phase: TurnPhase, roll: Option<(&str, &TurnEnd)>) -> bool {
         let (stopped, given_back) = {
             let mut st = self.lock();
-            st.computer = None;
+            #[cfg(target_os = "linux")]
+            { st.desktop = None; }
             let unread = std::mem::take(&mut st.unread_steers);
             let given_back = !unread.is_empty();
             for (_, text, ask) in unread.into_iter().rev() {
@@ -8076,7 +8080,8 @@ impl Agent {
 
     fn end_send(&self) {
         let mut st = self.lock();
-        st.computer = None;
+        #[cfg(target_os = "linux")]
+        { st.desktop = None; }
         st.phase = TurnPhase::Ending;
         st.claim += 1;
         st.gate = None;
@@ -8502,7 +8507,8 @@ impl Agent {
         }
         let (pid, making) = {
             let mut st = self.lock();
-            st.computer = None;
+            #[cfg(target_os = "linux")]
+            { st.desktop = None; }
             if !matches!(st.phase, TurnPhase::Running | TurnPhase::Making) {
                 st.overnight_until = 0.0;
                 st.autopilot_left = 0;
