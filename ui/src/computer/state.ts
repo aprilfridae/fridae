@@ -23,7 +23,7 @@ export function readLook(chat: string, r: any): Look {
   if (!r?.has) return { ...NONE, chat };
   return { chat, has: true, id: r.computer || "", on: !!r.on, preparing: !!r.preparing, by: ["bot", "you", "other"].includes(r.by) ? r.by : "", bot: r.bot || NONE.bot, w: r.width || NONE.w, h: r.height || NONE.h };
 }
-export function take(chat: string, r: any): Look {
+function take(chat: string, r: any): Look {
   const next = readLook(chat, r), was = look.get();
   if (chat === (H.current || "") && (Object.keys(next) as (keyof Look)[]).some((k) => next[k] !== was[k])) look.set(next);
   return next;

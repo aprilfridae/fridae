@@ -8,7 +8,6 @@ import { useStore } from "../store";
 import { Check, stroke, X } from "../ui/icons";
 import { halt, quiet, still } from "../util";
 import { signInAsk } from "./ask";
-import { Care } from "./Care";
 import { act, closeView, frame, hands, keyMove, look, lookAgain, placeOf, view, type Look, type Move } from "./state";
 import "./computer.css";
 
@@ -129,7 +128,6 @@ function Panel({ chat }: { chat: string }) {
     <section class="cp" aria-label={`${l.bot}'s computer`} onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) { halt(e); closeView(); document.getElementById("chat-computer")?.focus(); } }}>
       <header class="cp-head">
         <div class="cp-name"><b>{l.bot}'s computer</b><span class={"cp-by by-" + (l.on ? l.by || "free" : "off")} role="status">{wordOf(l)}</span></div>
-        <Care chat={chat} l={l} say={setErr} />
         <button type="button" class="icon cp-big" aria-label={v.big ? "Make it smaller" : "Make it bigger"} title={v.big ? "Beside the chat" : "Over the whole window"} onClick={() => view.set({ ...v, big: !v.big })}>{v.big ? Shrink : Grow}</button>
         <button type="button" class="icon" aria-label="Close" title="Close (Esc)" onClick={closeView}>{X}</button>
       </header>

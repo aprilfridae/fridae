@@ -7,7 +7,7 @@ use crate::prelude::*;
 use crate::store_util::flat_ws;
 
 pub(super) const NAME: &str = "computer";
-const ACTIONS: [&str; 24] = ["open", "read", "click", "fill", "type", "press", "scroll", "hover", "drag", "back", "forward", "reload", "tab", "close_tab", "wait", "answer", "look", "app", "logins", "sign_in", "ask_sign_in", "double_click", "give_file", "save_file"];
+const ACTIONS: [&str; 22] = ["open", "read", "click", "fill", "type", "press", "scroll", "hover", "drag", "back", "forward", "reload", "tab", "close_tab", "wait", "answer", "look", "app", "logins", "sign_in", "ask_sign_in", "double_click"];
 
 pub(super) fn definition() -> ToolDef {
     tool_def(NAME, "Use your computer",
@@ -36,7 +36,6 @@ fn schema() -> Value {
         ("seconds", prop_int(1, Some(40), "wait.")),
         ("yes", prop_bool("answer: OK or Cancel to the page's own question.")),
         ("app", prop_enum(&["editor", "terminal"], "app.")),
-        ("file", prop_str_max(1000, "give_file: a file's path, for the box or button `ref`. save_file: a download's name.")),
         ("login", prop_str_max(320, "sign_in: which, when several fit (its label or username).")),
         ("submit", prop_bool("sign_in: false only fills in.")),
         ("reason", prop_str_max(300, "ask_sign_in: one plain sentence for the user: what you need them to do and why.")),
@@ -53,7 +52,7 @@ fn labels(args: &Object) -> (crate::app_mcp::Labels, crate::app_mcp::Summary) {
     }
 }
 
-fn act_of(args: &Object, action: &str, folder: Option<String>) -> Result<Act, Failure> {
+fn act_of(args: &Object, action: &str) -> Result<Act, Failure> {
     let r = || need(args, "ref", "Give the `ref` of what you mean.").map(str::to_string);
     let place = |k: &str, hi| opt_int(args, k, 0, hi)?.ok_or_else(|| invalid("Give x and y."));
     let view = || need(args, "view", "Look at the screen first, and give the `view` of that picture with x and y.").map(str::to_string);
@@ -81,8 +80,6 @@ fn act_of(args: &Object, action: &str, folder: Option<String>) -> Result<Act, Fa
         "answer" => Act::Answer { yes: opt_bool(args, "yes")?.ok_or_else(|| invalid("Give `yes`: true or false."))?, text: text(args, "text").map(str::to_string) },
         "look" => Act::Look,
         "app" => Act::App { terminal: match text(args, "app") { Some("terminal") => true, Some("editor") => false, _ => return Err(invalid("Which `app`: editor or terminal?")) } },
-        "give_file" => Act::GiveFile { r: text(args, "ref").map(str::to_string), file: need(args, "file", "Give the `file`'s path.")?.into(), folder: folder.map(PathBuf::from) },
-        "save_file" => Act::SaveFile { name: need(args, "file", "Give the download's name as `file`.")?.into() },
         "logins" => Act::Logins,
         "sign_in" => Act::SignIn { login: text(args, "login").map(str::to_string), submit: opt_bool(args, "submit")? != Some(false) },
         _ => return Err(invalid(format!("Unknown action. Use {}.", ACTIONS.join(", ")))),
@@ -106,7 +103,7 @@ fn run(call: &Call, args: &Object) -> Outcome {
             Ended::Not(how) => Err(card::failure_of(&how).unwrap_or_else(|| bad("The card closed.".into()))),
         };
     }
-    let (out, picture) = c.act(&agent.id, act_of(args, action, agent.work_folder().or_else(|| agent.project()))?, &over).map_err(bad)?;
+    let (out, picture) = c.act(&agent.id, act_of(args, action)?, &over).map_err(bad)?;
     if over() { return Err(fail("cancelled", "The call was cancelled. The step may have happened: read the page before you go on.")); }
     if let Some(p) = picture { *lock(&call.picture) = Some(("image/jpeg", p)); }
     Ok(out)

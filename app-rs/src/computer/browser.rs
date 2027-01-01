@@ -23,8 +23,6 @@ struct Seen {
     /// frames by number, as they stand in a ref, and the document each held when it was last read
     frames: Vec<(String, String)>,
     downloads: Vec<String>,
-    /// a page that asked for a file: its session, and the box the file goes in
-    chooser: Option<(String, Value)>,
     /// the highest number a ref has had
     refs: u64,
     names: HashMap<String, String>,
@@ -57,23 +55,18 @@ fn heard(seen: &Mutex<Seen>, link: &Arc<Link>, method: &str, session: &str, p: &
             s.targets.push(Target { id: info.text("targetId").into(), session: own.clone(), parent: session.into(), page: kind == "page", url: info.text("url").into(), title: info.text("title").into() });
             drop(s);
             link.tell(&own, "Page.enable", json!({}));
-            // (its own window for picking files would show this computer's, which has none to give)
-            link.tell(&own, "Page.setInterceptFileChooserDialog", json!({"enabled": true}));
             link.tell(&own, "Target.setAutoAttach", json!({"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true}));
         }
         "Target.detachedFromTarget" => {
             let gone = p.text("sessionId");
             s.targets.retain(|t| t.session != gone && t.parent != gone);
             if s.dialog.as_ref().is_some_and(|d| d.session == gone) { s.dialog = None; }
-            if s.chooser.as_ref().is_some_and(|c| c.0 == gone) { s.chooser = None; }
         }
         "Target.targetInfoChanged" => for t in s.targets.iter_mut().filter(|t| t.id == info.text("targetId")) { (t.url, t.title) = (info.text("url").into(), info.text("title").into()); },
         "Page.javascriptDialogOpening" => s.dialog = Some(Dialog { session: session.into(), kind: p.text("type").into(), message: clamp_chars(p.text("message"), 500) }),
         "Page.javascriptDialogClosed" => s.dialog = None,
-        "Page.fileChooserOpened" => s.chooser = Some((session.into(), p["backendNodeId"].clone())),
         "Browser.downloadWillBegin" => { s.names.insert(p.text("guid").into(), p.text("suggestedFilename").into()); }
-        // (a second one of the same name is kept under another: the path says which)
-        "Browser.downloadProgress" if p["state"] == "completed" => { let n = s.names.remove(p.text("guid")); if let Some(n) = p.str("filePath").and_then(|f| f.rsplit('/').next()).filter(|f| !f.is_empty()).map(str::to_string).or(n) { s.downloads.push(n); } }
+        "Browser.downloadProgress" if p["state"] == "completed" => if let Some(n) = s.names.remove(p.text("guid")) { s.downloads.push(n); },
         _ => {}
     }
 }
@@ -481,60 +474,6 @@ impl Browser {
         Ok(())
     }
 
-    /// Whether the page waits for a file.
-    pub(super) fn wants_file(&self) -> bool { lock(&self.seen).chooser.is_some() }
-    /// Gives a file that lies on this computer to the page: to the box behind `r`, or to the one its button opens.
-    pub(super) fn give_file(&self, r: Option<&str>, file: &str) -> Result<Said> {
-        if let Some(r) = r {
-            let (at, n, _) = self.find(r)?;
-            let el = self.eval(&at, &format!("fridae.fileBox({n})"), false, ASK)?;
-            if let Some(id) = el.str("objectId") {
-                self.link.ask(&at.session, "DOM.setFileInputFiles", json!({"files": [file], "objectId": id}), ASK)?;
-                lock(&self.seen).chooser = None;
-                return Ok(Said::Done);
-            }
-            lock(&self.seen).chooser = None;
-            if let no @ Said::No(_) = self.click(r, false)? { return Ok(no); }
-            let end = Instant::now() + secs(4);
-            while !self.wants_file() && Instant::now() < end { sleep(millis(80)); }
-        }
-        let Some((session, node)) = lock(&self.seen).chooser.take() else { return Ok(Said::No("the page doesn't ask for a file there. Give the `ref` of its file box or its upload button".into())) };
-        self.link.ask(&session, "DOM.setFileInputFiles", json!({"files": [file], "backendNodeId": node}), ASK)?;
-        Ok(Said::Done)
-    }
-
-    // ------------------------------------------------------------------------------------------------- signed-in sites
-
-    fn cookies(&self) -> Result<Vec<Value>> { Ok(self.link.ask("", "Storage.getCookies", json!({}), ASK)?["cookies"].as_array().cloned().unwrap_or_default()) }
-
-    /// The sites that keep something here no script of theirs may read, as a sign-in is kept.
-    pub(super) fn sites(&self) -> Result<Vec<String>> {
-        let all = self.cookies()?;
-        let hosts: HashSet<&str> = all.iter().map(|c| c.text("domain").trim_start_matches('.')).collect();
-        let mut sites: Vec<String> = all.iter().filter(|c| c["httpOnly"] == true).map(|c| site_of(c.text("domain"), &hosts)).collect();
-        sites.sort();
-        sites.dedup();
-        Ok(sites)
-    }
-
-    /// Forgets all a site keeps here, and shows its pages anew.
-    pub(super) fn sign_out(&self, site: &str) -> Result {
-        let page = self.front()?;
-        let all = self.cookies()?;
-        let mine: Vec<&Value> = all.iter().filter(|c| { let d = c.text("domain").trim_start_matches('.'); d == site || d.ends_with(&format!(".{site}")) }).collect();
-        if mine.is_empty() { bail!("That site keeps nothing here any more."); }
-        for c in &mine {
-            let mut p = json!({"name": c["name"], "domain": c["domain"], "path": c["path"]});
-            if !c["partitionKey"].is_null() { p["partitionKey"] = c["partitionKey"].clone(); }
-            self.link.ask(&page.session, "Network.deleteCookies", p, ASK)?;
-        }
-        let hosts: HashSet<&str> = mine.iter().map(|c| c.text("domain").trim_start_matches('.')).chain([site]).collect();
-        for h in hosts { for s in ["https", "http"] { let _ = self.link.ask(&page.session, "Storage.clearDataForOrigin", json!({"origin": format!("{s}://{h}"), "storageTypes": "all"}), ASK); } }
-        for t in self.pages().iter().filter(|t| { let h = host_of(&t.url); h == site || h.ends_with(&format!(".{site}")) }) { self.link.tell(&t.session, "Page.reload", json!({})); }
-        self.keep();
-        Ok(())
-    }
-
     // ------------------------------------------------------------------------------------------------------ sign-in
 
     /// The sign-in form of the page in front, and the document it is in. The document counts, not the page round it: a login
@@ -610,17 +549,6 @@ fn refused(v: &Value) -> Option<String> {
     v.str("why").map(str::to_string)
 }
 
-/// The site a cookie's host belongs to: the widest one that keeps cookies here too. (`accounts.example.com` is `example.com`'s.)
-fn site_of(domain: &str, hosts: &HashSet<&str>) -> String {
-    let mut site = domain.trim_start_matches('.');
-    let mut rest = site;
-    while let Some((_, wider)) = rest.split_once('.') {
-        if hosts.contains(wider) { site = wider; }
-        rest = wider;
-    }
-    site.to_string()
-}
-
 /// A cookie as it was read, as it is set. One of a single host has no `domain`, or it would become one of all hosts under it.
 fn as_set(c: &Value) -> Value {
     let mut out = json!({});
@@ -669,14 +597,6 @@ mod tests {
         let one = as_set(&json!({"name": "__Host-s", "value": "v", "domain": "a.example.com", "path": "/x", "secure": true, "session": true, "size": 9, "expires": -1}));
         assert_eq!(one, json!({"name": "__Host-s", "value": "v", "path": "/x", "secure": true, "url": "https://a.example.com/x"}));
         assert_eq!(as_set(&json!({"name": "s", "value": "v", "domain": ".example.com", "path": "/", "secure": false}))["domain"], ".example.com");
-    }
-
-    #[test]
-    fn a_site_is_the_widest_host_that_keeps_cookies() {
-        let hosts: HashSet<&str> = ["example.com", "accounts.example.com", "a.b.shop.test", "co.uk.test"].into();
-        assert_eq!(site_of(".accounts.example.com", &hosts), "example.com");
-        assert_eq!(site_of("example.com", &hosts), "example.com");
-        assert_eq!(site_of("a.b.shop.test", &hosts), "a.b.shop.test");
     }
 
     #[test]

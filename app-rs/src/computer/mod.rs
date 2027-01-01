@@ -4,7 +4,6 @@
 //! other, so what one of them signed in to is there for the next. The user sees it live and can take the mouse at any time;
 //! until they give it back the Bot does nothing there. No screen of the user's own is ever involved.
 mod browser;
-mod files;
 mod link;
 mod machine;
 mod screen;
@@ -112,7 +111,7 @@ pub(crate) fn forget(key: &str) {
     if let Some(c) = &gone { c.close(); }
     if !server() { return; }
     let machine = Machine::of(key);
-    thread::spawn(move || if let Err(e) = machine.erase() { eprintln!("[computer] {e}"); });
+    thread::spawn(move || machine.erase());
 }
 
 /// What a Bot is told of it, with its other instructions.
@@ -246,14 +245,6 @@ pub(crate) fn api_frame(chat: &str, viewer: &str, after: u64) -> Value {
     out
 }
 
-/// GET /api/computer/sites?chat=: what the computer is signed in to. It has to be on for that.
-pub(crate) fn api_sites(chat: &str) -> Value {
-    let Some(key) = owner(chat) else { return err_json(NONE) };
-    let c = of(&key);
-    if !c.on.get() { return json!({"ok": true, "off": true, "sites": []}); }
-    match c.browser().and_then(|b| b.sites()) { Ok(s) => json!({"ok": true, "sites": s}), Err(e) => err_json(e) }
-}
-
 /// What the page sent, as something for the mouse and the keyboard.
 fn hand(e: &Value) -> Option<Vec<Do<'_>>> {
     let (x, y) = (e["x"].as_i64(), e["y"].as_i64());
@@ -307,32 +298,11 @@ pub(crate) fn api_post(body: &Value) -> Value {
             if let Err(e) = c.screen.act(&all) { return err_json(e); }
             json!({"ok": true})
         }
-        "sign_out" | "restart" | "erase" => match c.look_after(body.text("action"), body.text("site")) {
-            Ok(()) => { lock(&c.gate).worked = None; c.say(); c.state(viewer) }
-            Err(e) => err_json(e),
-        },
         _ => err_json("Unknown action."),
     }
 }
 
 impl Computer {
-    /// The user puts something right on it. Never in the middle of the Bot's step.
-    fn look_after(&self, what: &str, site: &str) -> Result {
-        let _step = {
-            let mut g = lock(&self.gate);
-            let end = Instant::now() + secs(20);
-            while g.busy { if Instant::now() > end { bail!("The Bot is in the middle of something there. Try again in a moment."); } g = self.moved.wait_for(g, millis(200)); }
-            (g.busy, g.touched) = (true, true);
-            g.view.clear();
-            Step(self)
-        };
-        match what {
-            "sign_out" => self.browser()?.sign_out(site),
-            "restart" => { self.close(); self.machine.turn_off(); self.browser().map(|_| ()) }
-            _ => { *lock(&self.browser) = None; self.screen.let_go(); self.on.set(false); self.machine.erase() }
-        }
-    }
-
     /// The mouse is the Bot's again. `viewer`: only if that view had it.
     fn give_back(&self, viewer: Option<&str>) {
         let had = {
