@@ -21,10 +21,10 @@ test("the server's page lists what manages it, plugins and the Marketplace among
   (globalThis as any).MutationObserver ||= class { observe() {} };
   Object.assign(document.body.classList, { add() {}, remove() {}, toggle() {} });
   const [{ views }, { VIEWS }] = await Promise.all([import("../src/console/views"), import("../src/settings/Settings")]);
-  assert.deepEqual(pages.map((p) => p.id), ["server", "updates", "logs", "cleanup", "ais", "bots", "apps", "plugins", ...catalog.map((p) => p.id), "computers", "access", "appearance"]);
+  assert.deepEqual(pages.map((p) => p.id), ["server", "updates", "logs", "cleanup", "ais", "bots", "apps", "github", "plugins", ...catalog.map((p) => p.id), "computers", "access", "appearance"]);
   for (const p of pages) { assert.ok(views[p.id], p.id); assert.ok(p.icon && p.name, p.id); }
   // the same component as in Settings, not a copy
-  for (const id of ["cleanup", "ais", "plugins", "appearance", ...catalog.map((p) => p.id)]) assert.equal(views[id], VIEWS[id], id);
+  for (const id of ["cleanup", "ais", "apps", "plugins", "appearance", ...catalog.map((p) => p.id)]) assert.equal(views[id], VIEWS[id], id);
 });
 
 test("its search finds what is on it, where it is, and nothing that is not", () => {
@@ -34,7 +34,7 @@ test("its search finds what is on it, where it is, and nothing that is not", () 
   assert.ok(at("cron").includes("bots#cn-routines"));
   assert.ok(at("marketplace").includes("plugins#plugin-catalog"));
   assert.ok(at("docker").some((x) => x.startsWith("cleanup#")));
-  assert.ok(at("github").includes("apps#set-github"), String(at("github")));
+  assert.ok(at("github").includes("github#set-github"), String(at("github")));
   assert.ok(at("bots").every((x) => !x.startsWith("computers#")), String(at("bots")));
   const here = new Set(pages.map((p) => p.id));
   for (const q of ["a", "e", "s", "chat", "memory", "skills", "import", "workspace"]) for (const h of find(q)) assert.ok(here.has(h.page), `${q}: ${h.page}`);
@@ -53,7 +53,7 @@ test("what Settings' parts call a page leads to it here, and the app's own pages
   try {
     openBook(book);
     assert.equal(thePages().length, pages.length);
-    assert.deepEqual(["remote", "github", "bots", "images", "tools"].map(resolvePage), ["computers", "apps", "bots", "ais", "roblox"]);
+    assert.deepEqual(["remote", "github", "bots", "images", "tools"].map(resolvePage), ["computers", "github", "bots", "ais", "roblox"]);
     showPage("remote");
     assert.equal(store.get().settings.page, "computers");
     showPage("workspaces");

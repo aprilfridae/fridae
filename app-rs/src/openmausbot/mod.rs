@@ -9,8 +9,10 @@ use crate::bots::shelf;
 use crate::prelude::*;
 use std::net::{Ipv4Addr, TcpListener};
 
+pub mod apps;
 pub mod desk;
 pub mod follow;
+pub mod guard;
 pub mod routines;
 pub mod talk;
 
@@ -76,7 +78,7 @@ fn clean(cmd: &mut Command) {
         "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"];
     cmd.env_clear().envs(env::vars_os().filter(|(k, _)| k.to_str().is_some_and(|k| KEEP.contains(&k.to_ascii_uppercase().as_str()) || k.starts_with("LC_"))));
     // its bots run on the AIs the user has: their programs are found where fridae finds them
-    let mut path: Vec<PathBuf> = opencode().into_iter().collect();
+    let mut path: Vec<PathBuf> = vec![dir().join("bin")];
     path.extend(found().and_then(|(node, _)| node.parent().map(Path::to_path_buf)));
     path.extend(["claude", "codex", "opencode"].iter().filter_map(|n| paths::which(n)?.parent().map(Path::to_path_buf)));
     path.extend(env::var_os("PATH").iter().flat_map(env::split_paths));
@@ -85,27 +87,15 @@ fn clean(cmd: &mut Command) {
     if let Ok(p) = env::join_paths(path) { cmd.env("PATH", p); }
 }
 
-/// The folder with an `opencode` that is signed in as fridae's is: fridae keeps that sign-in in a place of its own, and the one the
-/// engine would find knows nothing of it.
-#[cfg(unix)]
-fn opencode() -> Option<PathBuf> {
-    let (real, at) = (paths::which("opencode")?, dir().join("bin"));
-    let mut env = Command::new(&real);
+/// Where OpenCode's data is, for the one that the Bots run on: fridae keeps that sign-in in a place of its own, and the one the engine
+/// would find knows nothing of it. Never a key, and not fridae's settings for it either, which allow no tools but fridae's.
+fn opencode_env(real: &Path) -> String {
+    let mut env = Command::new(real);
     crate::opencode::profile_env(&mut env, &crate::opencode::store());
-    fs::create_dir_all(&at).ok()?;
-    let file = at.join("opencode");
-    paths::write_atomic_file(&file, wrapper(&real, &env).as_bytes(), true).ok()?;
-    paths::set_mode(&file, 0o700);
-    Some(at)
+    places(&env)
 }
-#[cfg(not(unix))]
-fn opencode() -> Option<PathBuf> { None }
-/// Only where its data is goes into it: never a key, and not fridae's settings for it either, which allow no tools but fridae's.
-#[cfg(unix)]
-fn wrapper(real: &Path, env: &Command) -> String {
-    let quoted = |t: &str| format!("'{}'", t.replace('\'', "'\\''"));
-    let set = env.get_envs().filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?))).filter(|(k, _)| k.starts_with("XDG_")).map(|(k, v)| format!("export {k}={}\n", quoted(v))).collect::<String>();
-    format!("#!/bin/sh\n{set}exec {} \"$@\"\n", quoted(&real.to_string_lossy()))
+fn places(env: &Command) -> String {
+    env.get_envs().filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?))).filter(|(k, _)| k.starts_with("XDG_")).map(|(k, v)| format!("export {k}={}\n", guard::quoted(v))).collect()
 }
 
 /// A program of ours to its end. Its last words, when it did not go well.
@@ -183,10 +173,12 @@ fn launch(port: u16) -> Result<Child> {
     fs::create_dir_all(&data).context("Its folder could not be made")?;
     #[cfg(unix)]
     paths::set_mode(&data, 0o700);
+    guard::prepare(&dir(), &cli);
     let log = fs::File::create(dir().join("log.txt")).str_err()?;
     let mut cmd = Command::new(node);
     clean(&mut cmd);
     cmd.arg(cli).args(["serve", "--no-pair", "--port", &port.to_string(), "--label", "fridae", "--data-dir"]).arg(&data);
+    if let Some(sh) = guard::shell(&dir()) { cmd.env("FRIDAE_SH", sh); }
     cmd.env("OMB_WEBHOOK_PORT", (port + 1).to_string()).current_dir(paths::home_dir());
     cmd.stdin(Stdio::null()).stdout(log.try_clone().str_err()?).stderr(log);
     paths::quiet(&mut cmd);

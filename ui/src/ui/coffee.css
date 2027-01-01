@@ -33,7 +33,7 @@
 :root {
   --coffee-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'><path d='M16 5a11 11 0 1 1-.1 0M12.7 13a3.4 3.4 0 1 1 5.5 2.7Q16 17 16 19M16 22v.25'/></svg>");
 }
-[data-error-icon="action"], .ag-err-banner, .hk-test-fb.is-bad, .eng-error {
+[data-error-icon="action"], .eng-error {
   --coffee-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'><path d='M19 14a7 7 0 0 1-6-9l4 4 4-1 1-4 4 4a7 7 0 0 1-7 10L10 27a3 3 0 1 1-4-4l10-10M8 25h.3'/></svg>");
 }
 [data-error-icon="compact"] {
@@ -74,10 +74,10 @@
 .coffee .coffee-copy pre { max-height: 11em; overflow: auto; margin: 6px 0 0; padding: 9px 12px; border-radius: var(--r-s); background: var(--hover); color: var(--text); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 /* Small messages keep their existing controls, live regions and visibility conditions. */
 body :is(
-  .coffee-inline, .ag-err-banner, .ask-err, .dg-err, .eng-error,
+  .coffee-inline, .ask-err, .dg-err, .eng-error,
   .wg-said, .sub.warn, .pd-repo-sub.warn, .pd-out-msg.warn, .pair-err,
   .pd-icon-err, .q-err, .rm-error, .rt-err-banner, .rv-err,
-  .sk-err, .us-detail-err, .hk-test-fb.is-bad
+  .sk-err, .us-detail-err
 ):not(:empty) {
   position: relative; padding-inline-start: 33px; min-height: 26px; line-height: 1.45;
   color: var(--dim); background: none; border-color: transparent; overflow-wrap: anywhere; white-space: pre-wrap;

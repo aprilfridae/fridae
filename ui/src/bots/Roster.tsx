@@ -19,9 +19,11 @@ import { groupProjects } from "../sidebar/ProjectBar";
 import { ALL_PROJECTS } from "../sidebar/scope";
 import { drawRow } from "../sidebar/List";
 import { halt } from "../util";
+import { openSetup } from "../windows";
 import { CHIEF, chiefLine, engines, home, openChief, teams } from "./page";
 import "./bots.css";
 
+const Plug = stroke(14, 16, 1.5, "M6 2v3M10 2v3M4 5h8v2.500a4 4 0 0 1-8 0zM8 11.500V14");
 const Plus = stroke(12, 12, 1.5, "M6 2.5v7M2.5 6h7");
 
 function Chief() {
@@ -100,6 +102,7 @@ export function Roster() {
           <ul class="bt-alone">{alone.map((g) => <Alone key={g.key} path={g.primary.path} name={g.name} badge={g.badge} />)}</ul>
         </section>
       )}
+      {e && <button type="button" class="bt-apps" title="What your Bots can use: mail, calendar and the like" onClick={() => openSetup("apps")}>{Plug}Connected apps</button>}
     </nav>
   );
 }

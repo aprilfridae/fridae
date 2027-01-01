@@ -283,3 +283,8 @@ are vendored; Fridae maintains its own compact offline table updated with each r
 
 `app-rs/tests/github/*.json` are example payloads from https://github.com/octokit/webhooks, licensed MIT
 (Copyright (c) 2018 Gregor Martynus, `app-rs/tests/github/LICENSE.md`). They are not part of the app.
+
+## App marks from Simple Icons
+
+`ui/src/apps/marks.ts` holds the outlines of well-known apps' marks from Simple Icons 13 (https://github.com/simple-icons/simple-icons),
+which are CC0. The marks themselves belong to their owners and are shown only to name the app.

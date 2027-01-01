@@ -37,7 +37,7 @@
 .sf-fold-grow { opacity: 0; transition: grid-template-rows var(--t-slow) cubic-bezier(.2, .8, .2, 1), opacity var(--t-mid) ease; }
 .sf-fold-grow.open { opacity: 1; }
 .sf-fold-in { display: flex; flex-direction: column; min-width: 0; gap: 12px; padding: 0 var(--row-inset) 12px; }
-#sd .sf-fold-in .sg:not(.hk-form-card) { border: 0; background: none; box-shadow: none; }
+#sd .sf-fold-in .sg { border: 0; background: none; box-shadow: none; }
 #sd .sf-fold-in :is(.sr, .st-sec-head) { padding-inline: 0; }
 #sd .sf-fold-in > .sf-fold { margin-inline: calc(-1 * var(--row-inset)); border-top: 1px solid var(--line); }
 #sd .sf-fold-in > .sf-fold > .sf-fold-head { padding-left: calc(var(--row-inset) + 12px); }

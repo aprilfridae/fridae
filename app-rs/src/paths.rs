@@ -832,6 +832,7 @@ pub fn app_secrets() -> Vec<PathBuf> {
     } else {
         push(private_dir());
     }
+    for p in crate::openmausbot::guard::key_files() { push(p); }
     push(crate::github::folder());
     push(rc::folder());
     push(private_dir().join("site-credentials.json"));
