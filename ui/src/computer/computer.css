@@ -6,8 +6,11 @@
 .body:has(> #computer) { grid-template-columns: minmax(0, 1fr) auto auto; }
 .body > .main { grid-column: 1; }
 .body > .board { grid-column: 3; }
-/* the chat bar's line goes on over the panel, which hangs from it */
-#computer.on::before { content: ""; position: absolute; z-index: 1; inset: -1px 0 auto; height: 1px; background: var(--fold-line); pointer-events: none; }
+/* Beside the chat, the chat bar's line goes on over the panel (lineEnd in chat/PullBar.tsx), so it lies above it. Over the chat
+   the panel has the same line itself, for the bar's own has the tab in it there. Never both: the line is translucent. */
+.cp-top { top: -1px; display: none; }
+#computer.big > .cp-top { display: block; }
+.body:has(> #computer.big) > .main > .headfold > .hf-edge { visibility: hidden; }
 .cp-in { position: absolute; inset: 0; min-width: 0; border-left: 1px solid var(--line); background: var(--bg); }
 #computer:not(.on) .cp-in { visibility: hidden; }
 #computer:not(.on) > .cp-edge, #computer.big > .cp-edge { display: none; }
@@ -15,7 +18,7 @@
 @media not all and (max-width: 1080px) {
   /* the widths are width.ts's: what the user chose, as long as 440px are left for the chat */
   .body:has(> #computer.on:not(.big)) { grid-template-columns: minmax(0, 1fr) max(320px, min(var(--cp-w), 100% - 440px)) auto; }
-  #computer.on:not(.big) { position: relative; inset: auto; grid-column: 2; width: auto; }
+  #computer.on:not(.big) { position: relative; z-index: 2; inset: auto; grid-column: 2; width: auto; }
   /* Computer.tsx: out, then everything in its new place, then in. The chat bar and its line stay. */
   .body[data-cp] > .main > :is(.scroll-frame, .dock), .body[data-cp] .cp-in { transition: opacity 180ms ease-out; }
   .body[data-cp="back"] > .main > :is(.scroll-frame, .dock) { transition-duration: 120ms; }
@@ -108,6 +111,8 @@
 @media (max-width: 1080px) {
   #computer, #computer.on { position: absolute; inset: 0; grid-column: 1 / -1; z-index: 5; width: 100%; }
   #computer { overflow-x: clip; }
+  #computer.on > .cp-top { display: block; }
+  .body:has(> #computer.on) > .main > .headfold > .hf-edge { visibility: hidden; }
   .cp-edge { display: none; }
   .cp-in { border-left: 0; transform: translateX(24px); opacity: 0; transition: transform 160ms ease-in, opacity 160ms ease-in, visibility 0s 160ms; }
   #computer.on .cp-in { transform: none; opacity: 1; transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease; }

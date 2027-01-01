@@ -286,5 +286,5 @@ export function ComputerSide() {
   }, [open, chat]);
   useLayoutEffect(() => { if (open) { const el = aside.current!.parentElement!; if (el.classList.contains("on")) el.classList.toggle("big", big); } }, [open, big]);
   useEffect(() => () => s.stop(), []);
-  return <><div class="cp-in" ref={aside} inert={!open}>{stays && <Panel key={shown || "last"} chat={shown || chat} big={big} />}</div><Edge /></>;
+  return <><div class="cp-in" ref={aside} inert={!open}>{stays && <Panel key={shown || "last"} chat={shown || chat} big={big} />}</div><svg class="hf-edge cp-top" aria-hidden="true"><path d="M0 0.5H9999" /></svg><Edge /></>;
 }
