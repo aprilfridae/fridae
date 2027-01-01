@@ -96,6 +96,12 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
     const dock = main.querySelector(":scope > .dock") as HTMLElement | null, box = dock?.querySelector<HTMLElement>(":scope > .mg-jobs ~ .composer") || dock;
     layout.current = { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height, dockTop: box ? box.getBoundingClientRect().top : main.getBoundingClientRect().bottom, ready: true };
   };
+  /* where the line ends, in its own pixels. A Bot's panel beside the chat hangs from the same line: two lines next to each other
+     are never rounded alike at 110%. */
+  const lineEnd = () => {
+    const el = me.current!, side = el.closest(".body")?.querySelector<HTMLElement>(":scope > #computer.on:not(.big)");
+    return el.offsetWidth + (side && getComputedStyle(side).position === "relative" ? side.offsetWidth + 1 : 0);
+  };
   const room = () => { if (!layout.current.ready) measureLayout(); return Math.max(120, layout.current.dockTop - (layout.current.bottom - 1) - 14); };
   const applyKid = (kid: HTMLElement | null, d: Drawer, targetW: number) => {
     if (!kid) return;
@@ -154,7 +160,7 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
     if (live.current) menu.current = !!live.current.dismiss && !live.current.noFoot;
     const f = menu.current && dw >= FOOT_W + 60 ? clamp((k - 0.6) / 0.4) * outP : 0, r = drawerRadius(dw, dh);
     const p = withFoot(dw, dh, { dx: x, k: outP }, f);
-    edge.current?.setAttribute("d", `M0 0.5H${x}L${p.line.slice(1)}H${w.toFixed(2)}`);
+    edge.current?.setAttribute("d", `M0 0.5H${x}L${p.line.slice(1)}H${lineEnd()}`);
     // Keep the frosted-glass backing box stable while animating so the GPU
     // allocates the backdrop-filter surface once instead of every frame.
     const rawBottom = Math.ceil(Math.max(0, oh + FOOT_H * f + 2));
