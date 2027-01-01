@@ -56,8 +56,8 @@ pub fn why_not() -> String {
     if !n.doing.is_empty() { format!("{} This takes a minute the first time. Try again shortly.", n.doing) } else if n.error.is_empty() { "The Bots' engine is not running.".into() } else { n.error.clone() }
 }
 /// What the page shows. `has`: false on a computer that has no Bots of its own.
-pub fn state() -> Value { let n = lock(&NOW); json!({"has": has(), "on": n.port != 0, "doing": n.doing, "error": n.error, "version": VERSION}) }
-fn tell() { agents::BUS.put("openmausbot", state()); }
+pub fn state() -> Value { let n = lock(&NOW); json!({"has": has(), "on": n.port != 0, "doing": n.doing, "error": n.error, "version": VERSION, "computers": desk::place()}) }
+pub(super) fn tell() { agents::BUS.put("openmausbot", state()); }
 fn say(doing: &'static str, error: &str) { { let mut n = lock(&NOW); (n.doing, n.error) = (doing, error.into()); } tell(); }
 
 // --------------------------------------------------------------------------------------------------------- set up

@@ -155,7 +155,9 @@ fn relist() {
         d.say();
     }
 }
-fn say_all() { agents::BUS.put("computer", json!({"computer": ""})); }
+fn say_all() { agents::BUS.put("computer", json!({"computer": ""})); super::tell(); }
+/// How it stands with the Bots' computers in all, for the settings.
+pub(super) fn place() -> Value { let p = lock(&PLACE); json!({"ready": p.ready, "doing": p.doing, "error": p.error, "most": p.most}) }
 
 // ------------------------------------------------------------------------------------------------------------ one of them
 

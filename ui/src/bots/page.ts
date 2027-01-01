@@ -10,7 +10,7 @@ import { remember, remembered } from "../saved";
 import { cell, store, type Chat } from "../store";
 
 /** How the Bots' engine stands on a computer that has it. `chief`: its chat, once it was opened. */
-export type Engine = { m: string; on: boolean; doing: string; error: string; chief: string };
+export type Engine = { m: string; on: boolean; doing: string; error: string; chief: string; version?: string; /** the Bots' own computers: `most` at once */ computers?: { ready: boolean; doing: boolean; error: string; most: number } };
 /** By computer; "" is this page's own. Only those that have it. */
 export const engines = cell<Record<string, Engine>>({});
 export const CHIEF = "Chief of Staff";
@@ -27,7 +27,7 @@ async function ask(m: string) {
   const [s, b]: any[] = await Promise.all([api(at(m, "/api/openmausbot")).catch(() => null), api(at(m, "/api/bots")).catch(() => null)]), all = { ...engines.get() };
   if (!s) return;   // (not reached: what was known stays)
   if (s.has !== true) delete all[m];
-  else { const chat = (b?.bots?.services || []).find((x: any) => x.kind === "openmausbot")?.chat; all[m] = { m, on: !!s.on, doing: String(s.doing || ""), error: String(s.error || ""), chief: chat ? withM(m, chat) : all[m]?.chief || "" }; }
+  else { const chat = (b?.bots?.services || []).find((x: any) => x.kind === "openmausbot")?.chat; all[m] = { m, on: !!s.on, doing: String(s.doing || ""), error: String(s.error || ""), version: s.version, computers: s.computers, chief: chat ? withM(m, chat) : all[m]?.chief || "" }; }
   if (JSON.stringify(all) !== JSON.stringify(engines.get())) engines.set(all);
 }
 export async function loadEngines() {

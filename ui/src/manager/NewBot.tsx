@@ -25,7 +25,9 @@ export function NewBot() {
   const [name, setName] = useState(""), [role, setRole] = useState(""), [by, setBy] = useState(""), [busy, setBusy] = useState(false), [err, setErr] = useState(""), [made, setMade] = useState(0);
   /* what is connected where the project is: that may be another computer */
   const [b, setB] = useState<Bots | null>(null), own: any = useStore("status"), ai: any = (m ? boxStatus(m) : own)?.ai || {};
-  const live = b ? b.services.filter((s) => s.ready) : [], mine = AIS.filter((id) => ai.installed?.[id]);
+  const live = b ? b.services.filter((s) => s.ready) : [], server = live.some((s) => s.kind === "openmausbot"),
+    /* (a server's own Bots run on any of them, picked under the message box) */
+    mine = server ? [] : AIS.filter((id) => ai.installed?.[id]);
   const usual = (b && (b.start || b.lead)) || (mine.includes(ai.default) ? ai.default : mine[0]) || "", pick = by || usual;
   useEffect(() => {
     if (!a.on) return;
@@ -52,7 +54,7 @@ export function NewBot() {
   };
   const enter = (e: KeyboardEvent) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); void go(); } };
   const get = (id: string) => document.getElementById(id);
-  const choices = [...live.map((s) => ({ id: s.id, name: s.name, icon: s.program ? <ProgramMark mark={s.program.mark} size={14} /> : s.kind === "grok" ? <AiLogo ai="grokbot" size={14} /> : <OtherMark kind={s.kind} size={14} /> })), ...mine.map((id) => ({ id, name: AI_NAME[id], icon: <AiLogo ai={id} size={14} /> }))];
+  const choices = [...live.map((s) => ({ id: s.id, name: s.kind === "openmausbot" ? "This server" : s.name, icon: s.program ? <ProgramMark mark={s.program.mark} size={14} /> : s.kind === "grok" ? <AiLogo ai="grokbot" size={14} /> : <OtherMark kind={s.kind} size={14} /> })), ...mine.map((id) => ({ id, name: AI_NAME[id], icon: <AiLogo ai={id} size={14} /> }))];
   const move = (e: KeyboardEvent) => {
     const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
     if (!step || !choices.length) return;
