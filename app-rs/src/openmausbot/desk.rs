@@ -19,11 +19,31 @@ const AT_IT: Duration = secs(8);
 /// The user's hand is off by itself when nothing was pressed for this long. (A page that is gone loses it within a minute.)
 const HAND_IDLE: Duration = secs(300);
 const FRAME_MOST: usize = 4 * 1024 * 1024;
+/// Pictures a second while the screen moves, at most, and how good they are (as libjpeg counts it).
+const FPS: u32 = 30;
+const QUALITY: u32 = 83;
+/// A picture that was given to a view this long ago and that it still does not name has not reached it.
+const LOST: Duration = secs(1);
+/// Views whose last picture is remembered.
+const VIEWS: usize = 32;
 const PREFIX: &str = "openmausbot-computer-";
 const OFF: &str = "The computer is off.";
 
 #[derive(Default)]
-struct Picture { n: u64, jpeg: Arc<Vec<u8>>, on: bool, asked: Option<Instant> }
+struct Picture { /// when it was taken (ms), always more than the one before, also after a new start
+    n: u64, jpeg: Arc<Vec<u8>>, on: bool, asked: Option<Instant>, /// the last one that each view was given
+    given: HashMap<String, (u64, Instant)> }
+impl Picture {
+    fn put(&mut self, jpeg: Vec<u8>) { (self.n, self.jpeg) = (crate::paired::now_ms().max(self.n + 1), Arc::new(jpeg)); }
+    /// Whether this view has not had it. `after`: the last one that reached it. `more`: another call of the same view is still
+    /// out, so what that one was given just now counts too, and no two calls bring the same picture.
+    fn fresh(&self, viewer: &str, after: u64, more: bool) -> bool { self.n != 0 && self.n != after && !(more && self.given.get(viewer).is_some_and(|(g, at)| *g >= self.n && at.elapsed() < LOST)) }
+    fn give(&mut self, viewer: &str) -> (u64, Arc<Vec<u8>>) {
+        if self.given.len() >= VIEWS && !self.given.contains_key(viewer) { self.given.clear(); }
+        self.given.insert(viewer.into(), (self.n, Instant::now()));
+        (self.n, self.jpeg.clone())
+    }
+}
 struct Person { viewer: String, lease: String, last: Instant, told: Instant }
 
 struct Desk {
@@ -184,7 +204,7 @@ impl Desk {
     fn went_off(&self) {
         *lock(&self.person) = None;
         self.let_go();
-        { let mut p = lock(&self.picture.0); (p.n, p.jpeg, p.asked) = (0, Default::default(), None); }
+        { let mut p = lock(&self.picture.0); (p.n, p.jpeg, p.asked) = (0, Default::default(), None); p.given.clear(); }
         self.picture.1.notify_all();
         let bot = self.bot.clone();
         thread::spawn(move || talk::let_go_of_computers(Some(&bot)));
@@ -255,15 +275,14 @@ impl Desk {
 
     // ---- its screen
 
-    /// The newest picture after number `after`, waited for up to `wait`. None: nothing changed.
-    fn picture(self: &Arc<Self>, after: u64, wait: Duration) -> Option<(u64, Arc<Vec<u8>>)> {
+    /// The newest picture that this view has not had (`Picture::fresh`), waited for up to `wait`. None: nothing changed.
+    fn picture(self: &Arc<Self>, viewer: &str, after: u64, more: bool, wait: Duration) -> Option<(u64, Arc<Vec<u8>>)> {
         let (state, news) = &*self.picture;
         let end = Instant::now() + wait;
         let mut p = lock(state);
         p.asked = Some(Instant::now());
         loop {
-            // (a number from before the program started again is no newer than any)
-            if p.n != 0 && p.n != after { if !p.on { p.on = true; self.film(); } return Some((p.n, p.jpeg.clone())); }
+            if p.fresh(viewer, after, more) { if !p.on { p.on = true; self.film(); } return Some(p.give(viewer)); }
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() || !self.on.get() { return None; }
             // (also when the one before was just ending)
@@ -276,8 +295,11 @@ impl Desk {
         let d = self.clone();
         thread::spawn(move || {
             let (w, h) = *lock(&d.size);
-            let how = format!("exec -a fridae-screen ffmpeg -loglevel error -nostdin -f x11grab -framerate 12 -video_size {w}x{h} -draw_mouse 1 -i :1 -vf mpdecimate=max=0:hi=64:lo=32:frac=0 -vsync passthrough -threads 1 -c:v mjpeg -q:v 5 -flush_packets 1 -f mjpeg -");
-            let child = program().args(["exec", "--user", "cua", &d.name, "bash", "-c", &how]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).start();
+            // (first what a fridae that is gone left there: on a still screen it would go on for good. Should the helper not run
+            // there, ffmpeg does it, slower.)
+            let how = format!("pkill -f '^fridae-screen'; python3 -I -c \"$0\" {FPS} {QUALITY} || exec -a fridae-screen ffmpeg -loglevel error -nostdin -f x11grab -framerate 12 -video_size {w}x{h} -draw_mouse 1 -i :1 -vf mpdecimate=max=0:hi=64:lo=32:frac=0 -vsync vfr -threads 1 -c:v mjpeg -q:v 5 -flush_packets 1 -f mjpeg -");
+            // (its stdin is held open for as long as this runs: the helper ends with it)
+            let child = program().args(["exec", "--interactive", "--user", "cua", "--env", "DISPLAY=:1", &d.name, "bash", "-c", &how, include_str!("inside/eyes.py")]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).start();
             if let Ok(mut child) = child {
                 let out = child.stdout.take();
                 let child = Arc::new(Mutex::new(child));
@@ -293,7 +315,7 @@ impl Desk {
                         buf.extend_from_slice(&chunk[..n]);
                         if let Some(one) = cut_pictures(&mut buf) {
                             let mut p = lock(&d.picture.0);
-                            (p.n, p.jpeg) = (p.n + 1, Arc::new(one));
+                            p.put(one);
                             d.picture.1.notify_all();
                         }
                         if buf.len() > FRAME_MOST { buf.clear(); }
@@ -302,7 +324,7 @@ impl Desk {
                 let _ = end.join();
                 let _ = lock(&child).wait();
             }
-            // (the program inside only ends when it next has something to say)
+            // (ffmpeg only ends when it next has something to say)
             if d.on.get() { let _ = run(&["exec", "--user", "cua", &d.name, "pkill", "-f", "^fridae-screen"], secs(10)); sleep(millis(500)); }
             lock(&d.picture.0).on = false;
         });
@@ -443,16 +465,33 @@ pub fn api_get(chat: &str, viewer: &str) -> Value {
     if let Some(d) = shown_for(chat) { d.beat(viewer); }
     stands(chat, viewer)
 }
-/// GET /api/computer/frame?chat=&viewer=&after=: the screen once it differs from picture `after`, or nothing after a while.
+/// GET /api/computer/frame?chat=&viewer=&after=[&more=1]: the screen once it differs from picture `after`, or nothing after a while.
+fn next_frame(chat: &str, viewer: &str, after: u64, more: bool) -> (Value, Option<Arc<Vec<u8>>>) {
+    let Some(d) = shown_for(chat) else { return (err_json(NONE), None) };
+    d.beat(viewer);
+    let got = if d.on.get() { d.picture(viewer, after, more, secs(8)) } else { None };
+    let mut out = d.state(viewer);
+    let Some((n, jpeg)) = got else { return (out, None) };
+    out["n"] = json!(n);
+    (out, Some(jpeg))
+}
+/// As JSON, for a page from before there was the other way.
 pub fn api_frame(chat: &str, viewer: &str, after: u64) -> Value {
     use base64::Engine;
-    let Some(d) = shown_for(chat) else { return err_json(NONE) };
-    d.beat(viewer);
-    let got = if d.on.get() { d.picture(after, secs(8)) } else { None };
-    let mut out = d.state(viewer);
-    if let Some((n, jpeg)) = got { (out["n"], out["jpeg"]) = (json!(n), json!(base64::engine::general_purpose::STANDARD.encode(&*jpeg))); }
+    let (mut out, jpeg) = next_frame(chat, viewer, after, false);
+    if let Some(jpeg) = jpeg { out["jpeg"] = json!(base64::engine::general_purpose::STANDARD.encode(&*jpeg)); }
     out
 }
+/// With `raw=1`: how long the JSON is (4 bytes, the largest first), the JSON, and the picture as it is.
+pub fn api_frame_raw(chat: &str, viewer: &str, after: u64, more: bool) -> Vec<u8> {
+    let (out, jpeg) = next_frame(chat, viewer, after, more);
+    framed(&out, jpeg.as_deref().map_or(&[], |j| j))
+}
+fn framed(said: &Value, jpeg: &[u8]) -> Vec<u8> {
+    let said = said.to_string();
+    [&(said.len() as u32).to_be_bytes()[..], said.as_bytes(), jpeg].concat()
+}
+
 /// POST /api/computer {chat, viewer, action: start | stop | take | give | input | allow | never}
 pub fn api_post(body: &Value) -> Value {
     let (chat, viewer) = (body.text("chat"), body.text("viewer"));

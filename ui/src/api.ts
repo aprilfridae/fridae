@@ -45,6 +45,22 @@ export async function api(path: string, body?: unknown): Promise<any> {
   return back(to.m, to.rest, j);
 }
 
+/** An answer that is bytes, from the computer that the address is about; an error of it is JSON as everywhere. `slow`: how long
+    its body took after its first byte (ms). */
+export async function apiBytes(path: string): Promise<{ type: string; bytes: ArrayBuffer; slow: number }> {
+  const to = route(path);
+  let r: Response | null = null, j: any = null;
+  try {
+    r = await fetch(to.url, { headers: baseHeaders({}), cache: "no-store" });
+    const began = performance.now(), bytes = await r.arrayBuffer(), type = (r.headers.get("Content-Type") || "").split(";")[0];
+    if (type === "application/json") { try { j = JSON.parse(new TextDecoder().decode(bytes)); } catch {} }
+    if (!r.ok) { authReload(r.status, j); throw new Error(j?.error || `HTTP ${r.status}`); }
+    return { type, bytes, slow: performance.now() - began };
+  } finally {
+    if (to.m && r && !(r.status === 401 && j?.web_auth_required)) markReply(to.m, r.status, j);
+  }
+}
+
 export async function apiRaw(
   path: string,
   blob: Blob,
