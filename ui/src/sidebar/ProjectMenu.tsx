@@ -227,7 +227,7 @@ export function ProjectMenu() {
     body = path !== "" && (
       <>
         {item("New chat", () => { closeSidebarTray(); host.newChat(path); })}
-        {(managerOf(path) || (!machineOf(path) && canBots(bots.get()))) && item(managerOf(path) ? "Open its lead" : "Add a project lead", () => { closeSidebarTray(); void openManager(path); })}
+        {(managerOf(path) || (!machineOf(path) && canBots(bots.get()))) && item(managerOf(path) ? "Open its Bot" : "Give it a Bot", () => { closeSidebarTray(); void openManager(path); })}
         <hr />
         {item("Rename", () => renameProject(path))}
         {item("Change icon…", () => openProject({ path, pickIcon: true }))}

@@ -1,22 +1,15 @@
-/* A Bot's panel, beside its chat: its computer live, its crew, what it does by the clock and where it is signed in; for the master
-   Bot, the screens of all the others. The picture is the Bot's whole screen; with "Take control" the mouse and the keyboard are
-   the user's there until they hand them back. */
+/* The live view of a Bot's computer, beside its chat. The picture is the Bot's whole screen; with "Take control" the mouse and
+   the keyboard are the user's there until they hand them back. */
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { H } from "../chat/host";
 import { useTick } from "../chat/chatStore";
 import { CardFold } from "../chat/CardFold";
 import { useStore } from "../store";
-import { botsPage, isMaster, master } from "../bots/page";
-import { Crew, Wall } from "../bots/Wall";
-import "../bots/bots.css";
-import { dueLine, dueOf, due, managerByChat, managers, managersOf, type Manager } from "../manager/model";
-import { newBot } from "../manager/NewBot";
-import { remember, remembered } from "../saved";
 import { Check, stroke, X } from "../ui/icons";
 import { halt, quiet, still } from "../util";
 import { signInAsk } from "./ask";
-import { Care, SignedIn } from "./Care";
-import { act, closeView, frame, hands, keyMove, look, lookAgain, openView, placeOf, view, type Look, type Move } from "./state";
+import { Care } from "./Care";
+import { act, closeView, frame, hands, keyMove, look, lookAgain, placeOf, view, type Look, type Move } from "./state";
 import "./computer.css";
 
 const Grow = stroke(14, 14, 1.4, "M8.5 2H12v3.5M12 2 8 6M5.5 12H2V8.5M2 12l4-4");
@@ -119,10 +112,9 @@ function TypeLine({ chat, say }: { chat: string; say: (why: string) => void }) {
   );
 }
 
-/** The computer itself: how it stands, its screen, and what the user can do there, as one thing. */
-function Machine({ chat, l }: { chat: string; l: Look }) {
+function Panel({ chat }: { chat: string }) {
   useTick();
-  const v = view.use(), [err, setErr] = useState(""), [busy, setBusy] = useState(""), [typing, setTyping] = useState(false);
+  const l = look.use(), v = view.use(), [err, setErr] = useState(""), [busy, setBusy] = useState(""), [typing, setTyping] = useState(false);
   const mine = l.by === "you", ask = signInAsk(H.agents.get(chat));
   useEffect(() => { if (!mine) setTyping(false); else setErr(""); }, [mine]);
   const run = async (what: "start" | "take" | "give") => {
@@ -134,97 +126,50 @@ function Machine({ chat, l }: { chat: string; l: Look }) {
   };
   const done = async () => { const r = await quiet("/api/app-card", { agent: ask!.chat, card: ask!.card, answer: "allow" }); if (!r?.ok) setErr("That didn't reach the app. Try again."); };
   return (
-    <section class={"cp-box" + (l.on ? " on" : "") + (mine ? " mine" : "")} aria-label={`${l.bot}'s computer`}>
-      <header class="cp-bar">
-        <span class={"cp-by by-" + (l.on ? l.by || "free" : "off")} role="status">{l.on ? wordOf(l) : l.preparing ? "Its computer is being set up. This happens once and takes a few minutes." : "Its computer is off, and turns on when it needs it"}</span>
-        {!l.on && !l.preparing && <button type="button" class="cp-go" disabled={!!busy} onClick={() => void run("start")}>{busy === "start" ? "Turning on…" : "Turn on"}</button>}
-        {l.on && !mine && <button type="button" class="cp-go" disabled={!!busy} onClick={() => void run("take")}>{Hand}{busy === "take" ? `Waiting for ${l.bot}…` : "Take control"}</button>}
+    <section class="cp" aria-label={`${l.bot}'s computer`} onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) { halt(e); closeView(); document.getElementById("chat-computer")?.focus(); } }}>
+      <header class="cp-head">
+        <div class="cp-name"><b>{l.bot}'s computer</b><span class={"cp-by by-" + (l.on ? l.by || "free" : "off")} role="status">{wordOf(l)}</span></div>
         <Care chat={chat} l={l} say={setErr} />
-        {l.on && <button type="button" class="icon cp-big" aria-label={v.big ? "Make it smaller" : "Make it bigger"} title={v.big ? "Beside the chat" : "Over the whole window"} onClick={() => view.set({ ...v, big: !v.big })}>{v.big ? Shrink : Grow}</button>}
+        <button type="button" class="icon cp-big" aria-label={v.big ? "Make it smaller" : "Make it bigger"} title={v.big ? "Beside the chat" : "Over the whole window"} onClick={() => view.set({ ...v, big: !v.big })}>{v.big ? Shrink : Grow}</button>
+        <button type="button" class="icon" aria-label="Close" title="Close (Esc)" onClick={closeView}>{X}</button>
       </header>
       {ask && <div class="cp-ask" role="note"><p><b>{ask.title}</b> {ask.text}</p><button type="button" class="pill main" onClick={() => void done()}>{Check}I'm done</button></div>}
-      <div class="cp-open" inert={!l.on}><div>
+      <div class="cp-stage">
         <Screen chat={chat} l={l} say={setErr} />
-        <CardFold face={typing && mine ? "type" : "none"}>{typing && mine ? <TypeLine chat={chat} say={setErr} /> : <span />}</CardFold>
-        <CardFold face={mine ? "mine" : "none"}>{mine ? <footer class="cp-foot">
-          <p>{l.bot} waits until you hand it back.</p>
-          <button type="button" class={"pill" + (typing ? " on" : "")} aria-pressed={typing} onClick={() => setTyping(!typing)}>{Keys}Type a line</button>
-          <button type="button" class="pill main" disabled={!!busy} onClick={() => void run("give")}>Hand back</button>
-        </footer> : <span />}</CardFold>
-      </div></div>
-      {err && <p class="cp-err" role="alert">{err}</p>}
-    </section>
-  );
-}
-
-const DUE = { ran: "Ran", failed: "Did not work", running: "Running", next: "", off: "" } as const;
-function ComingUp({ m }: { m: Manager }) {
-  const all = managers.use(), clock = due.use(), now = Date.now() / 1000;
-  const list = dueOf(m, clock, Object.values(all).filter((x) => x.id && !x.twin).map((x) => x.chat)).map((d) => ({ d, l: dueLine(d, now) })).sort((a, b) => a.l.at - b.l.at);
-  if (!list.length) return null;
-  return (
-    <section aria-label="Coming up">
-      <h3>Coming up</h3>
-      <ul class="cp-list">{list.slice(0, 8).map(({ d, l }) => <li key={d.id} class={l.state === "failed" ? "bad" : ""} title={d.when}><b>{d.name}</b>{DUE[l.state] && <small>{DUE[l.state]}</small>}<time>{l.time}</time></li>)}</ul>
-    </section>
-  );
-}
-
-function Panel({ chat }: { chat: string }) {
-  const l = look.use(), v = view.use(), all = managers.use(), top = isMaster(chat), m = managerByChat(all, chat);
-  master.use();
-  const crew = m && !m.id ? managersOf(all, m.project).filter((x) => x.id && !x.twin) : [], name = top ? "Your Bots" : m?.name || l.bot;
-  const has = l.has && l.chat === chat;
-  return (
-    <section class={"cp" + (v.big && l.on ? " full" : "")} aria-label={top ? name : name + "'s panel"} onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) { halt(e); shut(); document.getElementById("chat-computer")?.focus(); } }}>
-      <header class="cp-head">
-        <b>{name}</b>{m?.role && <span title={m.role}>{m.role}</span>}
-        <button type="button" class="icon" aria-label="Close" title="Close (Esc)" onClick={shut}>{X}</button>
-      </header>
-      <div class="cp-all">
-        {top && <Wall />}
-        {has && top && <h3>The master Bot's own computer</h3>}
-        {has && <Machine chat={chat} l={l} />}
-        {m && !m.id && <section aria-label="Crew">
-          <h3>Crew{crew.length > 0 && <button type="button" class="linkish" onClick={() => newBot(m.project)}>Add a Bot</button>}</h3>
-          {crew.length ? <Crew crew={crew} /> : <p class="cp-say">{name} works alone. <button type="button" class="linkish" onClick={() => newBot(m.project)}>Add a Bot to its crew</button> for work it should hand on.</p>}
-        </section>}
-        {m && <ComingUp m={m} />}
-        {has && <SignedIn chat={chat} l={l} />}
+        {!l.on && (
+          <div class="cp-off">
+            {l.preparing ? <><b>Being set up on your server</b><p>This happens once and takes a few minutes.</p></>
+              : <><b>It's off</b><p>It turns on when {l.bot} needs it. Its sign-ins are kept.</p><button type="button" class="pill main" disabled={!!busy} onClick={() => void run("start")}>{busy === "start" ? "Turning on…" : "Turn it on"}</button></>}
+          </div>
+        )}
       </div>
+      <CardFold face={typing && mine ? "type" : "none"}>{typing && mine ? <TypeLine chat={chat} say={setErr} /> : <span />}</CardFold>
+      <footer class="cp-foot">
+        {l.on && (mine
+          ? <button type="button" class="pill main" disabled={!!busy} onClick={() => void run("give")}>Hand back</button>
+          : <button type="button" class="pill main" disabled={!!busy} onClick={() => void run("take")}>{Hand}{busy === "take" ? `Waiting for ${l.bot}…` : "Take control"}</button>)}
+        {mine && <button type="button" class={"pill" + (typing ? " on" : "")} aria-pressed={typing} onClick={() => setTyping(!typing)}>{Keys}Type a line</button>}
+        <p role={err ? "alert" : undefined} class={err ? "bad" : ""}>{err || (mine ? `${l.bot} waits until you hand it back.` : "")}</p>
+      </footer>
     </section>
   );
 }
-
-const leadsCrew = (all: Record<string, Manager>, chat: string) => { const m = managerByChat(all, chat); return !!m && !m.id && managersOf(all, m.project).some((x) => x.id && !x.twin); };
-/* On the Bots page the panel comes by itself, until the user shuts it. */
-const SHUT = "bots-panel";
-const roomFor = () => document.body.offsetWidth >= 1180;
-function shut() { closeView(); if (botsPage.get()) remember(SHUT, "shut"); }
-export function flipPanel(chat: string) { if (view.get().chat === chat) shut(); else { remember(SHUT, ""); openView(chat); } }
 
 /** Beside the chat where there is room, over it where there is none. */
 export function ComputerSide() {
-  const v = view.use(), l = look.use(), nav = useStore("nav"), aside = useRef<HTMLDivElement>(null), all = managers.use(), page = botsPage.use();
-  master.use();
-  const chat = nav.view === "chat" ? nav.chat || "" : "", bot = !!chat && (isMaster(chat) || !!managerByChat(all, chat));
-  const open = !!chat && v.chat === chat && (bot || (l.has && l.chat === chat));
-  /* it comes by itself when it has something to show, so also when the Bot turns its computer on */
-  const worth = bot && (isMaster(chat) || (l.on && l.chat === chat) || leadsCrew(all, chat));
+  const v = view.use(), l = look.use(), nav = useStore("nav"), aside = useRef<HTMLDivElement>(null);
+  const chat = nav.view === "chat" ? nav.chat || "" : "", open = !!chat && v.chat === chat && l.has && l.chat === chat;
   const [stays, setStays] = useState(open);
   useEffect(() => { void lookAgain(chat); }, [chat]);
-  useEffect(() => {
-    if (v.chat && v.chat !== chat) closeView();
-  }, [chat]);
-  useEffect(() => { if (page && worth && roomFor() && remembered(SHUT) !== "shut") openView(chat); }, [chat, page, worth]);
+  useEffect(() => { if (v.chat && v.chat !== chat) closeView(); }, [chat]);
   if (open && !stays) setStays(true);
   useLayoutEffect(() => {
     const el = aside.current?.parentElement;
     el?.classList.toggle("on", open);
-    el?.classList.toggle("big", open && v.big && l.on);
+    el?.classList.toggle("big", open && v.big);
     if (open || !stays) return;
     const t = setTimeout(() => setStays(false), still() ? 0 : 180);
     return () => clearTimeout(t);
-  }, [open, v.big, l.on, stays]);
-  return <div class="cp-in" ref={aside} inert={!open}>{stays && <Panel key={v.chat || "last"} chat={v.chat || chat || l.chat} />}</div>;
+  }, [open, v.big, stays]);
+  return <div class="cp-in" ref={aside} inert={!open}>{stays && <Panel key={v.chat || "last"} chat={v.chat || l.chat} />}</div>;
 }

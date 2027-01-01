@@ -17,7 +17,6 @@ import {acceptPlugins,installs} from "../settings/catalog";
 import { doingOf } from "../chat/doing";
 import { startTreeDraft, wantsTree, workspaceFor } from "../chat/treePref";
 import { quiet } from "../util";
-import { came, isMaster } from "../bots/page";
 import { remember } from "../saved";
 
 export const chatPoke = () => fridaeApp().chat.poke();
@@ -83,7 +82,6 @@ export function paintSideSoon() {
 }
 
 export function savePlace() {
-  if (isMaster(app.current)) return;   // (it is in no project: the place stays the one the user came from)
   if (app.curProj !== null) {
     app.homeProj = app.curProj;
     if (!isPage(app.view)) app.lastTab[app.curProj] = app.view;
@@ -107,15 +105,13 @@ export function select(id: string) {
   app.current = id; app.draftOn = false;
   const key = p.project || isHelper(p) ? projKey(p) : (app.wantProj[id] ?? homeOf(id));
   if (app.curProj !== key) app.curProj = key;
-  if (!isHelper(p) && !p.persistent) app.lastChat[key] = id;
+  if (!isHelper(p)) app.lastChat[key] = id;
   if (isPage(app.view)) app.view = "chat";
-  came(id);
   savePlace(); paintView(); sideToStore(); paintProject(); swarmFocus(p);
   fridaeApp().chat.front(app.view === "chat");
 }
 
 export function showDraft(key: string) {
-  came("");
   clearDraftTarget();
   startTreeDraft();
   fridaeApp().chat.closeBtw();
@@ -149,7 +145,6 @@ function setViewNow(v: string) {
   if (app.curProj === null && !isPage(v)) { showProject(app.homeProj ?? projList()[0]?.path ?? "", v); return; }
   if (v === "promos" && !canShowShorts()) v = "chat";
   app.view = v;
-  if (isPage(v)) came("");
   savePlace(); paintView(); sideToStore(); paintBoard();
   const f = fridaeApp();
   if (v !== "chat") { f.chat.closeBtw(); closeWindows(true); }

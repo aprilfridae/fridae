@@ -37,8 +37,8 @@ export function ProjectManager({ project }: { project: string }) {
   const lives = m && lists ? lists.services.find((s) => s.id === m.by)?.name || "" : "", more = managersOf(all, project).filter((x) => x.id);
   const about = making ? `It is being made${lives ? " on " + lives : ""}.`
     : m && m.bot?.state === "failed" ? m.bot.error || "It could not be made. Write to it to try again."
-    : far ? `This project's lead, for all your computers. It lives on ${nameOf(machineOf(m!.project))}.`
-    : `${m ? "This project's lead" : "A lead is a Bot that runs this project for you"}. You tell it what you need; it runs the chats and routines here${lives && !m?.there ? `, and ${lives} does what needs a browser or your accounts` : ""}.`;
+    : far ? `This project's Bot, for all your computers. It lives on ${nameOf(machineOf(m!.project))}.`
+    : `This project's Bot. You tell it what you need; it runs the chats and routines here${lives && !m?.there ? `, and ${lives} does what needs a browser or your accounts` : ""}.`;
   return (
     <div class="ps-settings"><div class="pmg-block" id="pd-manager-part">
       <div class="ps-line">
@@ -47,7 +47,7 @@ export function ProjectManager({ project }: { project: string }) {
         {m ? <>
           <button type="button" class="pd-btn sm" id="pd-manager-open" onClick={() => { closeProject(); void openManager(project); }}>Open</button>
           <button type="button" class="pd-btn sm" onClick={() => askDeleteChat(m.chat)}>Delete…</button>
-        </> : <button type="button" class="pd-btn sm" id="pd-manager" disabled={busy || ready === undefined} onClick={() => void change({ action: "on" })}>Add a lead</button>}
+        </> : <button type="button" class="pd-btn sm" id="pd-manager" disabled={busy || ready === undefined} onClick={() => void change({ action: "on" })}>Give it a Bot</button>}
       </div>
       {more.map((x) => <div class="ps-line pmg-more" key={x.key}>
         <BotFaceOf m={x} size={28} />
@@ -55,7 +55,7 @@ export function ProjectManager({ project }: { project: string }) {
         <button type="button" class="pd-btn sm" onClick={() => { closeProject(); void openManager(x.key); }}>Open</button>
         <button type="button" class="pd-btn sm" disabled={busy} title="It leaves the project. Its chat stays in your history, and it stays where it lives until you delete it there." onClick={() => void askManager(x.key, { action: "remove" })}>Remove</button>
       </div>)}
-      <div class="ps-line pmg-plus"><button type="button" class="pd-btn sm" id="pd-manager-more" onClick={() => newBot(m?.project || project)}>{Plus}<span>{m ? "Add a Bot to its crew" : "Another Bot"}</span></button></div>
+      <div class="ps-line pmg-plus"><button type="button" class="pd-btn sm" id="pd-manager-more" onClick={() => newBot(m?.project || project)}>{Plus}<span>Another Bot</span></button></div>
       {error && <p class="pmg-said bad" role="alert">{error}</p>}
     </div></div>
   );

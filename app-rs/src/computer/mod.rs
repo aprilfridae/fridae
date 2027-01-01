@@ -86,7 +86,6 @@ pub(crate) fn owner(chat: &str) -> Option<String> {
     } else if !matches!(agents::get(chat)?.ai().as_str(), "claude" | "chatgpt" | "gemini" | "opencode") {
         return None;
     }
-    if crate::master::is(chat) { return Some("master/".into()); }
     let bot = |seat: String| Some(format!("bot/{seat}"));
     if let Some(m) = manager::of_chat(chat) { return bot(m.seat()); }
     if let Some(seat) = manager::leader_of(chat) { return bot(seat); }
@@ -119,7 +118,7 @@ pub(crate) fn forget(key: &str) {
 /// What a Bot is told of it, with its other instructions.
 pub(crate) fn told(chat: &str) -> String {
     if owner(chat).is_none() { return String::new(); }
-    let leads = manager::lock::locked(chat) && !crate::master::is(chat);
+    let leads = manager::lock::locked(chat);
     include_str!("../text/computer.txt").replace("{who}", if leads { "You have a computer of your own on this server, and so have your jobs: it is the same one, used by one chat at a time. What needs only a website you do there yourself, at once; it is not project work and needs no job." } else { "You have a computer of your own on this server." })
 }
 
@@ -213,7 +212,6 @@ fn name_of(key: &str) -> String {
         "bot" => manager::of_project(id).map(|m| m.bot.name).unwrap_or_default(),
         "agent" => crate::server_agents::list().into_iter().find(|a| a.id == id).map(|a| a.name).unwrap_or_default(),
         "installed" => bots::name_of(id),
-        "master" => "Master Bot".into(),
         _ => String::new(),
     };
     Some(name).nonempty().unwrap_or_else(|| "The Bot".into())
@@ -230,31 +228,6 @@ pub(crate) fn api_get(chat: &str, viewer: &str) -> Value {
     // (one that was on when fridae itself started again)
     if !c.on.get() && c.machine.running() { c.on.set(true); }
     c.state(viewer)
-}
-
-/// GET /api/computer/all: how the computers of the master Bot and every project's Bots stand, for the Bots page.
-pub(crate) fn api_all() -> Value {
-    let chats = manager::all().into_iter().map(|m| m.chat).chain([crate::master::chat_id()]);
-    let on: Vec<String> = if server() { machine::all_on().into_iter().map(|m| m.name).collect() } else { Vec::new() };
-    json!({"ok": true, "all": chats.filter(|c| !c.is_empty()).filter_map(|chat| {
-        let c = of(&owner(&chat)?);
-        if !c.on.get() && on.contains(&c.machine.name) { c.on.set(true); }
-        let mut s = c.state("");
-        s["chat"] = json!(chat);
-        Some(s)
-    }).collect::<Vec<_>>()})
-}
-
-/// GET /api/computer/still?chat=: one small picture of its screen, about now. It keeps no computer on.
-pub(crate) fn api_still(chat: &str) -> Value {
-    use base64::Engine;
-    let Some(key) = owner(chat) else { return err_json(NONE) };
-    let c = of(&key);
-    if !c.on.get() { return json!({"ok": true, "on": false}); }
-    match c.screen.glance() {
-        Ok(jpeg) => json!({"ok": true, "on": true, "jpeg": base64::engine::general_purpose::STANDARD.encode(&*jpeg)}),
-        Err(e) => { if !c.machine.running() { c.close(); } err_json(e) }
-    }
 }
 
 /// GET /api/computer/frame?chat=&viewer=&after=: the screen once it differs from picture `after`, or nothing after a while.

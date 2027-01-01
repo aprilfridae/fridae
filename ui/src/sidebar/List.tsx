@@ -19,7 +19,7 @@ import { halt, listen, noSlash } from "../util";
 
 const navNow = () => store.get().nav;
 
-export function drawRow(r: Row): any {
+function draw(r: Row): any {
   switch (r.t) {
     case "due": return <DueRowView key={r.key} {...r} />;
     case "card": return <ThreadCardRowView key={r.key} {...r} />;
@@ -27,7 +27,7 @@ export function drawRow(r: Row): any {
     case "more": return <MoreRowView key={r.key} {...r} />;
     case "sec": return <SecRowView key={r.key} {...r} />;
     case "few": return <FewRowView key={r.key} {...r} />;
-    case "box": return <div key={r.key} class={r.cls} id={r.domId || undefined} role="group" aria-label={r.label} inert={r.inert}><div class="s-in">{r.rows.map(drawRow)}</div></div>;
+    case "box": return <div key={r.key} class={r.cls} id={r.domId || undefined} role="group" aria-label={r.label} inert={r.inert}><div class="s-in">{r.rows.map(draw)}</div></div>;
   }
 }
 
@@ -134,7 +134,7 @@ export function List() {
   return (
     <nav class="side-list" id="proj-list" ref={list} onKeyDown={keys} onContextMenu={context} onScroll={() => closeMenu(false)} onFocusIn={focused}>
       <div class="slide-hi side-hi" ref={pill} aria-hidden="true" />
-      {rows.length > 0 ? rows.map(drawRow) : (
+      {rows.length > 0 ? rows.map(draw) : (
         <div class="t3-empty">
           {trimmedQ ? <p class="t3-empty-msg">No chats match &ldquo;{trimmedQ}&rdquo;</p>
             : !projects.length ? (

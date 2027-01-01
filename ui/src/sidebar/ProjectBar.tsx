@@ -384,7 +384,7 @@ export function ProjectBar() {
           </button>
           {(managerOf(path) || (!machineOf(path) && canBots(bots.get()))) && (
             <button type="button" class="pa-act" onClick={() => { closeSidebarTray(); void openManager(path); }}>
-              {ManagerIcon}<span>{managerOf(path) ? "Open its lead" : "Add a project lead"}</span>
+              {ManagerIcon}<span>{managerOf(path) ? "Open its Bot" : "Give it a Bot"}</span>
             </button>
           )}
         </div>

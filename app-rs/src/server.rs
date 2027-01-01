@@ -599,10 +599,7 @@ fn view(path: &str, url: &str) -> Option<Value> {
             "refresh": rc::query_param(url, "refresh").as_deref() == Some("1"),
         })),
         "/api/manager" => crate::manager::api_get(),
-        "/api/master" => crate::master::api_get(),
         "/api/computer" => crate::computer::api_get(&qp(url, "chat"), &qp(url, "viewer")),
-        "/api/computer/all" => crate::computer::api_all(),
-        "/api/computer/still" => crate::computer::api_still(&qp(url, "chat")),
         "/api/computer/sites" => crate::computer::api_sites(&qp(url, "chat")),
         "/api/computer/frame" => crate::computer::api_frame(&qp(url, "chat"), &qp(url, "viewer"), number(url, "after").unwrap_or(0)),
         "/api/bots" => crate::bots::api_get(),
@@ -1159,7 +1156,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         p if p.starts_with("/api/github/") => crate::github::post(p, body),
         "/api/rename" => {
             if target.as_ref().is_some_and(|a| agents::is_protected_standing_chat(&a.id)) {
-                err_json("The master Bot keeps its name.")
+                err_json("Director's standing chat cannot be renamed.")
             } else {
                 ok_if(target.as_ref().is_some_and(|a| a.rename(&text_of("name"))))
             }
@@ -1206,7 +1203,6 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/run-once" => ok_if(false),
         "/api/pulls" => crate::pulls::api(body),
         "/api/manager" => crate::manager::api_post(body),
-        "/api/master" => crate::master::api_post(body),
         "/api/bots" => crate::bots::api_post(body),
         "/api/computer" => crate::computer::api_post(body),
         "/api/git" => projects::git(&text_of("path"), &text_of("action"), body),
@@ -1362,7 +1358,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/remove" => {
             if let Some(a) = target {
                 if agents::is_protected_standing_chat(&a.id) {
-                    return Some(err_json("The master Bot stays. Its chat can't be deleted."));
+                    return Some(err_json("Director's permanent conversation stays open. Use Clear conversation to reset it."));
                 }
                 agents::remove_agent(&a.id);
             }
@@ -2000,8 +1996,6 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/shorts/login"
             | "/api/console/logs"
             | "/api/computer"
-            | "/api/computer/all"
-            | "/api/computer/still"
             | "/api/computer/frame"
             | "/api/computer/sites"
             | "/shorts/callback"

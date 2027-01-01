@@ -24,7 +24,6 @@ export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "revie
   /** chats with an unsent message (chat/draftMarks.ts) */ drafts?: ReadonlySet<string>;
   /** the projects' managers, by project (manager/model.ts) */ managers?: Record<string, Manager>; /** what they have running by the clock */ due?: Record<string, Due[]>;
   /** the chats of the user's bots themselves (settings/bots.ts) */ homes?: ReadonlySet<string>; /** whether there may be Bots here at all */ bots?: boolean;
-  /** the Bots' own rows and nothing else, for the Bots page */ only?: "bots";
 };
 
 export const isChat = (p: Chat) => !p.helper && !p.persistent && !p.agentOwner;
@@ -318,7 +317,6 @@ export function rowsOf(s: Slice): Row[] {
      those that need the user come first, then those at work. */
   const load = (x: CardItem) => { const m = runs.get(x.id), n = m && countJobs(m, chats); return n ? (n.needs ? 2 : 0) + (n.working ? 1 : 0) : 0; };
   const later = (x: CardItem) => +!!runs.get(x.id)?.id;
-  if (s.only) return leads.flatMap((x) => cardRows(x, "active"));
   let first = true;
   if (leads.length || (s.bots && activeScope !== ALL_PROJECTS)) {
     leads.sort(activeScope === ALL_PROJECTS ? (a, b) => load(b) - load(a) || byTime(a, b) : (a, b) => later(a) - later(b) || byTime(a, b));

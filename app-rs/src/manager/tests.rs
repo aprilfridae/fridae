@@ -32,25 +32,6 @@ impl Drop for Rig {
 }
 fn needs(why: &str) -> Outcome { Outcome::Needs(why.into()) }
 
-/// Opening a chat closes the new ones that nobody used. One that is just being made for a Bot is none of those.
-#[test]
-fn a_bots_new_chat_stays_while_other_chats_are_opened() {
-    let _s = serial();
-    let r = Rig::new("new-chat");
-    let old = crate::app_mcp::test_chat("claude");
-    old.put("user", json!({"text": "Hello", "n": 1}));
-    old.save();
-    let (id, over) = (old.id.clone(), Arc::new(AtomicBool::new(false)));
-    let (other, stop) = (id.clone(), over.clone());
-    let opens = thread::spawn(move || while !stop.get() { agents::unregister_open_for_test(&other); assert!(agents::open_chat(&other).is_some()); });
-    let made: Vec<String> = (0..60).map(|_| new_chat(&r.project)).collect();
-    over.set(true);
-    opens.join().unwrap();
-    let gone = made.iter().filter(|c| agents::get(c).is_none()).count();
-    for c in made.iter().chain([&id]) { if let Some(a) = agents::get(c) { drop_chat(&a); } }
-    assert_eq!(gone, 0, "of {}", made.len());
-}
-
 #[test]
 fn retry_keeps_the_worker_and_a_durable_record_of_the_failed_attempt() {
     let _s = serial();
@@ -85,7 +66,7 @@ fn on_and_off() {
     assert_eq!(turn_on(&r.project).unwrap().chat, r.chat, "one manager for a project");
     let a = agents::get(&r.chat).unwrap();
     assert!(a.is_ordinary() && a.name() == r.m().bot.name && a.name().ends_with(" Bot") && a.project().is_some_and(|p| projects::same(&p, &r.project)));
-    assert!(prompt(&r.chat).contains("YOU ARE THIS PROJECT'S CAPTAIN"));
+    assert!(prompt(&r.chat).contains("YOU ARE THIS PROJECT'S MANAGER"));
     let n = bus_len();
     assert_eq!(set_for_test(&json!({"project": r.project, "action": "set", "at_once": 99}))["manager"]["at_once"], MOST_AT_ONCE);
     assert!(bus_since(n).iter().any(|e| e["kind"] == "manager" && e["manager"]["at_once"] == MOST_AT_ONCE));
@@ -893,7 +874,7 @@ fn a_manager_is_told_how_to_hand_out_and_nothing_of_doing() {
     let r = Rig::new("lock-words");
     for ai in ["claude", "chatgpt", "gemini", "cursor", "opencode"] {
         let said = lock::instructions(&r.chat, ai, Some("/work/lava"));
-        assert!(said.contains("YOU ARE THIS PROJECT'S CAPTAIN") && said.contains("The project's folder is /work/lava.") && said.contains("memory_file") && !said.contains("rbx_vault") && !said.contains("USER.md") && !said.contains('{'), "{said}");
+        assert!(said.contains("YOU ARE THIS PROJECT'S MANAGER") && said.contains("The project's folder is /work/lava.") && said.contains("memory_file") && !said.contains("rbx_vault") && !said.contains("USER.md") && !said.contains('{'), "{said}");
         for not in ["worktree_swarm", "execute_code", "rbx_image", "every shell command", "STATUS: CONTINUE          "] { assert!(!said.contains(not), "{ai}: {not}"); }
         assert_eq!(said.contains("You have no shell, and with it neither files nor the web"), ai == "chatgpt");
     }
@@ -1363,7 +1344,7 @@ fn a_bot_with_a_job_of_its_own_has_every_tool_and_no_word_of_handing_out() {
     let m = add_one(&r.project, "Scout Works", "Watches prices", Some("claude")).unwrap();
     assert!(m.works && works_itself(&m.chat) && !lock::locked(&m.chat));
     let said = prompt(&m.chat);
-    assert!(said.contains("YOU ARE A BOT WITH A JOB OF YOUR OWN") && said.contains("in the user's words: Watches prices.") && !said.contains("YOU ARE THIS PROJECT'S CAPTAIN"), "{said}");
+    assert!(said.contains("YOU ARE A BOT WITH A JOB OF YOUR OWN") && said.contains("in the user's words: Watches prices.") && !said.contains("YOU ARE THIS PROJECT'S MANAGER"), "{said}");
     let a = agents::get(&m.chat).unwrap();
     a.set_running_for_test(true);
     for name in ["execute_code", "request_secret", "cronjob", "project_manager"] { assert!(shown(&m.chat, Mode::Full).iter().any(|d| d.name == name), "{name}"); }

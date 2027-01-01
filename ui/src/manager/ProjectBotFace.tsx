@@ -29,9 +29,3 @@ export function BotHello({ m, cls }: { m: Manager; cls: string }) {
     <p class="lede">{m.role ? m.role + "." : `Tell it what you need for ${projectName(m.project)}. It puts chats to work, sets up routines, and reports back here.`}</p>
   </div>;
 }
-/** The master's, which is above all of them. */
-export const MasterHello = ({ cls }: { cls: string }) => <div class={cls + " bot-hello"}>
-  <BotFace size={72} />
-  <h1>Master Bot</h1>
-  <p class="lede">Say what you want done. It knows what each project is for, passes the work to the Bots it belongs to, and comes back with one answer.</p>
-</div>;

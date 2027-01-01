@@ -22,11 +22,7 @@ import { askDeleteChat, isBotChat } from "../sidebar/DeleteChat";
 import { exportChat } from "./convo";
 import { Stars } from "./Twinkle";
 import { RunState } from "./RunState";
-import { look as computer, view as computerView } from "../computer/state";
-import { flipPanel } from "../computer/Computer";
-import { isMaster, master } from "../bots/page";
-import { managerByChat, managers } from "../manager/model";
-import { BotFace } from "../ui/BotFace";
+import { look as computer, toggleView, view as computerView } from "../computer/state";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { pal } from "../palette/state";
@@ -88,9 +84,7 @@ export function TopBar() {
   const actOpen = stripOpen.use(),
     comp = computer.use(),
     compOpen = computerView.use().chat,
-    all = managers.use(),
     csOpen = changesShown(sheet.use());
-  master.use();
   const nav = useStore("nav"),
     projectsList = useStore("projects");
   const view = H.view,
@@ -136,8 +130,7 @@ export function TopBar() {
           </>}
         </div>
       ) : (
-        <button class={"pname" + (cur && isMaster(cur.id) ? " with-ico" : "")} id="b-proj" onClick={() => toggleStrip("chat")} aria-expanded={!!actOpen}>
-          {view === "chat" && cur && isMaster(cur.id) && <BotFace size={18} />}
+        <button class="pname" id="b-proj" onClick={() => toggleStrip("chat")} aria-expanded={!!actOpen}>
           {view === "chat" && cur ? (cur.name || name) : name}
         </button>
       )}
@@ -148,10 +141,10 @@ export function TopBar() {
         <div class="ps-tools">
           <RunState key={cur?.id || ""} p={cur} />
           <ContextTop p={cur} />
-          {cur && ((comp.has && comp.chat === cur.id) || isMaster(cur.id) || !!managerByChat(all, cur.id)) && (
+          {cur && comp.has && comp.chat === cur.id && (
             <button type="button" id="chat-computer" class={"icon" + (compOpen === cur.id ? " on" : "") + (comp.by === "bot" && compOpen !== cur.id ? " busy" : "")} aria-pressed={compOpen === cur.id}
-              aria-label={isMaster(cur.id) ? "Your Bots" : "The Bot's panel"} title={isMaster(cur.id) ? "Your Bots, live" : comp.by === "bot" ? `${comp.bot} is using its computer. Watch it live.` : "The Bot's computer and crew"}
-              onClick={(ev) => { ev.stopPropagation(); closePops(); flipPanel(cur.id); }}>
+              aria-label={`${comp.bot}'s computer`} title={comp.by === "bot" ? `${comp.bot} is using its computer. Watch it live.` : `${comp.bot}'s computer, live`}
+              onClick={(ev) => { ev.stopPropagation(); closePops(); toggleView(cur.id); }}>
               {ComputerIcon}<span aria-hidden="true"><i>Watch</i></span>
             </button>
           )}
@@ -211,7 +204,7 @@ function ChatActions({ p, label }: { p: any; label: string }) {
     [error, setError] = useState(""),
     [saving, save] = useState(false);
   const input = useRef<HTMLInputElement>(null),
-    regular = !H.isHelper(p) && !p.persistent;
+    regular = !H.isHelper(p);
   useLayoutEffect(() => {
     if (editing) {
       input.current?.focus();
@@ -308,7 +301,7 @@ function ChatActions({ p, label }: { p: any; label: string }) {
           <ActionIcon path="M3 4h18v5H3zM5 9v11h14V9M10 13h4" />Archive chat{Chevron}
         </button>
       )}
-        {!p.persistent && <button
+        <button
           class="pd-btn quiet ps-danger"
           onClick={() => {
             closeProject();
@@ -316,7 +309,7 @@ function ChatActions({ p, label }: { p: any; label: string }) {
           }}
         >
           <ActionIcon path="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" />{H.isHelper(p) ? "Delete expert" : isBotChat(p.id) ? "Delete Bot" : "Delete chat"}{Chevron}
-        </button>}
+        </button>
   </>;
   const ai = H.chatAi(p);
   return (

@@ -56,7 +56,6 @@ mod media;
 mod bots;
 mod cli_bot;
 mod manager;
-mod master;
 mod memory_files;
 mod multi_send;
 mod notes;
@@ -201,14 +200,13 @@ fn app_start() -> Option<String> {
     if testing.is_some() {
         return testing;
     }
-    if let Err(err) = chat_db::ChatDb::shared().release_legacy_chats(&master::chat_id()) { eprintln!("Could not migrate saved chats: {err}"); }
+    if let Err(err) = chat_db::ChatDb::shared().release_legacy_chats() { eprintln!("Could not migrate saved chats: {err}"); }
     app_mcp::secrets::start_up();
     agents::restore_open();
     worktree_cleanup::start_watcher();
     cleanup::start_watcher();
     pulls::start_watcher();
     manager::start_up();
-    master::start_up();
     computer::start_up();
     bots::start_up();
     trash::start_up();

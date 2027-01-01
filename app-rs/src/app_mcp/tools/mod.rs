@@ -5,7 +5,6 @@ pub mod ask;
 pub mod caps;
 pub mod chats;
 pub mod cron;
-pub mod bots;
 mod computer;
 pub mod director;
 pub mod exec;
@@ -28,7 +27,6 @@ use super::{Access, Failure, Hints, Labels, Summary, ToolDef, invalid};
 
 pub(super) fn visible(chat: &str, name: &str) -> bool {
     if crate::manager::lock::refuses(chat, name) { return false; }
-    if name == bots::NAME { return crate::master::leads(chat); }
     if name == computer::NAME { return agents::get(chat).and_then(|a| a.computer()).is_some(); }
     true
 }
@@ -53,7 +51,6 @@ pub fn defs() -> Vec<ToolDef> {
     all.extend(cron::defs());
     all.extend(director::defs());
     all.push(computer::definition());
-    all.push(bots::definition());
     all
 }
 
@@ -389,7 +386,7 @@ mod tests {
         let expected = vec![
             "fridae_capabilities", "chat_list", "chat_search", "chat_read", "chat_launch", "chat_send", "chat_wait", "chat_interrupt", "chat_update", "chat_organize", "chat_configure", "chat_queue", "chat_handoff", "worktree_swarm", "pull_request", "project_manager", "project_scripts", "ask_bot", "ask_user", "request_secret", "project_list",
             "project_read", "project_create", "project_update", "project_delete", "memory_file", "settings_read", "settings_update", "theme_read", "theme_set", "execute_code", "cronjob", "background_jobs",
-            "computer", "bots",
+            "computer",
         ];
         assert_eq!(names, expected);
         let desc = |n: &str| defs().into_iter().find(|d| d.name == n).unwrap().description;
