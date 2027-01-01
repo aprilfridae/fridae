@@ -1666,37 +1666,15 @@ impl TurnEnd {
     fn protected_write(&self) -> bool { self.guarded && self.submitted }
 }
 
-/// Tells the notes Claude writes for the user between its steps from its reasoning: both come as `thinking` blocks.
-/// Reasoning comes first in a response, and a note is a second such block right after it.
-#[derive(Default)]
-struct Notes {
-    /// the response whose last whole block was a `thinking` one
-    after: String,
-    /// the same for the blocks as they stream: the last was a `thinking` one, and the open one is a note
-    streamed: bool,
-    open: bool,
-}
-
-/// What Claude's service puts in place of a note when the response was cut short.
-const NOTE_CUT: &str = "This part of the response was interrupted before it finished.";
-
-impl Notes {
-    fn starts(&mut self, block: &Value) {
-        let thinking = block["type"] == "thinking";
-        self.open = thinking && self.streamed;
-        self.streamed = thinking;
+/// Claude Code labels *public* progress updates on the assistant envelope. A single
+/// block can be the entire answer to a steer. A pair, a signature or a short duration
+/// alone never identifies a public block. Older CLIs still have ordinary text.
+fn claude_update<'a>(event: &Value, block: &'a Value) -> Option<&'a str> {
+    const CUT: &str = "This part of the response was interrupted before it finished.";
+    if event["thinking_display"] != "updates" || !event["parent_tool_use_id"].is_null() {
+        return None;
     }
-
-    fn is_note(&mut self, response: &Value, block: &Value) -> bool {
-        let id = response.as_str().unwrap_or("");
-        if block["type"] != "thinking" {
-            self.after.clear();
-            return false;
-        }
-        let second = !id.is_empty() && self.after == id;
-        self.after = id.to_string();
-        second && block["thinking"].as_str().is_some_and(|t| !t.trim().is_empty() && t.trim() != NOTE_CUT)
-    }
+    block.str("thinking").nonblank().filter(|text| text.trim() != CUT)
 }
 
 struct LiveTurn<'a> {
@@ -2674,7 +2652,9 @@ fn try_steer_codex_live(st: &State, text: &str) -> bool {
 
 fn claude_launch_settings(hooks: Option<&str>) -> String {
     let mut v = hooks.and_then(|h| parse_json(h)).filter(Value::is_object).unwrap_or_else(|| json!({}));
-    v["showThinkingSummaries"] = json!(true);
+    // Let supporting CLIs request display=updates. With summaries on, the
+    // protocol labels both private summaries and public updates "summarized".
+    v["showThinkingSummaries"] = json!(false);
     v.to_string()
 }
 
@@ -4901,7 +4881,9 @@ impl Agent {
         };
         let terminal = matches!(kind, "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "rollover" | "moved" | "compact" | "changes" | "question");
         let debounced = matches!(kind, "user" | "text" | "thinking" | "tool" | "context") && (kind == "user" || stale);
-        if terminal || (debounced && cfg!(test)) {
+        // A complete Claude reply may be followed by a long tool and no
+        // more events. Save it even if the steer itself was just saved.
+        if terminal || (kind == "text" && self.ai() == "claude") || (debounced && cfg!(test)) {
             save_sync();
         } else if debounced {
             if let Some(me) = get(&self.id) {
@@ -7207,7 +7189,7 @@ impl Agent {
         let mut fallback_tools = HashMap::new();
         let mut claude_open = HashSet::new();
         let mut claude_model: Option<String> = None;
-        let mut notes = Notes::default();
+        let mut updates: HashMap<String, HashSet<u64>> = HashMap::new();
         for raw in lines {
             if mem::take(&mut first) {
                 on_first();
@@ -7279,6 +7261,7 @@ impl Agent {
                     t.background_left = true;
                 }
             }
+            if e["isReplay"] == true { continue; }
             claude_open_tools(&e, &mut claude_open);
             if let Some(l) = &live {
                 l.tp.tool_open.set(!claude_open.is_empty());
@@ -7357,7 +7340,6 @@ impl Agent {
                     let ev = &e["event"];
                     match ev.text("type") {
                         "message_start" => {
-                            (notes.streamed, notes.open) = (false, false);
                             if let Some(m) = ev["message"].str("model").nonempty()
                                 && claude_model.as_deref() != Some(m)
                             {
@@ -7365,21 +7347,17 @@ impl Agent {
                                 claude_model = Some(m.to_string());
                             }
                         }
-                        "content_block_start" => {
-                            notes.starts(&ev["content_block"]);
-                            if ev["content_block"]["type"] == "thinking" && !notes.open {
-                                self.put_thinking_tokens(0);
-                            }
+                        "content_block_start" if ev["content_block"]["type"] == "thinking" => {
+                            self.put_thinking_tokens(0);
                         }
-                        // shown when it is whole (`is_note`): it is a sentence or two
-                        "content_block_delta" if notes.open => {}
-                        "content_block_delta" if ev["delta"]["type"] == "thinking_delta" => {
-                            if let Some(piece) = ev["delta"].str("thinking").or_else(|| ev["delta"].str("text")).nonempty() {
-                                self.put_thinking_delta(piece);
-                            }
-                        }
+                        // Never forward thinking_delta. The complete, labelled update
+                        // arrives before the next tool, even with partial messages on.
                         "content_block_delta" if ev["delta"]["type"] == "text_delta" => {
-                            if let Some(piece) = ev["delta"].str("text").nonempty() {
+                            // An echo of a published update must not start a second
+                            // streaming row. For that response compare the whole text below.
+                            if let Some(piece) = ev["delta"].str("text").nonempty()
+                                && !e.str("api_message_id").is_some_and(|id| updates.contains_key(id))
+                            {
                                 self.flush_thinking();
                                 t.began = true;
                                 self.put_delta(piece);
@@ -7407,19 +7385,26 @@ impl Agent {
                         });
                     }
                     for b in e["message"].items("content") {
-                        let note = notes.is_note(&e["message"]["id"], b);
                         match b.text("type") {
-                            "thinking" if note => {
-                                self.flush_thinking();
-                                self.put("text", json!({"text": b["thinking"]}));
-                            }
                             "thinking" => {
-                                if let Some(th) = b.str("thinking").or_else(|| b.str("text")).nonblank() {
-                                    self.put_thinking(th);
+                                if let Some(text) = claude_update(&e, b) {
+                                    // A replay of this block has the same response id.
+                                    // A later answer may legitimately say the same thing.
+                                    if let Some(id) = e["message"].str("id").nonempty()
+                                        && !updates.entry(id.to_owned()).or_default().insert(hash_text(text.trim()))
+                                    {
+                                        continue;
+                                    }
+                                    self.put("text", json!({"text": text}));
                                 }
                             }
                             "text" => {
                                 if let Some(text) = b.str("text").nonblank() {
+                                    if let Some(seen) = e["message"].str("id").and_then(|id| updates.get(id))
+                                        && seen.contains(&hash_text(text.trim()))
+                                    {
+                                        continue;
+                                    }
                                     self.flush_thinking();
                                     self.put("text", json!({"text": text}));
                                 }

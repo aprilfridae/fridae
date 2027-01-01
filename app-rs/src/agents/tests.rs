@@ -4153,40 +4153,89 @@ fn a_result_about_old_background_work_does_not_end_the_turn() {
     remove_agent(&a.id.clone());
 }
 
-/// One response of Claude's as the CLI prints it: each block as it streams, then whole.
-#[cfg(test)]
-fn claude_response(id: &str, blocks: &[Value]) -> Vec<Value> {
-    let mut out = vec![json!({"type": "stream_event", "event": {"type": "message_start", "message": {"id": id}}})];
-    for b in blocks {
-        let kind = b["type"].as_str().unwrap();
-        out.push(json!({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": kind}}}));
-        if let Some(text) = b[kind].as_str().filter(|t| !t.is_empty()) {
-            out.push(json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": format!("{kind}_delta"), kind: text}}}));
-        }
-        out.push(json!({"type": "assistant", "message": {"id": id, "content": [b]}}));
-    }
-    out
+/// Sanitized Claude Code stream-json. The display mode is on the envelope,
+/// not the content block. The whole block comes *before* content_block_stop.
+fn claude_update_lines(id: &str, mode: &str, text: &str) -> [Value; 4] {
+    [
+        json!({"type":"stream_event","thinking_display":mode,"event":{"type":"content_block_start","content_block":{"type":"thinking"}}}),
+        json!({"type":"stream_event","thinking_display":mode,"event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":text}}}),
+        json!({"type":"assistant","thinking_display":mode,"message":{"id":id,"content":[{"type":"thinking","thinking":text,"signature":"fixture"}]}}),
+        json!({"type":"stream_event","event":{"type":"content_block_stop"}}),
+    ]
 }
 
 #[test]
-fn a_note_claude_writes_for_the_user_between_steps_is_shown_as_its_words() {
+fn claude_steered_reply_is_live_and_saved_before_the_next_tool() {
     let a = steerable_chat("Asked in the middle");
-    let (thought, step) = (|t: &str| json!({"type": "thinking", "thinking": t}), json!({"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}));
-    let mut lines = vec![json!({"type": "command_lifecycle", "command_uuid": "m-1", "state": "started"})];
-    // reasoning, then the note; the reasoning may come empty
-    lines.extend(claude_response("r1", &[thought("They ask about the plan."), thought("155 of 159 are done."), step.clone()]));
-    lines.extend(claude_response("r2", &[thought(""), thought("The last four need a second player."), step.clone()]));
-    // reasoning alone stays reasoning, also right after another response's
-    lines.extend(claude_response("r3", &[thought("Checking the list.")]));
-    lines.extend(claude_response("r4", &[thought("Still checking."), step.clone()]));
-    // what stands in for a note that was cut short is none
-    lines.extend(claude_response("r5", &[thought("One more."), thought("This part of the response was interrupted before it finished.")]));
+    a.put("user", json!({"text":"How far along?", "steered":true}));
+    let mark = BUS.cursor();
+    let answer = "Three of four checks passed.";
+    let mut lines = claude_update_lines("r1", "updates", answer).to_vec();
+    lines.push(lines[2].clone()); // repeated whole block
+    lines.push(json!({"type":"stream_event","api_message_id":"r1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":answer}}}));
+    lines.push(json!({"type":"assistant","message":{"id":"r1","content":[{"type":"text","text":answer}]}}));
+    lines.push(json!({"type":"assistant","message":{"id":"r1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo test"}}]}}));
+    lines.push(json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}));
+    lines.extend(claude_update_lines("r2", "updates", ""));
+    lines.extend(claude_update_lines("r2", "updates", "All checks passed."));
+    lines.push(json!({"type":"result","subtype":"success","is_error":false,"result":"All checks passed."}));
+
+    // The iterator withholds each next line until the assertions pass. Waiting for a
+    // tool, an idle timer or the result to deliver the answer would fail this test.
+    let replies = |events: &[Value]| events.iter().filter(|e| e["kind"] == "text").map(|e| e.text("text").to_owned()).collect::<Vec<_>>();
+    let mut input = lines.iter().map(|line| {
+        if line["message"]["content"][0]["type"] == "tool_use" {
+            let live: Vec<_> = BUS.after(mark, 0.0).into_iter().filter(|e| e["agent"] == a.id).collect();
+            assert_eq!(replies(&live), [answer]);
+            assert!(!live.iter().any(|e| matches!(e.text("kind"), "thinking_delta" | "text_delta" | "done")));
+            assert_eq!(replies(&on_disk(&a.id)), [answer], "saved despite a very recent user message");
+        } else if line["type"] == "user" {
+            let (page, _) = a.replay_for_page(true);
+            assert_eq!(replies(&page), [answer]);
+            assert!(a.busy() && page.iter().any(|e| e["kind"] == "tool" && e["call"] == "t1"));
+        }
+        Some(line.to_string().into_bytes())
+    });
+    let tp = TurnProc::new(0);
+    let last = Mutex::new((Instant::now(), false, false));
+    let live = LiveTurn { tp: &tp, message: "m-1", first: true, marks: &AtomicBool::new(true) };
+    assert!(a.consume_lines(&mut input, "claude", &last, || {}, Some(live)).got_result);
+    let saved = on_disk(&a.id);
+    assert_eq!(replies(&saved), [answer, "All checks passed."]);
+    assert!(saved.iter().any(|e| e["kind"] == "tool_out" && e["call"] == "t1" && e["end"] == true));
+    remove_agent(&a.id.clone());
+}
+
+#[test]
+fn claude_only_publishes_explicit_top_level_updates() {
+    let a = steerable_chat("Only public updates");
+    let mark = BUS.cursor();
+    let mut lines = Vec::new();
+    for mode in ["summarized", "omitted", "unknown", ""] {
+        for text in ["private one", "private two"] {
+            let mut block = claude_update_lines(mode, mode, text);
+            if mode.is_empty() {
+                for line in &mut block { line.as_object_mut().unwrap().remove("thinking_display"); }
+            }
+            block[2]["staysIfReplyIsCut"] = json!(true);
+            lines.extend(block);
+        }
+    }
+    for key in ["parent_tool_use_id", "isReplay"] {
+        let mut block = claude_update_lines("other", "updates", "private or replayed");
+        for line in &mut block { line[key] = if key == "isReplay" { json!(true) } else { json!("child") }; }
+        lines.extend(block);
+    }
+    lines.extend(claude_update_lines("cut", "updates", "This part of the response was interrupted before it finished."));
+    for id in ["a", "b"] {
+        lines.extend(claude_update_lines(id, "updates", "Checking."));
+    }
     claude_prints(&a, &lines);
     a.flush_deltas();
-    let said = |kind: &str| log_of(&a).into_iter().filter(|(k, _)| k == kind).map(|(_, t)| t).collect::<Vec<_>>();
-    assert_eq!(said("text"), ["155 of 159 are done.", "The last four need a second player."]);
-    assert_eq!(said("thinking")[..4], ["They ask about the plan.", "Checking the list.", "Still checking.", "One more."]);
-    assert!(!said("text").iter().any(|t| t.contains("interrupted")));
+    let live: Vec<_> = BUS.after(mark, 0.0).into_iter().filter(|e| e["agent"] == a.id).collect();
+    assert!(!live.iter().any(|e| e.to_string().contains("private")));
+    let words = log_of(&a).into_iter().filter(|(k, _)| k == "text" || k == "thinking").map(|(_, t)| t).collect::<Vec<_>>();
+    assert_eq!(words, ["Checking.", "Checking."], "same words in different responses are legitimate");
     remove_agent(&a.id.clone());
 }
 
@@ -4732,13 +4781,13 @@ fn text_delta_streams_on_bus_across_providers_without_polluting_log() {
 }
 
 #[test]
-fn live_thinking_deltas_stream_ephemerally_and_persist_once_as_thinking() {
+fn claude_unmarked_thinking_stays_private_and_plain_text_still_streams() {
     let _h = crate::app_mcp::tools::testing::serial();
     let a = Agent::new("c-think-live".into(), "Live Think");
     let mark = BUS.cursor();
     a.st.lock().unwrap().start_phase = Some("connecting");
 
-    // Claude stream_event message_start keeps start_phase, then thinking_delta + text_delta + assistant dedup
+    // An older CLI sends no display mode. Neither partial nor complete thinking is safe to show.
     let claude_msg = format!(
         "{}\n{}\n{}\n{}\n{}\n{}\n",
         json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start"}}),
@@ -4752,13 +4801,12 @@ fn live_thinking_deltas_stream_ephemerally_and_persist_once_as_thinking() {
     assert!(end.got_result && !end.result_error);
 
     let emitted: Vec<Value> = BUS.after(mark, 0.0).into_iter().filter(|e| e["agent"] == a.id.as_str()).collect();
-    let td: Vec<&str> = emitted.iter().filter(|e| e["kind"] == "thinking_delta").filter_map(|e| e["text"].as_str()).collect();
-    assert_eq!(td, vec!["Plan A"]);
-    let persisted: Vec<_> = a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "thinking").cloned().collect();
-    assert_eq!(persisted.len(), 1, "thinking must persist exactly once in st.log: {persisted:?}");
-    assert_eq!(persisted[0]["text"], "Plan A");
-    let st_json: Value = serde_json::from_str(&claude_launch_settings(None)).unwrap();
-    assert_eq!(st_json["showThinkingSummaries"], true);
+    assert!(!emitted.iter().any(|e| e.to_string().contains("Plan A")));
+    assert!(emitted.iter().any(|e| e["kind"] == "text_delta" && e["text"] == "Ok"));
+    assert_eq!(log_of(&a), [("text".into(), "Ok".into())]);
+    let st_json: Value = serde_json::from_str(&claude_launch_settings(Some(r#"{"hooks":{"PostToolUse":[]}}"#))).unwrap();
+    assert_eq!(st_json["showThinkingSummaries"], false);
+    assert!(st_json["hooks"]["PostToolUse"].is_array());
     crate::app_mcp::drop_chat(&a);
 }
 
