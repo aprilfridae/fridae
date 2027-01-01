@@ -21,6 +21,12 @@ export function ProjectBotFace({ bot, size, still }: { bot: string; size: number
   const m = Object.values(managers.use()).find((x) => byBot(x) && !x.twin && x.bot?.name === bot);
   return !m ? null : still ? <ProjectFace project={m.project} size={size} /> : <BotFaceOf m={m} size={size} />;
 }
+/** The Chief of Staff's chat before the first word in it. */
+export const ChiefHello = ({ cls }: { cls: string }) => <div class={cls + " bot-hello"}>
+  <BotFace size={72} />
+  <h1>Chief of Staff</h1>
+  <p class="lede">Say what you want done. It knows all your Bots, gives the work to the right one, and tells you here what came of it.</p>
+</div>;
 /** A Bot's chat before the first word in it. */
 export function BotHello({ m, cls }: { m: Manager; cls: string }) {
   return <div class={cls + " bot-hello"}>
@@ -29,9 +35,3 @@ export function BotHello({ m, cls }: { m: Manager; cls: string }) {
     <p class="lede">{m.role ? m.role + "." : `Tell it what you need for ${projectName(m.project)}. It puts chats to work, sets up routines, and reports back here.`}</p>
   </div>;
 }
-/** The master's, which is above all of them. */
-export const MasterHello = ({ cls }: { cls: string }) => <div class={cls + " bot-hello"}>
-  <BotFace size={72} />
-  <h1>Master Bot</h1>
-  <p class="lede">Say what you want done. It knows what each project is for, passes the work to whoever it belongs to, and comes back with one answer.</p>
-</div>;

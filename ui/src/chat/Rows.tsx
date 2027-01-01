@@ -10,8 +10,8 @@ import { pressAt, signInView } from "../ai";
 import { host } from "../host";
 import { SignInSteps } from "../ui/SignInSteps";
 import { H } from "./host";
-import { master } from "../bots/page";
-import { BotHello, MasterHello, ProjectBotFace } from "../manager/ProjectBotFace";
+import { BotHello, ChiefHello, ProjectBotFace } from "../manager/ProjectBotFace";
+import { engines, isChief } from "../bots/page";
 import { byBot, managerByChat, managers } from "../manager/model";
 import { canSteer } from "./busySend";
 import { revealRow } from "./Timeline";
@@ -29,8 +29,8 @@ import { StartCard } from "./StartCard";
 import { AppCard } from "./AppCard";
 import { Question } from "./Question";
 import { SecretCard } from "./SecretCard";
-import { SignInCard } from "./SignInCard";
 import { legacyGrok } from "./grok";
+import { BotWidget } from "./BotWidget";
 import { GrokCard, Pages, RecentCards } from "./GrokCard";
 import { counted, known, openLink, openPage, wireChips, type Link } from "./appTools";
 import { compactWords } from "./compact";
@@ -305,11 +305,12 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
       {!pt.streaming && legacyGrok(pt.text) && <RecentCards load={() => api("/api/grok-cards", { agent: p.id })} open={openPage} />}
       {!pt.streaming && pt.text.includes("https://cursor.com/canvas/") && <Pages text={pt.text} open={openPage} />}
     </> : null;
+    case "widget": return <BotWidget pt={pt as any} chat={p.id} />;
     case "grok": return <GrokCard card={pt.card} text={pt.text} open={openPage} send={async text => {
       const result = await api("/api/send", { agent: p.id, grok_agent: pt.card.agent, text, ...sendOpts(p), attachments: [], client_request_id: reqId() });
       return !!result?.ok;
     }} />;
-    case "appcard": { const Card = pt.private?.site ? SignInCard : pt.private ? SecretCard : AppCard; return <Card pt={pt} chat={p.id} waiting={!pt.said && !pt.shut && frontCard(p) !== pt} />; }
+    case "appcard": { const Card = pt.private ? SecretCard : AppCard; return <Card pt={pt} chat={p.id} waiting={!pt.said && !pt.shut && frontCard(p) !== pt} />; }
     case "question": return <Question pt={pt} p={p} waiting={pt.state === "open" && frontCard(p) !== pt} />;
     case "apptool": return <AppTool pt={pt} from={p.id || ""} />;
     case "appgroup": return <AppGroup pt={pt} row={row} from={p.id || ""} />;
@@ -461,7 +462,8 @@ function Hello({ row }: { row: Row }) {
   const p = row.p, dt = p?.draft ? draftTargetFor(p.key) : null, m = p?.draft ? (dt ? dt.to : machineOf(p.key)) : "";
   const lede = p?.draft && p?.project && (dt || m) ? `A new chat for ${p.project.name} on ${nameOf(m)}.` : row.lede || "Say it in plain words. I show you what I made before calling it done.";
   const bot = managerByChat(managers.use(), p?.id || "");
-  if (master.use().chat === p?.id && p?.id) return <MasterHello cls={"hello" + en(row)} />;
+  engines.use();
+  if (isChief(p?.id)) return <ChiefHello cls={"hello" + en(row)} />;
   if (bot && byBot(bot)) return <BotHello m={bot} cls={"hello" + en(row)} />;
   return (
     <div class={"hello" + en(row)}>

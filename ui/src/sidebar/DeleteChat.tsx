@@ -1,4 +1,3 @@
-import { kindOf } from "../manager/servers";
 import type { ComponentChildren, RefObject } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
@@ -78,11 +77,11 @@ export function DeleteChat() {
     for (const t of twins) if (!(await api("/api/delete-chat", { id: t.chat, confirm: "delete" }).catch(() => null))?.ok) left.push(nameOf(machineOf(t.key)));
     asking.set({ ...a, on: false });
     await host.reloadSaved();
-    host.sayTop(a.bot ? `“${a.name}” is deleted. ` + (left.length ? `${left.join(" and ")} could not be reached, so its own copy stays there.` : `To give the project a ${kindOf(a.id)} again, open the project's menu.`) : `“${a.name}” is deleted. To put it back, open the chat list over a conversation and look under Deleted.`);
+    host.sayTop(a.bot ? `“${a.name}” is deleted. ` + (left.length ? `${left.join(" and ")} could not be reached, so its own copy stays there.` : "To give the project a Bot again, open the project's menu.") : `“${a.name}” is deleted. To put it back, open the chat list over a conversation and look under Deleted.`);
   };
   const kids = a.on ? store.get().chats.filter((x) => x.parent === a.id).length : 0;
   const own = a.bot && a.on ? managerByChat(managers.get(), a.id) : null, heir = own && heirOf(managers.get(), own.key);
-  const what = a.expert ? "expert" : a.bot ? kindOf(a.id) : "chat";
+  const what = a.expert ? "expert" : a.bot ? "Bot" : "chat";
 
   return (
     <ModalShell

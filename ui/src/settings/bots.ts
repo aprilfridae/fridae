@@ -2,6 +2,8 @@
    stands, and what each kind needs from the user. That is Grok Bot, ChatGPT dots, any other bot that can open a link, and any
    program on this computer that speaks the Agent Client Protocol. */
 import { api } from "../api";
+import { hasEngine } from "../bots/page";
+import { machineOf } from "../remote/route";
 import { cell } from "../store";
 
 /** One way to sign in to a program: a `command` for a terminal, `keys` to fill in, or a page that it opens by itself. */
@@ -26,7 +28,9 @@ export async function askBots(body?: Record<string, unknown>): Promise<any> {
 }
 
 /** Whether projects may have Bots here. (Without a Grok Bot one of the user's AIs is it; an older app has none.) */
-export const canBots = (b: Bots | null | false) => !!b;
+export const canBots = (b: Bots | null | false) => !!b && b.services.some((s) => s.ready);
+/** Whether a project can get a Bot: it is on a server that has them, or something that can be one is connected here. */
+export const mayBot = (path: string, b: Bots | null | false) => hasEngine(path) || (!machineOf(path) && canBots(b));
 /** Whether a Grok Bot is connected. */
 export const anyBot = (b: Bots | null | false) => !!b && b.services.some((s) => s.ready);
 export const serviceOf = (b: Bots | null | false, id: string): Service | null => (b && b.services.find((s) => s.id === id)) || null;

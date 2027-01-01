@@ -327,7 +327,8 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
         return None;
     }
     st.halted = false;
-    st.computer = None;
+    #[cfg(target_os = "linux")]
+    { st.desktop = None; }
     st.near_window = None;
     cancel_ahead_in(st, true);
     st.ctx_fresh = false;
@@ -807,7 +808,8 @@ static TEXTURE_COMMAND: Pattern = Pattern::new(r"(?is)^/(texture|surface|particl
 static WORDS: Pattern = Pattern::new(r"[A-Za-z0-9]+");
 
 mod bus;
-mod computer;
+#[cfg(target_os = "linux")]
+mod desktop;
 mod history_window;
 mod log;
 pub use bus::*;
@@ -831,7 +833,8 @@ enum TurnPhase {
 // ------------------------------------------------------------------- agents
 #[derive(Default)]
 struct State {
-    computer: Option<Arc<computer::Lease>>,
+    #[cfg(target_os = "linux")]
+    desktop: Option<Arc<desktop::Lease>>,
     name: String,
     named: bool,
     title_locked: bool,
@@ -3725,6 +3728,7 @@ impl Agent {
     /// The folder the chat's AI works in (`work_of`).
     pub fn work_folder(&self) -> Option<String> { work_of(&self.lock()) }
     pub fn is_persistent(&self) -> bool { self.lock().persistent }
+    #[cfg(test)]
     pub fn set_persistent(&self, on: bool) {
         self.lock().persistent = on;
         BUS.put("agent_persistent", json!({"agent": self.id, "persistent": on}));
@@ -5488,6 +5492,15 @@ impl Agent {
         Ok(())
     }
 
+    /// Who asked it has the answer.
+    pub fn question_told(&self, id: &str) {
+        let Some(mut card) = self.question(id) else { return };
+        if let Some(o) = card.as_object_mut() { o.remove("kind"); o.insert("told".into(), json!(true)); }
+        self.put("question", card);
+    }
+    /// The last thing that was asked here, answered or not.
+    pub fn last_question(&self) -> Option<Value> { self.lock().log.signs().rev().find(|e| e["kind"] == "question").cloned() }
+
     pub fn question(&self, id: &str) -> Option<Value> {
         self.lock().log.signs().rev().find(|e| e["kind"] == "question" && e["card"] == id).cloned()
     }
@@ -5931,7 +5944,7 @@ impl Agent {
             // what else a chat is told is of doing the work: it would contradict what a manager is told
             if kind != "claude" { let _ = fs::create_dir_all(workspace); }
             let here = project.and(self.work_folder()).filter(|h| Path::new(h).is_dir());
-            return crate::manager::lock::instructions(&self.id, kind, here.as_deref().or(project)) + &crate::computer::told(&self.id) + switches;
+            return crate::manager::lock::instructions(&self.id, kind, here.as_deref().or(project)) + switches;
         }
         let mut prompt = SYSTEM_PROMPT.to_string() + switches;
         let roblox = roblox_for(&self.id, project);
@@ -5962,7 +5975,6 @@ impl Agent {
         prompt += &team_prompt(self, roblox);
         prompt += &crate::manager::prompt(&self.id);
         if project.is_some() && !self.is_subagent() { prompt += crate::bots::for_chats(&self.id); }
-        if !self.is_subagent() { prompt += &crate::computer::told(&self.id); }
         if role.is_none() {
             prompt += FEATURES_PROMPT;
         }
@@ -6237,7 +6249,8 @@ impl Agent {
         }
         let kind = self.ai();
         if compacting.is_none() && let Some(project) = crate::bots::runs_chat(&self.id) {
-            return self.bot_turn(project, text);
+            let pick = crate::openmausbot::talk::Pick { ai: kind, model: model_owned.clone(), effort: ask.effort.clone() };
+            return self.bot_turn(project, text, pick);
         }
         crate::bots::answers_else(&self.id);
         #[cfg(test)]
@@ -6305,7 +6318,7 @@ impl Agent {
         // (what a change of limits hands over may be too long to go whole; `before_it_goes_for` has been past already)
         if !self.compact_handover(&kind) { return self.stopped_before_start(); }
         text = expand_feature_command(&text);
-        if manager && compacting.is_none() && !text.trim_start().starts_with('/') { text += crate::manager::lock::reminder(&self.id); }
+        if manager && compacting.is_none() && !text.trim_start().starts_with('/') { text += crate::manager::lock::REMINDER; }
         let body = text.clone();
         text = with_handover(&self.lock(), &text);
         let switches = if manager { manager_switches(ask.overnight) } else { switches_for(selftest, gemini, ask.overnight) };
@@ -7093,8 +7106,9 @@ impl Agent {
             return Some(crate::app_mcp::Wire { url, raw, deferred: kind == "gemini", manager });
         }
         let wire = crate::app_mcp::wire_for(&self.id, kind, self.is_subagent(), manager)?;
-        if let Ok(scope) = crate::app_mcp::keys::global().resolve(&wire.raw) {
-            self.bind_computer(&scope);
+        #[cfg(target_os = "linux")]
+        if !manager && crate::cli_bot::server() && let Ok(scope) = crate::app_mcp::keys::global().resolve(&wire.raw) {
+            self.bind_desktop(&scope);
         }
         Some(wire)
     }
@@ -7512,7 +7526,8 @@ impl Agent {
     fn finish_turn_state(&self, phase: TurnPhase, roll: Option<(&str, &TurnEnd)>) -> bool {
         let (stopped, given_back) = {
             let mut st = self.lock();
-            st.computer = None;
+            #[cfg(target_os = "linux")]
+            { st.desktop = None; }
             let unread = std::mem::take(&mut st.unread_steers);
             let given_back = !unread.is_empty();
             for (_, text, ask) in unread.into_iter().rev() {
@@ -7993,7 +8008,7 @@ impl Agent {
 
     /// A turn that one of the user's bots takes, in its own chat or as a project's: the message goes to it, and the turn is
     /// open until it answers (`bots`). One that cannot be woken finds the message later, and the turn ends at once.
-    fn bot_turn(self: &Arc<Self>, seat: String, text: String) {
+    fn bot_turn(self: &Arc<Self>, seat: String, text: String, pick: crate::openmausbot::talk::Pick) {
         use crate::bots::Came;
         if self.stop_requested() { return self.stopped_before_start(); }
         start_running(&mut self.lock(), None, None);
@@ -8002,9 +8017,9 @@ impl Agent {
         thread::spawn(move || {
             let mut t = TurnEnd { result_said: true, ..Default::default() };
             // (a Bot that is spoken to directly says things one by one: each is shown when it comes)
-            let got = crate::bots::turn(&seat, &me.id, &text, || { let st = me.lock(); st.stopped || st.closed || shutting() }, |h| match h {
+            let got = crate::bots::turn(&seat, &me.id, &text, &pick, || { let st = me.lock(); st.stopped || st.closed || shutting() }, |h| match h {
                 crate::bots::grok::Heard::Said(event) => {
-                    if event.get("grok").is_some() { me.put("text", event); }
+                    if event.get("grok").is_some() || event.get("widget").is_some() { me.put("text", event); }
                     else { me.take(Out::Text(event.text("text").into()), &mut t); }
                 }
                 crate::bots::grok::Heard::Doing(what) => me.put("starting", json!({"phase": "doing", "say": what})),
@@ -8075,7 +8090,8 @@ impl Agent {
 
     fn end_send(&self) {
         let mut st = self.lock();
-        st.computer = None;
+        #[cfg(target_os = "linux")]
+        { st.desktop = None; }
         st.phase = TurnPhase::Ending;
         st.claim += 1;
         st.gate = None;
@@ -8366,7 +8382,7 @@ impl Agent {
             self.keep_held(mem::take(&mut held));
         }
         let mut night_over: Option<&str> = None;
-        let manages = crate::manager::is_manager(&self.id) || crate::bots::home_of(&self.id).is_some() || crate::master::is(&self.id);
+        let manages = crate::manager::is_manager(&self.id) || crate::bots::home_of(&self.id).is_some();
         let carry_on: Option<(Ask, &str)> = {
             let mut st = self.lock();
             let next = Ask { kickoff: Some("auto".to_string()), from: Sender::App, ..st.last_ask.clone() };
@@ -8501,7 +8517,8 @@ impl Agent {
         }
         let (pid, making) = {
             let mut st = self.lock();
-            st.computer = None;
+            #[cfg(target_os = "linux")]
+            { st.desktop = None; }
             if !matches!(st.phase, TurnPhase::Running | TurnPhase::Making) {
                 st.overnight_until = 0.0;
                 st.autopilot_left = 0;
@@ -8604,13 +8621,10 @@ pub(crate) fn next_chat_id() -> String {
 }
 
 /// Start another chat the user can give its own task to.
-pub fn new_agent(ai: Option<&str>) -> Arc<Agent> { new_agent_called(ai, None) }
-/// A new chat, with its name from the first moment when it has one: `open_chat` closes those that have none and were never used.
-pub(crate) fn new_agent_called(ai: Option<&str>, name: Option<&str>) -> Arc<Agent> {
+pub fn new_agent(ai: Option<&str>) -> Arc<Agent> {
     let agent = {
         let mut all = AGENTS.lock().unwrap();
-        let agent = Agent::new(next_chat_id(), name.unwrap_or("New chat"));
-        if name.is_some() { let mut st = agent.lock(); (st.named, st.title_locked) = (true, true); }
+        let agent = Agent::new(next_chat_id(), "New chat");
         all.push(agent.clone());
         agent
     };
@@ -8966,7 +8980,7 @@ pub fn org(saved: &[Value]) -> Value {
 pub fn move_chat_project(chat_id: &str, to: &str) -> Result<bool> {
     let chat_id = paths::base_name(chat_id);
     if is_protected_standing_chat(&chat_id) {
-        bail!("The master Bot belongs to no project.");
+        bail!("Director's standing chat cannot be moved to a project.");
     }
     let was_open = get(&chat_id).is_some();
     let a = open_chat(&chat_id).ok_or("That chat is gone, or too many chats are open to move it now.")?;
@@ -9026,7 +9040,7 @@ pub fn saved_chat_meta(chat_id: &str) -> Option<(String, bool, f64)> {
 pub fn archive_chat(chat_id: &str) -> Result {
     let chat_id = paths::base_name(chat_id);
     if is_protected_standing_chat(&chat_id) {
-        bail!("The master Bot stays. Its chat can't be archived.");
+        bail!("Director's permanent conversation cannot be archived. Use Clear conversation to reset it.");
     }
     if let Some(a) = get(&chat_id) {
         {
@@ -10201,6 +10215,7 @@ pub fn shut_down() {
     crate::plugin::wake_sync();
     crate::promo::stop_install();
     crate::tts::stop();
+    crate::openmausbot::shut_down();
     let all = agents_and_closing();
     let turns: Vec<Arc<TurnProc>> = all.iter().filter_map(|a| a.stop_turn()).collect();
     {

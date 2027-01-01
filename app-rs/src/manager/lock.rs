@@ -12,30 +12,25 @@ use crate::prelude::*;
 pub const ROLE: &str = "manager";
 
 /// Fridae's tools a manager has. A new tool is not among them until somebody puts it here.
-const TOOLS: [&str; 32] = [
+const TOOLS: [&str; 30] = [
     tools::manager::NAME, tools::scripts::NAME, tools::cron::NAME, tools::ask_bot::NAME, "ask_user", "pull_request",
     "fridae_capabilities", crate::app_mcp::exposure::TOOL_SEARCH, crate::app_mcp::exposure::TOOL_CALL,
     "chat_list", "chat_search", "chat_read", "chat_send", "chat_interrupt", "chat_update", "chat_organize", "chat_configure",
     "chat_queue", "chat_launch", "chat_handoff",
     "memory_file", "project_list", "project_read", "project_create", "project_update", "project_delete",
-    "settings_read", "settings_update", "theme_read", "theme_set", "computer", tools::bots::NAME,
+    "settings_read", "settings_update", "theme_read", "theme_set",
 ];
 
 /// Whether this chat hands work out and does none: a manager's, with one of the user's AIs or a program here
 /// answering in it. (One that has a
 /// job of its own does that itself.)
-pub fn locked(chat: &str) -> bool { crate::master::is(chat) || super::of_chat(chat).is_some_and(|m| !m.works && (!m.bot_runs() || crate::bots::runs_here(&m.by))) }
+pub fn locked(chat: &str) -> bool { super::of_chat(chat).is_some_and(|m| !m.works && (!m.bot_runs() || crate::bots::runs_here(&m.by))) }
 
 /// Whether a tool of Fridae's is kept from this chat. Asked where tools are listed, searched for and called: one that is only
 /// not listed could still be called by its name.
-pub fn refuses(chat: &str, tool: &str) -> bool {
-    // (the master Bot leads Bots and no project: a job of its own would be nobody's)
-    if crate::master::is(chat) { return !TOOLS.contains(&tool) || matches!(tool, tools::manager::NAME | tools::scripts::NAME); }
-    !TOOLS.contains(&tool) && locked(chat)
-}
+pub fn refuses(chat: &str, tool: &str) -> bool { !TOOLS.contains(&tool) && locked(chat) }
 
 pub fn refusal(tool: &str) -> Failure {
-    if tool == tools::manager::NAME || tool == tools::scripts::NAME { return fail("capability_denied", format!("The master Bot has no project, and so no {tool}. Tell the project's captain, with `bots`.")); }
     fail("capability_denied", format!("A project's manager hands work out and does none itself, so it has no {tool}. Start a job with project_manager (action start): its chat can."))
 }
 
@@ -49,7 +44,6 @@ const BASE: &str = include_str!("../text/manager_base.txt");
 
 /// Read-only manager instructions. `folder`: the project's, or its copy that the chat has.
 pub fn instructions(chat: &str, ai: &str, folder: Option<&str>) -> String {
-    if crate::master::is(chat) { return crate::master::instructions(); }
     let reads = match ai {
         // (it reads through its shell, and looks things up only together with that)
         "chatgpt" => "You have no shell, and with it neither files nor the web: read PROJECT.md with `memory_file`. For anything else start a job.",
@@ -60,5 +54,4 @@ pub fn instructions(chat: &str, ai: &str, folder: Option<&str>) -> String {
 }
 
 /// Ends every message to a manager: an AI that got its instructions once has lost them after a compaction.
-pub fn reminder(chat: &str) -> &'static str { if crate::master::is(chat) { crate::master::REMINDER } else { REMINDER } }
-pub(crate) const REMINDER: &str = "\n\n[You are this project's captain: read, answer, and hand work out with project_manager. You cannot do the work yourself.]";
+pub const REMINDER: &str = "\n\n[You are this project's manager: read, answer, and hand work out with project_manager. You cannot do the work yourself.]";

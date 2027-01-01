@@ -1,14 +1,13 @@
 /* A Bot's own computer, as the page knows it: whether the chat in front has one, who has its mouse, and whether its view is
-   open. The computer is the server's (app-rs/src/computer); a chat on a paired server is asked there. */
+   open. It runs on the server (app-rs/src/openmausbot/desk.rs); a chat on a paired server is asked there. */
 import { api } from "../api";
 import { H } from "../chat/host";
-import { at as at_, machineOf } from "../remote/route";
 import { cell } from "../store";
 import { newId, quiet } from "../util";
 
 export type Hand = "bot" | "you" | "other" | "";
-export type Look = { chat: string; has: boolean; id: string; on: boolean; preparing: boolean; by: Hand; bot: string; w: number; h: number; /** the page there asks for a file */ file: boolean };
-const NONE: Look = { chat: "", has: false, id: "", on: false, preparing: false, by: "", bot: "The Bot", w: 1280, h: 800, file: false };
+export type Look = { chat: string; has: boolean; id: string; on: boolean; /** it is being turned on */ starting: boolean; /** what all of them are made from is being fetched, once */ preparing: boolean; by: Hand; w: number; h: number };
+const NONE: Look = { chat: "", has: false, id: "", on: false, starting: false, preparing: false, by: "", w: 1280, h: 900 };
 
 export const look = cell<Look>(NONE);
 /** The chat whose computer is in view, or "". `n` counts the times it was opened, so that one can be opened from a card. */
@@ -21,7 +20,7 @@ const at = (chat: string, more = "") => `?chat=${encodeURIComponent(chat)}&viewe
 /** What the server said of a chat's computer. A server from before there were any says nothing of use. */
 export function readLook(chat: string, r: any): Look {
   if (!r?.has) return { ...NONE, chat };
-  return { chat, has: true, id: r.computer || "", on: !!r.on, preparing: !!r.preparing, by: ["bot", "you", "other"].includes(r.by) ? r.by : "", bot: r.bot || NONE.bot, w: r.width || NONE.w, h: r.height || NONE.h, file: !!r.wants_file };
+  return { chat, has: true, id: r.computer || "", on: !!r.on, starting: !!r.starting, preparing: !!r.preparing, by: ["bot", "you", "other"].includes(r.by) ? r.by : "", w: r.width || NONE.w, h: r.height || NONE.h };
 }
 export function take(chat: string, r: any): Look {
   const next = readLook(chat, r), was = look.get();
@@ -30,16 +29,17 @@ export function take(chat: string, r: any): Look {
 }
 
 let rest = 0;
-export async function lookAgain(chat = H.current || "") {
+/** `warm`: the chat was just opened. Its computer is turned on ahead of the first word, which takes half a minute after a rest. */
+export async function lookAgain(chat = H.current || "", warm = false) {
   clearTimeout(rest);
   if (!chat) { look.set(NONE); return; }
-  const r = await api("/api/computer" + at(chat)).catch(() => null);
+  const r = await api("/api/computer" + at(chat, warm ? "&warm=1" : "")).catch(() => null);
   if (chat !== H.current || !r) return;
   /* the Bot's hand is only on for a moment after its last step: seen once more when that is over */
   if (take(chat, r).by === "bot") rest = window.setTimeout(() => void lookAgain(chat), 9000);
 }
 /** Somebody did something on a computer (`computer` event). */
-export function computerEvent(e: any) { const l = look.get(); if (l.has && l.id === e.computer && l.chat === H.current) void lookAgain(l.chat); }
+export function computerEvent(e: any) { const l = look.get(); if (l.chat && l.chat === H.current && (!e.computer || l.id === e.computer)) void lookAgain(l.chat); }
 
 export const openView = (chat: string) => view.set({ chat, big: view.get().chat === chat && view.get().big });
 export function closeView() {
@@ -51,23 +51,11 @@ export function closeView() {
 }
 export const toggleView = (chat: string) => { view.get().chat === chat ? closeView() : openView(chat); };
 
-export async function act(chat: string, action: "start" | "take" | "give") {
+export async function act(chat: string, action: "start" | "stop" | "take" | "give") {
   const r = await quiet("/api/computer", { chat, viewer: VIEWER, action });
   if (r) take(chat, r);
   return r;
 }
-
-/** A file from the device in front, for the page that asked for one. "" when it took it, else why not. */
-export async function handFile(chat: string, file: File): Promise<string> {
-  if (file.size > 30_000_000) return "That file is larger than 30 MB.";
-  const data = await new Promise<any>((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ok(null); r.readAsDataURL(file); });
-  const up = data && (await quiet(at_(machineOf(chat), "/api/attach"), { data, filename: file.name }));
-  if (!up?.name) return "The file couldn't be sent to your server. Try again.";
-  const r = await quiet("/api/computer", { chat, viewer: VIEWER, action: "file", name: up.name, label: file.name });
-  if (r?.ok) take(chat, r);
-  return r?.ok ? "" : r?.error || "The page didn't take the file. Try again.";
-}
-export const noFile = async (chat: string) => { const r = await quiet("/api/computer", { chat, viewer: VIEWER, action: "no_file" }); if (r) take(chat, r); };
 
 /** The next picture after number `n`. The server holds the call until there is one. */
 export async function frame(chat: string, n: number): Promise<{ n: number; jpeg: string; look: Look } | null> {
@@ -115,7 +103,7 @@ export function pack(all: Move[]): Move[] {
 
 /** Sends what is pressed in order, one call at a time, so a slow line never turns two keys round. */
 export function hands(chat: string, lost: (why: string) => void) {
-  let due: Move[] = [], busy = false, over = false, then = 0;
+  let due: Move[] = [], busy = false, over = false;
   const go = async () => {
     if (busy) return;
     busy = true;
@@ -124,14 +112,9 @@ export function hands(chat: string, lost: (why: string) => void) {
       due = [];
       const r = await quiet("/api/computer", { chat, viewer: VIEWER, action: "input", events });
       if (!r?.ok) { due = []; lost(r?.error || "That didn't reach the computer."); if (r?.lost) void lookAgain(chat); break; }
-      // (what was pressed may ask for a file, which no picture shows)
-      if (events.some((m) => m.t === "up" || m.t === "key")) { clearTimeout(then); then = window.setTimeout(() => void lookAgain(chat), 450); }
       await new Promise((f) => setTimeout(f, 24));
     }
     busy = false;
   };
   return { send(m: Move) { if (over) return; due.push(m); void go(); }, end() { over = true; } };
 }
-
-/** Where a chat is on a server of the user's that this page only reaches by way of another: for words, never for a call. */
-export const elsewhere = (chat: string) => !!machineOf(chat);

@@ -9,7 +9,8 @@ import { installs } from "../settings/catalog";
 import { shortsEnabled } from "../promos/model";
 import { closeSetup, closeUsage, openSetup, openUsage } from "../windows";
 import { goScreen } from "../screen";
-import { botsPage, enterBots, leaveBots } from "../bots/page";
+import { botsPage, engines, enterBots, leaveBots } from "../bots/page";
+import { managers } from "../manager/model";
 import { solid } from "../ui/icons";
 
 const ChatIcon = <svg aria-hidden="true" width="16" height="16" viewBox="6 6 88 88" fill="currentColor"><path d="m77.801 11.199h-55.602c-6.8008 0-12.199 5.5-12.199 12.199v34.199c0 6.6992 5.5 12.199 12.199 12.199l5.8008 0.003906-1.6992 14.199c-0.60156 3.6992 3.5 6.1016 6.5 3.8984l18.5-18.199h26.5c6.8008 0 12.199-5.5 12.199-12.199v-34.102c0-6.7969-5.5-12.199-12.199-12.199zm-49.102 35.301c-3.3008 0-6-2.6992-6-6s2.6992-6 6-6 6.1016 2.6992 6.1016 6-2.8008 6-6.1016 6zm21.301 0c-3.3008 0-6-2.6992-6-6s2.6992-6 6-6 6.1016 2.6992 6.1016 6c-0.10156 3.3008-2.8008 6-6.1016 6zm21.301 0c-3.3008 0-6-2.6992-6-6s2.6992-6 6-6 6.1016 2.6992 6.1016 6c-0.10156 3.3008-2.8008 6-6.1016 6z" /></svg>;
@@ -75,6 +76,8 @@ export function Foot() {
   const setup = useStore((s) => s.settings.open);
   const view = useStore((s) => s.nav.view), available = installs.use().shorts === "on", shorts = useStore(s => available && shortsEnabled(s.status, s.projects.find(p => p.path === (s.nav.proj ?? s.nav.home))));
   const said = off ? `Not connected: ${off.join(", ")}. Press to see how to fix it.` : undefined;
+  /* Bots live on a Linux server: with none of one's own or linked, and no Bot from before, there is no page for them */
+  const has = Object.keys(engines.use()).length + Object.keys(managers.use()).length > 0;
   const inBots = botsPage.use(), foot = useRef<HTMLDivElement>(null), seg = useRef<HTMLElement>(null);
   const here = setup ? "setup" : usage ? "usage" : view === "promos" ? "promos" : inBots && view === "chat" ? "bots" : "chat";
 
@@ -82,7 +85,7 @@ export function Foot() {
     requestAnimationFrame(() => H.slideMark(seg.current));
     const t = setTimeout(() => H.slideMark(seg.current), 260);
     return () => clearTimeout(t);
-  }, [here, shorts]);
+  }, [here, shorts, has]);
   useEffect(() => {
     const el = foot.current;
     if (!el) return;
@@ -116,7 +119,7 @@ export function Foot() {
       <div class="foot-row">
         <nav class="seg foot-seg" ref={seg} aria-label="Where you are">
           <NavBtn id="b-chat" label="Chat" title="Chat" active={here === "chat"} onClick={() => { toPage("chat"); leaveBots(); }}>{ChatIcon}</NavBtn>
-          <NavBtn id="b-bots" label="Bots" title="Bots" active={here === "bots"} onClick={() => { toPage("chat"); void enterBots(); }}>{BotsIcon}</NavBtn>
+          <NavBtn id="b-bots" label="Bots" title="Bots" show={has} active={here === "bots"} onClick={() => { toPage("chat"); void enterBots(); }}>{BotsIcon}</NavBtn>
           <NavBtn id="b-promos" label="Shorts" title="Shorts" active={here === "promos"} show={shorts} onClick={() => toPage("promos")}>{PromosIcon}</NavBtn>
           <NavBtn id="b-use" label="Stats" title="Stats: AI usage and socials" active={here === "usage"} onClick={() => (here === "usage" ? closeUsage() : openUsage())}>{UsageIcon}</NavBtn>
           <NavBtn id="b-setup" label="Settings" title="Settings" active={here === "setup"} onClick={() => (here === "setup" ? closeSetup() : openSetup())}>{SetupIcon}</NavBtn>

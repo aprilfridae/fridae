@@ -31,6 +31,6 @@ export async function deleteCopies(name: string, paths: string[]): Promise<{ ok:
 
 /** What the user is about to lose, in a sentence. `where`: the computers, when it is on more than this one. */
 export const goes = (where: string[]) =>
-  `This deletes its folder with every file in it, its chats and its Bot or lead${where.length ? ", on " + (where.length > 1 ? where.slice(0, -1).join(", ") + " and " : "") + where[where.length - 1] : ""}.`;
+  `This deletes its folder with every file in it, its chats and its Bot${where.length ? ", on " + (where.length > 1 ? where.slice(0, -1).join(", ") + " and " : "") + where[where.length - 1] : ""}.`;
 
 export const projectNamed = (path: string) => store.get().projects.find((x) => x.path === path)?.name || bare(path).split(/[\\/]/).filter(Boolean).pop() || "Project";

@@ -150,13 +150,11 @@ pub fn pictures_in(text: &str, workspace: Option<&Path>) -> Object {
 
 // Resolve on the producing computer. Clients receive only opaque attachment IDs.
 fn project_output(raw: &str, workspace: Option<&Path>) -> Option<PathBuf> {
+    let root = workspace?.canonicalize().ok()?;
     let name = rc::unescape_url(raw.strip_prefix("attachment:").unwrap_or(raw), false);
     if name.starts_with("//") || name.starts_with(r"\\") { return None; }
     let path = Path::new(&name);
     if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) { return None; }
-    // (what a Bot took off its own computer is offered from where it was put)
-    if path.is_absolute() && let Some(at) = allowed_picture_path(&name, None).filter(|p| paths::work("downloads").canonicalize().is_ok_and(|d| p.starts_with(d))) { return Some(at); }
-    let root = workspace?.canonicalize().ok()?;
     let full = workspace?.join(path);
     if !paths::on_local_disk(full.to_str()?) { return None; }
     let canon = allowed_picture_path(full.to_str()?, Some(&root))?;

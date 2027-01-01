@@ -112,11 +112,6 @@ impl Document {
         Self { path: root.join("USER.md"), private: true, bytes: 4096, lines: 40 }
     }
 
-    /// What the master Bot keeps between talks: it has no project to keep it in.
-    fn master(root: &Path) -> Self {
-        Self { path: root.join("jobs").join("MASTER.md"), private: true, bytes: 8192, lines: 100 }
-    }
-
     fn job(root: &Path, kind: &str, id: &str) -> Self {
         let key = paths::sha256(format!("{kind}/{id}"));
         Self { path: root.join("jobs").join(format!("{key}.md")), private: true, bytes: 2048, lines: 20 }
@@ -170,7 +165,6 @@ impl Document {
 
 fn current_job(chat: &str) -> Option<Document> {
     let root = paths::private_dir();
-    if crate::master::is(chat) { return Some(Document::master(&root)); }
     let moved = Document::job(&root, "move", chat);
     if moved.path.try_exists().unwrap_or(true) { return Some(moved); }
     if let Some(id) = crate::manager::job_id_for_notes(chat) { return Some(Document::job(&root, "bot", &id)); }
@@ -185,14 +179,13 @@ pub(crate) fn personal_chat(agent: &agents::Agent) -> bool {
 
 pub fn for_chat(agent: &agents::Agent, helper: bool, args: &Value) -> Result<Value> {
     let chat = &agent.id;
-    // (the master keeps notes of its own, and what the user asks it to remember)
-    if args["action"] == "save" && crate::manager::lock::locked(chat) && !crate::master::is(chat) {
+    if args["action"] == "save" && crate::manager::lock::locked(chat) {
         return Err("A read-only manager cannot edit notes.".into());
     }
     match args.text("scope") {
         "project" => Document::project(Path::new(&agent.work_folder().ok_or("This chat has no project.")?)).apply(args),
         "job" => current_job(chat).ok_or("This chat has no job.")?.apply(args),
-        "user" if !helper && (personal_chat(agent) || crate::master::is(chat)) => user(args),
+        "user" if !helper && personal_chat(agent) => user(args),
         _ => Err("This chat cannot access that file.".into()),
     }
 }

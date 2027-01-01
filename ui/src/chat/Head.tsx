@@ -1,3 +1,7 @@
+import { look as computer, view as computerView } from "../computer/state";
+import { flipPanel } from "../computer/Computer";
+import { isChief } from "../bots/page";
+import { managerByChat, managers } from "../manager/model";
 import { useLayoutEffect, useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { clockTime, cssZoom, halt } from "../util";
@@ -22,12 +26,6 @@ import { askDeleteChat, isBotChat } from "../sidebar/DeleteChat";
 import { exportChat } from "./convo";
 import { Stars } from "./Twinkle";
 import { RunState } from "./RunState";
-import { look as computer, view as computerView } from "../computer/state";
-import { flipPanel } from "../computer/Computer";
-import { isMaster, master } from "../bots/page";
-import { managerByChat, managers } from "../manager/model";
-import { kindOf, servers, yours } from "../manager/servers";
-import { BotFace } from "../ui/BotFace";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { pal } from "../palette/state";
@@ -37,6 +35,7 @@ import { ProjectStrip, stripOpen, closeProject, openProject } from "../project/s
 import { make } from "../ui/dom";
 
 // Keep the current drawer through pointerdown. The click swaps its body in place.
+const ComputerIcon = stroke(17, 24, 1.7, <><path d="M3 4.500h18v12H3zM9 20.500h6M12 16.500v4" /><circle cx="12" cy="10.500" r="3" /></>);
 const headerTriggers = "#b-proj, #b-chat-settings, #chat-changes";
 
 function toggleStrip(which: "chat" | "project" = "project") {
@@ -87,16 +86,15 @@ export function TopBar() {
   connections.watch();
   lib.use();
   const actOpen = stripOpen.use(),
-    comp = computer.use(),
-    compOpen = computerView.use().chat,
-    all = managers.use(),
     csOpen = changesShown(sheet.use());
-  master.use();
   const nav = useStore("nav"),
     projectsList = useStore("projects");
   const view = H.view,
     curProj = H.curProj,
     page = H.isPage(view),
+    comp = computer.use(),
+    compOpen = computerView.use().chat,
+    all = managers.use(),
     cur = nav.chat ? H.agents.get(nav.chat) : null;
 
   const pr = projectsList.find((x: any) => x.path === curProj) || (H.projects.projects || []).find((x: any) => x.path === curProj);
@@ -137,8 +135,7 @@ export function TopBar() {
           </>}
         </div>
       ) : (
-        <button class={"pname" + (cur && isMaster(cur.id) ? " with-ico" : "")} id="b-proj" onClick={() => toggleStrip("chat")} aria-expanded={!!actOpen}>
-          {view === "chat" && cur && isMaster(cur.id) && <BotFace size={18} />}
+        <button class="pname" id="b-proj" onClick={() => toggleStrip("chat")} aria-expanded={!!actOpen}>
           {view === "chat" && cur ? (cur.name || name) : name}
         </button>
       )}
@@ -149,11 +146,11 @@ export function TopBar() {
         <div class="ps-tools">
           <RunState key={cur?.id || ""} p={cur} />
           <ContextTop p={cur} />
-          {cur && ((comp.has && comp.chat === cur.id) || isMaster(cur.id) || !!managerByChat(all, cur.id)) && (
-            <button type="button" id="chat-computer" class={"icon" + (compOpen === cur.id ? " on" : "") + (comp.by === "bot" && compOpen !== cur.id ? " busy" : "")} aria-pressed={compOpen === cur.id}
-              aria-label={isMaster(cur.id) ? yours() : `The ${kindOf(cur.id)}'s panel`} title={isMaster(cur.id) ? yours() + (servers().length ? ", live" : "") : comp.by === "bot" ? `${comp.bot} is using its computer. Watch it live.` : kindOf(cur.id) === "Bot" ? "The Bot's computer and crew" : "Its crew and what comes up"}
+          {cur && !!managerByChat(all, cur.id) && (
+            <button type="button" id="chat-computer" class={"icon" + (compOpen === cur.id ? " on" : "") + (comp.by === "bot" && comp.chat === cur.id && compOpen !== cur.id ? " busy" : "")} aria-pressed={compOpen === cur.id}
+              aria-label="The Bot's screen" title={comp.by === "bot" && comp.chat === cur.id ? "The Bot is using its computer. Watch it live." : "The Bot's computer, routines and team"}
               onClick={(ev) => { ev.stopPropagation(); closePops(); flipPanel(cur.id); }}>
-              {comp.has || (isMaster(cur.id) ? servers().length > 0 : kindOf(cur.id) === "Bot") ? ComputerIcon : CrewIcon}<span aria-hidden="true"><i>Watch</i></span>
+              {ComputerIcon}<span aria-hidden="true"><i>Watch</i></span>
             </button>
           )}
           <button
@@ -180,10 +177,6 @@ export function TopBar() {
     </>
   );
 }
-
-/** A lead has no computer: its panel is its crew and its routines. */
-const CrewIcon = stroke(17, 24, 1.7, <><path d="M12.250 8.500a3.250 3.250 0 1 1-6.500 0a3.250 3.250 0 0 1 6.500 0M3 19c.6-3.300 3-5 6-5s5.400 1.700 6 5M15.500 5.400a3.250 3.250 0 0 1 0 6.200M17.700 14.500c1.900.7 3 2.200 3.300 4.500" /></>);
-const ComputerIcon = stroke(17, 24, 1.7, <><path d="M3 4.500h18v12H3zM9 20.500h6M12 16.500v4" /><circle cx="12" cy="10.500" r="3" /></>);
 
 function metaOf(p: any): string {
   const live = p?.overnight && p.overnight > Date.now() / 1000;
@@ -214,7 +207,7 @@ function ChatActions({ p, label }: { p: any; label: string }) {
     [error, setError] = useState(""),
     [saving, save] = useState(false);
   const input = useRef<HTMLInputElement>(null),
-    regular = !H.isHelper(p) && !p.persistent;
+    regular = !H.isHelper(p) && !isChief(p.id);
   useLayoutEffect(() => {
     if (editing) {
       input.current?.focus();
@@ -311,14 +304,14 @@ function ChatActions({ p, label }: { p: any; label: string }) {
           <ActionIcon path="M3 4h18v5H3zM5 9v11h14V9M10 13h4" />Archive chat{Chevron}
         </button>
       )}
-        {!p.persistent && <button
+        {!isChief(p.id) && <button
           class="pd-btn quiet ps-danger"
           onClick={() => {
             closeProject();
             askDeleteChat(p.id);
           }}
         >
-          <ActionIcon path="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" />{H.isHelper(p) ? "Delete expert" : isBotChat(p.id) ? "Delete " + kindOf(p.id) : "Delete chat"}{Chevron}
+          <ActionIcon path="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" />{H.isHelper(p) ? "Delete expert" : isBotChat(p.id) ? "Delete Bot" : "Delete chat"}{Chevron}
         </button>}
   </>;
   const ai = H.chatAi(p);

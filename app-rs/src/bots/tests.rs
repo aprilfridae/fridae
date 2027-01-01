@@ -59,7 +59,7 @@ fn the_door_speaks_mcp_for_the_projects_it_manages() {
     let names = || ask("tools/list", json!({}))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     let all = names();
     assert_eq!(at_door("fridae_web_login", json!({}))["result"]["isError"], true);
-    assert!(all.len() == 3 + 23 + 16 && all.iter().any(|x| x == "fridae_web_login") && all.iter().any(|x| x == "manager_combine") && all[0] == "fridae_inbox", "{all:?}");
+    assert!(all.len() == 3 + 22 + 15 && all.iter().any(|x| x == "fridae_web_login") && all.iter().any(|x| x == "manager_combine") && all[0] == "fridae_inbox", "{all:?}");
     r.by_bot();
     assert_eq!(names(), all, "always the same list: it may be kept by the other side");
     let mine = crate::app_mcp::project_id(&r.project);
@@ -487,7 +487,7 @@ fn without_it_the_users_own_ai_is_the_projects_bot() {
     // a project nobody asked anything for has one too, from the start
     let fresh = Rig::new("fresh");
     let shown = fresh.m().json();
-    assert!(shown["ready"] == true && shown["bot"]["name"].as_str().unwrap().ends_with(" lead") && shown["by"] == "fridae", "{shown}");
+    assert!(shown["ready"] == true && shown["bot"]["name"].as_str().unwrap().ends_with(" Bot") && shown["by"] == "fridae", "{shown}");
     manager::turn_on(&off.project).unwrap();
     assert_eq!(off.m().by, "fridae", "also one that was switched off");
 }
@@ -780,37 +780,19 @@ fn it_works_for_a_paired_computer_too() {
 }
 
 #[test]
-fn it_schedules_for_the_projects_it_runs() {
+fn a_bot_that_has_routines_of_its_own_gets_none_of_fridaes() {
     let _s = serial();
-    let (r, other) = (Rig::new("doorcron"), Rig::new("doorcron-other"));
+    let r = Rig::new("doorcron");
     let _bot = connected(200);
     r.helped();
-    let (mine, theirs) = (crate::app_mcp::project_id(&r.project), crate::app_mcp::project_id(&other.project));
-    let ask = |args: Value| at_door("cronjob", args)["result"].clone();
-    let no = ask(json!({"action": "list", "project": mine}));
-    assert!(no["isError"] == true && no.to_string().contains("has not let you run Fridae"), "{no}");
     post(json!({"manages": true}));
-
-    // nothing it is shown runs a command by itself, and nothing it sends does
-    let listed = door::answer_for_test(S, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).1["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "cronjob").unwrap().clone();
-    for word in ["script", "no_agent", "pre_check", "verify_cmd"] { assert!(!listed.to_string().contains(&format!("\"{word}\"")), "{word}: {listed}"); }
-    let made = |more: Value| { let mut b = json!({"action": "create", "project": mine, "name": "Morning look", "schedule": "daily at 9am", "prompt": "Look at the open issues."}); for (k, v) in more.as_object().unwrap() { b[k] = v.clone(); } ask(b) };
-    for more in [json!({"script": "id"}), json!({"pre_check": "id"}), json!({"no_agent": true}), json!({"stages": [{"name": "a", "prompt": "b", "verify_cmd": "id"}]})] {
-        let out = made(more.clone());
-        assert!(out["isError"] == true && out.to_string().contains("runs a command by itself"), "{more}: {out}");
-    }
-
-    // it belongs to the project, and is told in the chat of the project's Bot
-    let job = made(json!({}))["structuredContent"]["job"].clone();
-    assert!(projects::same(job["project"].as_str().unwrap(), &r.project) && job["chat_id"] == r.chat.as_str() && job["ai"].is_null(), "{job}");
-    let all = ask(json!({"action": "list", "project": mine}))["structuredContent"]["jobs"].clone();
-    assert_eq!((all.as_array().unwrap().len(), &all[0]["id"]), (1, &job["id"]));
-    assert_eq!(ask(json!({"action": "pause", "project": mine, "id": "morning look"}))["structuredContent"]["job"]["enabled"], false);
-
-    // only the projects it runs, and it says which
-    for project in [json!(theirs), json!(other.project), Value::Null] { assert_eq!(ask(json!({"action": "list", "project": project}))["isError"], true, "{project}"); }
-    crate::routines::api_post(&json!({"action": "delete", "id": job["id"]}));
-    if let Ok(home) = home(S) { drop_chat(&home); }
+    let listed = door::answer_for_test(S, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).1["result"]["tools"].as_array().unwrap().clone();
+    for name in ["cronjob", "manager_works"] { assert!(!listed.iter().any(|t| t["name"] == name), "{name}"); }
+    let no = at_door("cronjob", json!({"action": "create", "project": crate::app_mcp::project_id(&r.project), "name": "x", "schedule": "daily at 9am", "prompt": "y"}));
+    assert!(no["error"]["message"] == "Unknown tool." && crate::routines::all_of(Some(&r.project)).is_empty(), "{no}");
+    // one that the user made for the project is not the Bot's to hear of: it is shown as it comes
+    manager::set_there_for_test(&r.project, true);
+    assert!(!manager::routine_ran(&r.chat, "rt-1", "Nightly", "ok", "All good."));
 }
 
 #[test]
@@ -1080,11 +1062,9 @@ fn work_for_grok_bot_comes_back_to_the_chat_that_gave_it() {
     g.says(&id, &format!("[work {turn}] **9 euros** a month."));
     until("the answer", || r.said_to(&r.chat).iter().any(|t| t.starts_with("[Bot]") && t.contains("9 euros")));
     assert_eq!(r.m().jobs[0].state, manager::DONE);
-    // a schedule of the Bot's, on another AI
-    let made = door::order(&lead().unwrap(), &r.project, "cronjob", json!({"action": "create", "name": "Look", "schedule": "daily at 9am", "prompt": "Look.", "ai": "opencode", "model": "some/model"}), true).unwrap();
-    assert!(made["job"]["ai"] == "opencode" && made["job"]["model"] == "some/model", "{made}");
-    assert!(grok::message(&r.project, "x").contains("\"Look\""));
-    crate::routines::api_post(&json!({"action": "delete", "id": made["job"]["id"]}));
+    // its routines are its own
+    assert!(door::order(&lead().unwrap(), &r.project, "cronjob", json!({"action": "create", "name": "Look", "schedule": "daily at 9am", "prompt": "Look."}), true).is_err());
+    assert!(grok::as_tool(&json!({"do": "routine", "name": "Look"})).unwrap_err().contains("of your own"));
     assert!(door::order(&lead().unwrap(), &r.project, "execute_code", json!({}), true).is_err() && door::order(&lead().unwrap(), &r.project, "project_scripts", json!({}), true).is_err(), "nothing that runs commands");
 }
 
@@ -1218,8 +1198,7 @@ fn nothing_a_bot_says_is_lost_at_the_ends_of_a_turn() {
     let service = lead().unwrap();
     api_post(&json!({"service": service, "manages": false}));
     let id = grok::ensure(&r.project).unwrap();
-    let made = door::order(&service, &r.project, "cronjob", json!({"action": "create", "name": "Mine", "schedule": "daily at 9am", "prompt": "x"}), true).unwrap();
-    crate::routines::api_post(&json!({"action": "delete", "id": made["job"]["id"]}));
+    assert!(door::order(&service, &r.project, "project_list", json!({}), true).is_ok());
     let chat = r.chat.clone();
     let t = thread::spawn(move || write(&chat, "Go."));
     until("the message", || !g.asked("SendGrokBotUserMessage").is_empty());
@@ -1653,7 +1632,7 @@ fn the_users_muse_is_paired_by_their_phone_and_runs_a_project() {
     assert_eq!(set(json!({"token": format!(" {token} ")}))["ok"], true);
     assert_eq!(set(json!({"pair": "no-such-computer"}))["ok"], false);
     assert_eq!(set(json!({"pair": ""}))["ok"], true);
-    until("it to be paired", || ready(&id) && me()["muse"]["up"] == true);
+    until("it to be paired", || ready(&id) && me()["muse"]["up"] == true && me()["muse"]["pairing"].is_null());
     assert!(me()["muse"]["pairing"].is_null() && me()["main"] == "Ember" && lead().as_deref() == Some(id.as_str()), "{}", me());
     // the other half gets what it needs, and the page none of it
     let told = heard();
@@ -1666,7 +1645,7 @@ fn the_users_muse_is_paired_by_their_phone_and_runs_a_project() {
     let r = Rig::new("muse");
     let m = manager::of_chat(&manager::add_one(&r.project, "Wave", "coordinates the chats", Some(&id)).unwrap().chat).unwrap();
     assert!(m.bot_runs() && m.by == id);
-    let say = |text: &str| { let mut out = Vec::new(); let got = turn(&m.seat(), &m.chat, text, || false, |h| match h { grok::Heard::Out(crate::antigravity::Out::TextDelta(t)) => out.push(t), grok::Heard::Out(crate::antigravity::Out::Error(t)) => out.push(format!("! {t}")), _ => {} }); (got, out) };
+    let say = |text: &str| { let mut out = Vec::new(); let got = turn(&m.seat(), &m.chat, text, &Default::default(), || false, |h| match h { grok::Heard::Out(crate::antigravity::Out::TextDelta(t)) => out.push(t), grok::Heard::Out(crate::antigravity::Out::Error(t)) => out.push(format!("! {t}")), _ => {} }); (got, out) };
     let (got, out) = say("Hi.");
     assert!(matches!(&got, Ok(Came::Told(t)) if t == "Hello.") && out == ["Hel", "lo."], "{:?} {out:?}", got.err());
     let _ = say("And now?");
@@ -1679,8 +1658,8 @@ fn the_users_muse_is_paired_by_their_phone_and_runs_a_project() {
     assert!(result["ok"] == true && result["payload"]["jobs"].is_array(), "{result}");
     assert!(say("use a tool (project id p-none)").0.is_ok());
     assert_eq!(heard().into_iter().rfind(|m| m["op"] == "result").unwrap()["ok"], false);
-    // and the app's own, which look, and which change something: a routine for its project
-    for (name, args) in [("project_list", json!({})), ("settings_read", json!({})), ("cronjob", json!({"action": "create", "project": manager::seat_id(&m.seat()), "name": "Look", "schedule": "every 1h", "prompt": "Look."})), ("cronjob", json!({"action": "list", "project": manager::seat_id(&m.seat())}))] {
+    // and the app's own, which look
+    for (name, args) in [("project_list", json!({})), ("settings_read", json!({}))] {
         let got = door::run(&id, name, &args);
         assert!(got.is_ok(), "{name}: {got:?}");
     }
@@ -1688,7 +1667,7 @@ fn the_users_muse_is_paired_by_their_phone_and_runs_a_project() {
     assert!(matches!(got, Ok(Came::Told(t)) if t == "Half of it") && out == ["! Muse has not finished."]);
     // the user stops it: Muse is not waited for, and the next is answered
     let n = std::cell::Cell::new(0);
-    assert!(matches!(turn(&m.seat(), &m.chat, "slow", || { n.set(n.get() + 1); n.get() > 3 }, |_| {}), Ok(Came::Stopped)));
+    assert!(matches!(turn(&m.seat(), &m.chat, "slow", &Default::default(), || { n.set(n.get() + 1); n.get() > 3 }, |_| {}), Ok(Came::Stopped)));
     until("it to hear that", || heard().iter().any(|m| m["op"] == "cancel"));
     assert!(say("Still there?").0.is_ok());
 
@@ -1837,19 +1816,19 @@ fn a_program_here_is_a_bot_like_any_other() {
     let m = manager::of_chat(&m.chat).unwrap();
     assert!(m.there && m.bot_runs() && !m.works && manager::lock::locked(&m.chat), "one that leads keeps a lead's limits: {m:?}");
 
-    let say = |text: &str| { let mut out = Vec::new(); let got = turn(&m.seat(), &m.chat, text, || false, |h| if let grok::Heard::Out(o) = h { out.push(o); }); (got, out) };
+    let say = |text: &str| { let mut out = Vec::new(); let got = turn(&m.seat(), &m.chat, text, &Default::default(), || false, |h| if let grok::Heard::Out(o) = h { out.push(o); }); (got, out) };
     let (got, out) = say("Hi.");
     assert!(matches!(&got, Ok(Came::Told(t)) if t == "Hello there."), "{:?}", got.err());
     assert!(out.iter().any(|o| matches!(o, crate::antigravity::Out::TextDelta(_))), "it is shown as it is said");
     let first = tool.heard("session/prompt")[0]["params"]["prompt"][0]["text"].as_str().unwrap().to_string();
-    assert!(first.contains("YOU LEAD A PART OF THIS PROJECT") && first.contains("coordinates the chats") && first.contains("Hi.") && first.ends_with(manager::lock::REMINDER), "{first}");
+    assert!(first.contains("YOU ARE THIS PROJECT'S MANAGER") && first.contains("coordinates the chats") && first.contains("Hi.") && first.ends_with(manager::lock::REMINDER), "{first}");
     let new = tool.heard("session/new").pop().unwrap();
     assert!(new["params"]["mcpServers"].as_array().unwrap().iter().any(|s| s["name"] == "rbxkit") && new["params"]["cwd"] == r.project.as_str(), "{new}");
 
     // the same process and talk goes on, and is not told again what it is
     let _ = say("And now?");
     assert_eq!((tool.heard("session/new").len(), tool.heard("session/prompt").len()), (2, 2), "one look when it was connected, one talk");
-    assert!(!tool.heard("session/prompt")[1].to_string().contains("YOU LEAD A PART OF THIS PROJECT"));
+    assert!(!tool.heard("session/prompt")[1].to_string().contains("YOU ARE THIS PROJECT'S MANAGER"));
     // what it asks: one that leads may use our tools, and no shell
     let (got, out) = say("write it");
     assert!(matches!(got, Ok(Came::Told(t)) if t == "allowed n, ours y"));
@@ -1873,7 +1852,7 @@ fn a_program_here_is_a_bot_like_any_other() {
     assert!(matches!(say("write it").0, Ok(Came::Told(t)) if t == "allowed y, ours y"));
     // (in the same talk, which hears what it is there for now, and is put in the mode for it)
     let last = tool.heard("session/prompt").pop().unwrap()["params"]["prompt"][0]["text"].as_str().unwrap().to_string();
-    assert!(last.contains("What you are here for has changed") && !last.contains("YOU LEAD A PART OF THIS PROJECT") && last.ends_with("write it"), "{last}");
+    assert!(last.contains("What you are here for has changed") && !last.contains("YOU ARE THIS PROJECT'S MANAGER") && last.ends_with("write it"), "{last}");
     assert_eq!(tool.heard("session/set_mode").pop().unwrap()["params"]["modeId"], "bypassPermissions");
     let _ = say("And on.");
     assert!(!tool.heard("session/prompt").pop().unwrap().to_string().contains("has changed"), "once");
@@ -1889,7 +1868,7 @@ fn a_program_here_is_a_bot_like_any_other() {
 
     // the user stops it
     let n = std::cell::Cell::new(0);
-    let got = turn(&m.seat(), &m.chat, "slow", || { n.set(n.get() + 1); n.get() > 2 }, |_| {});
+    let got = turn(&m.seat(), &m.chat, "slow", &Default::default(), || { n.set(n.get() + 1); n.get() > 2 }, |_| {});
     assert!(matches!(got, Ok(Came::Stopped)));
     assert!(say("Go on.").0.is_ok(), "and it answers the next");
 
@@ -2048,7 +2027,7 @@ fn server_cli_resumes_only_in_the_same_context() {
         for part in ["Earlier request.", "Same context.", "Different role."] {
             assert_eq!(text.matches(part).count(), 1, "{provider}: {part}");
         }
-        assert!(!text.contains("YOU LEAD A PART OF THIS PROJECT"));
+        assert!(!text.contains("YOU ARE THIS PROJECT'S MANAGER"));
         manager::set_works(&m.seat(), false).unwrap();
         assert!(matches!(say(&s, "write it"), Came::Told(t) if t == "allowed n, ours y"));
         assert_eq!(tool.heard("session/new").len(), first + 3, "old write permissions must not carry over");
@@ -2097,7 +2076,7 @@ fn server_cli_never_resumes_an_uninitialized_or_unscoped_session() {
     let prompts = tool.heard("session/prompt");
     assert_eq!(prompts.len(), 3);
     for prompt in prompts {
-        assert!(prompt["params"]["prompt"][0].text("text").contains("YOU LEAD A PART OF THIS PROJECT"));
+        assert!(prompt["params"]["prompt"][0].text("text").contains("YOU ARE THIS PROJECT'S MANAGER"));
     }
     manager::remove_one(&m.seat());
 }
@@ -2119,7 +2098,7 @@ fn lite_installed_program_chats_in_its_project_without_automatic_runs() {
         crate::routines::api_post(&json!({"action":"delete","id":job["id"]}));
     }
     assert!(tool.heard("session/prompt").is_empty());
-    let reply = turn(&m.seat(), &m.chat, "Hi.", || false, |_| {});
+    let reply = turn(&m.seat(), &m.chat, "Hi.", &Default::default(), || false, |_| {});
     assert!(matches!(reply, Ok(Came::Told(t)) if t == "Hello there."));
     assert_eq!(tool.heard("session/new").last().unwrap()["params"]["cwd"], r.project);
     cli::end_chat(&m.chat);
@@ -2171,36 +2150,4 @@ fn web_login_bot_offer_is_credential_free() {
     } else {
         assert_eq!(result["result"]["isError"], true);
     }
-}
-
-#[test]
-fn a_grok_bot_becomes_one_of_the_users_own_and_keeps_all_it_has() {
-    let _s = serial();
-    let r = Rig::new("own");
-    let bot = connected(200);
-    r.by_bot();
-    let j = r.start("Footer", &[]);
-    let a = agents::get(&r.chat).unwrap();
-    let me = a.clone();
-    let t = thread::spawn(move || me.ask("fix the footer", &Ask { full: true, ..Default::default() }));
-    let (_, body) = bot.calls.recv_timeout(secs(10)).unwrap();
-    until("the turn to be open", || a.is_working());
-    answered(S, body["turn"].as_str().unwrap(), "It is blue now.", false, "").unwrap();
-    until("the turn to end", || !a.is_working());
-    t.join().unwrap();
-    let was = r.m();
-    assert!(was.bot_runs() && runs_chat(&r.chat).is_some());
-
-    assert_eq!(manager::api_post(&json!({"project": r.project, "action": "own"}))["ok"], true);
-    let now = r.m();
-    assert!(!now.bot_runs() && !now.there && runs_chat(&r.chat).is_none() && acts_in(&r.chat).is_none());
-    assert_eq!((now.chat, now.bot.name, now.jobs.len()), (was.chat, was.bot.name, was.jobs.len()));
-    assert_eq!(r.job(&j.id).chat, j.chat);
-    assert!(a.log_snapshot().iter().any(|e| e.to_string().contains("It is blue now.")), "what was said stays");
-    crate::computer::server_for_test(true);
-    assert!(crate::computer::owner(&r.chat).is_some(), "and on a server it has a computer now");
-    crate::computer::server_for_test(false);
-    // the service stays connected, and is told nothing of it
-    assert!(ready(S) && bot.calls.try_recv().is_err());
-    assert_eq!(manager::api_post(&json!({"project": r.project, "action": "own"}))["ok"], true, "twice is once");
 }

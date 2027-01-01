@@ -73,7 +73,7 @@ export const SecRowView = memo(function SecRowView({ id, label, n, open, grp, fi
     </button>
   );
   if (!plus) return head;
-  return <div class="s-bots-h">{head}<button type="button" class="s-plus" data-k="plus" title={"Make another " + plus} aria-label={"Make another " + plus} onClick={() => { const p = botProject(); if (p) newBot(p); else host.sayTop(`Open a project first: a ${plus} belongs to one.`); }}>{PLUS}</button></div>;
+  return <div class="s-bots-h">{head}<button type="button" class="s-plus" data-k="plus" title="Make another Bot" aria-label="Make another Bot" onClick={() => { const p = botProject(); if (p) newBot(p); else host.sayTop("Open a project first: a Bot belongs to one."); }}>{PLUS}</button></div>;
 });
 
 export const FewRowView = memo(function FewRowView({ n }: Omit<FewRow, "t" | "key">) {

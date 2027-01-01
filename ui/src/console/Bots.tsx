@@ -1,6 +1,8 @@
 /* The server's page, Bots & routines: the projects' Bots, what runs by the clock, and what new Bots run on (Settings' own). */
 import { useEffect, useState } from "preact/hooks";
-import { BotList, BotServices, BotStart } from "../settings/BotSettings";
+import { engines } from "../bots/page";
+import { bots } from "../settings/bots";
+import { BotEngine, BotList, BotServices, BotStart, othersToo } from "../settings/BotSettings";
 import { RequestLimits } from "../settings/RequestLimits";
 import { managers } from "../manager/model";
 import { Fold } from "../settings/Fold";
@@ -24,21 +26,21 @@ function Row({ r }: { r: Routine }) {
 }
 
 export function Bots() {
-  const list = routines.use(), limits = Object.values(managers.use()).some((m) => m.on && !m.twin && m.limits);
+  const list = routines.use(), here = !!engines.use()[""], others = !here || othersToo(bots.use()), limits = Object.values(managers.use()).some((m) => m.on && !m.twin && m.limits);
   useEffect(() => {
     void loadRoutines();
     const t = setInterval(() => { if (!document.hidden) void loadRoutines(); }, 15000);
     return () => clearInterval(t);
   }, []);
   return <>
-    <Group id="set-bots" title="Bots"><div class="cn-bots"><BotList none={<p class="st-note">No project has a Bot yet.</p>} /><BotStart /></div></Group>
+    <Group id="set-bots" title="Bots"><div class="cn-bots"><BotList none={<p class="st-note">No project has a Bot yet.</p>} /><BotStart /><BotEngine /></div></Group>
     <Group id="cn-routines" title="Routines">
       {list === null ? <SettingsRow title="Reading the list…" /> : list.length ? list.map((r) => <Row key={r.id} r={r} />)
         : <SettingsRow title="No routines" desc="Ask a Bot, or any chat, to do something every day or when a webhook comes. It is listed here then." />}
     </Group>
-    <Group id="cn-bot-more" title="Setup">
-      <Fold title="Services and CLIs that can be a Bot"><div class="sg"><BotServices /></div></Fold>
+    {(others || limits) && <Group id="cn-bot-more" title="Setup">
+      {others && <Fold title="Services and CLIs that can be a Bot"><div class="sg"><BotServices /></div></Fold>}
       {limits && <Fold title="Request limits"><RequestLimits /></Fold>}
-    </Group>
+    </Group>}
   </>;
 }

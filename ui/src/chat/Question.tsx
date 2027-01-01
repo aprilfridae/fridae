@@ -1,3 +1,4 @@
+import { openView } from "../computer/state";
 import { useRef, useState } from "preact/hooks";
 import { H } from "./host";
 import { fresh, useChatStatusTick, type Part } from "./chatStore";
@@ -55,7 +56,7 @@ export function Question({ pt, p, chat = p?.id, foot, by, waiting }: { waiting: 
         <div class="q-opts">
           {opts.map((o, i) => (
             <button type="button" class="q-opt" disabled={busy} title={o.description || undefined} onClick={() => send({ choice: o.label, text: text.trim() || undefined })}>
-              <b><span class="q-l">{o.label}</span>{i === 0 && <span class="pickd">My pick</span>}</b>
+              <b><span class="q-l">{o.label}</span>{i === 0 && !pt.plain && <span class="pickd">My pick</span>}</b>
               {o.description && <small>{o.description}</small>}
             </button>
           ))}
@@ -69,12 +70,13 @@ export function Question({ pt, p, chat = p?.id, foot, by, waiting }: { waiting: 
         )}
       </div>
       {err && <p class="q-err" role="alert">{err}</p>}
-      <div class="q-foot">
-        <span>{foot || H.aiName(H.chatAi(p)) + " asks one question at a time"}</span>
+      {(pt.hand || !pt.plain || pt.state !== "open") && <div class="q-foot">
+        {/* (something to do on a Bot's screen: the way there) */}
+        {pt.hand && chat ? <button type="button" class="linkish" onClick={() => openView(chat)}>Open its screen</button> : <span>{foot || (pt.plain ? "" : H.aiName(H.chatAi(p)) + " asks one question at a time")}</span>}
         {pt.state === "open"
-          ? <button type="button" class="linkish" disabled={busy} title="It carries on with its best judgement and says what it assumed" onClick={() => send({ skip: true })}>Not right now</button>
+          ? !pt.plain && <button type="button" class="linkish" disabled={busy} title="It carries on with its best judgement and says what it assumed" onClick={() => send({ skip: true })}>Not right now</button>
           : <button type="button" class="linkish" disabled={busy} onClick={() => setAgain(false)}>Keep it skipped</button>}
-      </div>
+      </div>}
     </div>
   );
 }

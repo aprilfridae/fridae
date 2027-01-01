@@ -232,8 +232,7 @@ pub(crate) fn shown(chat: &str, mode: exposure::Mode) -> Vec<crate::app_mcp::Too
     let (standing, manages, bot) = (crate::server_agents::is_standing_chat(chat), crate::manager::is_manager(chat), crate::bots::lead().is_some());
     listable().into_iter().filter(|d| super::tools::visible(chat, d.name)).filter(|d| match d.name {
         manager::NAME | scripts::NAME => manages,
-        cron::NAME if manages || crate::master::is(chat) => true,
-        super::tools::bots::NAME => true,
+        cron::NAME if manages => true,
         ask_bot::NAME => bot,
         secret::NAME if manages && !crate::manager::works_itself(chat) => false,
         n => exposure::listed(mode, n) && (standing || !n.starts_with("director_")),

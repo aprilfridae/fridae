@@ -1,11 +1,9 @@
-import { isMaster } from "../bots/page";
 import { Asks } from "../manager/Asks";
 import { Jobs } from "../manager/Jobs";
 import { bots, homeOf } from "../settings/bots";
 import { byBot, managerByChat, managers } from "../manager/model";
 import { AiLogo } from "../ui/AiLogo";
 import { ProjectBotFace } from "../manager/ProjectBotFace";
-import { kindOf } from "../manager/servers";
 import { Press } from "../ui/controls";
 import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -415,7 +413,7 @@ function QuotesTray({ quotes }: { quotes: ReplyQuote[] }) {
 export function Dock() {
   useTick();
   const followUp = useStore("followUp"), p = H.agents.get(H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
-  const v = voice.use(), runs = managerByChat(managers.use(), p?.id || ""), home = homeOf(bots.use(), p?.id || ""), botRuns = home ? home.name : runs && byBot(runs) && runs.ready && runs.there ? runs.bot?.name || "Bot" : "";
+  const v = voice.use(), runs = managerByChat(managers.use(), p?.id || ""), home = homeOf(bots.use(), p?.id || ""), botRuns = home?.kind === "openmausbot" || runs?.by === "openmausbot" ? "" : home ? home.name : runs && byBot(runs) && runs.ready && runs.there ? runs.bot?.name || "Bot" : "";
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
   const inlinePaste = useRef(false);
   // a Bot's chat that is looked at for a moment is likely to be written to
@@ -641,7 +639,7 @@ export function Dock() {
             <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title={`Add images, documents or video clips. You can also paste them or drop them on the window. Long text becomes a .txt file; ${MAC ? "⌘⇧V" : "Ctrl+Shift+V"} pastes it inline.`} onClick={pop("add")}>{stroke(16, 16, 1.5, "M8 3.5v9M3.5 8h9")}</button></span>
             <MachineChip p={p} />
             <TreeChip p={p} />
-            {botRuns ? <span class="pick"><span class="chip" id="model" title={runs ? `This ${kindOf(runs.project)} picks its own model. Change who runs it in the project's panel.` : "It answers here, and picks its own model."}>{runs?.bot && <ProjectBotFace bot={runs.bot.name} size={20} />}{botRuns}</span></span> : (
+            {botRuns ? <span class="pick"><span class="chip" id="model" title={runs ? "This Bot picks its own model. Change who runs it in the project's panel." : "It answers here, and picks its own model."}>{runs?.bot && <ProjectBotFace bot={runs.bot.name} size={20} />}{botRuns}</span></span> : (
             <span class="pick">
               <button class="chip" id="model" aria-haspopup="dialog" aria-expanded={C.pop === "model"} aria-controls={C.pop === "model" ? "settings-panel" : undefined} onClick={pop("model")}
                 title={multiActive
@@ -708,7 +706,7 @@ export function Dock() {
           {vn.on && <VoiceDraft v={vn} />}
           <textarea id="box" ref={box} rows={1} autofocus
             aria-label={btwActive ? "Ask a side question" : undefined}
-            placeholder={btwActive ? (p.btw.draftQuote ? "Ask about the highlighted text…" : "Ask a side question…") : sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : runs || isMaster(p?.id) ? "Tell it what you need done." : "Ask anything."}
+            placeholder={btwActive ? (p.btw.draftQuote ? "Ask about the highlighted text…" : "Ask a side question…") : sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : runs ? "Tell it what you need done." : "Ask anything."}
             aria-description={!btwActive && sug ? `Suggested next message: ${sug}. Press Tab to use it.` : undefined}
             onInput={() => { slash.on = true; slash.stash = false; slash.sel = 0; typed(); }}
             onKeyUp={(e) => { if (e.key === "v" || e.key === "V") inlinePaste.current = false; if (slash.on && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) typed(); }}

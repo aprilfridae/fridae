@@ -22,7 +22,6 @@ fn owned(chat: &str) -> bool {
     for _ in 0..12 {
         if id.is_empty() { break; }
         if crate::manager::is_manager(&id)
-            || crate::master::is(&id)
             || crate::manager::job_id_for_notes(&id).is_some()
             || crate::bots::home_of(&id).is_some()
             || crate::server_hooks::chat_agent(&id).is_some()
@@ -81,6 +80,8 @@ pub(crate) fn uncertain(chat: &str, reason: &str) -> String {
 }
 
 pub(crate) mod progress;
+#[cfg(target_os = "linux")]
+pub(crate) mod desktop;
 
 #[test]
 fn native_delivery_only_for_server_bot_work() {

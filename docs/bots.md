@@ -1,53 +1,36 @@
-# Bots, leads and the master Bot
+# Bots
 
-Every project has one that runs it. What it is depends on where the project is:
+A Bot is somebody in a project that you talk to. You say what you need, and it does it itself or puts the project's chats to work and reports back. Bots live on a Linux server that runs the headless build of fridae. On a desktop app you have them through a server you are connected to.
 
-| The project is | It has a | With a computer of its own |
-|---|---|---|
-| on a Linux server | **Bot** | yes: a desktop and a browser the user can watch and take over |
-| anywhere else | **lead** | no |
+Underneath, each Bot is a bot of [OpenMausBot](https://github.com/milind-soni/OpenMausBot) (Apache-2.0). The server sets it up by itself the first time it starts: that fetches Node.js and one fixed version of the program, about 800 MB on disk, and takes under a minute on a fast line. It listens on the server itself only, and you never see its own pages.
 
-Nobody needs a server: without one there are leads. Otherwise the two are the same thing: the first one of a project is its captain,
-hands work to the project's chats, follows them and answers for them. More of them in a project are its crew. Any chat can still be
-talked to directly.
+## The Bots page
 
-**The master Bot** is above all of them, on the Bots page and nowhere else. The user says what they want; it works out which projects
-have a part in it, tells those at the same time, and comes back with one answer. It reaches the ones on its own computer: the
-server's when there is one.
+The face button over the sidebar opens it. On top is the Chief of Staff, who knows all your Bots: tell it what you want and it hands the work to the right one and tells you what came of it. Below are the Bots by project. A project without one has **Add Bot** beside it, and the **+** beside a Bot adds another for the same project. Talking to chats directly works as it always did.
 
-## How work is passed on
+New projects get a Bot by themselves. Switch that off in Settings, Computers & Tools, Bots.
 
-`master.rs` keeps an *order* for whatever one Bot gave another. An order is over when the Bot ended its turn **and** nothing it
-handed on is still at work, so "I started a job for it" is not an end. Bots that finish close together are reported in one
-message, once whoever gave the work has ended its own turn. What the user stopped is not reported, so it isn't started again.
-After 30 reports without a word from the user a Bot rests.
+## What a Bot runs on
 
-A question a Bot asks the user shows on the Bots page and in that Bot's chat. When the user answers it to the master instead, the
-master passes the answer on with `answers: true`, which closes the question. While a question is open, `tell` refuses a message that
-doesn't say whether it answers it. An open question holds up only the order it came from.
+Pick the AI, the model and the effort under the message box, as in any chat. It counts from the next message. Bots use the AIs the server is signed in to.
 
-The master's chat stands: it is in no list of chats, and nothing archives, renames or deletes it. It keeps private notes
-(`jobs/MASTER.md`) on who does what.
+## A Bot's own computer
 
-## Which one, and where
+With Docker or Podman on the server, each Bot has a Linux desktop of its own with a browser and a terminal. fridae prepares it once in the background, a download of about 450 MB. It starts when you open the Bot's chat or when the Bot needs it, and turns itself off after an hour without work. What is on it stays. A server has room for one for every 2 GB of memory, at most eight.
 
-`manager::kind()` says it for the program: a headless Linux build is a server. It is a fact of the build, since names are given before
-the server is up. `ui/src/manager/servers.ts` says it for the page, for every computer it knows. A computer says in its hello whether it
-is a server, and that is kept with the pairing, so a Bot is not taken for a lead while the server is off.
+- The panel beside the chat shows the screen live. **Take control** gives you its mouse and keyboard, and the Bot waits until you hand them back.
+- When a page needs a sign-in, a code or a payment, the Bot asks for you with a card. Do it on its screen and press **Done**. What you type there does not go through the chat. A Bot that works for the Chief of Staff asks in its own chat.
+- A Bot may install what it needs, with `sudo`, inside its own computer.
+- Deleting a Bot deletes its computer.
 
-- Each computer makes one for every project of its own, by itself (`bots::each`, on until the user turns it off in Settings). One the
-  user deleted doesn't come back by itself.
-- It works where its project is. Nothing is copied or sent elsewhere unless it names another computer for a job.
-- A project that is in both places has one of each and shows one: the one the user writes to, else the server's (`unique` in
-  `ui/src/manager/model.ts`). A new one for it is made on the server (`ui/src/manager/place.ts`).
-- A lead that was named "… Bot" by fridae is called "… lead" from the next start. A name the user gave stays.
+Anybody who may use Docker on a machine can become its administrator. That is so without Bots too, but keep it in mind before you give others an account on the server.
 
-One that Grok answers for becomes the user's own with "Run it on my own AI" in its panel (`/api/manager`, action `own`). Its chat,
-jobs, routines and name stay, and nothing is deleted at Grok.
+## Jobs, routines and questions
 
-## The page
+A Bot has fridae's own tools: it starts chats as jobs, hears when one stops, checks what came back and looks at pull requests. Merging, publishing, paying and deleting stay yours to decide. Its jobs are in the card over the message box. What it asks you is a card in its chat.
 
-`ui/src/bots`: `page.ts` (state, and when the page is on), `Roster.tsx` (the list, Bots and leads apart), `Wall.tsx` (the Bots' screens, and a line for each lead), `screens.ts`
-(small pictures, one asked for after the other, which keep no computer on). The middle is the ordinary chat. The panel on the right
-is `ui/src/computer/Computer.tsx`. A paired desktop app shows the master of the server it is paired with. In the sidebar Bots and leads
-are two sections as well.
+A Bot's routines are OpenMausBot's own. Ask the Bot to do something every morning, every hour or on certain days, and it sets that up itself. The panel beside its chat lists them: switch one off, run it now or delete it there. What a routine finds is said in the chat. Grok Bot and other bots you connect use the routines of their own apps in the same way. Fridae's Routines page is for ordinary chats and has no part in this.
+
+## When something is wrong
+
+Settings, Computers & Tools, Bots says how the engine and the computers stand. The engine comes back by itself when it ends. Its log is `openmausbot/log.txt` in fridae's data folder on the server.

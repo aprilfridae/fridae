@@ -18,7 +18,7 @@ pub mod far;
 pub mod grok;
 pub mod muse;
 pub mod road;
-mod shelf;
+pub(crate) mod shelf;
 mod widgets;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -52,6 +52,8 @@ const UNREAD: f64 = 3.0 * 60.0;
 /// The bots that can be connected: "other" is any that can open a link. (A program on this computer is `CLI`: that one is
 /// added by `add_program`.)
 const KINDS: [&str; 3] = ["grok", "dots", "other"];
+/// The engine that comes with the Linux server (`openmausbot`): its id, and its kind.
+pub const ENGINE: &str = "openmausbot";
 const CLI: &str = "cli";
 
 /// Something a bot was sent, and whose answer it is.
@@ -144,7 +146,7 @@ pub struct All {
     pub address: String,
     pub services: Vec<Service>,
     pub tasks: Vec<Task>,
-    /// the user wants no Bot (on a Linux server) or lead (elsewhere) for a project before they add one. Else each gets it by itself
+    /// the user does not want a Bot for every project
     pub not_each: bool,
     /// who runs a Bot that is made: one of the user's AIs. Else the service they live on, and without one the AI new chats start on
     pub start_ai: String,
@@ -170,11 +172,16 @@ impl Task {
 }
 
 impl Service {
+    fn engine(&self) -> bool { self.kind == ENGINE }
+    /// What it is called in its own chat: there the engine is its Chief of Staff.
+    fn called(&self) -> &str { if self.engine() { crate::openmausbot::talk::CHIEF } else { &self.name } }
     fn wakes(&self) -> Wakes {
-        if self.direct || self.muse.is_some() || !self.via.is_empty() || (!self.hook.is_empty() && !self.hook_key.is_empty()) { Wakes::Hook } else if events::live(&self.subs).is_some() { Wakes::Event } else { Wakes::Looks }
+        if self.engine() || self.direct || self.muse.is_some() || !self.via.is_empty() || (!self.hook.is_empty() && !self.hook_key.is_empty()) { Wakes::Hook } else if events::live(&self.subs).is_some() { Wakes::Event } else { Wakes::Looks }
     }
     /// Whether work can be sent to it: it can be woken, or it has been here before.
     fn ready(&self) -> bool {
+        // (also while it starts: a message then says so, and no other AI answers in its place)
+        if self.engine() { return true; }
         if let Some(p) = &self.program { return p.ok; }
         if let Some(m) = &self.muse { return m.paired; }
         if self.direct { return grok::signed(); }
@@ -200,7 +207,7 @@ impl All {
     }
     fn get(&self, id: &str) -> Option<&Service> { self.services.iter().find(|s| s.id == id) }
     /// The one with a computer, a browser and the user's accounts of its own, for what needs those. (A program here has none.)
-    fn lead(&self) -> Option<&Service> { self.get(&self.lead).filter(|s| s.ready() && s.program.is_none()).or_else(|| self.services.iter().find(|s| s.ready() && s.program.is_none())) }
+    fn lead(&self) -> Option<&Service> { let goes = |s: &&Service| s.ready() && s.program.is_none() && !s.engine(); self.get(&self.lead).filter(goes).or_else(|| self.services.iter().find(goes)) }
     /// The one that new Bots live on: that may be a program here, when the user said so.
     fn new_on(&self) -> Option<&Service> { self.get(&self.lead).filter(|s| s.ready()).or_else(|| self.lead()) }
     fn json(&self) -> Value {
@@ -279,7 +286,7 @@ pub fn known(id: &str) -> bool { one(id, |_| ()).is_some() }
 /// Whether it is connected on another computer: its tools lead to the projects there.
 pub fn elsewhere(id: &str) -> bool { one(id, |s| !s.via.is_empty()) == Some(true) }
 /// What a service is called.
-pub fn name_of(id: &str) -> String { one(id, |s| s.name.clone()).unwrap_or_else(|| "The bot".into()) }
+pub fn name_of(id: &str) -> String { one(id, |s| s.called().to_string()).unwrap_or_else(|| "The bot".into()) }
 /// Whether a chat still waits for something it handed over. (One that takes too long is no longer waited for.)
 pub fn waits(chat: &str) -> bool { read(|all| all.tasks.iter().any(|t| t.chat == chat && t.open())) }
 
@@ -287,7 +294,7 @@ pub fn waits(chat: &str) -> bool { read(|all| all.tasks.iter().any(|t| t.chat ==
 pub const AI: &str = "bot";
 /// Whether a service's bots may run the app: chats, projects and settings.
 pub fn manages(id: &str) -> bool { one(id, |s| !s.tasks_only && (s.direct || s.muse.is_some() || !s.key_hash.is_empty())) == Some(true) }
-/// Whether each project gets a Bot, or a lead, by itself.
+/// Whether each project gets a Bot.
 pub fn each() -> bool { read(|all| !all.not_each) }
 /// The AI the user wants new Bots to run on, when they named one.
 pub fn start_ai() -> Option<&'static str> { let ai = read(|all| all.start_ai.clone()); paths::AIS.iter().copied().find(|a| *a == ai) }
@@ -301,11 +308,30 @@ pub fn name_in(chat: &str) -> String { manager::of_chat(chat).map(|m| m.bot.name
 pub fn for_chats(chat: &str) -> &'static str {
     if lead().is_none() || (manager::is_manager(chat) && !manager::works_itself(chat)) || home_of(chat).is_some() { "" } else { include_str!("../text/ask_bot.txt") }
 }
+/// The engine runs: from the first time on, Bots are its own. (What the user picks later stays.)
+pub fn engine_is_on() {
+    let first = one(ENGINE, |_| ()).is_none();
+    change(|all| if all.get(ENGINE).is_none() {
+        all.services.push(Service { id: ENGINE.into(), kind: ENGINE.into(), name: crate::openmausbot::talk::name().into(), ..Default::default() });
+        (all.lead, all.start_ai) = (ENGINE.into(), String::new());
+    });
+    if first { manager::own_move_to(ENGINE); manager::one_for_each(); }
+    tell_page();
+}
+/// A new key for the engine, with which its Bots use fridae's tools at the door. Only its hash is kept.
+pub fn engine_key() -> Result<String> {
+    let key = new_key()?;
+    edit(ENGINE, |s| s.key_hash = hash(&key));
+    door::start();
+    Ok(key)
+}
+/// The Chief of Staff's chat, once there is one.
+pub fn engine_chat() -> Option<String> { one(ENGINE, |s| s.chat.clone()).nonempty() }
 /// A service's own chat in the app, made when there is none (or none any more).
 pub fn home(id: &str) -> Result<Arc<Agent>> {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = lock(&ONE);
-    let (chat, name) = one(id, |s| (s.chat.clone(), s.name.clone())).ok_or("That bot is no longer connected.")?;
+    let (chat, name) = one(id, |s| (s.chat.clone(), s.called().to_string())).ok_or("That bot is no longer connected.")?;
     if !chat.is_empty() && let Some(a) = agents::get(&chat).or_else(|| agents::open_chat(&chat)) { return Ok(a); }
     let a = agents::new_agent(None);
     a.rename(&name);
@@ -328,6 +354,8 @@ pub fn api_get() -> Value { json!({"ok": true, "bots": read(All::json)}) }
 /// For all of them: `address`, `each`, `lead`. `add` (`kind`, `name`) connects one. With `service`: `hook`, `hook_key`,
 /// `new_key`, `name`, `manages`, `test`, or `forget`.
 pub fn api_post(body: &Value) -> Value {
+    // the chat of the one above all Bots, for the page to open
+    if body.text("open") == ENGINE { return match home(ENGINE) { Ok(a) => json!({"ok": true, "chat": a.id}), Err(e) => err_json(e) }; }
     if body["relay"].is_object() { return match relay(&body["relay"]) { Ok(()) => json!({"ok": true}), Err(e) => err_json(e) }; }
     if let Some(turn) = body.str("answer_to") { return answer_to(turn); }
     if body["signin"] == true { return match grok::begin(signed_in) { Ok(link) => json!({"ok": true, "link": link}), Err(e) => err_json(e) }; }
@@ -727,6 +755,7 @@ const GIVE_UP: f64 = 14.0 * 24.0 * 3600.0;
 /// out, so neither a restart nor a service that cannot be reached loses it. `why`: the sentence it begins with.
 /// `agent`: its id, where it is spoken to directly.
 pub fn delete_bot(service: &str, name: &str, agent: &str, why: &str) {
+    if service == ENGINE { let id = agent.to_string(); thread::spawn(move || if let Err(e) = crate::openmausbot::talk::delete(&id) { eprintln!("[openmausbot] {e}"); }); return; }
     // (only Grok Bot has a Bot made for each: the others play the part, and nothing of it is there)
     if one(service, |s| s.kind != "grok") == Some(true) { return; }
     let now = paths::now_secs();
@@ -770,7 +799,7 @@ pub fn take_back(chat: &str) { change(|all| all.tasks.retain(|t| !(t.own && t.de
 /// (empty without a project) comes the service.
 fn bot_for(chat: &str) -> Result<(String, String)> {
     let m = manager::of_chat(chat).or_else(|| manager::leader_of(chat).or_else(|| agents::get(chat).and_then(|a| a.project())).and_then(|p| manager::of_project(&p))).filter(|m| m.helped());
-    match m.filter(|m| !runs_here(&m.by)) { Some(m) => Ok((m.seat(), m.by)), None => Ok((String::new(), lead().ok_or("No bot is connected yet. Connect one in Settings, Computers & Tools.")?)) }
+    match m.filter(|m| !runs_here(&m.by) && m.by != ENGINE) { Some(m) => Ok((m.seat(), m.by)), None => Ok((String::new(), lead().ok_or("No bot is connected yet. Connect one in Settings, Computers & Tools.")?)) }
 }
 
 /// A chat hands its Bot a piece of work. The answer comes to that chat as a message, whenever it is there. With the turn
@@ -826,9 +855,15 @@ pub enum Came { Said(String), /** all of it, which was shown as it came */ Told(
 
 /// One turn of a chat a bot runs, a project's or (without a `project`) the service's own: the message goes out, and this
 /// waits for the answer. `over`: the turn was stopped or the chat closed.
-pub fn turn(project: &str, chat: &str, text: &str, over: impl Fn() -> bool, mut hear: impl FnMut(grok::Heard)) -> Result<Came> {
+pub fn turn(project: &str, chat: &str, text: &str, pick: &crate::openmausbot::talk::Pick, over: impl Fn() -> bool, mut hear: impl FnMut(grok::Heard)) -> Result<Came> {
     let id = paths::random_hex(4);
     let service = if project.is_empty() { home_of(chat) } else { manager::of_project(project).map(|m| m.by) }.ok_or("No bot answers here any more.")?;
+    if service == ENGINE {
+        use crate::openmausbot::talk;
+        let got = if project.is_empty() { talk::chief() } else { talk::ensure(project) }.and_then(|b| { talk::use_model(&b, pick)?; talk::turn(&b, chat, text, &|| over() || !runs(project, chat, &service), &mut hear) });
+        edit(&service, |s| match &got { Err(e) => s.error.clone_from(e), Ok(_) => { s.error.clear(); s.heard = paths::now_secs(); } });
+        return got;
+    }
     if let Some(s) = one(&service, Clone::clone).filter(|s| s.program.is_some()) {
         let got = cli::turn(&s, chat, text, &|| over() || !runs(project, chat, &service), &mut hear);
         if let Ok(Came::Told(_)) = &got { manager::bot_is(project, manager::READY, ""); }

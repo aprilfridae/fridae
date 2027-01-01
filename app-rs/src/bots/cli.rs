@@ -103,8 +103,8 @@ fn take(which: impl Fn(&str, &Open) -> bool) -> Vec<Arc<Open>> {
     let gone: Vec<String> = all.iter().filter(|(c, o)| which(c, o)).map(|(c, _)| c.clone()).collect();
     gone.iter().filter_map(|c| all.remove(c)).collect()
 }
-/// The installed program that was started for the turn a chat is at.
-pub(crate) fn service_at_work(chat: &str) -> Option<String> {
+#[cfg(target_os = "linux")]
+pub(crate) fn desktop_service(chat: &str) -> Option<String> {
     let launched = lock(&AT_WORK).as_ref()?.get(chat)?.clone()?;
     super::acts_in(chat).filter(|id| *id == launched)
 }
@@ -487,7 +487,7 @@ fn once(s: &Service, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut
         if pending.is_some() { close(take(|c, current| c == chat && std::ptr::eq(current, o.as_ref()))); }
         return Ok(Came::Stopped);
     }
-    let text = if set.leads { text + crate::manager::lock::reminder(chat) } else { text };
+    let text = if set.leads { text + crate::manager::lock::REMINDER } else { text };
 
     let mut gone = false;
     let submitted = || {

@@ -17,7 +17,7 @@ import {acceptPlugins,installs} from "../settings/catalog";
 import { doingOf } from "../chat/doing";
 import { startTreeDraft, wantsTree, workspaceFor } from "../chat/treePref";
 import { quiet } from "../util";
-import { came, isMaster } from "../bots/page";
+import { came, isChief } from "../bots/page";
 import { remember } from "../saved";
 
 export const chatPoke = () => fridaeApp().chat.poke();
@@ -83,7 +83,7 @@ export function paintSideSoon() {
 }
 
 export function savePlace() {
-  if (isMaster(app.current)) return;   // (it is in no project: the place stays the one the user came from)
+  if (isChief(app.current)) return;   // (it is in no project: the place stays the one the user came from)
   if (app.curProj !== null) {
     app.homeProj = app.curProj;
     if (!isPage(app.view)) app.lastTab[app.curProj] = app.view;

@@ -27,7 +27,7 @@ const mark = (s: JobState) =>
 const SAY: Record<JobState, string> = { working: "Working", needs: "Needs you", waiting: "Waiting", stopped: "Stopped", failed: "Failed", done: "Done" };
 const Took = ({ since }: { since: number }) => <span class="mg-time">{useTook(true, since, spell)}</span>;
 
-const OWN = { browser: [BrowserMark, "Does this itself, in its browser"], mail: [MailMark, "Does this itself, in your mail"], account: [AccountMark, "Does this itself, in an account you connected"] } as const;
+const OWN = { browser: [BrowserMark, "The Bot does this itself, in its browser"], mail: [MailMark, "The Bot does this itself, in your mail"], account: [AccountMark, "The Bot does this itself, in an account you connected to it"] } as const;
 
 function Row({ r, owner, across }: { r: ReturnType<typeof inOrder>[number]; owner: Manager; across?: boolean }) {
   const { job, chat, now } = r, ai = chat?.ai || "";
@@ -79,14 +79,14 @@ export function Jobs({ chat }: { chat: string }) {
         {m.requests?.some(q=>q.total.turns) && <details class="mg-costs">
           <summary>API value by request</summary>
           {m.requests.slice().reverse().filter(q=>q.total.turns).map(q=><div key={q.id}>
-            <b>{q.routine || m.jobs.find(j=>j.cost?.request===q.id)?.title || "Request"} · {new Date(q.at*1000).toLocaleString()}</b>
+            <b>{q.routine || m.jobs.find(j=>j.cost?.request===q.id)?.title || "Bot request"} · {new Date(q.at*1000).toLocaleString()}</b>
             <div>{explainCost(q.total)} · {q.starts} {q.starts===1?"attempt":"attempts"}</div>
             {m.jobs.filter(j=>j.cost?.request===q.id).map(j=><div key={j.id}>
               {j.title} · {price(j.cost?.total) || "No usage yet"}
               {j.cost && j.cost.attempts.length>1 && j.cost.attempts.map((a,i)=><div key={i}>Attempt {j.cost!.starts-j.cost!.attempts.length+i+1} · {explainCost(a) || "No usage yet"}</div>)}
             </div>)}
           </div>)}
-          <small>Includes its own work and its workers'. Estimates are API equivalents, separate from subscription charges.</small>
+          <small>Includes the Bot and its workers. Estimates are API equivalents, separate from subscription charges.</small>
         </details>}
         {(urgent.length>0 || across) && <div class="mg-filter">
           <Segmented<"jobs"|"attention"> label="Filter jobs" value={filter} onPick={pick}

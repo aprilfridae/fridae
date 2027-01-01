@@ -16,8 +16,7 @@ import { readStatus } from "../remote/remote";
 import { pullsChanged } from "../chat/pull";
 import { loadManagers, onManagerEvent } from "../manager/model";
 import { computerEvent } from "../computer/state";
-import { computersChanged } from "../bots/screens";
-import { bootBots, botsPage, isMaster, masterChanged, openMaster } from "../bots/page";
+import { bootBots, botsPage, engineChanged, isChief, openChief } from "../bots/page";
 import { bots } from "../settings/bots";
 import { addClips, attachedHere, bindBoardAndGlobalListeners, panelClosed, panelOpened, swarmPrime, swarmSoon } from "./board";
 import {
@@ -75,8 +74,8 @@ function flushBatch(b: BatchEffects) {
 }
 
 const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects) => void> = {
-  computer: (e, live) => { if (live) { computerEvent(e); computersChanged(); } },
-  master: (_e, live) => { if (live) masterChanged(); },
+  computer: (e, live) => { if (live) computerEvent(e); },
+  openmausbot: (e, live) => { if (live) engineChanged(e.machine || ""); },
   setup: (e) => fridaeApp().store.set({ setupOut: e.text }),
   tts: (e, live) => { if (live && (e.done || e.failed || e.removed)) void loadVoice(); },
   shorts_connections: (_, live) => { if (live) connections.refresh(); },
@@ -128,7 +127,7 @@ function onEvent(e: any, batch?: BatchEffects) {
       app.current = null;
       if (app.bootMark !== Infinity && app.view === "chat") {
         const par = isHelper(p) && p.parent && app.agents.has(p.parent) ? p.parent : null;
-        if (par) select(par); else if (botsPage.get() && !isMaster(e.agent)) void openMaster(); else if (app.curProj !== null) showProject(app.curProj, "chat");
+        if (par) select(par); else if (botsPage.get() && !isChief(e.agent)) void openChief(); else if (app.curProj !== null) showProject(app.curProj, "chat");
       }
     }
     if (batch) { batch.syncSide = true; batch.needHistory = true; batch.needRefresh = true; } else { sideToStore(); loadHistory(); refresh(); }

@@ -1,5 +1,4 @@
 /* Paired computers: discovery list, SSE/long-poll events, projects/history merge, and per-machine status. */
-import { remember, rememberedObject } from "../saved";
 import { api, streamSse } from "../api";
 import { host } from "../host";
 import { H } from "../chat/host";
@@ -34,20 +33,6 @@ function ingestEvents(m: string, evs: any[], first: boolean) {
   if (list.length) host.remoteEvents(list);
 }
 
-/* An app from before 3.0.43 doesn't say which of its computers is a Linux server, and may still show this page (it comes from the
-   server). Then the page asks each once, and keeps the answer for when that computer is off. */
-const SERVERS = "servers-seen", probing = new Set<string>();
-const seenServer = (id: string): boolean | null => rememberedObject(SERVERS)[id] ?? null;
-async function probeServer(id: string) {
-  if (probing.has(id)) return;
-  probing.add(id);
-  const r = await api(at(id, "/api/status")).catch(() => null);
-  probing.delete(id);
-  if (!r?.ai || typeof r.always_on_capable !== "boolean") return;
-  remember(SERVERS, { ...rememberedObject(SERVERS), [id]: r.always_on_capable });
-  store.set({ machines: store.get().machines.map((m) => (m.id === id ? { ...m, server: m.server ?? r.always_on_capable } : m)) });
-}
-
 export async function loadMachines() {
   let r: any = null; try { r = await api("/api/remote/machines"); } catch { return; }
   if (!Array.isArray(r?.machines)) return;
@@ -58,10 +43,9 @@ export async function loadMachines() {
   const was = store.get().machines;
   const list: Machine[] = r.machines.map((x: any) => {
     const old = was.find((w) => w.id === x.id), ours = !!old && (following.has(x.id) || (muxStarted && !muxUnsupported));
-    return { ...x, server: x.server ?? seenServer(x.id), online: ours ? old!.online : !!x.online, trouble: x.paired === false ? "unpaired" : ours ? old!.trouble || "" : "" };
+    return { ...x, online: ours ? old!.online : !!x.online, trouble: x.paired === false ? "unpaired" : ours ? old!.trouble || "" : "" };
   });
   if (JSON.stringify(list) !== JSON.stringify(was)) store.set({ machines: list });
-  await Promise.all(list.filter((x) => x.server === null && x.online).map((x) => probeServer(x.id)));
   if (muxUnsupported) for (const x of list) if (!following.has(x.id)) follow(x.id);
 }
 

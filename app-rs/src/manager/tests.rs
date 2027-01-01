@@ -32,25 +32,6 @@ impl Drop for Rig {
 }
 fn needs(why: &str) -> Outcome { Outcome::Needs(why.into()) }
 
-/// Opening a chat closes the new ones that nobody used. One that is just being made for a Bot is none of those.
-#[test]
-fn a_bots_new_chat_stays_while_other_chats_are_opened() {
-    let _s = serial();
-    let r = Rig::new("new-chat");
-    let old = crate::app_mcp::test_chat("claude");
-    old.put("user", json!({"text": "Hello", "n": 1}));
-    old.save();
-    let (id, over) = (old.id.clone(), Arc::new(AtomicBool::new(false)));
-    let (other, stop) = (id.clone(), over.clone());
-    let opens = thread::spawn(move || while !stop.get() { agents::unregister_open_for_test(&other); assert!(agents::open_chat(&other).is_some()); });
-    let made: Vec<String> = (0..60).map(|_| new_chat(&r.project)).collect();
-    over.set(true);
-    opens.join().unwrap();
-    let gone = made.iter().filter(|c| agents::get(c).is_none()).count();
-    for c in made.iter().chain([&id]) { if let Some(a) = agents::get(c) { drop_chat(&a); } }
-    assert_eq!(gone, 0, "of {}", made.len());
-}
-
 #[test]
 fn retry_keeps_the_worker_and_a_durable_record_of_the_failed_attempt() {
     let _s = serial();
@@ -84,8 +65,8 @@ fn on_and_off() {
     let r = Rig::new("onoff");
     assert_eq!(turn_on(&r.project).unwrap().chat, r.chat, "one manager for a project");
     let a = agents::get(&r.chat).unwrap();
-    assert!(a.is_ordinary() && a.name() == r.m().bot.name && a.name().ends_with(" lead") && a.project().is_some_and(|p| projects::same(&p, &r.project)));
-    assert!(prompt(&r.chat).contains("YOU ARE THIS PROJECT'S CAPTAIN"));
+    assert!(a.is_ordinary() && a.name() == r.m().bot.name && a.name().ends_with(" Bot") && a.project().is_some_and(|p| projects::same(&p, &r.project)));
+    assert!(prompt(&r.chat).contains("YOU ARE THIS PROJECT'S MANAGER"));
     let n = bus_len();
     assert_eq!(set_for_test(&json!({"project": r.project, "action": "set", "at_once": 99}))["manager"]["at_once"], MOST_AT_ONCE);
     assert!(bus_since(n).iter().any(|e| e["kind"] == "manager" && e["manager"]["at_once"] == MOST_AT_ONCE));
@@ -139,6 +120,30 @@ fn a_deleted_bot_is_gone_until_it_is_asked_for() {
     let m = r.m();
     assert!(m.chat != r.chat && agents::get(&m.chat).is_some() && m.jobs.is_empty() && !m.used && m.bot.name == name);
     for c in [&m.chat, &job.chat] { if let Some(a) = agents::get(c) { drop_chat(&a); } }
+}
+
+#[test]
+fn a_deleted_bots_name_is_free_and_the_first_one_made_runs_the_project() {
+    let _s = serial();
+    let r = Rig::new("renew");
+    let name = r.m().bot.name;
+    assert!(add_one(&r.project, &name.to_uppercase(), "", None).is_err(), "taken while it is there");
+    assert!(agents::delete_chat(&r.chat));
+    let new = add_one(&r.project, &name.to_uppercase(), "Everything in this project", Some("claude")).unwrap();
+    assert!(new.id.is_empty() && !new.works && new.jobs.is_empty() && r.m().chat == new.chat, "the project has one that runs it");
+    assert_eq!(read(|all| all.iter().filter(|m| m.sits(&r.project)).count()), 1, "and one record");
+    let told = prompt(&new.chat);
+    assert!(told.contains("for this: Everything in this project.\n") && !told.contains("Another manager has the rest"));
+    let more = add_one(&r.project, "Scout", "Watches prices", Some("claude")).unwrap();
+    assert!(!more.id.is_empty() && more.works, "the next one is its crew");
+    // another took the name while one was gone: that one comes back by a new one
+    change(&r.project, |m| m.bot.name.clone_from(&name));
+    assert!(agents::delete_chat(&new.chat));
+    change(&more.seat(), |m| m.bot.name = name.to_uppercase());
+    let back = turn_on(&r.project).unwrap();
+    assert!(back.id.is_empty() && back.bot.name.starts_with(&name) && back.bot.name != name && agents::get(&back.chat).unwrap().name() == back.bot.name);
+    assert!(remove_one(&more.seat()));
+    for c in [&back.chat, &more.chat] { if let Some(a) = agents::get(c) { drop_chat(&a); } }
 }
 
 #[test]
@@ -570,7 +575,7 @@ fn every_project_has_a_bot_once_it_is_connected() {
     let project = project_dir("manager-each");
     projects::add_with_git(&project, Some("plain"), false).unwrap();
     let m = of_project(&project).expect("it got one by being added");
-    let name = format!("{} lead", projects::name_of(&project));
+    let name = format!("{} Bot", projects::name_of(&project));
     assert_eq!((m.by.as_str(), m.bot.name.as_str(), m.bot.state.as_str()), ("grok", name.as_str(), ""));
     assert_eq!((agents::get(&m.chat).unwrap().name(), m.json()["bot"]["state"].clone()), (name, json!("ready")), "one of the user's AIs answers there: nothing has to be made first");
     // switched off it stays off
@@ -656,6 +661,25 @@ fn another_managers_tool_reaches_only_its_own_jobs() {
     a.set_running_for_test(false);
     remove_one(&two.seat());
     for c in [made["chatId"].as_str().unwrap(), &two.chat] { if let Some(a) = agents::get(c) { drop_chat(&a); } }
+}
+
+#[test]
+fn a_computer_with_nothing_to_be_a_bot_has_none() {
+    let _s = serial();
+    assert!(crate::bots::new_on().is_none() && crate::bots::start_ai().is_none(), "nothing is connected");
+    let project = project_dir("manager-nobody");
+    projects::add_with_git(&project, Some("plain"), false).unwrap();
+    assert!(of_project(&project).is_none(), "none by being added");
+    // one that an earlier version made there goes again while nobody wrote to it, and stays once somebody did
+    let made = |used: bool| { let m = turn_on(&project).unwrap(); give_to_bot(&project, "fridae"); change(&project, |m| (m.unasked, m.used) = (true, used)); m.chat };
+    let chat = made(false);
+    one_for_each();
+    assert!(seats(&project).is_empty() && agents::get(&chat).is_none());
+    let chat = made(true);
+    one_for_each();
+    assert!(of_project(&project).is_some());
+    projects::forget(&project);
+    agents::remove_agent(&chat);
 }
 
 #[test]
@@ -850,7 +874,7 @@ fn a_manager_has_fridaes_tools_for_handing_out_and_none_for_doing() {
     a.set_running_for_test(true);
     // each tool is one or the other, so a new one is a decision
     for d in crate::app_mcp::listable() {
-        if d.name.starts_with("director_") { assert!(lock::refuses(&r.chat, d.name), "{}", d.name); continue; }
+        if d.name.starts_with("director_") || d.name == "private_desktop" { assert!(lock::refuses(&r.chat, d.name), "{}", d.name); continue; }
         assert_eq!(lock::refuses(&r.chat, d.name), NOT_ITS.contains(&d.name), "{}: may a manager have it?", d.name);
     }
     for (name, args) in [("execute_code", json!({"code": "print(1)"})), ("worktree_swarm", json!({"action": "start", "tasks": [{"title": "a", "message": "b"}]})), ("background_jobs", json!({"action": "list"})), ("chat_wait", json!({"chatId": r.chat}))] {
@@ -893,7 +917,7 @@ fn a_manager_is_told_how_to_hand_out_and_nothing_of_doing() {
     let r = Rig::new("lock-words");
     for ai in ["claude", "chatgpt", "gemini", "cursor", "opencode"] {
         let said = lock::instructions(&r.chat, ai, Some("/work/lava"));
-        assert!(said.contains("YOU ARE THIS PROJECT'S CAPTAIN") && said.contains("The project's folder is /work/lava.") && said.contains("memory_file") && !said.contains("rbx_vault") && !said.contains("USER.md") && !said.contains('{'), "{said}");
+        assert!(said.contains("YOU ARE THIS PROJECT'S MANAGER") && said.contains("The project's folder is /work/lava.") && said.contains("memory_file") && !said.contains("rbx_vault") && !said.contains("USER.md") && !said.contains('{'), "{said}");
         for not in ["worktree_swarm", "execute_code", "rbx_image", "every shell command", "STATUS: CONTINUE          "] { assert!(!said.contains(not), "{ai}: {not}"); }
         assert_eq!(said.contains("You have no shell, and with it neither files nor the web"), ai == "chatgpt");
     }
@@ -1363,7 +1387,7 @@ fn a_bot_with_a_job_of_its_own_has_every_tool_and_no_word_of_handing_out() {
     let m = add_one(&r.project, "Scout Works", "Watches prices", Some("claude")).unwrap();
     assert!(m.works && works_itself(&m.chat) && !lock::locked(&m.chat));
     let said = prompt(&m.chat);
-    assert!(said.contains("YOU ARE A BOT WITH A JOB OF YOUR OWN") && said.contains("in the user's words: Watches prices.") && !said.contains("YOU ARE THIS PROJECT'S CAPTAIN"), "{said}");
+    assert!(said.contains("YOU ARE A BOT WITH A JOB OF YOUR OWN") && said.contains("in the user's words: Watches prices.") && !said.contains("YOU ARE THIS PROJECT'S MANAGER"), "{said}");
     let a = agents::get(&m.chat).unwrap();
     a.set_running_for_test(true);
     for name in ["execute_code", "request_secret", "cronjob", "project_manager"] { assert!(shown(&m.chat, Mode::Full).iter().any(|d| d.name == name), "{name}"); }
@@ -1541,19 +1565,6 @@ fn combined_checks_use_pinned_commits_and_leave_the_checkout_alone() {
     assert_eq!(fs::read_to_string(dir.join("mine")).unwrap(), "untouched");
     git(&["commit", "--allow-empty", "-qm", "moved base"]);
     assert_ne!(overview(&r.project)["pullGroups"][0]["combined"]["state"], "passed");
-}
-
-#[test]
-fn a_bot_fridae_named_is_called_a_lead_where_there_is_no_server() {
-    let _s = serial();
-    let r = Rig::new("named");
-    let folder = projects::name_of(&r.project);
-    let name = |to: &str| { change(&r.m().seat(), |m| m.bot.name = to.into()); rename_leads(); r.m().bot.name };
-    assert_eq!(name(&format!("{folder} Bot")), format!("{folder} lead"));
-    assert_eq!(name("Harbour master Bot"), "Harbour master Bot", "what the user calls it stays");
-    crate::computer::server_for_test(true);
-    assert_eq!(name(&format!("{folder} Bot")), format!("{folder} Bot"), "and on the server it is one");
-    crate::computer::server_for_test(false);
 }
 
 #[test]

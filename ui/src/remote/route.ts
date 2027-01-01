@@ -96,7 +96,7 @@ const HERE_ONLY = new Set(["setup", "promo_engine", "mode", "clips", "attached",
 export function eventFrom(m: string, e: any, live: boolean): any {
   if (!e || HERE_ONLY.has(e.kind)) return null;
   const x = { ...e, id: live ? Number.MAX_SAFE_INTEGER : 0 }, pre = (v: string) => m + SEP + v;
-  if (e.kind === "accounts_changed") x.machine = m;
+  if (e.kind === "accounts_changed" || e.kind === "openmausbot") x.machine = m;
   for (const k of ["agent", "parent", "helper", "lead", "team", "req"]) if (typeof x[k] === "string" && x[k]) x[k] = pre(x[k]);
   if (x.kind === "project" && typeof x.path === "string") { x.path = pre(x.path); x.machine = m; }
   if (typeof x.project === "string" && x.project) x.project = pre(x.project);
