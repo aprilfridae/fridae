@@ -12,6 +12,7 @@ use std::net::{Ipv4Addr, TcpListener};
 pub mod apps;
 pub mod desk;
 pub mod follow;
+pub mod google;
 pub mod guard;
 pub mod routines;
 pub mod talk;
@@ -58,6 +59,12 @@ pub(super) fn port() -> Option<u16> {
 #[cfg(test)]
 thread_local! { /// a stand-in for the engine, for what this thread does
     static PORT_FOR_TEST: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) }; }
+/// What stands in for the engine and the accounts on this thread, for another that works for it.
+#[cfg(test)]
+pub fn stand_ins() -> impl FnOnce() + Send {
+    let (port, accounts) = (PORT_FOR_TEST.get(), crate::accounts::stand_in_now());
+    move || { PORT_FOR_TEST.set(port); if let Some(a) = accounts { crate::accounts::stand_in_here(&a); } }
+}
 pub fn on() -> bool { port().is_some() }
 /// What is the matter with it, for somebody who wants to talk to a Bot now.
 pub fn why_not() -> String {

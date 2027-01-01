@@ -7,19 +7,19 @@ fn instances() -> Value {
         {"instanceId": "chatgpt", "snapshot": {"state": "available"}, "models": {"default": "gpt-6-sol", "options": [{"id": "gpt-6-sol"}]}},
     ]})
 }
-fn pick(ai: &str, model: &str, effort: &str) -> Pick { Pick { ai: ai.into(), model: Some(model.to_string()).nonempty(), effort: Some(effort.to_string()).nonempty() } }
+fn pick(ai: &str, model: &str, effort: &str) -> Pick { Pick { ai: ai.into(), model: Some(model.to_string()).nonempty(), effort: Some(effort.to_string()).nonempty(), account: None } }
 
 #[test]
 fn a_bot_runs_on_what_was_picked_and_is_told_only_when_that_changed() {
     let now = json!({"instanceId": "claude", "model": "claude-sonnet-5-5"});
-    let to = |p: Pick| selection(&instances(), &now, &p).unwrap();
+    let to = |p: Pick| selection(&instances(), &now, &p, None).unwrap();
     assert_eq!(to(pick("claude", "claude-opus-5-5", "high")), Some(json!({"instanceId": "claude", "model": "claude-opus-5-5", "effort": "high"})));
     assert_eq!(to(pick("claude", "opus", "")).unwrap()["model"], "claude-opus-5-6", "the newest of its family");
     // nothing picked, or the same as before: it stays as it is
     for same in [pick("claude", "", ""), pick("claude", "auto", ""), pick("claude", "claude-sonnet-5-5", "extreme")] { assert_eq!(to(same), None); }
     assert_eq!(to(pick("chatgpt", "", "")), Some(json!({"instanceId": "chatgpt", "model": "gpt-6-sol"})), "by the way that is set up");
     // what can't be is said, and nothing else is used in its place
-    let no = |p: Pick| selection(&instances(), &now, &p).unwrap_err();
+    let no = |p: Pick| selection(&instances(), &now, &p, None).unwrap_err();
     assert!(no(pick("gemini", "", "")).contains("Gemini") && no(pick("claude", "gpt-9", "")).contains("gpt-9"));
 }
 
@@ -284,4 +284,267 @@ fn stop_still_stops_a_bot_and_interrupt_too() {
     assert!(matches!(turn.join().unwrap().0, Ok(Came::Stopped)) && e.interrupted());
     assert_eq!(a.end_for_test().iter().map(|q| q.0.as_str()).collect::<Vec<_>>(), ["no, this first"]);
     agents::remove_agent(&a.id);
+}
+
+// ----------------------------------------------------------------------------------------------- which Google account it runs on
+
+use super::super::google;
+use crate::app_mcp::tools::testing::serial;
+use crate::manager::{self, tests::Rig};
+
+fn antigravity(id: &str, name: &str) -> Value {
+    json!({"instanceId": id, "driverKind": "antigravityAgent", "displayName": name, "snapshot": {"state": "available", "authenticated": true}, "capabilities": {"effortLevels": []},
+        "models": {"default": "gemini-4-neon", "options": [{"id": "gemini-4-neon", "variants": [{"id": "low"}, {"id": "high"}]}, {"id": "gemini-4"}]}})
+}
+/// What ran: whose message, on which of the engine's accounts, and with whose sign-in (read from where agy reads it).
+type Ran = (String, String, String);
+/// A stand-in for the engine as far as its Bots and accounts go. It changes nothing by itself, so what a message ran on is what
+/// fridae had told it by then.
+#[derive(Clone, Default)]
+struct Google { port: u16, bots: Arc<Mutex<Vec<Value>>>, accounts: Arc<Mutex<Vec<Value>>>, ran: Arc<Mutex<Vec<Ran>>>, calls: Arc<Mutex<Vec<String>>> }
+impl Google {
+    fn new() -> Google {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let g = Google { port: l.local_addr().unwrap().port(), accounts: Arc::new(Mutex::new(vec![antigravity("antigravity", "Google Gemini (Antigravity)")])), ..Default::default() };
+        let me = g.clone();
+        thread::spawn(move || for c in l.incoming().flatten() {
+            let mut r = io::BufReader::new(c);
+            let (mut head, mut size) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                if io::BufRead::read_line(&mut r, &mut line).unwrap_or(0) == 0 || line == "\r\n" { break; }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") { size = n.trim().parse().unwrap(); }
+                if head.is_empty() { head = line; }
+            }
+            let mut body = vec![0; size];
+            let _ = r.read_exact(&mut body);
+            let (method, path) = (head.split(' ').next().unwrap_or("").to_string(), head.split(' ').nth(1).unwrap_or("").to_string());
+            let v = me.answer(&method, &path, &serde_json::from_slice(&body).unwrap_or_default()).to_string();
+            let _ = write!(r.get_mut(), "HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{v}", v.len());
+        });
+        g
+    }
+    fn answer(&self, method: &str, path: &str, body: &Value) -> Value {
+        if method != "GET" { lock(&self.calls).push(format!("{method} {path} {body}")); }
+        let parts: Vec<&str> = path.trim_start_matches("/api/").split('/').collect();
+        let set = |all: &mut Vec<Value>, key: &str, id: &str| if let Some(x) = all.iter_mut().find(|x| x[key] == id) { for (k, v) in body.as_object().into_iter().flatten() { x[k] = v.clone(); } };
+        match (method, parts.as_slice()) {
+            ("POST", ["bots"]) => {
+                let id = format!("b{}", paths::random_hex(3));
+                let b = json!({"id": id, "mainThreadId": format!("t-{id}"), "name": body["name"], "modelSelection": {"instanceId": "claude", "model": "claude-sonnet-5-5"}, "tasks": []});
+                lock(&self.bots).push(b.clone());
+                json!({"bot": b})
+            }
+            ("PATCH", ["bots", id]) => { set(&mut lock(&self.bots), "id", id); json!({}) }
+            ("POST", ["bots", id, "messages"]) => {
+                let on = self.on(id);
+                let whose = google::sign_in_files().into_iter().find(|f| f.parent().and_then(Path::parent).is_some_and(|d| d.ends_with(paths::sha256(&on)))).and_then(|f| fs::read_to_string(f).ok());
+                lock(&self.ran).push((body.text("text").into(), on, whose.unwrap_or_else(|| "nobody's".into())));
+                let thread_ = body.text("threadId").to_string();
+                thread::spawn(move || { happens(&thread_, json!({"type": "turn.started"})); says(&thread_, "Done."); happens(&thread_, json!({"type": "turn.completed", "ok": true})); });
+                json!({"ok": true})
+            }
+            ("GET", ["instances"]) => json!({"instances": *lock(&self.accounts)}),
+            ("POST", ["instances", "antigravity-accounts"]) => {
+                let id = format!("antigravity-{}", paths::random_hex(4));
+                lock(&self.accounts).push(antigravity(&id, body.text("displayName")));
+                json!({"instanceId": id})
+            }
+            // (the engine takes no longer name)
+            ("PATCH", ["instances", _]) if body.text("displayName").len() > 80 => json!({"error": "name"}),
+            ("PATCH", ["instances", id]) => { set(&mut lock(&self.accounts), "instanceId", id); json!({}) }
+            _ => json!({"bots": *lock(&self.bots), "messages": [{"role": "user"}]}),
+        }
+    }
+    fn on(&self, bot: &str) -> String { lock(&self.bots).iter().find(|b| b["id"] == bot).unwrap()["modelSelection"]["instanceId"].as_str().unwrap().into() }
+    fn ran(&self) -> Vec<Ran> { lock(&self.ran).clone() }
+}
+/// An account of fridae's whose sign-in says whose it is.
+fn account(tag: &str, signed: &str) -> String {
+    let name = format!("gemini-2-{tag}");
+    let at = crate::accounts::base().join(&name).join(".gemini/antigravity-cli");
+    fs::create_dir_all(&at).unwrap();
+    fs::write(at.join("antigravity-oauth-token"), signed).unwrap();
+    name
+}
+fn bot_on_gemini(name: &str) -> (Rig, Arc<agents::Agent>) {
+    let r = Rig::new(name);
+    r.by_service(crate::bots::ENGINE);
+    let a = agents::get(&r.chat).unwrap();
+    a.set_ai("gemini");
+    (r, a)
+}
+fn say_to(a: &Arc<agents::Agent>, text: &str) -> Vec<String> {
+    let at = a.log_snapshot().len();
+    a.send(text, &agents::Ask { model: Some("gemini-4-neon-high".into()), ..Default::default() });
+    let end = Instant::now() + secs(20);
+    while a.busy() { assert!(Instant::now() < end, "the turn never ended: {:?}", a.log_snapshot()); sleep(millis(10)); }
+    // (not what fridae says of its settings, which other tests change meanwhile)
+    a.log_snapshot()[at..].iter().filter(|e| e["kind"] == "error" && !e.text("text").starts_with("A setting was changed")).map(|e| e.text("text").to_string()).collect()
+}
+fn with_engine(f: impl FnOnce(&Google)) {
+    let _s = serial();
+    crate::bots::add_engine_for_test(true);
+    let g = Google::new();
+    super::super::PORT_FOR_TEST.set(Some(g.port));
+    f(&g);
+    super::super::PORT_FOR_TEST.set(None);
+    crate::bots::add_engine_for_test(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bot_runs_on_the_google_account_that_was_picked_for_it_and_no_other_bot_does() {
+    with_engine(|g| {
+        let (two, three) = (account("botaaa", "the second's"), account("botbbb", "the third's"));
+        crate::accounts::stand_in_many(&[("botaaa", true), ("botbbb", true)]);
+        let ((_r1, one), (_r2, other)) = (bot_on_gemini("google-one"), bot_on_gemini("google-other"));
+        let gate = agents::gate_for_test(&one.id);
+
+        // nobody picked anything: the engine's own, as ever, and no account of fridae's is touched
+        assert!(say_to(&one, "first").is_empty() && say_to(&other, "first too").is_empty());
+        assert!(g.ran().iter().all(|r| r.1 == "antigravity" && r.2 == "nobody's"), "{:?}", g.ran());
+        assert!(!lock(&g.calls).iter().any(|c| c.contains("/api/instances")), "nothing is set up that nobody asked for");
+
+        // picked for one Bot: from its next message, and for that one only
+        assert_eq!(one.pick_account(&two).unwrap(), 2);
+        assert_eq!(other.pick_account(&three).unwrap(), 3);
+        for (a, text) in [(&one, "on two"), (&other, "on three"), (&one, "on two still")] { assert!(say_to(a, text).is_empty()); }
+        let ran = g.ran()[2..].to_vec();
+        assert_eq!(ran.iter().map(|r| (r.0.as_str(), r.2.as_str())).collect::<Vec<_>>(), [("on two", "the second's"), ("on three", "the third's"), ("on two still", "the second's")]);
+        assert!(ran[0].1 == ran[2].1 && ran[0].1 != ran[1].1, "each account is one of its own there, made once");
+        assert_eq!(lock(&g.accounts).len(), 3);
+        assert!(gate.running().is_none(), "the computer's one Google account is free again");
+
+        // and changed again, also where agy put a file of its own in the place of the link
+        let link = google::sign_in_files().into_iter().find(|f| fs::read_to_string(f).is_ok_and(|t| t == "the third's")).unwrap();
+        fs::remove_file(&link).unwrap();
+        fs::write(&link, "an old copy").unwrap();
+        one.pick_account(&three).unwrap();
+        assert!(say_to(&one, "now three").is_empty());
+        assert_eq!(g.ran().last().unwrap().2, "the third's");
+        assert_eq!(lock(&g.accounts).len(), 3);
+        // the other kept its own all the while, and fridae's own setting of the accounts is as it was
+        assert_eq!(crate::accounts::list("gemini"), [two.clone(), three.clone()]);
+
+        // the chat says so, and still does when it is opened again
+        let shown = |a: &Arc<agents::Agent>| a.page_snapshot(false)["events"].as_array().unwrap().iter().filter(|e| e["kind"] == "account" || e["kind"] == "account_pick").last().cloned().unwrap();
+        assert_eq!((shown(&one)["account"].as_u64(), shown(&one)["name"].as_str()), (Some(3), Some(three.as_str())));
+        assert!(one.log_snapshot().iter().any(|e| e["kind"] == "account" && e["account"] == 3 && e["picked"] == true));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn an_account_that_cant_be_used_is_said_and_no_other_takes_its_place() {
+    with_engine(|g| {
+        let (two, three) = (account("botccc", "the second's"), account("botddd", "the third's"));
+        crate::accounts::stand_in_many(&[("botccc", true), ("botddd", true)]);
+        let (_r, a) = bot_on_gemini("google-lost");
+        a.pick_account(&three).unwrap();
+        assert!(say_to(&a, "works").is_empty());
+        let n = g.ran().len();
+        // not known yet, as after a start: it is tried
+        crate::accounts::stand_in_many(&[("botccc", true), ("botddd", false)]);
+        assert!(say_to(&a, "not known yet").is_empty());
+        let n = n + 1;
+        // signed out since it was picked
+        crate::accounts::stand_in_out(true);
+        let why = say_to(&a, "signed out");
+        assert!(why.len() == 1 && why[0].contains("account 3") && why[0].contains("isn't signed in"), "{why:?}");
+        // it is not picked anew either
+        assert!(a.pick_account(&three).unwrap_err().contains("isn't signed in"));
+        // removed
+        crate::accounts::stand_in_many(&[("botccc", true)]);
+        let why = say_to(&a, "removed");
+        assert!(why.len() == 1 && why[0].contains("not set up any more"), "{why:?}");
+        let last = a.page_snapshot(false)["events"].as_array().unwrap().iter().rfind(|e| e["kind"] == "account_pick").cloned().unwrap();
+        assert!(last["account"] == 0 && last["name"] == three.as_str(), "the page can say so: {last}");
+        // Google takes the sign-in no more, or the engine does not do as it is told
+        crate::accounts::stand_in_many(&[("botccc", true), ("botddd", true)]);
+        let on = |id: &str| lock(&g.accounts).iter().position(|i| i.text("displayName").starts_with(&format!("fridae {id} "))).unwrap();
+        let i = on(&three);
+        lock(&g.accounts)[i]["snapshot"]["authenticated"] = json!(false);
+        let why = say_to(&a, "refused by Google");
+        assert!(why.len() == 1 && why[0].contains("Google doesn't accept"), "{why:?}");
+        assert_eq!(g.ran().len(), n, "nothing was sent to any account meanwhile: {:?}", g.ran());
+        // another pick, and it goes on
+        a.pick_account(&two).unwrap();
+        assert!(say_to(&a, "on two").is_empty());
+        assert_eq!(g.ran().last().unwrap().2, "the second's");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bot_at_work_goes_on_with_the_picked_account_only_when_it_is_done() {
+    with_engine(|g| {
+        let two = account("boteee", "the second's");
+        crate::accounts::stand_in_many(&[("boteee", true)]);
+        let (_r, a) = bot_on_gemini("google-busy");
+        assert!(say_to(&a, "first").is_empty());
+        lock(&g.bots)[0]["busy"] = json!(true);
+        a.pick_account(&two).unwrap();
+        a.send("on two", &agents::Ask::default());
+        sleep(millis(900));
+        assert!(a.busy() && g.ran().len() == 1, "it waits, and is not sent to the account from before");
+        lock(&g.bots)[0]["busy"] = json!(false);
+        let end = Instant::now() + secs(10);
+        while a.busy() { assert!(Instant::now() < end); sleep(millis(10)); }
+        assert_eq!(g.ran().last().unwrap().2, "the second's");
+        // a sign-in made anew ends what runs on the old one
+        let named = || lock(&g.accounts)[1].text("displayName").to_string();
+        let before = named();
+        google::signed_in_again(Some(&two));
+        assert!(say_to(&a, "again").is_empty());
+        assert!(named() != before && named().starts_with(&format!("fridae {two} ")));
+    });
+}
+
+#[test]
+fn an_account_is_picked_for_a_bot_on_antigravity_only() {
+    with_engine(|_| {
+        let name = account("botfff", "x");
+        crate::accounts::stand_in_many(&[("botfff", true)]);
+        let (_r, a) = bot_on_gemini("google-only");
+        assert!(a.pick_account(&name).is_ok());
+        a.set_ai("claude");
+        assert!(a.pick_account("").unwrap_err().contains("Antigravity only"));
+        assert!(manager::of_chat(&a.id).is_some());
+    });
+}
+
+#[test]
+fn a_bot_that_is_one_of_the_users_ais_is_not_moved_to_another_account_unasked() {
+    let _s = serial();
+    crate::accounts::stand_in_many(&[("botggg", true), ("bothhh", true)]);
+    let r = Rig::new("google-own-ai");
+    let a = agents::get(&r.chat).unwrap();
+    a.set_ai("gemini");
+    assert!(!crate::bots::on_engine(&a.id));
+    a.pick_account("gemini-2-bothhh").unwrap();
+    let errors = || a.log_snapshot().iter().filter(|e| e["kind"] == "error").map(|e| e.text("text").to_string()).collect::<Vec<_>>();
+    // signed out between the pick and the message, and then removed
+    for (left, says) in [(&[("botggg", true), ("bothhh", false)][..], "account 3, picked for this Bot, isn't signed in"), (&[("botggg", true)][..], "not set up any more")] {
+        crate::accounts::stand_in_many(left);
+        a.send("go on", &agents::Ask::default());
+        assert!(errors().last().is_some_and(|e| e.contains(says)), "{:?}", errors());
+        assert!(!a.log_snapshot().iter().any(|e| e["kind"] == "account"), "no account took its place");
+    }
+}
+
+#[test]
+fn a_models_level_is_told_apart_from_its_name() {
+    let all = json!([{"id": "gemini-4"}, {"id": "gemini-4-neon", "variants": [{"id": "low"}, {"id": "high"}]}]);
+    let of = |m: &str| thinking(all.as_array().unwrap(), m);
+    assert_eq!(of("gemini-4-neon-high"), Some(("gemini-4-neon".into(), "high".into())));
+    assert_eq!(of("gemini-4-medium"), Some(("gemini-4".into(), "medium".into())), "a list that names no levels has the usual ones");
+    let engine = json!({"instances": [antigravity("antigravity", "x"), antigravity("antigravity-1", "fridae own 1")]});
+    let now = json!({"instanceId": "antigravity-1", "model": "gemini-4", "variant": "low"});
+    let to = |p: Pick, on| selection(&engine, &now, &p, on).unwrap();
+    assert_eq!(to(pick("gemini", "gemini-4-neon-high", "high"), Some("antigravity-1")), Some(json!({"instanceId": "antigravity-1", "model": "gemini-4-neon", "variant": "high"})));
+    assert_eq!(to(pick("gemini", "", ""), Some("antigravity-1")), None, "what it runs on stays, its level too");
+    assert_eq!(to(pick("gemini", "", ""), None).unwrap()["instanceId"], "antigravity", "nothing picked: the engine's own");
+    assert!(selection(&engine, &now, &pick("gemini", "", ""), Some("antigravity-2")).is_err(), "one that is not there is not replaced");
+    for no in ["gemini-4-neon-medium", "gemini-4-neon", "gemini-5-high", "gemini-4x-high"] { assert_eq!(of(no), None, "{no}"); }
 }

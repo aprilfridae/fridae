@@ -2,7 +2,7 @@
 //! main one. What the bot says and does comes over one connection for all of them.
 use crate::antigravity::Out;
 use crate::bots::{Came, grok::Heard};
-use super::{apps, desk, follow, routines};
+use super::{apps, desk, follow, google, routines};
 use crate::manager;
 use crate::prelude::*;
 
@@ -41,6 +41,8 @@ pub(super) fn ask_as_owner(path: &str, body: &Value) -> Result<Value> {
     if ok { Ok(v) } else { Err(clamp_chars(v.str("error").unwrap_or("The Bots' engine refused that."), 300)) }
 }
 pub(super) fn ask(method: &str, path: &str, body: Option<Value>) -> Result<Value> { ask_at(super::port().ok_or_else(super::why_not)?, method, path, body.as_ref(), 30) }
+/// Something to do that it takes its time for.
+pub(super) fn ask_with(path: &str, body: &Value, limit: u64) -> Result<Value> { ask_at(super::port().ok_or_else(super::why_not)?, "POST", path, Some(body), limit) }
 /// Something that it takes its time for.
 pub(super) fn ask_long(path: &str, limit: u64) -> Result<Value> { ask_at(super::port().ok_or_else(super::why_not)?, "POST", path, None, limit) }
 
@@ -146,7 +148,7 @@ fn end(id: &str) -> Result {
 
 /// What the user picked under the message box, as in any other chat.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Pick { pub ai: String, pub model: Option<String>, pub effort: Option<String> }
+pub struct Pick { pub ai: String, pub model: Option<String>, pub effort: Option<String>, /** the Google account for Antigravity, "" for the user's own; None when nobody picked one (`google`) */ pub account: Option<String> }
 
 /// What fridae's AIs are called there, the likelier one first.
 fn names(ai: &str) -> &'static [&'static str] {
@@ -157,36 +159,63 @@ fn model_of(options: &[&str], want: &str) -> Option<String> {
     let want = want.to_lowercase();
     options.iter().find(|o| o.eq_ignore_ascii_case(&want)).or_else(|| options.iter().find(|o| { let o = o.to_lowercase(); !want.contains(['-', '/', '.']) && o.split(['-', '/']).any(|p| p == want) })).map(|o| o.to_string())
 }
-/// What the engine is to be told. None: as it is. An error names what it can't do.
-fn selection(all: &Value, now: &Value, p: &Pick) -> Result<Option<Value>> {
+/// An Antigravity model as agy lists it has its thinking level in its name ("gemini-4-neon-high"). The engine lists the model, and the
+/// level apart from it.
+fn thinking(options: &[Value], want: &str) -> Option<(String, String)> {
+    options.iter().filter_map(|o| {
+        let (id, level) = (o.str("id")?, want.strip_prefix(o.str("id")?)?.strip_prefix('-')?);
+        let levels: Vec<&str> = o["variants"].as_array().into_iter().flatten().filter_map(|v| v.str("id")).collect();
+        (if levels.is_empty() { ["low", "medium", "high"].contains(&level) } else { levels.contains(&level) }).then(|| (id.to_string(), level.to_string()))
+    }).max_by_key(|(id, _)| id.len())
+}
+/// What the engine is to be told. None: as it is. An error names what it can't do. `on`: the engine's account for the one that was
+/// picked, and no other will do.
+fn selection(all: &Value, now: &Value, p: &Pick, on: Option<&str>) -> Result<Option<Value>> {
     let label = match p.ai.as_str() { "claude" => "Claude", "chatgpt" => "ChatGPT", "gemini" => "Gemini", "opencode" => "OpenCode", "cursor" => "Cursor", _ => "that AI" };
-    let there = |n: &&str| all["instances"].as_array().into_iter().flatten().find(|i| i["instanceId"] == **n && i["snapshot"]["state"] == "available");
-    let Some(i) = names(&p.ai).iter().find_map(|n| there(&n)) else { bail!("Bots can't use {label} on this server yet. Pick another AI under the message box.") };
-    let options: Vec<&str> = i["models"]["options"].as_array().into_iter().flatten().filter_map(|o| o.str("id")).collect();
+    let there = |n: &str| all["instances"].as_array().into_iter().flatten().find(|i| i["instanceId"] == *n && i["snapshot"]["state"] == "available");
+    let Some(i) = on.map_or_else(|| names(&p.ai).iter().find_map(|n| there(n)), there) else { bail!("Bots can't use {label} on this server yet. Pick another AI under the message box.") };
+    if on.is_some() && i["snapshot"]["authenticated"] == false { bail!("Google doesn't accept the sign-in of the Antigravity account picked for this Bot. Sign it in again under Settings, Connections, or pick another one under the message box."); }
+    // (the engine's own account, which nobody can sign in to from fridae: it lists no more than a sample)
+    if on.is_none() && p.ai == google::AI && i["snapshot"]["authenticated"] == false { bail!("No Antigravity account is picked for this Bot. Pick one under the message box, beside the models."); }
+    let listed = i["models"]["options"].as_array().map_or(&[][..], Vec::as_slice);
+    let options: Vec<&str> = listed.iter().filter_map(|o| o.str("id")).collect();
     let same = now["instanceId"] == i["instanceId"];
-    let model = match p.model.as_deref().filter(|m| !m.is_empty() && *m != "auto") {
-        Some(m) => model_of(&options, m).ok_or_else(|| format!("Bots can't use the model {m}. Pick another one under the message box."))?,
-        None if same => now.text("model").into(),
-        None => i["models"].text("default").into(),
+    let (model, level) = match p.model.as_deref().filter(|m| !m.is_empty() && *m != "auto") {
+        Some(m) => model_of(&options, m).map(|m| (m, None)).or_else(|| thinking(listed, m).filter(|_| p.ai == google::AI).map(|(m, level)| (m, Some(level)))).ok_or_else(|| format!("Bots can't use the model {m}. Pick another one under the message box."))?,
+        None if same => (now.text("model").into(), now.str("variant").owned()),
+        None => (i["models"].text("default").into(), None),
     };
     let mut to = json!({"instanceId": i["instanceId"], "model": model});
+    // (the engine takes a level or an effort, never both)
+    if let Some(level) = level { to["variant"] = json!(level); return Ok((to != *now).then_some(to)); }
     let efforts = i["capabilities"]["effortLevels"].as_array().cloned().unwrap_or_default();
     if let Some(e) = p.effort.as_deref().filter(|e| efforts.iter().any(|x| x == e)) { to["effort"] = json!(e); } else if same && now["effort"].is_string() { to["effort"] = now["effort"].clone(); }
     Ok((to != *now).then_some(to))
 }
-/// A Bot runs on what the user picked, from this message on.
-pub fn use_model(b: &Bot, p: &Pick) -> Result {
-    let row = all()?.into_iter().find(|x| x["id"] == b.id.as_str()).ok_or(GONE)?;
-    // (one that is at work keeps what it runs on until it is done: the message waits for that, and the next one changes it)
-    if row["busy"] == true { return Ok(()); }
-    let now = row["modelSelection"].clone();
-    let to = selection(&ask("GET", "/api/instances", None)?, &now, p).or_else(|_| {
+/// A Bot runs on what the user picked, from this message on. False: it was stopped before that.
+pub fn use_model(b: &Bot, p: &Pick, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<bool> {
+    let row = || -> Result<Value> { Ok(all()?.into_iter().find(|x| x["id"] == b.id.as_str()).ok_or(GONE)?) };
+    let on = match &p.account { Some(a) if p.ai == google::AI => Some(google::instance(a)?), _ => None };
+    let mut now: Value = row()?;
+    // (one that is at work keeps what it runs on until it is done: the message waits for that, and the next one changes it. But what
+    // the user says never goes to another account than the one they picked)
+    if now["busy"] == true && on.as_deref().is_none_or(|on| now["modelSelection"]["instanceId"] == on) { return Ok(true); }
+    if now["busy"] == true { hear(Heard::Doing("Finishing what it is at, then it goes on with the account you picked".into())); }
+    while now["busy"] == true {
+        if over() { return Ok(false); }
+        sleep(millis(500));
+        now = row()?;
+    }
+    let now = now["modelSelection"].clone();
+    let to = selection(&ask("GET", "/api/instances", None)?, &now, p, on.as_deref()).or_else(|_| {
         // (its list may be from before a sign-in, so it is made anew once)
-        for n in names(&p.ai) { let _ = ask("POST", &format!("/api/instances/{n}/refresh-models"), None); }
-        selection(&ask("GET", "/api/instances", None)?, &now, p)
+        for n in on.as_deref().map_or_else(|| names(&p.ai).to_vec(), |on| vec![on]) { let _ = ask_long(&format!("/api/instances/{n}/refresh-models"), 60); }
+        selection(&ask("GET", "/api/instances", None)?, &now, p, on.as_deref())
     })?;
-    let Some(to) = to else { return Ok(()) };
-    ask("PATCH", &format!("/api/bots/{}", b.id), Some(json!({"modelSelection": to}))).map(|_| ())
+    if let Some(to) = to { ask("PATCH", &format!("/api/bots/{}", b.id), Some(json!({"modelSelection": to})))?; }
+    // (what the engine says it runs on, and not what it was told)
+    if let Some(on) = on && row()?["modelSelection"]["instanceId"] != on.as_str() { bail!("The Bot could not be moved to the account you picked, so nothing was sent. Try again."); }
+    Ok(true)
 }
 
 // --------------------------------------------------------------------------------------------------- what comes in
