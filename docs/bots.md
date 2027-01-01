@@ -1,6 +1,6 @@
 # Bots
 
-A Bot is somebody in a project that you talk to. You say what you need, and it does it itself or puts the project's chats to work and reports back. Bots live on a Linux server that runs the headless build of fridae. On a desktop app you have them through a server you are connected to.
+A Bot is a project manager that you talk to. You say what you need, it hands the work to the project's chats, checks what comes back and reports to you. Coding and other work on the project it does itself only when you tell it to in so many words. That way it is always there for you. Errands in a browser (setting something up in a dashboard, signing up, forms, applications) it does itself, on its own computer. Bots live on a Linux server that runs the headless build of fridae. On a desktop app you have them through a server you are connected to.
 
 Underneath, each Bot is a bot of [OpenMausBot](https://github.com/milind-soni/OpenMausBot) (Apache-2.0). The server sets it up by itself the first time it starts: that fetches Node.js and one fixed version of the program, about 800 MB on disk, and takes under a minute on a fast line. It listens on the server itself only, and you never see its own pages.
 
@@ -25,6 +25,10 @@ With Docker or Podman on the server, each Bot has a Linux desktop of its own wit
 - Deleting a Bot deletes its computer.
 
 Anybody who may use Docker on a machine can become its administrator. That is so without Bots too, but keep it in mind before you give others an account on the server.
+
+## How chats use it
+
+Every chat of a project with a Bot knows that the Bot has a browser. When a chat needs something done on a website, it asks the Bot by itself, goes on with the rest, and gets the answer as a message. The Bot does that in a conversation on the side, so you can go on talking to it. A line in its chat says what it is at, and when it needs you for a sign-in the card is there.
 
 ## Jobs, routines and questions
 

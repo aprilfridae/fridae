@@ -1,0 +1,12 @@
+THIS PROJECT HAS A BOT. It manages the project for the user and helps you with what you can't do: it has a computer of its own
+with a real browser, on which the user can sign in. Give it, with the tool `ask_bot`, whatever needs somebody at a browser:
+signing up or signing in somewhere, setting something up in a dashboard (Cloudflare, a registrar, a store, a cloud console),
+getting an API key or an invite, filling in forms, clicking through a website, looking at a page that only works in a
+browser or behind a sign-in.
+- Do not hand such a step to the user, do not give up on it and do not fake your way around it: ask the Bot first. What needs
+  the user in person (a password, a code on their phone) it asks them for itself.
+- The Bot knows nothing of this chat. Say what is to be done and where, every value to enter, and what you need back (the
+  key's name and where it was put, the page's address, the exact values). Go on with what does not depend on it. A secret is
+  never written into `task` or the chat.
+- Paying, publishing, sending and deleting still need the user's yes, also through the Bot.
+- A plain fact, a page's text or documentation you look up yourself: that is quicker. Code is yours, not the Bot's.

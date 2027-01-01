@@ -306,6 +306,7 @@ pub fn home_of(chat: &str) -> Option<String> { read(|all| all.services.iter().fi
 pub fn name_in(chat: &str) -> String { manager::of_chat(chat).map(|m| m.bot.name).nonempty().or_else(|| home_of(chat).map(|id| name_of(&id))).unwrap_or_else(|| "Bot".into()) }
 /// What an ordinary chat of a project is told of its Bot, once there is one that can go where a chat cannot.
 pub fn for_chats(chat: &str) -> &'static str {
+    if engine_helps(chat) { return include_str!("../text/ask_bot_engine.txt"); }
     if lead().is_none() || (manager::is_manager(chat) && !manager::works_itself(chat)) || home_of(chat).is_some() { "" } else { include_str!("../text/ask_bot.txt") }
 }
 /// The engine runs: from the first time on, Bots are its own. (What the user picks later stays.)
@@ -654,6 +655,17 @@ pub fn hash(key: &str) -> String { paths::hex(&Sha256::digest(key.as_bytes())) }
 /// A message is put in a service's inbox, and the bot is woken for it. False when nothing can wake it: it finds the
 /// message when it next looks.
 fn deliver(id: &str, turn: &str, mut body: Value) -> Result<bool> {
+    if id == ENGINE {
+        let t = one_task(turn).ok_or("There is no such message.")?;
+        let (words, turn) = (body.text("message").to_string(), turn.to_string());
+        thread::spawn(move || {
+            let over = { let turn = turn.clone(); move || one_task(&turn).is_none_or(|t| t.answered || t.quiet) };
+            let came = crate::openmausbot::talk::errand(&t.project, &agents::get(&t.chat).map(|a| a.name()).unwrap_or_default(), &t.title, &words, &over);
+            let (text, failed) = match came { Ok(s) => (s, false), Err(e) => (format!("It did not work. {e}"), true) };
+            if !agents::shutting() { let _ = answered(ENGINE, &turn, &text, failed, ""); }
+        });
+        return Ok(true);
+    }
     let s = one(id, Clone::clone).filter(|s| s.direct || s.muse.is_some() || !s.key_hash.is_empty() || !s.via.is_empty()).ok_or("That bot is not connected. Connect it in Settings, Computers & Tools.")?;
     if s.direct { return straight(&s, turn, &body).map(|()| true); }
     if s.muse.is_some() { return muse::work(&s, turn, &body).map(|()| true); }
@@ -799,7 +811,18 @@ pub fn take_back(chat: &str) { change(|all| all.tasks.retain(|t| !(t.own && t.de
 /// (empty without a project) comes the service.
 fn bot_for(chat: &str) -> Result<(String, String)> {
     let m = manager::of_chat(chat).or_else(|| manager::leader_of(chat).or_else(|| agents::get(chat).and_then(|a| a.project())).and_then(|p| manager::of_project(&p))).filter(|m| m.helped());
-    match m.filter(|m| !runs_here(&m.by) && m.by != ENGINE) { Some(m) => Ok((m.seat(), m.by)), None => Ok((String::new(), lead().ok_or("No bot is connected yet. Connect one in Settings, Computers & Tools.")?)) }
+    // (one of a server without a computer has no browser either: another of the project's may)
+    let m = m.and_then(|m| if m.by == ENGINE && m.no_computer { manager::with_computer(&m.project) } else { Some(m) });
+    match m.filter(|m| !runs_here(&m.by)) {
+        Some(m) => Ok((m.seat(), m.by)),
+        None if crate::openmausbot::has() && lead().is_none() => bail!("This project has no Bot with a computer. The user can add one on the page Bots. Tell them what you need it for."),
+        None => Ok((String::new(), lead().ok_or("No bot is connected yet. Connect one in Settings, Computers & Tools.")?)),
+    }
+}
+/// Whether a chat has somebody to send into the web: its project's own Bot on a server, or a service that is connected.
+pub fn helper_of(chat: &str) -> bool { lead().is_some() || engine_helps(chat) }
+fn engine_helps(chat: &str) -> bool {
+    manager::of_chat(chat).is_none() && agents::get(chat).and_then(|a| a.project()).and_then(|p| manager::with_computer(&p)).is_some()
 }
 
 /// A chat hands its Bot a piece of work. The answer comes to that chat as a message, whenever it is there. With the turn
@@ -1081,6 +1104,7 @@ fn take_up() {
     let now = paths::now_secs();
     for t in read(|all| all.tasks.iter().filter(|t| !t.answered && !t.quiet && t.delete.is_empty() && now - t.at < 6.0 * 3600.0).cloned().collect::<Vec<_>>()) {
         let Some(s) = one(&t.service, Clone::clone) else { continue };
+        if s.engine() { if !t.own { let _ = answered(&s.id, &t.turn, "It was cut off: fridae started again. Ask once more if it is still needed.", true, ""); } continue; }
         if !s.via.is_empty() { if !t.own { far::watch(s.via, s.id, t.turn); } continue; }
         if t.back.is_empty() || t.body.is_null() || t.own { continue; }
         let mut body = t.body.clone();

@@ -25,3 +25,9 @@ fn the_engines_opencode_is_signed_in_as_fridaes_and_holds_no_key() {
     assert!(s.contains("export XDG_DATA_HOME='/u/it'\\''s here/data'\n"), "{s}");
     assert!(!s.contains("sekrit") && !s.contains("CONFIG_DIR") && !s.contains("XDG_CONFIG_DIRS"), "{s}");
 }
+#[test]
+fn a_bot_is_told_to_manage_and_what_its_computer_is_for() {
+    let (all, with, without) = (include_str!("../text/openmausbot.txt"), include_str!("../text/openmausbot_computer.txt"), include_str!("../text/openmausbot_no_computer.txt"));
+    assert!(all.starts_with("You are a project manager.") && all.contains("do it yourself") && all.contains("manager_start"));
+    assert!(with.contains("select_computer") && with.contains("Cloudflare") && !without.contains("select_computer"));
+}

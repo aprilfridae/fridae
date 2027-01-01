@@ -1182,6 +1182,24 @@ fn ordinary_chats_are_told_what_the_bot_is_for() {
     assert_eq!(for_chats(&r.chat), "", "the Bot itself is told otherwise");
     crate::app_mcp::drop_chat(&a);
 }
+#[test]
+fn a_chat_sends_its_projects_own_bot_into_the_web() {
+    let _s = serial();
+    let r = Rig::new("engine-helps");
+    let a = agents::new_agent(None);
+    a.set_project(&r.project);
+    assert!(!helper_of(&a.id) && for_chats(&a.id).is_empty());
+    change(|all| all.services.push(Service { id: ENGINE.into(), kind: ENGINE.into(), name: "x".into(), ..Default::default() }));
+    manager::give_for_test(&r.project, ENGINE);
+    assert!(helper_of(&a.id) && for_chats(&a.id).contains("ask_bot") && for_chats(&a.id).contains("Cloudflare"));
+    assert_eq!(bot_for(&a.id).unwrap(), (r.project.clone(), ENGINE.to_string()));
+    assert!(!helper_of(&r.chat), "the Bot has nobody to send");
+    // without a computer it can't help, and nobody is told that it could
+    manager::set_computer(&r.project, false);
+    assert!(!helper_of(&a.id) && for_chats(&a.id).is_empty() && bot_for(&a.id).is_err());
+    change(|all| all.services.retain(|s| s.kind != ENGINE));
+    crate::app_mcp::drop_chat(&a);
+}
 
 #[test]
 fn what_a_bot_does_is_said_in_any_language() {
