@@ -51,7 +51,7 @@
 .cp-screen.mine { cursor: none; touch-action: none; border-radius: 0; border-bottom: 1px solid var(--outline); }
 .cp-screen.mine:focus { border-color: var(--main); }
 @media (pointer: coarse) { .cp-screen.mine { cursor: auto; } }
-.cp-foot { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 8px 0 14px; }
+.cp-foot { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 6px 8px 6px 14px; box-sizing: border-box; }
 .cp-foot .pill { flex: none; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .cp-foot .pill.on { background: var(--ctl-hover); }
 .cp-foot p { flex: 1; min-width: 0; margin: 0; font-size: 12.5px; line-height: 1.4; color: var(--dim); }

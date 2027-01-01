@@ -310,11 +310,20 @@ pub fn for_chats(chat: &str) -> &'static str {
 }
 /// The engine runs: from the first time on, Bots are its own. (What the user picks later stays.)
 pub fn engine_is_on() {
+    let first = one(ENGINE, |_| ()).is_none();
     change(|all| if all.get(ENGINE).is_none() {
         all.services.push(Service { id: ENGINE.into(), kind: ENGINE.into(), name: crate::openmausbot::talk::name().into(), ..Default::default() });
         (all.lead, all.start_ai) = (ENGINE.into(), String::new());
     });
+    if first { manager::own_move_to(ENGINE); manager::one_for_each(); }
     tell_page();
+}
+/// A new key for the engine, with which its Bots use fridae's tools at the door. Only its hash is kept.
+pub fn engine_key() -> Result<String> {
+    let key = new_key()?;
+    edit(ENGINE, |s| s.key_hash = hash(&key));
+    door::start();
+    Ok(key)
 }
 /// The Chief of Staff's chat, once there is one.
 pub fn engine_chat() -> Option<String> { one(ENGINE, |s| s.chat.clone()).nonempty() }

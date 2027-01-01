@@ -48,7 +48,7 @@ pub(super) fn all() -> Result<Vec<Value>> { Ok(ask("GET", "/api/bots", None)?["b
 
 /// What a project's Bot is there. It works in the project's folder, and asks about what the user would want to be asked about.
 fn part(m: &manager::Manager) -> Value {
-    json!({"name": m.bot.name, "description": m.role, "cwd": manager::folder(&m.project), "soul": include_str!("../text/openmausbot.txt").trim()})
+    json!({"name": m.bot.name, "description": m.role, "cwd": manager::folder(&m.project), "soul": format!("{}\n\nYour project's id in fridae's tools is `{}`.", include_str!("../text/openmausbot.txt").trim(), manager::seat_id(&m.seat()))})
 }
 /// Whether this Bot may have a computer (`desk.rs` gives them out).
 pub(super) fn has_desk(id: &str) -> bool { all().is_ok_and(|all| all.iter().any(|b| b["id"] == id && b["computer"] == "vm")) }
@@ -76,12 +76,21 @@ pub fn chief() -> Result<Bot> {
     let _one = lock(&ONE);
     if let Some(had) = all()?.iter().find(|b| b["chiefOfStaff"] == true) && let Some(b) = bot_of(had) {
         // (a new engine comes with one, by its own name)
-        if had["name"] == "MausBot" { let _ = ask("PATCH", &format!("/api/bots/{}", b.id), Some(json!({"name": CHIEF}))); }
+        if had["name"] == "MausBot" || had["soulHash"] != paths::sha256(chiefs()).as_str() { let _ = ask("PATCH", &format!("/api/bots/{}", b.id), Some(json!({"name": CHIEF, "soul": chiefs()}))); }
         return Ok(b);
     }
     let b = bot_of(&ask("POST", "/api/bots", Some(json!({"name": CHIEF})))?["bot"]).ok_or("The Chief of Staff could not be made.")?;
-    ask("PATCH", &format!("/api/bots/{}", b.id), Some(json!({"chiefOfStaff": true})))?;
+    ask("PATCH", &format!("/api/bots/{}", b.id), Some(json!({"chiefOfStaff": true, "soul": chiefs()})))?;
     Ok(b)
+}
+fn chiefs() -> &'static str { include_str!("../text/openmausbot_chief.txt").trim() }
+/// fridae's own tools for all of them: to put chats to work, for routines, pull requests and projects. The key is new each time.
+fn lend_tools() -> Result {
+    const NAME: &str = "fridae";
+    let key = crate::bots::engine_key()?;
+    if ask("GET", "/api/mcp/servers", None)?["servers"].as_array().is_some_and(|all| all.iter().any(|s| s["name"] == NAME)) { ask("DELETE", &format!("/api/mcp/servers/{NAME}"), None)?; }
+    ask("POST", "/api/mcp/servers", Some(json!({"name": NAME, "url": format!("http://127.0.0.1:{}/bot/mcp", crate::bots::door::port()), "headers": {"Authorization": format!("Bearer {key}")}})))?;
+    ask("PATCH", &format!("/api/mcp/servers/{NAME}"), Some(json!({"enabled": true}))).map(|_| ())
 }
 /// It is deleted there, with its conversations. One that is gone already is fine.
 pub fn delete(id: &str) -> Result { if id.is_empty() || !id.is_plain("-_") { return Ok(()); } desk::forget(id); match ask("DELETE", &format!("/api/bots/{id}"), None) { Err(e) if e != GONE => Err(e), _ => Ok(()) } }
@@ -152,6 +161,7 @@ static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(Mutex::default);
 pub(super) fn came_on(port: u16) {
     let gen_ = { let mut h = lock(&HUB); h.gen_ += 1; h.gen_ };
     crate::bots::engine_is_on();
+    thread::spawn(|| if let Err(e) = lend_tools() { eprintln!("[openmausbot] fridae's tools: {e}"); });
     desk::tend(gen_);
     thread::spawn(move || while lock(&HUB).gen_ == gen_ && !agents::shutting() {
         if let Err(e) = listen(port, gen_) && lock(&HUB).gen_ == gen_ { eprintln!("[openmausbot] events: {e}"); }

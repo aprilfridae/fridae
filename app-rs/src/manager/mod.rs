@@ -613,6 +613,11 @@ pub fn bot_pending(project: &str, id: &str) { change(project, |m| m.bot.pending 
 pub fn who_lives(agent: &str) -> Option<(String, String)> { find(|m| !agent.is_empty() && m.bot.agent == agent && m.bot_runs()).map(|m| (m.chat.clone(), m.seat())) }
 /// Every seat whose Bot has an id, with that.
 pub fn living() -> Vec<(String, String)> { read(|all| all.iter().filter(|m| !m.off && m.there && !m.bot.agent.is_empty()).map(|m| (m.seat(), m.bot.agent.clone())).collect()) }
+/// The Bots that one of the user's AIs was so far go over to a service, each with its chat.
+pub fn own_move_to(service: &str) {
+    let seats: Vec<String> = read(|all| all.iter().filter(|m| !m.off && !m.there).map(Manager::seat).collect());
+    for s in seats { change(&s, |m| { m.there = true; m.bot.agent.clear(); m.bot.told.clear(); }); give_to_bot(&s, service); }
+}
 /// A service is spoken to directly from now on: it answers itself in every project, and each gets its Bot there.
 pub fn moves_in(service: &str) {
     // (one that is a program here stays that: the user made it so)
@@ -632,19 +637,19 @@ fn make_there() {
 pub fn bot_is(project: &str, state: &str, error: &str) {
     change(project, |m| if m.there && m.by_bot() { m.bot.state = state.into(); m.bot.error = clamp_chars(error.trim(), 300); m.bot.made |= state == READY; });
 }
-/// Every project that has no manager gets a Bot. (One the user switched off stays off.)
+/// Every project that has no manager gets a Bot, where there is something for it to be: the engine of a server, or a bot that the user
+/// connected. (One the user switched off stays off.)
 pub fn one_for_each() {
     if !bots::each() { return; }
-    // (without a bot of the user's, one of their AIs is it)
-    let service = bots::new_on().unwrap_or_else(|| "fridae".into());
+    let service = bots::new_on().or_else(|| bots::start_ai().map(|_| "fridae".into()));
     static ONE: Mutex<()> = Mutex::new(());
     let _one = lock(&ONE);
     let mut new = false;
-    for p in projects::saved_paths() {
+    for p in service.iter().flat_map(|_| projects::saved_paths()) {
         if read(|all| all.iter().any(|m| projects::same(&m.project, &p))) || !Path::new(&p).is_dir() { continue; }
         if turn_on(&p).is_ok() { start_out(&p); change(&p, |m| m.unasked = true); new = true; }
     }
-    if new && bots::direct(&service) { make_there(); }
+    if new && service.is_some_and(|s| bots::direct(&s)) { make_there(); }
     // (one from before every manager was a Bot has no name yet)
     for m in read(|all| all.iter().filter(|m| !m.off && m.id.is_empty() && m.bot.name.is_empty()).cloned().collect::<Vec<_>>()) { give_to_bot(&m.project, if m.by.is_empty() { "fridae" } else { &m.by }); }
 }
