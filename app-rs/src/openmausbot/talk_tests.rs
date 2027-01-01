@@ -127,3 +127,14 @@ fn what_a_bot_does_for_the_chief_of_staff_is_found_too() {
 fn what_was_asked_is_known_by_its_card_too() {
     for (kind, what) in [("question", What::Question), ("hand", What::Hand), ("command", What::Leave), ("", What::Leave)] { assert_eq!(What::of(kind), what); }
 }
+#[test]
+fn a_tool_is_known_by_its_name_and_in_a_line_of_code() {
+    let e = |title: &str, input: &str| json!({"type": "item.started", "title": title, "input": input});
+    assert!(calls(&e("mcp__agents__select_computer", "{\"surface\":\"vm\"}"), "agents", "select_computer"));
+    assert!(calls(&e("execute", "{\"code\": \"return await tools.agents.select_computer({surface:'vm'});\"}"), "agents", "select_computer"));
+    assert!(calls(&e("execute", "{\"code\": \"await tools.computer.list_windows({})\"}"), "computer", "") && calls(&e("mcp__computer__click", ""), "computer", ""));
+    assert!(!calls(&e("execute", "{\"code\": \"search({query:'select_computer'})\"}"), "agents", "select_computer"), "only looked for");
+    assert!(!calls(&e("Bash", "echo tools.computer.x"), "computer", ""));
+    let late = json!({"type": "item.updated", "itemType": "tool", "title": "execute", "input": "{\"code\": \"const r = await tools.agents.select_computer({ surface: \\\"vm\\\" });\"}"});
+    assert!(calls(&late, "agents", "select_computer"), "as it really came");
+}

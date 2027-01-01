@@ -247,10 +247,15 @@ fn listen(port: u16, gen_: u64) -> Result {
     }
 }
 
+/// Whether the Bot begins to use this tool of the engine's (any of that kind with ""). Most models call one by its name. Those on OpenCode
+/// write a line of code that does, `tools.agents.select_computer({…})`, which comes a moment after the start.
+fn calls(e: &Value, kind: &str, tool: &str) -> bool {
+    matches!(e.text("type"), "item.started" | "item.updated") && (e.text("title").starts_with(&format!("mcp__{kind}__{tool}")) || (e.text("title") == "execute" && e.text("input").contains(&format!("tools.{kind}.{tool}"))))
+}
 fn take(e: Value) {
     let thread = e.text("threadId").to_string();
-    if e["type"] == "item.started" && e.text("title").starts_with("mcp__computer__") { desk::used(&thread); }
-    if e["type"] == "item.started" && ["__trigger", "_trigger", "_routine"].iter().any(|t| e.text("title").ends_with(t)) { routines::again(); }
+    if calls(&e, "computer", "") { desk::used(&thread); }
+    if calls(&e, "agents", "trigger") || calls(&e, "agents", "schedule_routine") || calls(&e, "agents", "manage_routine") { routines::again(); }
     let mut h = lock(&HUB);
     if let Some(to) = h.open.get(&thread) { if to.send(News::Event(e.clone())).is_ok() { return; } h.open.remove(&thread); }
     match e.text("type") {
@@ -499,7 +504,7 @@ fn take_turn(b: &Bot, a: &Arc<agents::Agent>, text: &str, first_time: bool, news
             "request.opened" if e["requestType"] == "hand" && hand.is_none() => *hand = Some(e),
             "request.opened" => { put(a, &b.id, &e); return all_of(&said); }
             _ => {
-                if e["type"] == "item.started" && e.text("title").ends_with("__select_computer") && e.text("input").contains("surface") { switching = true; }
+                if calls(&e, "agents", "select_computer") && e.text("input").contains("surface") { switching = true; }
                 for out in outs(&e) { if let Out::Text(t) = &out { said.push(t.clone()); } hear(Heard::Out(out)); }
             }
         }
