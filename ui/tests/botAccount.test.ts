@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { accountChoice } from "../src/chat/AccountChip.tsx";
 import { event } from "../src/chat/chatStore.ts";
-import { setChatHost } from "../src/chat/host.ts";
+import { H, setChatHost } from "../src/chat/host.ts";
 import { managers } from "../src/manager/model.ts";
 
 const acct = (name: string, n: number, ready = true) => ({ id: "gemini:" + name, name, n, ready });
@@ -54,4 +54,27 @@ test("a Bot's other AIs have no account to pick, and another AI takes the pick b
   event(one, { kind: "ai", ai: "claude", from: "gemini" });
   event(one, { kind: "ai", ai: "gemini", from: "claude" });
   assert.deepEqual([accountChoice(one, "gemini")!.n, accountChoice(one, "gemini")!.lost], [0, false]);
+});
+
+test("ordinary chats and Bots on the user's own AIs keep the picker of every AI", () => {
+  for (const ai of ["claude", "gemini", "chatgpt", "cursor", "opencode"]) {
+    bots(both);
+    const own = { id: "own", ai, started: true, xps: {} } as any, plain = { id: "plain2", ai, started: true, xps: {} } as any;
+    H.status.ai = { accounts: { [ai]: { accounts: [acct(ai + "-2-aaaa", 2), acct(ai + "-2-bbbb", 3)] } }, sign_in: { [ai]: { state: "in" } } };
+    // one of the user's AIs answers in the first, also where the engine helps it with a browser
+    for (const by of ["fridae", "openmausbot"]) {
+      managers.set({ own: { chat: "own", by, there: false, jobs: [] } } as any);
+      for (const p of [own, plain]) {
+        p.accountPick = 0; p.account = 0;
+        const now = () => accountChoice(p, ai)!;
+        assert.deepEqual([now().list.map((a) => a.n), now().n, !!now().bot], [[1, 2, 3], 1, false], ai);
+        event(p, { kind: "account_pick", account: 3, name: ai + "-2-bbbb" });
+        assert.equal(now().n, 3, ai);
+        event(p, { kind: "account", account: 3 });
+        assert.equal(now().n, 3, ai + ", once it is on it");
+        event(p, { kind: "account", account: 2 });
+        assert.equal(now().n, 2, ai + ", when it ran out and moved on");
+      }
+    }
+  }
 });

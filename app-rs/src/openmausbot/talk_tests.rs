@@ -548,3 +548,37 @@ fn a_models_level_is_told_apart_from_its_name() {
     assert!(selection(&engine, &now, &pick("gemini", "", ""), Some("antigravity-2")).is_err(), "one that is not there is not replaced");
     for no in ["gemini-4-neon-medium", "gemini-4-neon", "gemini-5-high", "gemini-4x-high"] { assert_eq!(of(no), None, "{no}"); }
 }
+
+/// The accounts a chat was on, one after the other, and the last thing that went wrong for want of the picked one.
+fn accounts_of(a: &agents::Agent) -> (Vec<u64>, Option<String>) {
+    let log = a.log_snapshot();
+    (log.iter().filter(|e| e["kind"] == "account").filter_map(|e| e["account"].as_u64()).collect(), log.iter().rev().find(|e| e["kind"] == "error" && e.text("text").contains("for this Bot")).map(|e| e.text("text").to_string()))
+}
+#[test]
+fn other_chats_and_bots_on_the_users_own_ais_pick_any_ais_account_as_before() {
+    let _s = serial();
+    for ai in crate::accounts::AIS {
+        let (two, three) = (format!("{ai}-2-keepaa"), format!("{ai}-2-keepbb"));
+        let r = Rig::new(&format!("own-{ai}"));
+        for (a, bot) in [(agents::new_agent(Some(ai)), false), (agents::get(&r.chat).unwrap(), true)] {
+            crate::accounts::stand_in_many(&[("keepaa", true), ("keepbb", true)]);
+            a.set_ai(ai);
+            assert!(!crate::bots::on_engine(&a.id));
+            for (pick, n) in [(&three, 3), (&two, 2), (&String::new(), 1), (&three, 3)] {
+                assert_eq!(a.pick_account(pick).unwrap(), n, "{ai}");
+                a.send("go on", &agents::Ask::default());
+                assert_eq!(accounts_of(&a).0.last(), Some(&(n as u64)), "{ai}, a Bot: {bot}");
+            }
+            // it is on that account, whose sign-in is just not known, as after a start: it stays there
+            crate::accounts::stand_in_many(&[("keepaa", true), ("keepbb", false)]);
+            a.send("and on", &agents::Ask::default());
+            let (on, why) = accounts_of(&a);
+            assert!(on.last() == Some(&3) && why.is_none(), "{ai}, a Bot: {bot}: {on:?} {why:?}");
+            // signed out: a chat moves on as it always did, a Bot says so
+            crate::accounts::stand_in_out(true);
+            a.send("and on", &agents::Ask::default());
+            assert_eq!(accounts_of(&a).1.is_some(), bot, "{ai}");
+            agents::remove_agent(&a.id);
+        }
+    }
+}

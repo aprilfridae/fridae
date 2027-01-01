@@ -4790,12 +4790,14 @@ impl Agent {
     /// Why a Bot that is one of the user's AIs can't run on the added account they picked for it, when it can't: it was removed or
     /// signed out since. (One that ran out of usage is another matter: the chat says that it moves on, and to which.)
     fn lost_pick(&self, kind: &str) -> Option<String> {
-        let name = {
+        let (name, new) = {
             let st = self.lock();
-            st.account_pick.clone().or_else(|| st.account_name.clone().filter(|_| st.account_pinned))
-        }.filter(|n| accounts::name_ok(kind, n))?;
+            (st.account_pick.clone().or_else(|| st.account_name.clone().filter(|_| st.account_pinned))?, st.account_pick.is_some())
+        };
+        if !accounts::name_ok(kind, &name) { return None; }
         let what = match accounts::position(kind, &name) {
-            Some(_) if accounts::ready(kind, &name) && !accounts::signed_out_of(kind, &name) => return None,
+            // (one it is on already may not be known for a moment, as after a start: it stays on it)
+            Some(_) if !accounts::signed_out_of(kind, &name) && (!new || accounts::ready(kind, &name)) => return None,
             Some(n) => format!("{} account {n}, picked for this Bot, isn't signed in. Sign it in under Settings, Connections, or pick another one under the message box.", ai_label(kind)),
             None => format!("The {} account picked for this Bot is not set up any more. Pick another one under the message box.", ai_label(kind)),
         };
