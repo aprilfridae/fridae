@@ -1,0 +1,1 @@
+import{a as s}from"./chunk-MERJ7SX7.js";import{i as r}from"./chunk-5VER4CWY.js";import"./chunk-LX7J5SWL.js";import"./chunk-GQGAFD5R.js";import{a as p}from"./chunk-K27HY7K7.js";import{X as o,b as t}from"./chunk-SPYRZZ3Y.js";var n=()=>o(t,{children:[o(r,{bots:!1}),o(p,{id:"set-connections",title:"Apps",bare:!0,children:o(s,{machine:""})})]});export{n as Apps};
