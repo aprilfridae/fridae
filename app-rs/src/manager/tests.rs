@@ -664,6 +664,25 @@ fn another_managers_tool_reaches_only_its_own_jobs() {
 }
 
 #[test]
+fn a_computer_with_nothing_to_be_a_bot_has_none() {
+    let _s = serial();
+    assert!(crate::bots::new_on().is_none() && crate::bots::start_ai().is_none(), "nothing is connected");
+    let project = project_dir("manager-nobody");
+    projects::add_with_git(&project, Some("plain"), false).unwrap();
+    assert!(of_project(&project).is_none(), "none by being added");
+    // one that an earlier version made there goes again while nobody wrote to it, and stays once somebody did
+    let made = |used: bool| { let m = turn_on(&project).unwrap(); give_to_bot(&project, "fridae"); change(&project, |m| (m.unasked, m.used) = (true, used)); m.chat };
+    let chat = made(false);
+    one_for_each();
+    assert!(seats(&project).is_empty() && agents::get(&chat).is_none());
+    let chat = made(true);
+    one_for_each();
+    assert!(of_project(&project).is_some());
+    projects::forget(&project);
+    agents::remove_agent(&chat);
+}
+
+#[test]
 fn what_is_switched_off_stays_off() {
     let _s = serial();
     let _bot = crate::bots::tests::connected(200);

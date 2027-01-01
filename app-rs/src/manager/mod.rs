@@ -642,6 +642,8 @@ pub fn bot_is(project: &str, state: &str, error: &str) {
 pub fn one_for_each() {
     if !bots::each() { return; }
     let service = bots::new_on().or_else(|| bots::start_ai().map(|_| "fridae".into()));
+    // (those that an earlier version made on a computer that has none, and that nobody ever wrote to, go again)
+    if service.is_none() && !crate::openmausbot::has() { drop_unused("fridae"); }
     static ONE: Mutex<()> = Mutex::new(());
     let _one = lock(&ONE);
     let mut new = false;
@@ -730,7 +732,7 @@ fn let_go(m: &Manager) {
 }
 /// Bots that nobody asked for and that were never written to go, as if they had not been there. Of one service, or "" for all.
 pub fn drop_unused(service: &str) {
-    let unused: Vec<Manager> = read(|all| all.iter().filter(|m| m.unasked && !m.off && (service.is_empty() || m.by == service) && !m.bot.made && m.bot.state.is_empty() && m.jobs.is_empty() && !agents::get(&m.chat).is_some_and(|a| a.has_talk())).cloned().collect());
+    let unused: Vec<Manager> = read(|all| all.iter().filter(|m| m.unasked && !m.off && (service.is_empty() || m.by == service) && !m.used && !m.bot.made && m.bot.state.is_empty() && m.jobs.is_empty() && !agents::get(&m.chat).is_some_and(|a| a.has_talk())).cloned().collect());
     for m in unused {
         { let mut all = lock(&STORE); let list = all.get_or_insert_with(load); list.retain(|x| x.seat() != m.seat()); save(list); }
         tell(&m.seat(), &gone_json(&m.seat()));
