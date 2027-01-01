@@ -208,6 +208,7 @@ function holdChatPick(p: any, model: string | null, effort: string) {
 export function modelOf(p: any): string {
   const ai = H.chatAi(p), list = modelsFor(ai), has = (id?: string) => !!id && list.some((m) => m[0] === id);
   const own = chatPickOf(p, ai)?.model, sent = p?.sentModel?.ai === ai ? p.sentModel.model : undefined;
+  if (ai === "chatgpt" && !list.length && sent) return own || sent;
   if (has(own)) return own!;
   if (has(sent)) return sent;
   const pick = ai === "opencode" ? "" : C.chosenModel[ai];
@@ -216,7 +217,12 @@ export function modelOf(p: any): string {
   if (ai === "opencode") return list.some((m) => m[0] === dflt) ? dflt : "";
   return list.some((m) => m[0] === dflt) ? dflt : list[0]?.[0] || "";
 }
-export const effortOf = (p: any): string => { const ai = H.chatAi(p); return chatPickOf(p, ai)?.effort || (leads(p) ? "low" : C.chosenEffort[ai] || "high"); };
+export function effortOf(p: any): string {
+  const ai = H.chatAi(p);
+  // A manager can start a chat without a pick in this browser. A later explicit pick is for the next turn.
+  const sent = p?.sentModel?.ai === ai ? p.sentModel.effort : undefined;
+  return chatPickOf(p, ai)?.effort || sent || (leads(p) ? "low" : C.chosenEffort[ai] || "high");
+}
 /** A Bot hands work out and answers at once: it thinks little unless the user picks otherwise in its chat. */
 const leads = (p: any) => !!p?.id && (isChief(p.id) || !!managerByChat(managers.get(), p.id));
 export function pickModel(ai: string, id: string) { setChatPick(ai, { model: id }); C.chosenModel[ai] = id; remember("models", C.chosenModel); poke(); }
@@ -312,7 +318,8 @@ export function effortLevelsFor(ai: string, model: string): [string, string][] {
     }
     if (out.length) return out;
   }
-  return EFFORTS;
+  // Match normalize_effort while the Codex catalog is unavailable.
+  return ai === "chatgpt" ? ALL_EFFORTS : EFFORTS;
 }
 
 export function clampEffort(effort: string, levels: [string, string][]): string {
@@ -328,10 +335,10 @@ export function clampEffort(effort: string, levels: [string, string][]): string 
 
 export function pickRow(ai: string, r: ModelRow, effort: string, model: string) {
   const picked = resolveRowPick(r, effort, model);
-  if (!r.levels && C.chosenEffort[ai]) {
+  if (!r.levels && effort) {
     const levels = effortLevelsFor(ai, picked.id);
-    const clamped = clampEffort(C.chosenEffort[ai], levels);
-    if (clamped !== C.chosenEffort[ai]) pickEffort(ai, clamped);
+    const clamped = clampEffort(effort, levels);
+    if (clamped !== effort) pickEffort(ai, clamped);
   }
   return chooseModel(ai, picked.id, picked.way);
 }
