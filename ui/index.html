@@ -14,9 +14,9 @@ window.firstAnswers = Object.fromEntries((location.pathname === "/console" ? ["/
   : ["/api/status", "/api/projects", "/api/reviews", "/api/events?after=0&wait=0&recent=1", "/api/history"])
   .map((url) => [url, fetch(url, { headers: API_HEADERS }).catch(() => null)]));
 </script>
-<link rel="modulepreload" href="app.js?v=537a9c6bcb2a">
+<link rel="modulepreload" href="app.js?v=e20807fbd54a">
 <!-- PRELOAD_CHUNKS:START -->
-<link rel="modulepreload" href="chunks/chunk-IFPMFVOL.js">
+<link rel="modulepreload" href="chunks/chunk-ITC4ANO3.js">
 <!-- PRELOAD_CHUNKS:END -->
 <style>
 @font-face { font-family: "Geist"; src: url("/fonts/Geist-Variable.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
@@ -244,6 +244,6 @@ if (window.__fridaeFrame !== "mac" && /Chrome|Chromium|Edg\//.test(navigator.use
 <div id="light-host"></div>
 <div id="win-bar"></div>
 
-<script type="module" src="app.js?v=537a9c6bcb2a"></script>
+<script type="module" src="app.js?v=e20807fbd54a"></script>
 </body>
 </html>

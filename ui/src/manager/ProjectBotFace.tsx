@@ -25,7 +25,7 @@ export function ProjectBotFace({ bot, size, still }: { bot: string; size: number
 export const ChiefHello = ({ cls }: { cls: string }) => <div class={cls + " bot-hello"}>
   <BotFace size={72} />
   <h1>Chief of Staff</h1>
-  <p class="lede">Say what you want done. It runs all your projects: the work goes to the right Bot, or to a chat where a project has none, and it tells you here what came of it.</p>
+  <p class="lede">Say what you want done. For any of your projects. The project's Bot does it, or a chat there, and you hear here how it went. You can still chat in each project yourself.</p>
 </div>;
 /** A Bot's chat before the first word in it. */
 export function BotHello({ m, cls }: { m: Manager; cls: string }) {
