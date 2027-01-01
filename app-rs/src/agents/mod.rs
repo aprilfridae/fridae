@@ -5492,6 +5492,12 @@ impl Agent {
         Ok(())
     }
 
+    /// Who asked it has the answer.
+    pub fn question_told(&self, id: &str) {
+        let Some(mut card) = self.question(id) else { return };
+        if let Some(o) = card.as_object_mut() { o.remove("kind"); o.insert("told".into(), json!(true)); }
+        self.put("question", card);
+    }
     /// The last thing that was asked here, answered or not.
     pub fn last_question(&self) -> Option<Value> { self.lock().log.signs().rev().find(|e| e["kind"] == "question").cloned() }
 

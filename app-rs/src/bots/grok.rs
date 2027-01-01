@@ -561,16 +561,15 @@ pub(super) fn as_tool(o: &Value) -> Result<(&str, Value, bool)> {
         "answer" => ("manager_answer", args, false),
         "rebrief" => ("manager_rebrief", args, false),
         "status" => ("manager_status", args, false),
-        "works" => ("manager_works", args, false),
         "take" => ("manager_take_over", args, false),
         "give" => ("manager_give_back", args, false),
-        "routine" => ("cronjob", if args["action"].is_string() { args } else { with(args, "action", "create") }, true),
+        "routine" => bail!("Fridae has no routines for you. Make it as a routine of your own, in Grok Bot."),
         "tool" => (o.str("name").ok_or("`name` is missing.")?, o["with"].as_object().map(|_| o["with"].clone()).unwrap_or_else(|| json!({})), true),
-        _ => bail!("There is no such order. `do` is start, tell, done, needs, stop, drop, read, card, answer, rebrief, status, works, take, give, routine or tool."),
+        _ => bail!("There is no such order. `do` is start, tell, done, needs, stop, drop, read, card, answer, rebrief, status, take, give or tool."),
     })
 }
 /// Orders whose answer the Bot asked for.
-pub(super) fn tells(o: &Value) -> bool { matches!(o.text("do"), "read" | "card" | "tool") || (o.text("do") == "routine" && matches!(o.text("action"), "list" | "get")) }
+pub(super) fn tells(o: &Value) -> bool { matches!(o.text("do"), "read" | "card" | "tool") }
 
 /// How often a Bot was answered in a row without a word from the user: two programs must not talk all night.
 static ROUNDS: Mutex<Option<HashMap<String, (usize, Instant)>>> = Mutex::new(None);
@@ -623,11 +622,9 @@ pub(super) fn message(seat: &str, text: &str) -> String {
     // (chats of the project that no job of the Bot's is about: it can give them work too, `start` with "chat")
     let others: Vec<String> = manager::other_chats(seat).into_iter().take(12).map(|(id, name)| format!("{id} \"{}\"", clamp_chars(&name, 60))).collect();
     let jobs: Vec<String> = open.take(25).map(|j| format!("{} \"{}\" {}{}", j.id, j.title, j.on().map_or_else(|| j.state.clone(), |c| format!("{} on {c}", j.state)), if j.note.is_empty() { String::new() } else { format!(" ({})", clamp_chars(&j.note, 120)) })).collect();
-    let runs: Vec<String> = crate::routines::due().iter().filter(|d| projects::same(d.text("project"), manager::folder(seat))).take(15).map(|d| format!("{} \"{}\" {}{}", d.text("id"), d.text("name"), d.text("when"), if d["next"].is_null() && d["waits"] != true { " (paused)" } else { "" })).collect();
     let mut now = String::new();
     if !jobs.is_empty() { now += &format!("\nJobs: {}", jobs.join("; ")); }
     if !others.is_empty() { now += &format!("\nOther open chats: {}", others.join("; ")); }
-    if !runs.is_empty() { now += &format!("\nRoutines: {}", runs.join("; ")); }
     if !m.status.is_empty() { now += &format!("\nYour status line: {}", m.status); }
     let computers = manager::other_computers(seat);
     if !computers.is_empty() { now += &format!("\nOther computers: {computers}"); }

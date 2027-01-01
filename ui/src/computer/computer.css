@@ -100,3 +100,19 @@
 .cp-mates b { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .cp-mates small { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--dim); }
 .cp-mates .needs { color: var(--text); }
+
+/* a Bot's own routines */
+.cp-rts { margin: 0; padding: 0; list-style: none; }
+.cp-rts li { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 4px 2px; }
+.cp-rts li + li { border-top: 1px solid var(--line); }
+.cp-rts li > div { flex: 1; min-width: 0; }
+.cp-rts :is(b, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-rts b { font-size: 13px; line-height: 18px; font-weight: 500; }
+.cp-rts small { font-size: 12.5px; line-height: 18px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.cp-rts .off b { color: var(--dim); }
+.cp-rts small.bad, .cp-del { color: var(--bad-ink, var(--bad)); }
+.cp-rts .linkish { flex: none; min-height: 32px; font-size: 12.5px; }
+.cp-rts .icon { width: 28px; height: 28px; }
+.cp-rts .swl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.cp-sure { display: flex; gap: 14px; padding-right: 4px; }
+@media (hover: hover) and (pointer: fine) { .cp-rts li:not(:hover, :focus-within) > :is(.linkish, .icon) { opacity: 0; } }

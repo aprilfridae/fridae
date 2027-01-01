@@ -5,12 +5,13 @@ import { CardFold } from "../chat/CardFold";
 import { useStore } from "../store";
 import { host } from "../host";
 import { botsPage } from "../bots/page";
-import { dueLine, dueOf, due, managerByChat, managers, managersOf, projectName, type Manager } from "../manager/model";
+import { dueLine, dueOf, due, managerByChat, managers, managersOf, projectName, type Due, type Manager } from "../manager/model";
 import { newBot } from "../manager/NewBot";
 import { BotFaceOf } from "../manager/ProjectBotFace";
 import { remember, remembered } from "../saved";
 import { stroke, X } from "../ui/icons";
-import { halt, still } from "../util";
+import { Switch } from "../ui/Switch";
+import { halt, quiet, still } from "../util";
 import { act, closeView, frame, hands, keyMove, look, lookAgain, openView, placeOf, view, type Look, type Move } from "./state";
 import "./computer.css";
 
@@ -151,6 +152,36 @@ function Machine({ chat, bot, l }: { chat: string; bot: string; l: Look }) {
   );
 }
 
+/** What a server's Bot does by itself: routines of its own, which it made when it was asked to. */
+function Routines({ m, name }: { m: Manager; name: string }) {
+  const all = managers.use(), clock = due.use(), now = Date.now() / 1000, [busy, setBusy] = useState(""), [sure, setSure] = useState(""), [err, setErr] = useState("");
+  const list = dueOf(m, clock, Object.values(all).filter((x) => x.id && !x.twin).map((x) => x.chat)).filter((d) => d.own);
+  const tell = async (id: string, what: "on" | "off" | "run" | "delete") => {
+    if (busy) return;
+    setBusy(id); setErr("");
+    const r = await quiet("/api/openmausbot", { action: "routine", chat: m.chat, id, do: what });
+    setBusy(""); setSure("");
+    if (!r?.ok) setErr(r?.error || "The server didn't answer. Try again.");
+  };
+  const line = (d: Due) => d.running ? "Running now" : !d.on ? d.when + ", paused" : d.when + (d.ok ? (d.next && dueLine(d, now).state === "next" ? `, next ${dueLine(d, now).time}` : "") : ", did not work last time");
+  return (
+    <section aria-label="Routines">
+      <h3>Routines</h3>
+      {list.length ? <ul class="cp-rts">{list.map((d) => <li key={d.id} class={d.on ? "" : "off"}>
+        <div><b title={d.name}>{d.name}</b><small class={d.ok || d.running || !d.on ? "" : "bad"}>{line(d)}</small></div>
+        {sure === d.id ? <span class="cp-sure" role="group" aria-label={`Delete ${d.name}?`}>
+          <button type="button" class="linkish cp-del" disabled={!!busy} onClick={() => void tell(d.id, "delete")}>Delete</button><button type="button" class="linkish" disabled={!!busy} onClick={() => setSure("")}>Keep</button>
+        </span> : <>
+          {!d.running && <button type="button" class="linkish" disabled={!!busy} onClick={() => void tell(d.id, "run")}>Run now</button>}
+          <button type="button" class="icon" aria-label={`Delete ${d.name}`} title="Delete" disabled={!!busy} onClick={() => setSure(d.id)}>{X}</button>
+          <Switch id={"rt-" + d.id} label={d.name} on={!!d.on} disabled={busy === d.id} onChange={(on) => void tell(d.id, on ? "on" : "off")} />
+        </>}
+      </li>)}</ul> : <p class="cp-say">None yet. Ask {name} to do something every morning, every hour or on certain days.</p>}
+      {err && <p class="cp-err" role="alert">{err}</p>}
+    </section>
+  );
+}
+
 const DUE = { ran: "Ran", failed: "Did not work", running: "Running", next: "", off: "" } as const;
 function ComingUp({ m }: { m: Manager }) {
   const all = managers.use(), clock = due.use(), now = Date.now() / 1000;
@@ -182,7 +213,7 @@ function Panel({ chat }: { chat: string }) {
       </header>
       <div class="cp-all">
         {has && <Machine chat={chat} bot={name} l={l} />}
-        <ComingUp m={m} />
+        {m.by === "openmausbot" ? <Routines m={m} name={name} /> : <ComingUp m={m} />}
         <section aria-label="Other Bots in this project">
           <h3>Other Bots in this project{others.length > 0 && <button type="button" class="linkish" onClick={() => newBot(m.project)}>Add one</button>}</h3>
           {others.length ? <ul class="cp-mates">{others.map((x) => <Mate key={x.key} m={x} />)}</ul> : <p class="cp-say">{name} works alone. <button type="button" class="linkish" onClick={() => newBot(m.project)}>Add another Bot</button> for work of its own kind.</p>}

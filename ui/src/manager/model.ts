@@ -37,7 +37,7 @@ export const managers = cell<Record<string, Manager>>({});
 export const managersReady = cell<Record<string, boolean>>({});
 
 /** What a Bot has running by the clock, or started by a webhook (`waits`). Times in seconds; `next` is null for that and while it is paused. */
-export type Due = { id: string; name: string; project: string; chat: string; next: number | null; last: number | null; made: number; ok: boolean; running: boolean; when: string; waits?: boolean };
+export type Due = { id: string; name: string; project: string; chat: string; next: number | null; last: number | null; made: number; ok: boolean; running: boolean; when: string; waits?: boolean; /** the Bot's own, which the user can switch off (`on`), run or delete */ own?: boolean; on?: boolean };
 /** By computer ("" for this one). */
 export const due = cell<Record<string, Due[]>>({});
 /** A Bot's own: those reported to a further Bot's chat are that one's, all others the project's first one's; the next first. */

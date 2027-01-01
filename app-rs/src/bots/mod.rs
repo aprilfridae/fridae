@@ -799,7 +799,7 @@ pub fn take_back(chat: &str) { change(|all| all.tasks.retain(|t| !(t.own && t.de
 /// (empty without a project) comes the service.
 fn bot_for(chat: &str) -> Result<(String, String)> {
     let m = manager::of_chat(chat).or_else(|| manager::leader_of(chat).or_else(|| agents::get(chat).and_then(|a| a.project())).and_then(|p| manager::of_project(&p))).filter(|m| m.helped());
-    match m.filter(|m| !runs_here(&m.by)) { Some(m) => Ok((m.seat(), m.by)), None => Ok((String::new(), lead().ok_or("No bot is connected yet. Connect one in Settings, Computers & Tools.")?)) }
+    match m.filter(|m| !runs_here(&m.by) && m.by != ENGINE) { Some(m) => Ok((m.seat(), m.by)), None => Ok((String::new(), lead().ok_or("No bot is connected yet. Connect one in Settings, Computers & Tools.")?)) }
 }
 
 /// A chat hands its Bot a piece of work. The answer comes to that chat as a message, whenever it is there. With the turn

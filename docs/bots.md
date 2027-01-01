@@ -19,7 +19,7 @@ Pick the AI, the model and the effort under the message box, as in any chat. It 
 With Docker or Podman on the server, each Bot has a Linux desktop of its own with a browser and a terminal. fridae prepares it once in the background, a download of about 450 MB. It starts when you open the Bot's chat or when the Bot needs it, and turns itself off after an hour without work. What is on it stays. A server has room for one for every 2 GB of memory, at most eight.
 
 - The panel beside the chat shows the screen live. **Take control** gives you its mouse and keyboard, and the Bot waits until you hand them back.
-- When a page needs a sign-in, a code or a payment, the Bot asks for you with a card. Do it on its screen and press **Done**. What you type there does not go through the chat.
+- When a page needs a sign-in, a code or a payment, the Bot asks for you with a card. Do it on its screen and press **Done**. What you type there does not go through the chat. A Bot that works for the Chief of Staff asks in its own chat.
 - A Bot may install what it needs, with `sudo`, inside its own computer.
 - Deleting a Bot deletes its computer.
 
@@ -27,7 +27,9 @@ Anybody who may use Docker on a machine can become its administrator. That is so
 
 ## Jobs, routines and questions
 
-A Bot has fridae's own tools: it starts chats as jobs, hears when one stops, checks what came back, sets up routines and looks at pull requests. Merging, publishing, paying and deleting stay yours to decide. Its jobs are in the card over the message box. What it asks you is a card in its chat.
+A Bot has fridae's own tools: it starts chats as jobs, hears when one stops, checks what came back and looks at pull requests. Merging, publishing, paying and deleting stay yours to decide. Its jobs are in the card over the message box. What it asks you is a card in its chat.
+
+A Bot's routines are OpenMausBot's own. Ask the Bot to do something every morning, every hour or on certain days, and it sets that up itself. The panel beside its chat lists them: switch one off, run it now or delete it there. What a routine finds is said in the chat. Grok Bot and other bots you connect use the routines of their own apps in the same way. Fridae's Routines page is for ordinary chats and has no part in this.
 
 ## When something is wrong
 

@@ -161,38 +161,17 @@ pub fn short(mut listing: Value) -> Value {
     listing["inputSchema"]["properties"]["stages"] = json!({"type": "array", "items": {"type": "object"}, "description": "Steps for one agent, in order: {name, prompt, verify_cmd?, max_retries?}."});
     without(listing, &SELDOM)
 }
-/// Its entry at the bots' door: nothing there runs a command by itself, and the project is named as in the door's other tools.
-pub fn at_the_door(mut listing: Value) -> Value {
-    if let Some(stage) = listing["inputSchema"]["properties"]["stages"]["items"]["properties"].as_object_mut() { stage.remove("verify_cmd"); }
-    listing["inputSchema"]["properties"]["stages"]["description"] = json!("Steps for one agent, in order, at most 16.");
-    listing["inputSchema"]["properties"]["project"] = prop_str("The project's id: the `project` of the message you were sent. Always needed: you have the jobs of the projects you run.");
-    listing["inputSchema"]["required"] = json!(["action", "project"]);
-    listing["description"] = json!("The scheduled jobs of a project you run: work a chat in that project does at set times. list, get, create (`name`, `schedule`, `prompt`), update, pause, resume, run, cancel, remove. schedule: 'weekdays at 9am', 'every 2h', 'in 15m', '0 9 * * *', an ISO time, 'webhook' (another service starts it; the answer has its address and key, once) or 'manual'. The prompt must stand alone. What came of a run is told in the project's chat.");
-    if let Some(actions) = listing["inputSchema"]["properties"]["action"]["enum"].as_array_mut() {
-        actions.retain(|s| s != "replay");
-    }
-    without(listing, &[&COMMANDS[..], &["chat_id", "run_id", "template"]].concat())
-}
-
 /// Whose jobs a call has. A project's manager has all of its project's, and what it makes belongs there and is told in
-/// its chat; so has a bot at the door, for a project it runs. Any other chat has all there are, as it always had.
-struct Reach { project: Option<String>, chat: String, outside: bool }
+/// its chat. Any other chat has all there are, as it always had.
+struct Reach { project: Option<String>, chat: String }
 
 impl Reach {
     fn of(call: &Call, args: &Object) -> Result<Reach, Failure> {
         let named = trim_opt_str(args, "project")?;
-        if call.scope.ai == crate::bots::AI {
-            if let Some(no) = COMMANDS.iter().find(|k| args.contains_key(**k)) { return Err(invalid(format!("`{no}` runs a command by itself, which is not yours to do from there. Say in `prompt` what the chat should do."))); }
-            if args.get("stages").and_then(Value::as_array).is_some_and(|all| all.iter().any(|s| !s["verify_cmd"].is_null())) { return Err(invalid("`verify_cmd` runs a command by itself, which is not yours to do from there. Ask for the check in the stage's prompt.")); }
-            let seats = crate::bots::acts_in(&call.scope.chat).map(|who| manager::seats_of(&who)).unwrap_or_default();
-            let m = seats.iter().find(|s| Some(manager::seat_id(s)) == named).and_then(|s| manager::of_project(s))
-                .ok_or_else(|| invalid("Pass the `project` of the message you were sent: the id of a project you run."))?;
-            return Ok(Reach { project: Some(m.project), chat: m.chat, outside: true });
-        }
         let chat = call.scope.chat.clone();
-        let Some(m) = manager::of_chat(&chat) else { return Ok(Reach { project: None, chat, outside: false }) };
+        let Some(m) = manager::of_chat(&chat) else { return Ok(Reach { project: None, chat }) };
         if named.is_some_and(|p| !crate::projects::same(&folder_of(p), &m.project)) { return Err(fail("capability_denied", "You have the jobs of your own project. Another project's Bot has the others.")); }
-        Ok(Reach { project: Some(m.project), chat, outside: false })
+        Ok(Reach { project: Some(m.project), chat })
     }
 
     fn job(&self, args: &Object, missing: &str) -> Result<crate::routines::Routine, Failure> { self.find(need(args, "id", missing)?) }
@@ -363,9 +342,8 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
             unless_said("schedule", json!("manual"));
             for (key, usual) in [("full_auto", true), ("enabled", true), ("notify", true), ("no_agent", false)] { unless_said(key, json!(usual)); }
             if let Some(project) = reach.project.clone().or_else(|| caller.agent.project()) { unless_said("project", json!(project)); }
-            // (a bot is no AI that could do the work here: the user's usual one does it)
-            // (nor does the AI that a Bot's chat was made with say anything where a service answers in it)
-            let its_own = !reach.outside && !manager::of_chat(&caller.agent.id).is_some_and(|m| m.bot_runs());
+            // (the AI that a Bot's chat was made with says nothing where a service answers in it)
+            let its_own = !manager::of_chat(&caller.agent.id).is_some_and(|m| m.bot_runs());
             if its_own && paths::AIS.contains(&caller.agent.ai().as_str()) { unless_said("ai", json!(caller.agent.ai())); }
             if its_own && body.str("ai") == Some(&caller.agent.ai()) && let Some(model) = caller.agent.model() { body.entry("model").or_insert(json!(model)); }
             if let Some(project) = &reach.project { body.set("project", json!(project)); }
@@ -424,7 +402,7 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
         "replay" => {
             let existing = job("Pass the routine id and the original run_id.")?;
             check_writer(call, None)?;
-            if reach.outside || existing.chat_id.as_deref()!=Some(&reach.chat) {
+            if existing.chat_id.as_deref()!=Some(&reach.chat) {
                 return Err(invalid("Replay from the routine's original owning chat."));
             }
             if args.contains_key("prompt") { return Err(invalid("A replay keeps the original inputs. Use run for a new prompt.")); }

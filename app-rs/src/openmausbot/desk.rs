@@ -318,9 +318,17 @@ impl Desk {
 
 /// The Bot used its computer just now.
 pub(super) fn used(thread: &str) {
-    let Some(d) = lock(&THREADS).get(thread).map(|b| of(b)) else { return };
-    let was = lock(&d.worked).replace(Instant::now());
-    if was.is_none_or(|t| t.elapsed() > AT_IT) { d.say(); }
+    let now = |bot: &str| { let d = of(bot); let was = lock(&d.worked).replace(Instant::now()); if was.is_none_or(|t| t.elapsed() > AT_IT) { d.say(); } };
+    let bot = lock(&THREADS).get(thread).cloned();
+    match bot {
+        Some(b) => if !b.is_empty() { now(&b) },
+        // (one that the Chief of Staff opened for its work: whose it is is asked once)
+        None => {
+            lock(&THREADS).insert(thread.into(), String::new());
+            let thread = thread.to_string();
+            thread::spawn(move || if let Some(b) = talk::owner(&thread) { now(&b); lock(&THREADS).insert(thread, b); });
+        }
+    }
 }
 /// Which conversation is whose, for what comes in by conversation.
 static THREADS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
@@ -328,7 +336,12 @@ pub(super) fn knows(b: &Bot) { lock(&THREADS).insert(b.thread.clone(), b.id.clon
 /// The user said that they are done there.
 pub(super) fn hands_off(bot: &str) { of(bot).give(None); }
 /// The Bot is gone, and its computer with it: the engine removes it.
-pub(super) fn forget(bot: &str) { let gone = lock(&ALL).remove(bot); if let Some(d) = gone { d.on.set(false); d.went_off(); } again(); }
+pub(super) fn forget(bot: &str) {
+    let d = lock(&ALL).get(bot).cloned();
+    // (the engine keeps one whose mouse a person has)
+    if let Some(d) = d { d.give(None); d.on.set(false); d.went_off(); }
+    lock(&ALL).remove(bot);
+}
 
 /// Cuts whole pictures off the front of what came in. (Inside a JPEG an FF is always followed by a 0 or a restart mark.)
 fn cut_pictures(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
@@ -404,10 +417,12 @@ fn turn_on(chat: &str) -> Result {
 }
 const NONE: &str = "This chat has no computer.";
 fn stands(chat: &str, viewer: &str) -> Value {
-    if let Some(d) = shown_for(chat) { let mut s = d.state(viewer); if lock(&MAKING).iter().any(|k| bot_in(chat).is_some_and(|m| m.seat() == *k)) { s["starting"] = json!(true); } return s; }
     let Some(m) = bot_in(chat) else { return json!({"ok": true, "has": false}) };
-    let p = lock(&PLACE);
-    json!({"ok": true, "has": p.ready || p.doing, "computer": "", "on": false, "starting": lock(&MAKING).contains(&m.seat()), "preparing": p.doing, "by": "", "width": 1280, "height": 900})
+    // (one lock after the other, never two at once)
+    let making = lock(&MAKING).contains(&m.seat());
+    if !m.bot.agent.is_empty() { let mut s = of(&m.bot.agent).state(viewer); if making { s["starting"] = json!(true); } return s; }
+    let (ready, doing) = { let p = lock(&PLACE); (p.ready, p.doing) };
+    json!({"ok": true, "has": ready || doing, "computer": "", "on": false, "starting": making, "preparing": doing, "by": "", "width": 1280, "height": 900})
 }
 
 /// GET /api/computer?chat=&viewer=[&warm=1]: how it stands. `warm`: its chat was just opened, so it is started ahead of the first word.

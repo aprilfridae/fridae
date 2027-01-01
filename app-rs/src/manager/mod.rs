@@ -633,6 +633,8 @@ fn make_there() {
         if bots::direct(&m.by) && !bots::runs_here(&m.by) && projects::known(folder(&m.project)) && !bots::grok::made_elsewhere(&m.seat()) && let Err(e) = bots::grok::ensure(&m.seat()) { eprintln!("[bots] {}: {e}", m.bot.name); }
     });
 }
+#[cfg(test)]
+pub(crate) fn set_there_for_test(project: &str, on: bool) { change(project, |m| m.there = on); }
 /// What is known of a project's Bot.
 pub fn bot_is(project: &str, state: &str, error: &str) {
     change(project, |m| if m.there && m.by_bot() { m.bot.state = state.into(); m.bot.error = clamp_chars(error.trim(), 300); m.bot.made |= state == READY; });
@@ -1246,9 +1248,10 @@ pub(crate) fn workspace_ready(chat: &str) {
 }
 
 /// A routine ran, and this is what came of it. The Bot whose chat hears of it reads it and tells the user, whoever answers there.
-/// False when this chat is no Bot's, or the Bot has told enough without a word from the user: then it is shown as it came.
+/// False when this chat is no Bot's, when a service answers there (it has routines of its own, and no part in these), or when the Bot has
+/// told enough without a word from the user: then it is shown as it came.
 pub fn routine_ran(chat: &str, id: &str, name: &str, status: &str, text: &str) -> bool {
-    let Some(m) = of_chat(chat) else { return false };
+    let Some(m) = of_chat(chat).filter(|m| !m.bot_runs()) else { return false };
     let taken = change(&m.seat(), |m| {
         if m.heard >= MOST_HEARD || m.found.len() >= MOST_FOUND { return (false, m.heard == MOST_HEARD && { m.heard += 1; true }); }
         m.used = true;
@@ -1424,6 +1427,8 @@ fn flush(project: &str) {
     let Some(m) = of_project(project) else { return };
     let Some(a) = agents::get(&m.chat).or_else(|| agents::open_chat(&m.chat)) else { return };
     if a.is_working() { return; }
+    // (a Bot of the engine waits for an answer and hears nothing else before it has one: the end of that turn asks again)
+    if m.by == bots::ENGINE && a.open_question().is_some() { return; }
     let mut jobs: Vec<&Job> = m.jobs.iter().filter(|j| j.news && !j.told && j.state != WORKING && j.state != WAITING).collect();
     let found: Vec<&Found> = m.found.iter().filter(|f| !f.told).collect();
     if !jobs.is_empty() && m.wakes >= MOST_WAKES {
@@ -1616,9 +1621,11 @@ pub fn api_get() -> Value {
     // (under the name its project has here: a job may have written the same folder another way)
     let due: Vec<Value> = crate::routines::due().into_iter().filter_map(|mut d| {
         let of = all.iter().find(|m| projects::same(folder(&m.project), d["project"].as_str().unwrap_or("")))?;
+        // (a Bot of the engine has routines of its own)
+        if all.iter().any(|m| m.by == bots::ENGINE && projects::same(folder(&m.project), folder(&of.project))) { return None; }
         d["project"] = json!(folder(&of.project));
         Some(d)
-    }).collect();
+    }).chain(crate::openmausbot::routines::due()).collect();
     json!({"ok": true, "managers": all.iter().map(Manager::json).collect::<Vec<_>>(), "due": due})
 }
 /// Something a Bot has running by the clock changed: the page asks for the list again.

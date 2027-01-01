@@ -25,7 +25,7 @@ fn a_bot_runs_on_what_was_picked_and_is_told_only_when_that_changed() {
 
 #[test]
 fn only_a_plain_yes_allows_something() {
-    let ask = |leave| Asked { id: "r1".into(), what: if leave { What::Leave } else { What::Question } };
+    let ask = |leave| Asked { id: "r1".into(), what: if leave { What::Leave } else { What::Question }, bot: "b1".into(), thread: "t1".into() };
     assert_eq!(answer_to(&ask(false), "Answer: Green"), json!({"requestId": "r1", "behavior": "answer", "message": "Green"}));
     assert_eq!(answer_to(&ask(false), "neither, use red"), json!({"requestId": "r1", "behavior": "answer", "message": "neither, use red"}));
     assert!(answer_to(&ask(false), "Not right now: Blue or green?").text("message").starts_with("Not right now."));
@@ -100,6 +100,28 @@ fn a_turn_that_never_began_says_why() {
     assert_eq!(why_in(&[you.clone(), m("bot", "activity", json!({"tool": {"name": "error: The model is gone."}}))]).unwrap(), "The model is gone.");
     let vm = why_in(&[you, m("bot", "activity", json!({"tool": {"name": "error: The existing Local VM uses an older desktop; recreate it (Settings → Desktops & browser)."}}))]).unwrap();
     assert!(vm.contains("computer") && !vm.contains("Settings"), "{vm}");
+}
+#[test]
+fn only_the_users_own_answer_answers_a_card_and_only_once() {
+    let card = |state: &str| json!({"card": "q1", "state": state, "ask": {"id": "r1", "what": "hand", "bot": "b1", "thread": "t2"}});
+    let want = (Asked { id: "r1".into(), what: What::Hand, bot: "b1".into(), thread: "t2".into() }, "q1".to_string());
+    assert_eq!(answers(&card("answered"), "Answer: Done"), Some(want.clone()));
+    assert_eq!(answers(&card("skipped"), "Not right now: Sign in?"), Some(want));
+    assert_eq!(answers(&card("open"), "one that waited in the queue"), None, "nobody answered it yet");
+    for text in ["[Jobs] From the app, not from the user.\n", "[Routine] From the app"] { assert_eq!(answers(&card("answered"), text), None, "{text}"); }
+    let mut told = card("answered");
+    told["told"] = json!(true);
+    assert_eq!(answers(&told, "and now something else"), None, "also after fridae started again");
+    assert_eq!(answers(&json!({"card": "q2", "state": "answered"}), "x"), None, "a card of fridae's own");
+    for bad in [json!({"id": "a/b", "bot": "b", "thread": "t"}), json!({"id": "a", "bot": "../x", "thread": "t"}), json!({"id": "a", "bot": "b"})] { assert_eq!(asked(&json!({"ask": bad})), None); }
+}
+#[test]
+fn what_a_bot_does_for_the_chief_of_staff_is_found_too() {
+    let bots = [json!({"id": "b1", "mainThreadId": "t1", "tasks": [{"threadId": "t1"}, {"threadId": "t9"}]}), json!({"id": "b2", "mainThreadId": "t2", "tasks": []})];
+    assert_eq!(whose(&bots, "t2", false).unwrap()["id"], "b2");
+    assert_eq!(whose(&bots, "t9", true).unwrap()["id"], "b1");
+    assert!(whose(&bots, "t9", false).is_none(), "what it says there is for the Chief of Staff");
+    assert!(whose(&bots, "t3", true).is_none());
 }
 #[test]
 fn what_was_asked_is_known_by_its_card_too() {

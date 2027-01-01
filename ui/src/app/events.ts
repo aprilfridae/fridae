@@ -75,7 +75,7 @@ function flushBatch(b: BatchEffects) {
 
 const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects) => void> = {
   computer: (e, live) => { if (live) computerEvent(e); },
-  openmausbot: (_e, live) => { if (live) engineChanged(); },
+  openmausbot: (e, live) => { if (live) engineChanged(e.machine || ""); },
   setup: (e) => fridaeApp().store.set({ setupOut: e.text }),
   tts: (e, live) => { if (live && (e.done || e.failed || e.removed)) void loadVoice(); },
   shorts_connections: (_, live) => { if (live) connections.refresh(); },

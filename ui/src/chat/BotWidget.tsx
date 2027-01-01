@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren, JSX } from "preact";
 import { Check, stroke, X } from "../ui/icons";
+import { useStore } from "../store";
 import { quiet } from "../util";
 import { acts, chart, choices, DAYS, fields, first, kids, num, own, sending, str, ticks, web, type Act, type Field, type Node, type Series, type Values, type Widget } from "./widgetModel";
 import { md } from "./md";
@@ -50,6 +51,9 @@ export function BotWidget({ pt, chat }: { pt: { widget: Widget; text: string }; 
   /* drawn anew by the Bot, it starts over */
   useEffect(() => { edit({}); type({}); setErr(""); setMissing(""); setBusy(""); }, [w.rev]);
   useEffect(() => { if (done) setBusy(""); }, [!!done]);
+  /* the chat is done and the card is still open: the press came to nothing, and can be made again */
+  const idle = useStore((s) => !s.chats.find((c) => c.id === chat)?.busy);
+  useEffect(() => { if (!idle || !busy) return; const t = setTimeout(() => setBusy(""), 2500); return () => clearTimeout(t); }, [idle, busy]);
   const all = acts(root), values = { ...first(root), ...edits, ...done?.values }, other = done ? done.other || {} : typed;
   const press = async (ref: string) => {
     const a = all.get(ref);
