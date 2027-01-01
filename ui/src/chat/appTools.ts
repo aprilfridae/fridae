@@ -78,7 +78,53 @@ export function wireChips(root: HTMLElement, from: string) {
   });
 }
 
-export function foldAppTools(parts: Part[], make: (k: string, more: Record<string, any>) => Part): Part[] {
+type MakePart = (k: string, more: Record<string, any>) => Part;
+
+function noteRead(pt: Part | undefined) {
+  const item = pt?.k === "appgroup" ? pt.items[0] : pt;
+  return item?.k === "apptool" && item.tool === "memory_file" && item.status === "done" &&
+    (item.summary?.verb === "Read" || (!item.summary?.verb && item.label === "Read notes"));
+}
+
+function joinReads(a: Part, b: Part, make: MakePart): Part {
+  if (a.k === "appgroup") {
+    if (b.k === "appgroup") {
+      a.items.push(...b.items);
+      a.open ||= b.open;
+    } else a.items.push(b);
+    a.v++;
+    return a;
+  }
+  if (b.k === "appgroup") {
+    b.items.unshift(a);
+    b.v++;
+    return b;
+  }
+  return make("appgroup", { verb: "Read", many: "files", items: [a, b], open: false });
+}
+
+// One file can take many calls. Fold completed reads as they arrive, keeping
+// each page and its links. Parallel calls can finish on either side of a group.
+export function foldNoteRead(parts: Part[], pt: Part, make: MakePart, settled = false) {
+  if (!noteRead(pt)) return;
+  const i = parts.lastIndexOf(pt);
+  const neighbor = (step: number) => {
+    let j = i + step;
+    // Rows draws neither steps nor settled thinking. Leave them in the turn
+    // for status, counts and late tool output.
+    while (parts[j]?.k === "steps" || (parts[j]?.k === "thinking" && (settled || !parts[j].streaming || !parts[j].text))) j += step;
+    return noteRead(parts[j]) ? j : -1;
+  };
+  const left = neighbor(-1), right = neighbor(1);
+  if (left >= 0) parts[i] = joinReads(parts[left], pt, make);
+  if (right >= 0) {
+    parts[right] = joinReads(parts[i], parts[right], make);
+    parts.splice(i, 1);
+  }
+  if (left >= 0) parts.splice(left, 1);
+}
+
+export function foldAppTools(parts: Part[], make: MakePart): Part[] {
   const out: Part[] = [];
   let run: Part[] = [];
   const same = (a: Part, b: Part) => a.status === "done" && b.status === "done" && a.summary?.verb === b.summary?.verb && a.summary?.many === b.summary?.many;
@@ -88,7 +134,11 @@ export function foldAppTools(parts: Part[], make: (k: string, more: Record<strin
     run = [];
   };
   for (const pt of parts) {
-    if (pt.k === "apptool" && pt.status === "done" && pt.summary?.verb) {
+    if (noteRead(pt)) {
+      flush();
+      out.push(pt);
+      foldNoteRead(out, pt, make, true);
+    } else if (pt.k === "apptool" && pt.status === "done" && pt.summary?.verb) {
       if (run.length && !same(run[0], pt)) flush();
       run.push(pt);
     } else { flush(); out.push(pt); }
@@ -97,7 +147,7 @@ export function foldAppTools(parts: Part[], make: (k: string, more: Record<strin
   return out;
 }
 
-export const counted = (g: Part) => `${g.verb} ${g.items.length} ${g.many}`;
+export const counted = (g: Part) => noteRead(g) ? `Read notes · ${g.items.length} times` : `${g.verb} ${g.items.length} ${g.many}`;
 
 if (typeof document !== "undefined") {
   const stop = (ev: Event) => {

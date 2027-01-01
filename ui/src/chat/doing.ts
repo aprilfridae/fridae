@@ -64,7 +64,7 @@ export function doingOf(p: any): Doing {
     return { key: "over" + end.call, now: end.bad ? "Looking into an error" : "Going over the result", last: short(lastLine(end.out), 90), tip };
   }
   // `p.now` can still name the step before: what came after it is what counts
-  if (last && !above && (last.k === "prose" || last.k === "thinking" || (last.k === "apptool" && last.status !== "running"))) return plain("Thinking");
+  if (last && !above && (last.k === "prose" || last.k === "thinking" || last.k === "appgroup" || (last.k === "apptool" && last.status !== "running"))) return plain("Thinking");
   const now = p?.now;
   return plain(now && now !== "Working" && now !== "Writing" ? now : "Thinking");
 }

@@ -5291,6 +5291,52 @@ fn a_long_chat_that_becomes_a_manager_goes_with_what_its_summary_needs() {
     assert!(!due && handed, "its summary was asked for before it went");
 }
 
+#[test]
+fn manager_start_keeps_astra_ultra_on_launch_and_after_reopening() {
+    use crate::bots::tests::{at_door, connected};
+    use crate::manager::{SAID, tests::Rig};
+
+    let _s = crate::app_mcp::tools::testing::serial();
+    let r = Rig::new("astra-ultra");
+    let _bot = connected(200);
+    r.by_bot();
+    let made = at_door("manager_start", json!({
+        "project": crate::app_mcp::project_id(&r.project), "title": "Footer", "message": "Fix it.",
+        "ai": "chatgpt", "model": "gpt-6.3-astra", "effort": "ultra"
+    }));
+    assert_eq!(made["result"]["isError"], false, "{made}");
+    let job = r.job(made["result"]["structuredContent"]["job"].as_str().unwrap());
+    let chat = get(&job.chat).unwrap();
+    assert_eq!(chat.ai(), "chatgpt");
+    let check = |ask: &Ask| {
+        assert_eq!(ask.model.as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(ask.effort.as_deref(), Some("ultra"));
+    };
+    check(&chat.last_ask());
+    // Run the actual message captured at manager::say, stopping at the provider command.
+    let captured = || lock(&SAID).iter().rev().find(|(id, _, _)| id == &job.chat).unwrap().clone();
+    let (_, text, ask) = captured();
+    check(&ask);
+    LAUNCHES_FOR_TEST.with(|l| *l.borrow_mut() = Some(Vec::new()));
+    chat.ask(&text, &ask);
+    let launches = LAUNCHES_FOR_TEST.with(|l| l.borrow_mut().take()).unwrap();
+    assert_eq!(launches.len(), 1);
+    assert!(launches[0].3.windows(2).any(|pair| pair == ["--model", "gpt-6.3-astra"]));
+    assert!(launches[0].3.windows(2).any(|pair| pair == ["-c", r#"model_reasoning_effort="ultra""#]));
+    let event = chat.last_user_event_for_test().unwrap();
+    assert_eq!(event["ai"], "chatgpt");
+    assert_eq!(event["model"], "gpt-6.3-astra");
+    assert_eq!(event["effort"], "ultra");
+    chat.save();
+    unregister_open_for_test(&job.chat);
+    crate::manager::message_job(&r.project, &job.id, "Check it.").unwrap();
+    let (_, text, follow_up) = captured();
+    assert_eq!(text, "Check it.");
+    check(&follow_up);
+    let back = get(&job.chat).unwrap();
+    assert_eq!(back.last_user_event_for_test().unwrap()["effort"], "ultra");
+}
+
 /// What a launch gives and what it says go by one answer to whether the chat is a manager's, asked once.
 #[test]
 fn one_launch_is_a_managers_as_a_whole_or_not_at_all() {

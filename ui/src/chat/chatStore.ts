@@ -10,7 +10,7 @@ import { api } from "../api";
 import { at as machinePath, machineOf, eventFrom } from "../remote/route";
 import { replyOver } from "../remote/move";
 import { accountWord } from "./AccountChip";
-import { foldAppTools } from "./appTools";
+import { foldAppTools, foldNoteRead } from "./appTools";
 import { store } from "../store";
 import { forget, markReview, things } from "../review/model";
 import { learnedEvent, learnedItem } from "./Learned";
@@ -103,7 +103,8 @@ const turnOf = (p: any): Row => p.turn || newTurn(p);
 const part = (k: string, more?: Record<string, any>) => mk(k, more) as Part;
 function add(p: any, pt: Part) {
   // Consecutive tools have already closed any streaming prose.
-  if (p.turn?.parts.at(-1)?.k !== "apptool") closeStreaming(p, "prose");
+  const last = p.turn?.parts.at(-1)?.k;
+  if (last !== "apptool" && last !== "appgroup") closeStreaming(p, "prose");
   const t = turnOf(p); t.parts.push(pt); t.steps = null; touch(t); return pt;
 }
 function steps(p: any): Part {
@@ -367,7 +368,7 @@ export const leadLine = (p: any, text: string, go: string, press: () => void, sh
 
 function resetPane(p: any) {
   Object.assign(p, {
-    turn: null, lastTurn: null, userN: 0, lastYou: null, changes: [], compacts: {}, asks: {},
+    turn: null, lastTurn: null, userN: 0, lastYou: null, sentModel: null, changes: [], compacts: {}, asks: {},
     appCalls: Object.create(null), questions: {}, asking: false, since: 0, q: null, ctx: null, xps: {},
     compacting: false, lastCompacted: false, nightRow: null, undoRow: null,
   });
@@ -416,7 +417,7 @@ function handleUser(p: any, e: any, tl: Timeline): string | void {
   drop(tl, tl.rows.find((r) => r.k === "hello"));
   const keptOpt = p.turn?.optimistic && !p.turn.parts.length && !e.auto ? p.turn : null;
   if (!keptOpt && p.turn?.optimistic && !p.turn.parts.length) drop(tl, p.turn);
-  if (e.model) p.sentModel = { ai: H.chatAi(p), model: e.model };
+  if (e.model || e.effort) p.sentModel = { ai: e.ai || H.chatAi(p), model: e.model, effort: e.effort };
   p.suggest = "";
   Object.assign(p, {
     turn: null, replyModel: null, started: true, autopilot: !!e.autopilot, overnight: e.overnight && e.until ? e.until : 0,
@@ -705,13 +706,14 @@ export function event(p: any, e: any): string | void {
       const was = Object.hasOwn(calls, e.call) ? calls[e.call] : null;
       const more = { tool: e.tool, status: e.status, label: e.label || "", summary: e.summary || null, links: Array.isArray(e.links) ? e.links : [], repeat: e.repeat || 1 };
       const pt = was || add(p, part("apptool", { call: e.call, ...more }));
-      if (was) { Object.assign(pt, more); partChanged(pt.row, pt); }
+      if (was) Object.assign(pt, more);
       else pt.row = p.turn;
       if (e.status === "running") {
         calls[e.call] = pt; p.now = e.label || p.now;
       } else {
         delete calls[e.call];
         const parts = pt.row.parts, prev = parts.at(-2);
+        if (e.status === "done") foldNoteRead(parts, pt, part);
         if (e.status === "failed" && parts.at(-1) === pt && prev?.k === "apptool" &&
             prev.status === "failed" && prev.tool === pt.tool && prev.label === pt.label &&
             !prev.links.length && !pt.links.length && JSON.stringify(prev.summary) === JSON.stringify(pt.summary)) {
@@ -720,6 +722,7 @@ export function event(p: any, e: any): string | void {
           partChanged(pt.row, prev);
         }
       }
+      if (was) partChanged(pt.row, pt);
       break;
     }
     case "tool": {
