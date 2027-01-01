@@ -194,6 +194,7 @@ function lookOf(f: Face, now: number): Point | null {
   if (now - pointer.at > IDLE) return null;
   if (!f.box || now - f.boxAt > 250) { f.box = f.svg.getBoundingClientRect(); f.boxAt = now; }
   const b = f.box, half = b.width / 2 || 1;
+  if (!b.width || !b.height) return { x: 0, y: 0 };   // (not shown at the moment)
   return { x: (pointer.x - b.left - half) / b.width, y: (pointer.y - b.top - b.height / 2) / b.height };
 }
 function frame(now: number) {

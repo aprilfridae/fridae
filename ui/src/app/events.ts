@@ -15,6 +15,7 @@ import { eventFrom } from "../remote/route";
 import { readStatus } from "../remote/remote";
 import { pullsChanged } from "../chat/pull";
 import { loadManagers, onManagerEvent } from "../manager/model";
+import { bootBots, botsPage, engineChanged, isChief, openChief } from "../bots/page";
 import { bots } from "../settings/bots";
 import { addClips, attachedHere, bindBoardAndGlobalListeners, panelClosed, panelOpened, swarmPrime, swarmSoon } from "./board";
 import {
@@ -72,6 +73,7 @@ function flushBatch(b: BatchEffects) {
 }
 
 const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects) => void> = {
+  openmausbot: (_e, live) => { if (live) engineChanged(); },
   setup: (e) => fridaeApp().store.set({ setupOut: e.text }),
   tts: (e, live) => { if (live && (e.done || e.failed || e.removed)) void loadVoice(); },
   shorts_connections: (_, live) => { if (live) connections.refresh(); },
@@ -123,7 +125,7 @@ function onEvent(e: any, batch?: BatchEffects) {
       app.current = null;
       if (app.bootMark !== Infinity && app.view === "chat") {
         const par = isHelper(p) && p.parent && app.agents.has(p.parent) ? p.parent : null;
-        if (par) select(par); else if (app.curProj !== null) showProject(app.curProj, "chat");
+        if (par) select(par); else if (botsPage.get() && !isChief(e.agent)) void openChief(); else if (app.curProj !== null) showProject(app.curProj, "chat");
       }
     }
     if (batch) { batch.syncSide = true; batch.needHistory = true; batch.needRefresh = true; } else { sideToStore(); loadHistory(); refresh(); }
@@ -184,11 +186,14 @@ function backTo(place: Place, known: (k: string) => boolean): boolean {
   return true;
 }
 
+/** The page was opened at a chat, or in the settings. */
+let elsewhere = false;
 function bootView() {
   const list = app.projects.projects || [], hasLoose = [...app.agents.values()].some((p) => isChat(p) && !p.project && p.started);
   if (!list.length && !app.status?.first_run && !hasLoose) { showNewProject(); return; }
   const known = (k: string) => (k === "" ? !!(app.status?.first_run || hasLoose) : list.some((x: any) => x.path === k));
   const asked = askedAt(), place = takePlace();
+  elsewhere = !!asked;
   if (!asked && place && backTo(place, known)) return place;
   let key = app.curProj !== null && known(app.curProj) ? app.curProj : null;
   if (key === null) {
@@ -252,7 +257,7 @@ async function poll() {
     flushBatch(batch);
     if (r.events.length > 40) f.chat.calm();
     if (r.events.length) f.chat.waiting();
-    if (first) { app.bootMark = app.after; const place = bootView(); f.chat.toLatest(); if (place?.at && place.chat === app.current) f.chat.goPlace(place.at); swarmPrime(); setTimeout(() => void checkFresh(sayNew), 3000); f.remote.start(); }
+    if (first) { app.bootMark = app.after; const place = bootView(); bootBots(elsewhere); f.chat.toLatest(); if (place?.at && place.chat === app.current) f.chat.goPlace(place.at); swarmPrime(); setTimeout(() => void checkFresh(sayNew), 3000); f.remote.start(); }
     return true;
   };
   if (ONCE) {

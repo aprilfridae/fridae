@@ -6,7 +6,7 @@ import { useNavSlide } from "../ui/slide";
 import { drawn, endEase, isEasing } from "./ease";
 import { autoXpOpen, grow, redraw, xpTab } from "./fold";
 import { nameKey, rowsOf, type Row } from "./model";
-import { groupProjects, resolveActiveScope } from "./ProjectBar";
+import { botProject, groupProjects, resolveActiveScope } from "./ProjectBar";
 import { ALL_PROJECTS, projectScope, setProjectScope, sidebarSearch } from "./scope";
 import { closeMenu, openRowMenu } from "./ProjectMenu";
 import { ProjectBadgeMark } from "../ui/projectIcon";
@@ -14,12 +14,13 @@ import { DueRowView, ExpertRowView, FewRowView, MoreRowView, SecRowView, ThreadC
 import { markRead, settling } from "./org";
 import { draftMarks } from "../chat/draftMarks";
 import { due, managers } from "../manager/model";
-import { canBots, bots } from "../settings/bots";
+import { mayBot, bots } from "../settings/bots";
+import { engines, isChief } from "../bots/page";
 import { halt, listen, noSlash } from "../util";
 
 const navNow = () => store.get().nav;
 
-function draw(r: Row): any {
+export function drawRow(r: Row): any {
   switch (r.t) {
     case "due": return <DueRowView key={r.key} {...r} />;
     case "card": return <ThreadCardRowView key={r.key} {...r} />;
@@ -27,7 +28,7 @@ function draw(r: Row): any {
     case "more": return <MoreRowView key={r.key} {...r} />;
     case "sec": return <SecRowView key={r.key} {...r} />;
     case "few": return <FewRowView key={r.key} {...r} />;
-    case "box": return <div key={r.key} class={r.cls} id={r.domId || undefined} role="group" aria-label={r.label} inert={r.inert}><div class="s-in">{r.rows.map(draw)}</div></div>;
+    case "box": return <div key={r.key} class={r.cls} id={r.domId || undefined} role="group" aria-label={r.label} inert={r.inert}><div class="s-in">{r.rows.map(drawRow)}</div></div>;
   }
 }
 
@@ -64,7 +65,9 @@ export function List() {
   if (grow.size && list.current) endEase();
   const at = document.activeElement as HTMLElement | null;
   const had = list.current && at && list.current.contains(at) ? at.dataset.k || "" : "";
-  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, here, defaultAi, scope, query, drafts, managers: runs, due: clock, homes, bots: canBots(lists) });
+  /* (the Chief of Staff is on the Bots page and nowhere else) */
+  engines.use();
+  const rows = rowsOf({ nav, chats: chats.filter((c) => !isChief(c.id)), projects, review, reviewDone, saved, teams, ais, machines, here, defaultAi, scope, query, drafts, managers: runs, due: clock, homes, bots: mayBot(botProject(), lists) });
 
   useLayoutEffect(() => {
     const el = list.current;
@@ -134,7 +137,7 @@ export function List() {
   return (
     <nav class="side-list" id="proj-list" ref={list} onKeyDown={keys} onContextMenu={context} onScroll={() => closeMenu(false)} onFocusIn={focused}>
       <div class="slide-hi side-hi" ref={pill} aria-hidden="true" />
-      {rows.length > 0 ? rows.map(draw) : (
+      {rows.length > 0 ? rows.map(drawRow) : (
         <div class="t3-empty">
           {trimmedQ ? <p class="t3-empty-msg">No chats match &ldquo;{trimmedQ}&rdquo;</p>
             : !projects.length ? (

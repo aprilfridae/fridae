@@ -11,7 +11,7 @@ export const desk = cell(typeof document !== "undefined" && document.documentEle
 
 // The dock stays in #side while Settings, Usage and Agents supply their own nav.
 const destinations = [
-  ".foot-seg button", "#b-conn", ".st-menu button", ".s-row", ".t3-empty button",
+  ".foot-seg button:not(#b-bots)", ".bt-alone button", ".bt-more", "#b-conn", ".st-menu button", ".s-row", ".t3-empty button",
   ".pm-row", "#t3-all-projs", "#t3-add-proj", ".nc-proj-pill", "[data-open-main]", ".agp-agent-btn",
   ".agp-chat-btn", ".agp-dir-pin", ".agp-chat-add", ".agp-chat-empty", "#agp-add-agent",
 ].join(",");

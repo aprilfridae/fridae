@@ -4,7 +4,7 @@ import { host } from "../host";
 import { machineOf, nameOf } from "../remote/route";
 import { askDeleteChat } from "../sidebar/DeleteChat";
 import { BotFaceOf, ProjectFace } from "./ProjectBotFace";
-import { bots, canBots } from "../settings/bots";
+import { bots, mayBot } from "../settings/bots";
 import { newBot } from "./NewBot";
 import { stroke } from "../ui/icons";
 import { closeProject } from "../project/strip";
@@ -25,7 +25,7 @@ export function ProjectManager({ project }: { project: string }) {
   const all = managers.use(), ready = managersReady.use()[machineOf(project)], m = botOf(all, project), far = m?.project !== project && !!m, lists = bots.use();
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   useEffect(() => { void loadManagers(machineOf(project)); setError(""); }, [project]);
-  if (ready === false || (!m && (machineOf(project) || !canBots(lists)))) return null;
+  if (ready === false || (!m && !mayBot(project, lists))) return null;
   const change = async (body: Record<string, unknown>) => {
     setBusy(true); setError("");
     const r = await askManager(m?.key || project, body);

@@ -330,7 +330,7 @@ fn trouble(b: &Bot) -> String {
 fn outs(e: &Value) -> Vec<Out> {
     let thinks = |k: &str| k.contains("reasoning") || k.contains("thinking");
     match e.text("type") {
-        "session.started" => e.str("model").nonempty().map(|m| Out::Model(m.into())).into_iter().collect(),
+        "session.started" => e.str("model").nonempty().map(|m| Out::Model(if m.starts_with("claude-") { agents::pretty_model(m) } else { m.into() })).into_iter().collect(),
         "content.delta" if e["streamKind"] == "assistant_text" => vec![Out::TextDelta(e.text("delta").into())],
         "content.delta" if thinks(e.text("streamKind")) => vec![Out::ThinkingDelta(e.text("delta").into())],
         "item.completed" if e["itemType"] == "assistant_text" => vec![Out::Text(e.text("text").into())],

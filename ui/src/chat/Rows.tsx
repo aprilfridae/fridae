@@ -10,7 +10,8 @@ import { pressAt, signInView } from "../ai";
 import { host } from "../host";
 import { SignInSteps } from "../ui/SignInSteps";
 import { H } from "./host";
-import { BotHello, ProjectBotFace } from "../manager/ProjectBotFace";
+import { BotHello, ChiefHello, ProjectBotFace } from "../manager/ProjectBotFace";
+import { engines, isChief } from "../bots/page";
 import { byBot, managerByChat, managers } from "../manager/model";
 import { canSteer } from "./busySend";
 import { revealRow } from "./Timeline";
@@ -461,6 +462,8 @@ function Hello({ row }: { row: Row }) {
   const p = row.p, dt = p?.draft ? draftTargetFor(p.key) : null, m = p?.draft ? (dt ? dt.to : machineOf(p.key)) : "";
   const lede = p?.draft && p?.project && (dt || m) ? `A new chat for ${p.project.name} on ${nameOf(m)}.` : row.lede || "Say it in plain words. I show you what I made before calling it done.";
   const bot = managerByChat(managers.use(), p?.id || "");
+  engines.use();
+  if (isChief(p?.id)) return <ChiefHello cls={"hello" + en(row)} />;
   if (bot && byBot(bot)) return <BotHello m={bot} cls={"hello" + en(row)} />;
   return (
     <div class={"hello" + en(row)}>
