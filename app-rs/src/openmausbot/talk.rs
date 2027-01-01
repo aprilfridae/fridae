@@ -129,7 +129,10 @@ fn selection(all: &Value, now: &Value, p: &Pick) -> Result<Option<Value>> {
 }
 /// A Bot runs on what the user picked, from this message on.
 pub fn use_model(b: &Bot, p: &Pick) -> Result {
-    let now = all()?.iter().find(|x| x["id"] == b.id.as_str()).map(|x| x["modelSelection"].clone()).ok_or(GONE)?;
+    let row = all()?.into_iter().find(|x| x["id"] == b.id.as_str()).ok_or(GONE)?;
+    // (one that is at work keeps what it runs on until it is done: the message waits for that, and the next one changes it)
+    if row["busy"] == true { return Ok(()); }
+    let now = row["modelSelection"].clone();
     let Some(to) = selection(&ask("GET", "/api/instances", None)?, &now, p)? else { return Ok(()) };
     ask("PATCH", &format!("/api/bots/{}", b.id), Some(json!({"modelSelection": to}))).map(|_| ())
 }

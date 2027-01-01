@@ -174,7 +174,7 @@ fn round() -> Result<Duration> {
     let (pid, began) = (child.id(), Instant::now());
     loop {
         if talk::healthy(port) { break; }
-        if let Ok(Some(_)) = child.try_wait() { crate::procs::forget(pid); bail!("The Bots' engine did not start. {}", last_words()); }
+        if let Ok(Some(_)) = child.try_wait() { end_it(pid); bail!("The Bots' engine did not start. {}", last_words()); }
         if agents::shutting() || began.elapsed() > STARTS_WITHIN { end_it(pid); let _ = child.wait(); bail!("The Bots' engine took too long to start. {}", last_words()); }
         sleep(millis(250));
     }
@@ -183,8 +183,9 @@ fn round() -> Result<Duration> {
     talk::came_on(port);
     tell();
     let _ = child.wait();
-    crate::procs::forget(pid);
     { let mut n = lock(&NOW); (n.pid, n.port) = (0, 0); }
+    // (it is two programs: the one that goes on alone would hold its data, and no new one could start)
+    end_it(pid);
     talk::went_off();
     Ok(began.elapsed())
 }
