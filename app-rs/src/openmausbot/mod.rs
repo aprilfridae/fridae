@@ -9,6 +9,7 @@ use crate::bots::shelf;
 use crate::prelude::*;
 use std::net::{Ipv4Addr, TcpListener};
 
+pub mod desk;
 pub mod talk;
 
 pub const VERSION: &str = "0.1.225";

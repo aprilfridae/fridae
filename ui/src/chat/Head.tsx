@@ -1,3 +1,7 @@
+import { look as computer, view as computerView } from "../computer/state";
+import { flipPanel } from "../computer/Computer";
+import { isChief } from "../bots/page";
+import { managerByChat, managers } from "../manager/model";
 import { useLayoutEffect, useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { clockTime, cssZoom, halt } from "../util";
@@ -31,6 +35,7 @@ import { ProjectStrip, stripOpen, closeProject, openProject } from "../project/s
 import { make } from "../ui/dom";
 
 // Keep the current drawer through pointerdown. The click swaps its body in place.
+const ComputerIcon = stroke(17, 24, 1.7, <><path d="M3 4.500h18v12H3zM9 20.500h6M12 16.500v4" /><circle cx="12" cy="10.500" r="3" /></>);
 const headerTriggers = "#b-proj, #b-chat-settings, #chat-changes";
 
 function toggleStrip(which: "chat" | "project" = "project") {
@@ -87,6 +92,9 @@ export function TopBar() {
   const view = H.view,
     curProj = H.curProj,
     page = H.isPage(view),
+    comp = computer.use(),
+    compOpen = computerView.use().chat,
+    all = managers.use(),
     cur = nav.chat ? H.agents.get(nav.chat) : null;
 
   const pr = projectsList.find((x: any) => x.path === curProj) || (H.projects.projects || []).find((x: any) => x.path === curProj);
@@ -138,6 +146,13 @@ export function TopBar() {
         <div class="ps-tools">
           <RunState key={cur?.id || ""} p={cur} />
           <ContextTop p={cur} />
+          {cur && !!managerByChat(all, cur.id) && (
+            <button type="button" id="chat-computer" class={"icon" + (compOpen === cur.id ? " on" : "") + (comp.by === "bot" && comp.chat === cur.id && compOpen !== cur.id ? " busy" : "")} aria-pressed={compOpen === cur.id}
+              aria-label="The Bot's screen" title={comp.by === "bot" && comp.chat === cur.id ? "The Bot is using its computer. Watch it live." : "The Bot's computer, routines and team"}
+              onClick={(ev) => { ev.stopPropagation(); closePops(); flipPanel(cur.id); }}>
+              {ComputerIcon}<span aria-hidden="true"><i>Watch</i></span>
+            </button>
+          )}
           <button
             type="button"
             class={"icon" + (csOpen ? " on" : "")}
@@ -192,7 +207,7 @@ function ChatActions({ p, label }: { p: any; label: string }) {
     [error, setError] = useState(""),
     [saving, save] = useState(false);
   const input = useRef<HTMLInputElement>(null),
-    regular = !H.isHelper(p);
+    regular = !H.isHelper(p) && !isChief(p.id);
   useLayoutEffect(() => {
     if (editing) {
       input.current?.focus();
@@ -289,7 +304,7 @@ function ChatActions({ p, label }: { p: any; label: string }) {
           <ActionIcon path="M3 4h18v5H3zM5 9v11h14V9M10 13h4" />Archive chat{Chevron}
         </button>
       )}
-        <button
+        {!isChief(p.id) && <button
           class="pd-btn quiet ps-danger"
           onClick={() => {
             closeProject();
@@ -297,7 +312,7 @@ function ChatActions({ p, label }: { p: any; label: string }) {
           }}
         >
           <ActionIcon path="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" />{H.isHelper(p) ? "Delete expert" : isBotChat(p.id) ? "Delete Bot" : "Delete chat"}{Chevron}
-        </button>
+        </button>}
   </>;
   const ai = H.chatAi(p);
   return (

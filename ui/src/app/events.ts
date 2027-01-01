@@ -15,6 +15,7 @@ import { eventFrom } from "../remote/route";
 import { readStatus } from "../remote/remote";
 import { pullsChanged } from "../chat/pull";
 import { loadManagers, onManagerEvent } from "../manager/model";
+import { computerEvent } from "../computer/state";
 import { bootBots, botsPage, engineChanged, isChief, openChief } from "../bots/page";
 import { bots } from "../settings/bots";
 import { addClips, attachedHere, bindBoardAndGlobalListeners, panelClosed, panelOpened, swarmPrime, swarmSoon } from "./board";
@@ -73,6 +74,7 @@ function flushBatch(b: BatchEffects) {
 }
 
 const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects) => void> = {
+  computer: (e, live) => { if (live) computerEvent(e); },
   openmausbot: (_e, live) => { if (live) engineChanged(); },
   setup: (e) => fridaeApp().store.set({ setupOut: e.text }),
   tts: (e, live) => { if (live && (e.done || e.failed || e.removed)) void loadVoice(); },

@@ -2,6 +2,7 @@
 //! main one. What the bot says and does comes over one connection for all of them.
 use crate::antigravity::Out;
 use crate::bots::{Came, grok::Heard};
+use super::desk;
 use crate::manager;
 use crate::prelude::*;
 
@@ -29,7 +30,9 @@ fn ask_at(port: u16, method: &str, path: &str, body: Option<&Value>, limit: u64)
     if status == 404 { bail!("{GONE}"); }
     Err(clamp_chars(v.str("error").unwrap_or("The Bots' engine refused that."), 300))
 }
-fn ask(method: &str, path: &str, body: Option<Value>) -> Result<Value> { ask_at(super::port().ok_or_else(super::why_not)?, method, path, body.as_ref(), 30) }
+pub(super) fn ask(method: &str, path: &str, body: Option<Value>) -> Result<Value> { ask_at(super::port().ok_or_else(super::why_not)?, method, path, body.as_ref(), 30) }
+/// Something that it takes its time for.
+pub(super) fn ask_long(path: &str, limit: u64) -> Result<Value> { ask_at(super::port().ok_or_else(super::why_not)?, "POST", path, None, limit) }
 
 // ------------------------------------------------------------------------------------------------------- who is there
 
@@ -41,12 +44,14 @@ fn bot_of(v: &Value) -> Option<Bot> {
     let thread = v.str("mainThreadId").nonempty().or_else(|| v.str("threadId").nonempty()).filter(|t| t.is_plain("-_"))?;
     Some(Bot { id: id.into(), thread: thread.into() })
 }
-fn all() -> Result<Vec<Value>> { Ok(ask("GET", "/api/bots", None)?["bots"].as_array().cloned().unwrap_or_default()) }
+pub(super) fn all() -> Result<Vec<Value>> { Ok(ask("GET", "/api/bots", None)?["bots"].as_array().cloned().unwrap_or_default()) }
 
 /// What a project's Bot is there. It works in the project's folder, and asks about what the user would want to be asked about.
 fn part(m: &manager::Manager) -> Value {
-    json!({"name": m.bot.name, "description": m.role, "cwd": manager::folder(&m.project)})
+    json!({"name": m.bot.name, "description": m.role, "cwd": manager::folder(&m.project), "soul": include_str!("../text/openmausbot.txt").trim()})
 }
+/// Whether this Bot may have a computer (`desk.rs` gives them out).
+pub(super) fn has_desk(id: &str) -> bool { all().is_ok_and(|all| all.iter().any(|b| b["id"] == id && b["computer"] == "vm")) }
 /// A project's Bot, made when there is none, and told when its name, its work or its folder changed.
 pub fn ensure(seat: &str) -> Result<Bot> {
     static ONE: Mutex<()> = Mutex::new(());
@@ -59,9 +64,9 @@ pub fn ensure(seat: &str) -> Result<Bot> {
         return bot_of(&b).ok_or_else(|| GONE.into());
     }
     manager::bot_is(seat, manager::MAKING, "");
-    let made = ask("POST", "/api/bots", Some(json!({"name": what["name"], "settings": {"cwd": what["cwd"], "description": what["description"]}}))).and_then(|v| bot_of(&v["bot"]).ok_or_else(|| "The Bot could not be made.".into()));
+    let made = ask("POST", "/api/bots", Some(json!({"name": what["name"], "settings": {"cwd": what["cwd"], "description": what["description"], "soul": what["soul"]}}))).and_then(|v| bot_of(&v["bot"]).ok_or_else(|| "The Bot could not be made.".into()));
     match made {
-        Ok(b) => { manager::bot_lives(seat, &b.id, &told); Ok(b) }
+        Ok(b) => { manager::bot_lives(seat, &b.id, &told); desk::again(); Ok(b) }
         Err(e) => { manager::bot_is(seat, manager::FAILED, &e); Err(e) }
     }
 }
@@ -79,7 +84,7 @@ pub fn chief() -> Result<Bot> {
     Ok(b)
 }
 /// It is deleted there, with its conversations. One that is gone already is fine.
-pub fn delete(id: &str) -> Result { if id.is_empty() || !id.is_plain("-_") { return Ok(()); } match ask("DELETE", &format!("/api/bots/{id}"), None) { Err(e) if e != GONE => Err(e), _ => Ok(()) } }
+pub fn delete(id: &str) -> Result { if id.is_empty() || !id.is_plain("-_") { return Ok(()); } desk::forget(id); match ask("DELETE", &format!("/api/bots/{id}"), None) { Err(e) if e != GONE => Err(e), _ => Ok(()) } }
 
 // -------------------------------------------------------------------------------------------------- what it runs on
 
@@ -124,9 +129,12 @@ pub fn use_model(b: &Bot, p: &Pick) -> Result {
 
 /// What a turn of fridae's hears from the connection.
 enum News { Event(Value), /** a widget to show */ Widget(Value), /** it broke off, and something may be missing */ Cut }
-/// A question that the user has not answered yet: which one it is there, and whether it asks for a yes.
+/// A question that the user has not answered yet: which one it is there, and what it asks for.
 #[derive(Clone)]
-struct Asked { id: String, leave: bool }
+struct Asked { id: String, what: What }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum What { Question, Leave, /** something only a person can do on the Bot's screen */ Hand }
+impl What { fn of(kind: &str) -> What { match kind { "question" => What::Question, "hand" => What::Hand, _ => What::Leave } } }
 
 #[derive(Default)]
 struct Hub {
@@ -136,18 +144,22 @@ struct Hub {
     /// what a bot says while none is: the clock, or another bot, set it to work
     loose: HashMap<String, Vec<String>>,
     asked: HashMap<String, Asked>,
+    /// the conversations that had a turn since fridae started
+    known: HashSet<String>,
 }
 static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(Mutex::default);
 
 pub(super) fn came_on(port: u16) {
     let gen_ = { let mut h = lock(&HUB); h.gen_ += 1; h.gen_ };
     crate::bots::engine_is_on();
+    desk::tend(gen_);
     thread::spawn(move || while lock(&HUB).gen_ == gen_ && !agents::shutting() {
         if let Err(e) = listen(port, gen_) && lock(&HUB).gen_ == gen_ { eprintln!("[openmausbot] events: {e}"); }
         for to in lock(&HUB).open.values() { let _ = to.send(News::Cut); }
         sleep(millis(500));
     });
 }
+pub(super) fn runs(gen_: u64) -> bool { lock(&HUB).gen_ == gen_ && !agents::shutting() }
 pub(super) fn went_off() {
     let mut h = lock(&HUB);
     h.gen_ += 1;
@@ -168,6 +180,7 @@ fn listen(port: u16, gen_: u64) -> Result {
         let Some(v) = line.strip_prefix(b"data:").and_then(|d| serde_json::from_slice::<Value>(d).ok()) else { continue };
         match v.text("kind") {
             "runtime" => take(v["event"].clone()),
+            "message" if hand_needed(&v["message"]) => take(json!({"type": "request.opened", "requestType": "hand", "requestId": v["message"]["id"], "threadId": v["threadId"], "card": v["message"]["signIn"]})),
             k @ ("message" | "message.patch") => if let Some(w) = widget(v.text("threadId"), &v["message"]) { shown(v.text("threadId"), w, k == "message"); },
             _ => {}
         }
@@ -176,6 +189,7 @@ fn listen(port: u16, gen_: u64) -> Result {
 
 fn take(e: Value) {
     let thread = e.text("threadId").to_string();
+    if e["type"] == "item.started" && e.text("title").starts_with("mcp__computer__") { desk::used(&thread); }
     let mut h = lock(&HUB);
     if let Some(to) = h.open.get(&thread) { if to.send(News::Event(e.clone())).is_ok() { return; } h.open.remove(&thread); }
     match e.text("type") {
@@ -185,6 +199,8 @@ fn take(e: Value) {
         _ => {}
     }
 }
+/// The Bot asks for a person's hand on its screen: a sign-in, a captcha, a payment.
+fn hand_needed(m: &Value) -> bool { let c = &m["signIn"]; m["role"] == "bot" && c.is_object() && !["done", "cancelled", "superseded", "answeredInChat", "expired", "stopped"].iter().any(|k| c[*k] == true) }
 /// A widget in a Bot's message, as fridae's page draws it (`ui/src/chat/BotWidget.tsx`). `text` says it in words, for where nothing
 /// can be drawn.
 fn widget(thread: &str, m: &Value) -> Option<Value> {
@@ -212,16 +228,53 @@ fn tell(thread: &str, f: impl FnOnce(&Arc<agents::Agent>, &str)) {
 
 const YES: &str = "Allow";
 const NO: &str = "Don't allow";
+const DONE: &str = "Done";
+const NOT_NOW: &str = "Not now";
+
+/// What the user is asked to do on the Bot's screen, and how.
+fn hand(card: &Value) -> (String, String) {
+    let (site, step) = (card.text("site"), crate::store_util::flat_ws(card.text("instruction")));
+    let question = if !step.is_empty() { step } else { format!("Sign in to {site} for me?") };
+    let reason = crate::store_util::flat_ws(card.text("reason"));
+    (clamp_chars(&question, crate::app_mcp::tools::ask::QUESTION_MOST), format!("{}{}Take control of my screen and do it there. What you type there doesn't go through this chat.", clamp_chars(&reason, 240), if reason.is_empty() { "" } else { " " }))
+}
 
 /// Its question as fridae's own card. The answer is the user's next message, as with any other AI.
 fn put(a: &Arc<agents::Agent>, thread: &str, e: &Value) {
-    let leave = e["requestType"] != "question";
+    let what = What::of(e.text("requestType"));
+    let leave = what == What::Leave;
     let words = crate::store_util::flat_ws(e.text("summary"));
-    let (question, why) = if leave { (format!("May it use {}?", e.str("tool").nonempty().unwrap_or("this")), clamp_chars(&words, 240)) } else { (clamp_chars(&words, crate::app_mcp::tools::ask::QUESTION_MOST), String::new()) };
-    let choices: Vec<Value> = if leave { vec![json!({"label": YES}), json!({"label": NO})] } else { e["choices"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|c| !c.trim().is_empty()).map(|c| json!({"label": clamp_chars(&crate::store_util::flat_ws(c), 80)})).take(4).collect() };
-    lock(&HUB).asked.insert(thread.into(), Asked { id: e.text("requestId").into(), leave });
-    let card = json!({"card": format!("q{}", paths::random_hex(4)), "question": question, "why": why, "options": choices, "other": true, "state": "open", "asked": paths::now_secs()});
+    let (question, why) = if what == What::Hand { hand(&e["card"]) } else if leave { (format!("May it use {}?", e.str("tool").nonempty().unwrap_or("this")), clamp_chars(&words, 240)) } else { (clamp_chars(&words, crate::app_mcp::tools::ask::QUESTION_MOST), String::new()) };
+    let choices: Vec<Value> = if what == What::Hand { vec![json!({"label": DONE}), json!({"label": NOT_NOW})] } else if leave { vec![json!({"label": YES}), json!({"label": NO})] } else { e["choices"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|c| !c.trim().is_empty()).map(|c| json!({"label": clamp_chars(&crate::store_util::flat_ws(c), 80)})).take(4).collect() };
+    lock(&HUB).asked.insert(thread.into(), Asked { id: e.text("requestId").into(), what });
+    let card = json!({"card": format!("q{}", paths::random_hex(4)), "question": question, "why": why, "options": choices, "other": true, "plain": what != What::Question, "hand": what == What::Hand, "ask": {"id": e["requestId"], "what": e["requestType"]}, "state": "open", "asked": paths::now_secs()});
     if a.put_question(card).is_err() { a.put("text", json!({"text": if why.is_empty() { question } else { format!("{question}\n\n{why}") }})); }
+}
+/// The answer goes to the Bot. False when what was asked is not waiting any more: then the user's words are just a message.
+fn answer(b: &Bot, q: &Asked, text: &str) -> bool {
+    if q.what != What::Hand {
+        let mut v = answer_to(q, text);
+        v["threadId"] = json!(b.thread);
+        return ask("POST", &format!("/api/bots/{}/respond", b.id), Some(v)).is_ok_and(|r| r["outcome"] != "unavailable");
+    }
+    desk::hands_off(&b.id);
+    let (done, note) = hand_done(text);
+    let mut v = json!({"threadId": b.thread});
+    if !note.is_empty() { v["note"] = json!(note); }
+    ask("POST", &format!("/api/bots/{}/sign-in-cards/{}/{}", b.id, q.id, if done { "done" } else { "cancel" }), Some(v)).is_ok()
+}
+/// Whether the user did what the Bot asked of them, and what they said with it.
+fn hand_done(text: &str) -> (bool, &str) {
+    let said = text.trim();
+    let Some(given) = said.strip_prefix("Answer: ") else { return (false, said) };
+    let (first, more) = given.split_once("\n\n").unwrap_or((given, ""));
+    if first == DONE { (true, more) } else { (false, if first == NOT_NOW { more } else { given }) }
+}
+/// What a chat was asked before fridae started again: the card still has it.
+fn asked_before(chat: &str) -> Option<Asked> {
+    let q = agents::get(chat)?.last_question()?;
+    let id = q["ask"].str("id").nonempty().filter(|i| i.is_plain("-_"))?;
+    Some(Asked { id: id.into(), what: What::of(q["ask"].text("what")) })
 }
 /// What the user said, as the answer to what was asked.
 fn answer_to(q: &Asked, text: &str) -> Value {
@@ -229,7 +282,7 @@ fn answer_to(q: &Asked, text: &str) -> Value {
     let given = said.strip_prefix("Answer: ").unwrap_or(said);
     let put_off = said.starts_with("Not right now: ");
     let (first, more) = given.split_once("\n\n").unwrap_or((given, ""));
-    if !q.leave { return json!({"requestId": q.id, "behavior": "answer", "message": if put_off { "Not right now. Go on as you think best." } else { given }}); }
+    if q.what == What::Question { return json!({"requestId": q.id, "behavior": "answer", "message": if put_off { "Not right now. Go on as you think best." } else { given }}); }
     if first == YES { return json!({"requestId": q.id, "behavior": "allow"}); }
     // (whatever else it is, it is no yes)
     let why = if first == NO { more } else if put_off { "" } else { given };
@@ -275,10 +328,12 @@ impl Drop for Seat { fn drop(&mut self) { lock(&HUB).open.remove(&self.0); } }
 pub fn turn(b: &Bot, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
     let (to, news) = mpsc::channel();
     // (before it goes out: the first word may be faster than the way back)
-    let asked = { let mut h = lock(&HUB); h.open.insert(b.thread.clone(), to); h.asked.remove(&b.thread) };
+    let (asked, first_time) = { let mut h = lock(&HUB); h.open.insert(b.thread.clone(), to); (h.asked.remove(&b.thread), h.known.insert(b.thread.clone())) };
+    let asked = asked.or_else(|| if first_time { asked_before(chat) } else { None });
     let _seat = Seat(b.thread.clone());
+    desk::knows(b);
     let button = pressed(chat, text);
-    let answered = button.is_none() && asked.is_some_and(|q| { let mut v = answer_to(&q, text); v["threadId"] = json!(b.thread); ask("POST", &format!("/api/bots/{}/respond", b.id), Some(v)).is_ok_and(|r| r["outcome"] != "unavailable") });
+    let answered = button.is_none() && asked.is_some_and(|q| answer(b, &q, text));
     // (it is at something else already: that ends first)
     let mut first = false;
     if !answered {
@@ -287,25 +342,41 @@ pub fn turn(b: &Bot, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut
         first = ask("POST", &format!("/api/bots/{}/messages", b.id), Some(m))?["queued"] == true;
     }
     let (mut said, mut ended): (Vec<String>, Option<Instant>) = (vec![], None);
+    // (when the last word came, and how often it was seen doing nothing since)
+    let (mut heard, mut idle) = (Instant::now(), 0);
+    let mut card = None;
+    let wait_for = |card: &mut Option<Value>| if let Some(e) = card.take() && let Some(a) = agents::get(chat) { put(&a, &b.thread, &e); };
     loop {
         if over() {
             if !agents::shutting() { let _ = ask("POST", &format!("/api/bots/{}/interrupt", b.id), Some(json!({"threadId": b.thread}))); }
             return Ok(Came::Stopped);
         }
-        if ended.is_some_and(|t| t.elapsed() > millis(1500)) { return Ok(Came::Told(said.join("\n\n"))); }
+        if ended.is_some_and(|t| t.elapsed() > millis(1500)) { wait_for(&mut card); return Ok(Came::Told(said.join("\n\n"))); }
         let e = match news.recv_timeout(millis(200)) {
             Ok(News::Event(e)) => e,
             Ok(News::Widget(w)) => { said.push(w.text("text").into()); hear(Heard::Said(w)); continue }
             Ok(News::Cut) => { if !at_work(b)? { return if said.is_empty() { Err("The Bot's answer got lost on the way. Ask it again.".into()) } else { Ok(Came::Told(said.join("\n\n"))) }; } continue }
-            Err(_) => continue,
+            // a turn that never got going says nothing at all
+            Err(_) => {
+                if ended.is_some() || heard.elapsed() < secs(4) { continue; }
+                heard = Instant::now();
+                idle = if at_work(b)? { 0 } else { idle + 1 };
+                if idle < 2 { continue; }
+                wait_for(&mut card);
+                return if said.is_empty() { Err(trouble(b)) } else { Ok(Came::Told(said.join("\n\n"))) };
+            }
         };
+        (heard, idle) = (Instant::now(), 0);
         match e.text("type") {
             "turn.started" => ended = None,
             "turn.completed" if e["ok"] == true && first => { first = false; ended = Some(Instant::now()); }
             "turn.completed" => {
                 if e["ok"] != true && e["stopReason"] != "interrupted" { return Err(trouble(b)); }
+                wait_for(&mut card);
                 return Ok(Came::Told(said.join("\n\n")));
             }
+            // (the Bot has a last word to say with this one)
+            "request.opened" if e["requestType"] == "hand" => card = Some(e),
             "request.opened" => {
                 if let Some(a) = agents::get(chat) { put(&a, &b.thread, &e); }
                 return Ok(Came::Told(said.join("\n\n")));
@@ -321,9 +392,17 @@ fn at_work(b: &Bot) -> Result<bool> {
 }
 /// Why a turn did not end well, in the engine's own words: they are in the conversation there.
 fn trouble(b: &Bot) -> String {
-    const PLAIN: &str = "The Bot stopped before it was done. Ask it again.";
-    let Ok(v) = ask("GET", &format!("/api/threads/{}/messages", b.thread), None) else { return PLAIN.into() };
-    v["messages"].as_array().into_iter().flatten().rev().take_while(|m| m["role"] != "user").find(|m| matches!(m.text("kind"), "error" | "notice")).map(|m| m.str("text").nonempty().or_else(|| m["error"].str("message").nonempty()).unwrap_or(PLAIN).to_string()).map_or_else(|| PLAIN.into(), |t| clamp_chars(&t, 500))
+    let said = ask("GET", &format!("/api/threads/{}/messages", b.thread), None).ok().and_then(|v| why_in(v["messages"].as_array()?));
+    said.unwrap_or_else(|| "The Bot stopped before it was done. Ask it again.".into())
+}
+fn why_in(messages: &[Value]) -> Option<String> {
+    let why = |m: &Value| match m.text("kind") {
+        "error" | "notice" => m.str("text").nonempty().or_else(|| m["error"].str("message").nonempty()).map(str::to_string),
+        // (what went wrong before the Bot's first word is written as a step of its)
+        "activity" => [m.text("text"), m["tool"].text("name")].iter().find_map(|t| t.strip_prefix("error: ")).map(|t| if t.contains("Local VM") { "The Bot's computer isn't ready. It may be getting an update, which takes a minute or two. Ask it again then.".into() } else { t.to_string() }),
+        _ => None,
+    };
+    messages.iter().rev().take_while(|m| m["role"] != "user").find_map(why).map(|t| clamp_chars(&t, 500))
 }
 
 /// An event in the words of fridae's own AIs, so a Bot's turn looks like any other.

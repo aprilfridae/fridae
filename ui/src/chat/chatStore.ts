@@ -690,7 +690,7 @@ export function event(p: any, e: any): string | void {
     }
     case "question": {
       p.questions ||= {};
-      const was = p.questions[e.card], more = { qid: e.card, question: e.question || "", why: e.why || "", options: Array.isArray(e.options) ? e.options : [], other: e.other !== false, state: e.state || "open", answer: e.answer || "", by: e.by || "", inChat: !!e.in_chat };
+      const was = p.questions[e.card], more = { qid: e.card, question: e.question || "", why: e.why || "", options: Array.isArray(e.options) ? e.options : [], other: e.other !== false, plain: !!e.plain, hand: !!e.hand, state: e.state || "open", answer: e.answer || "", by: e.by || "", inChat: !!e.in_chat };
       if (was?.row) { Object.assign(was, more); partChanged(was.row, was); }
       else { const pt = add(p, part("question", more)); pt.row = p.turn; p.questions[e.card] = pt; }
       retouchCards(p); break;

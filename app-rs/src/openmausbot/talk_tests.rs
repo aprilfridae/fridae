@@ -25,7 +25,7 @@ fn a_bot_runs_on_what_was_picked_and_is_told_only_when_that_changed() {
 
 #[test]
 fn only_a_plain_yes_allows_something() {
-    let ask = |leave| Asked { id: "r1".into(), leave };
+    let ask = |leave| Asked { id: "r1".into(), what: if leave { What::Leave } else { What::Question } };
     assert_eq!(answer_to(&ask(false), "Answer: Green"), json!({"requestId": "r1", "behavior": "answer", "message": "Green"}));
     assert_eq!(answer_to(&ask(false), "neither, use red"), json!({"requestId": "r1", "behavior": "answer", "message": "neither, use red"}));
     assert!(answer_to(&ask(false), "Not right now: Blue or green?").text("message").starts_with("Not right now."));
@@ -75,4 +75,33 @@ fn a_press_goes_with_its_own_message_and_no_other() {
     assert_eq!(pressed(&chat, "Book\nDay: Tue\n\n[a note of fridae's]").unwrap()["ref"], "n9");
     assert!(pressed(&chat, "Book\nDay: Tue").is_none(), "once");
     assert!(press(&json!({"action": "press", "chat": chat, "text": "x"}))["ok"] != true);
+}
+#[test]
+fn what_a_person_does_on_the_bots_screen_is_done_only_when_they_say_so() {
+    let card = |more: Value| { let mut m = json!({"role": "bot", "signIn": {"site": "example.com", "url": "https://example.com/", "place": "computer"}}); for (k, v) in more.as_object().unwrap() { m["signIn"][k] = v.clone(); } m };
+    assert!(hand_needed(&card(json!({}))));
+    for over in ["done", "cancelled", "superseded", "expired", "stopped"] { assert!(!hand_needed(&card(json!({(over): true}))), "{over}"); }
+    assert!(!hand_needed(&json!({"role": "bot", "text": "hi"})) && !hand_needed(&json!({"role": "user", "signIn": {"site": "x"}})));
+    assert!(hand(&json!({"site": "example.com", "reason": "To read the orders."})).0.contains("example.com"));
+    assert_eq!(hand(&json!({"site": "", "instruction": "Solve the captcha"})).0, "Solve the captcha");
+    assert_eq!(hand_done("Answer: Done"), (true, ""));
+    assert_eq!(hand_done("Answer: Done\n\nthe code was sent to my phone"), (true, "the code was sent to my phone"));
+    assert_eq!(hand_done("Answer: Not now"), (false, ""));
+    // (only the button says that it is done)
+    for no in ["Done", "I am not done", "Answer: Donebtful", "Not right now: Sign in to example.com for me?"] { assert!(!hand_done(no).0, "{no}"); }
+}
+#[test]
+fn a_turn_that_never_began_says_why() {
+    let m = |role: &str, kind: &str, more: Value| { let mut m = json!({"role": role, "kind": kind}); for (k, v) in more.as_object().unwrap() { m[k] = v.clone(); } m };
+    let old = m("bot", "error", json!({"text": "from before"}));
+    let you = m("user", "text", json!({"text": "hi"}));
+    assert_eq!(why_in(&[old.clone(), you.clone()]), None, "only what came after the user's words counts");
+    assert_eq!(why_in(&[old.clone(), you.clone(), m("bot", "error", json!({"text": "No credit left"}))]).unwrap(), "No credit left");
+    assert_eq!(why_in(&[you.clone(), m("bot", "activity", json!({"tool": {"name": "error: The model is gone."}}))]).unwrap(), "The model is gone.");
+    let vm = why_in(&[you, m("bot", "activity", json!({"tool": {"name": "error: The existing Local VM uses an older desktop; recreate it (Settings → Desktops & browser)."}}))]).unwrap();
+    assert!(vm.contains("computer") && !vm.contains("Settings"), "{vm}");
+}
+#[test]
+fn what_was_asked_is_known_by_its_card_too() {
+    for (kind, what) in [("question", What::Question), ("hand", What::Hand), ("command", What::Leave), ("", What::Leave)] { assert_eq!(What::of(kind), what); }
 }

@@ -5492,6 +5492,9 @@ impl Agent {
         Ok(())
     }
 
+    /// The last thing that was asked here, answered or not.
+    pub fn last_question(&self) -> Option<Value> { self.lock().log.signs().rev().find(|e| e["kind"] == "question").cloned() }
+
     pub fn question(&self, id: &str) -> Option<Value> {
         self.lock().log.signs().rev().find(|e| e["kind"] == "question" && e["card"] == id).cloned()
     }
