@@ -2477,6 +2477,10 @@ const CUT_OFF: &str = "Fridae was closed before this turn was finished.";
 /// What is saved with a chat beside its own columns.
 fn saved_extra(st: &State) -> String {
     let mut extra = serde_json::Map::new();
+    // Manager follow-ups use last_ask, even after a restart. Keep the pick separate from the pinned model.
+    if st.last_ask.model.is_some() || st.last_ask.effort.is_some() {
+        extra.insert("last_pick".into(), json!({"model": st.last_ask.model, "effort": st.last_ask.effort}));
+    }
     if let Some(m) = &st.workspace_method {
         extra.insert("workspace_method".into(), json!(m));
     }
@@ -5904,7 +5908,7 @@ impl Agent {
             "gemini" => asked.filter(|m| antigravity::knows(m)).owned().or_else(antigravity::default_model),
             "cursor" => cursor::pick_model(asked),
             "opencode" => opencode::pick_model(asked),
-            _ => asked.filter(|m| codex::models().iter().any(|(id, _)| id == m)).owned().or_else(codex::default_model),
+            _ => codex::pick_model(asked),
         };
         let model_note = if compacting {
             None
@@ -6133,14 +6137,15 @@ impl Agent {
             st.reported_model = None;
         }
         let model = model_owned.as_deref();
-        let effort_owned = normalize_effort(&self.ai(), model, ask.effort.as_deref());
+        let kind = self.ai();
+        let effort_owned = normalize_effort(&kind, model, ask.effort.as_deref());
         let effort = effort_owned.as_deref();
         let infos: Vec<attach::Info> = attachments.iter().take(MAX_ATTACH).map(|n| paths::base_name(n)).filter_map(|n| attach::info(&n)).collect();
         if !resend && !ask.shown {
             self.put(
                 "user",
                 json!({
-                    "text": text, "selftest": selftest, "model": model, "gemini": gemini, "autopilot": true, "auto": silent, "app": ask.wake || ask.app, "typed": ask.typed,
+                    "text": text, "selftest": selftest, "ai": kind, "model": model, "effort": effort, "gemini": gemini, "autopilot": true, "auto": silent, "app": ask.wake || ask.app, "typed": ask.typed,
                     "from": sender_for(ask).as_str(), "overnight": ask.overnight, "full": ask.full, "until": self.lock().overnight_until,
                     "fallback": null,
                     "model_note": model_note.as_ref().map(|l| l.text.as_str()), "model_swap": model_note.as_ref().map(|l| l.swap), "model_told": model_note.as_ref().map(|l| l.told.clone()),
@@ -6249,7 +6254,6 @@ impl Agent {
             if sent.model.is_none() { sent.model = model_owned.clone(); }
             self.lock().sent = Some((raw, text.clone(), sent));
         }
-        let kind = self.ai();
         if compacting.is_none() && let Some(project) = crate::bots::runs_chat(&self.id) {
             let pick = crate::openmausbot::talk::Pick { ai: kind, model: model_owned.clone(), effort: ask.effort.clone() };
             return self.bot_turn(project, text, pick);
@@ -9332,6 +9336,8 @@ pub fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<A
         st.parent = s_opt(&d, "parent");
         st.ai = Some(d.str("ai").unwrap_or("claude").to_string());
         st.model = s_opt(&d, "model");
+        st.last_ask.model = s_opt(&d["last_pick"], "model");
+        st.last_ask.effort = s_opt(&d["last_pick"], "effort");
         st.handover = s_opt(&d, "handover");
         st.handover_summary = Stored::read(&d["handover_summary"]);
         st.carry = CarryWaiting::read(&d["carry"]);

@@ -861,6 +861,12 @@ while IFS= read -r line; do
       printf '{"id":%s,"result":{"thread":{"id":"th-1"}}}\n' "$id"
       ;;
     *'"method":"turn/start"'*)
+      # Check the wire payload, including the next selection on a reused server.
+      case "$line" in *'"model":"gpt-6.3-astra"'*) ;; *) exit 1 ;; esac
+      case "$line" in
+        *'"turn 2"'*) case "$line" in *'"effort":"low"'*) ;; *) exit 2 ;; esac ;;
+        *) case "$line" in *'"effort":"ultra"'*) ;; *) exit 3 ;; esac ;;
+      esac
       id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
       printf '{"id":%s,"result":{"turn":{"id":"tu-1"}}}\n' "$id"
       printf '{"method":"turn/started","params":{"threadId":"th-1","turn":{"id":"tu-1","status":"inProgress"}}}\n'
@@ -898,7 +904,7 @@ done
         paths::own_group(&mut cmd);
         let live = Live::start_as(cmd, "k".into(), "chatgpt", stray).unwrap();
         live.set_in_turn(true);
-        let spec = Spec { workspace: PathBuf::from("/tmp"), model: Some("gpt-6.2-astra".into()), effort: Some("high".into()), codex_home: None, manager: false };
+        let mut spec = Spec { workspace: PathBuf::from("/tmp"), model: Some("gpt-6.3-astra".into()), effort: Some("ultra".into()), codex_home: None, manager: false };
 
         // Turn 1: steer accepted mid-turn
         let l1 = live.clone();
@@ -932,6 +938,7 @@ done
             false
         });
         let mut host2 = RecHost::default();
+        spec.effort = Some("low".into());
         let end2 = turn(&live, &spec, Some("th-1"), "turn 2", None, &[], &mut host2);
         assert!(steer_thread2.join().unwrap());
         assert!(!end2.ended);
