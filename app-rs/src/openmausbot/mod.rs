@@ -68,12 +68,36 @@ fn clean(cmd: &mut Command) {
         "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"];
     cmd.env_clear().envs(env::vars_os().filter(|(k, _)| k.to_str().is_some_and(|k| KEEP.contains(&k.to_ascii_uppercase().as_str()) || k.starts_with("LC_"))));
     // its bots run on the AIs the user has: their programs are found where fridae finds them
-    let mut path: Vec<PathBuf> = found().and_then(|(node, _)| node.parent().map(Path::to_path_buf)).into_iter().collect();
+    let mut path: Vec<PathBuf> = opencode().into_iter().collect();
+    path.extend(found().and_then(|(node, _)| node.parent().map(Path::to_path_buf)));
     path.extend(["claude", "codex", "opencode"].iter().filter_map(|n| paths::which(n)?.parent().map(Path::to_path_buf)));
     path.extend(env::var_os("PATH").iter().flat_map(env::split_paths));
     let mut seen = HashSet::new();
     path.retain(|p| seen.insert(p.clone()));
     if let Ok(p) = env::join_paths(path) { cmd.env("PATH", p); }
+}
+
+/// The folder with an `opencode` that is signed in as fridae's is: fridae keeps that sign-in in a place of its own, and the one the
+/// engine would find knows nothing of it.
+#[cfg(unix)]
+fn opencode() -> Option<PathBuf> {
+    let (real, at) = (paths::which("opencode")?, dir().join("bin"));
+    let mut env = Command::new(&real);
+    crate::opencode::profile_env(&mut env, &crate::opencode::store());
+    fs::create_dir_all(&at).ok()?;
+    let file = at.join("opencode");
+    paths::write_atomic_file(&file, wrapper(&real, &env).as_bytes(), true).ok()?;
+    paths::set_mode(&file, 0o700);
+    Some(at)
+}
+#[cfg(not(unix))]
+fn opencode() -> Option<PathBuf> { None }
+/// Only where its data is goes into it: never a key, and not fridae's settings for it either, which allow no tools but fridae's.
+#[cfg(unix)]
+fn wrapper(real: &Path, env: &Command) -> String {
+    let quoted = |t: &str| format!("'{}'", t.replace('\'', "'\\''"));
+    let set = env.get_envs().filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?))).filter(|(k, _)| k.starts_with("XDG_")).map(|(k, v)| format!("export {k}={}\n", quoted(v))).collect::<String>();
+    format!("#!/bin/sh\n{set}exec {} \"$@\"\n", quoted(&real.to_string_lossy()))
 }
 
 /// A program of ours to its end. Its last words, when it did not go well.

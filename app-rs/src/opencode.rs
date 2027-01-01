@@ -64,7 +64,7 @@ pub const PICK_SIGNED_KEY: &str = "opencode_model_signed_in";
 
 // ------------------------------------------------------------------ folders
 
-fn store() -> PathBuf {
+pub fn store() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("opencode-store");
     #[allow(unreachable_code)]

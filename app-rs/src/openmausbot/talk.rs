@@ -161,7 +161,12 @@ pub fn use_model(b: &Bot, p: &Pick) -> Result {
     // (one that is at work keeps what it runs on until it is done: the message waits for that, and the next one changes it)
     if row["busy"] == true { return Ok(()); }
     let now = row["modelSelection"].clone();
-    let Some(to) = selection(&ask("GET", "/api/instances", None)?, &now, p)? else { return Ok(()) };
+    let to = selection(&ask("GET", "/api/instances", None)?, &now, p).or_else(|_| {
+        // (its list may be from before a sign-in, so it is made anew once)
+        for n in names(&p.ai) { let _ = ask("POST", &format!("/api/instances/{n}/refresh-models"), None); }
+        selection(&ask("GET", "/api/instances", None)?, &now, p)
+    })?;
+    let Some(to) = to else { return Ok(()) };
     ask("PATCH", &format!("/api/bots/{}", b.id), Some(json!({"modelSelection": to}))).map(|_| ())
 }
 
