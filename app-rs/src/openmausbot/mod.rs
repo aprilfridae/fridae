@@ -2,8 +2,8 @@
 //! this machine only, and nobody sees it: a project's Bot is one of its bots, the user talks to it in fridae (`talk.rs`), and its
 //! Chief of Staff is the one above them all.
 //!
-//! The server package brings it along. Where it does not, it is fetched once, by itself: Node.js, checked against the sums below,
-//! and one version of the program. That version is fixed. Fridae speaks to it over the interface of its own app, which changes from
+//! The server fetches it once, by itself, when it first starts (it is as large as fridae many times over, so the package does not
+//! carry it): Node.js, checked against the sums below, and one version of the program. That version is fixed. Fridae speaks to it over the interface of its own app, which changes from
 //! one week to the next, so a newer one comes with a fridae that was tried with it.
 use crate::bots::shelf;
 use crate::prelude::*;
@@ -35,10 +35,8 @@ fn system() -> Option<&'static str> { match (env::consts::OS, env::consts::ARCH)
 /// Node and npm's own program, in the folder Node came in.
 fn node_in(base: &Path) -> (PathBuf, PathBuf) { let b = base.join("node").join(NODE).join(format!("node-v{NODE}-{}", system().unwrap_or_default())); (b.join("bin/node"), b.join("lib/node_modules/npm/bin/npm-cli.js")) }
 fn cli_in(base: &Path) -> PathBuf { base.join("app").join(VERSION).join("node_modules").join(PACKAGE).join("cli.js") }
-/// Where it is, whole: in the package, or in the folder it was fetched to.
-fn found() -> Option<(PathBuf, PathBuf)> {
-    [PATHS.kit.join("openmausbot"), dir()].iter().map(|b| (node_in(b).0, cli_in(b))).find(|(node, cli)| node.is_file() && cli.is_file())
-}
+/// Where it is, once it is there whole.
+fn found() -> Option<(PathBuf, PathBuf)> { Some((node_in(&dir()).0, cli_in(&dir()))).filter(|(node, cli)| node.is_file() && cli.is_file()) }
 
 // ----------------------------------------------------------------------------------------------------- what goes on
 
