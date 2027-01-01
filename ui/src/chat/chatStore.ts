@@ -393,10 +393,21 @@ const STATUS_TICK_KINDS = new Set([
   "rollover", "woke", "account", "handed_back", "rewound", "error", "agent_new",
 ]);
 
+/** What the user sent with a message, as its row shows it. */
+function filesOf(p: any, e: any) {
+  // The host stores attachment IDs in original order, but labels only for non-images.
+  const images = new Set((Array.isArray(e.images) ? e.images : []).map((u: string) => u.split("/").pop()));
+  const spoken = new Set((Array.isArray(e.voice) ? e.voice : []).map((u: string) => u.split("/").pop()));
+  const downloads = (Array.isArray(e.att) ? e.att : []).filter((id: unknown) => typeof id === "string" && !images.has(id) && !spoken.has(id))
+    .map((id: string) => machinePath(machineOf(p.id), "/att/" + encodeURIComponent(id)));
+  const voice = [...spoken].map((id) => machinePath(machineOf(p.id), "/att/" + encodeURIComponent(id as string)));
+  return { downloads, images: e.images?.length ? e.images : null, files: e.files?.length ? e.files : null, voice: voice.length ? voice : null };
+}
+
 function handleUser(p: any, e: any, tl: Timeline): string | void {
   if (e.steered) {
     p.lastCompacted = false;
-    put(tl, mk("you", { text: e.text })); put(tl, mk("tag", { text: "Given to it at its next step" }));
+    put(tl, mk("you", { text: e.text, ...filesOf(p, e) })); put(tl, mk("tag", { text: "Given to it at its next step" }));
     settle(p); p.turn = null;
     // the step that is running may take long: what the AI does now stays in view, under the message
     if (p.busy) newTurn(p);
@@ -421,13 +432,7 @@ function handleUser(p: any, e: any, tl: Timeline): string | void {
       you = r; if ((r.text || "").trim() === (e.text || "").trim()) break;
     }
   }
-  // The host stores attachment IDs in original order, but labels only for non-images.
-  const images = new Set((Array.isArray(e.images) ? e.images : []).map((u: string) => u.split("/").pop()));
-  const spoken = new Set((Array.isArray(e.voice) ? e.voice : []).map((u: string) => u.split("/").pop()));
-  const downloads = (Array.isArray(e.att) ? e.att : []).filter((id: unknown) => typeof id === "string" && !images.has(id) && !spoken.has(id))
-    .map((id: string) => machinePath(machineOf(p.id), "/att/" + encodeURIComponent(id)));
-  const voice = [...spoken].map((id) => machinePath(machineOf(p.id), "/att/" + encodeURIComponent(id as string)));
-  const uFields = { downloads, p, n: p.userN - 1, typed: !e.app, text: e.text, images: e.images?.length ? e.images : null, files: e.files?.length ? e.files : null, voice: voice.length ? voice : null };
+  const uFields = { p, n: p.userN - 1, typed: !e.app, text: e.text, ...filesOf(p, e) };
   if (you) { Object.assign(you, uFields, { optimistic: false }); touch(you); }
   else you = put(tl, mk("you", uFields));
   p.lastYou = you;

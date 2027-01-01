@@ -1202,6 +1202,25 @@ fn a_chat_sends_its_projects_own_bot_into_the_web() {
 }
 
 #[test]
+fn a_message_to_a_bot_does_not_wait_for_the_picture_of_the_files() {
+    let _s = serial();
+    let r = Rig::new("engine-no-wait");
+    change(|all| all.services.push(Service { id: ENGINE.into(), kind: ENGINE.into(), name: "x".into(), ..Default::default() }));
+    manager::give_for_test(&r.project, ENGINE);
+    assert!(on_engine(&r.chat) && !on_engine("c-nobody"));
+    let a = agents::get(&r.chat).unwrap();
+    crate::orchestrator::EFFECTS.enqueue_capture(&r.chat, || thread::sleep(secs(3)));
+    let t = Instant::now();
+    a.send("how is it going?", &agents::Ask::default());
+    let took = t.elapsed();
+    println!("sent after {took:?}, with 3s of pictures to take");
+    assert!(took < millis(1500), "{took:?}");
+    assert!(a.log_snapshot().iter().any(|e| e["kind"] == "user" && e["text"] == "how is it going?"));
+    crate::orchestrator::EFFECTS.await_pending(&r.chat);
+    change(|all| all.services.retain(|s| s.kind != ENGINE));
+}
+
+#[test]
 fn what_a_bot_does_is_said_in_any_language() {
     for (said, want) in [("is opening the page", "Opening the page"), ("is ", ""), ("", ""), ("\u{fc}berpr\u{fc}ft es", "\u{dc}berpr\u{fc}ft es"), ("\u{6b63}\u{5728}", "\u{6b63}\u{5728}"), ("\u{1f600} x", "\u{1f600} x")] { assert_eq!(grok::what_it_does(said), want); }
 }

@@ -352,6 +352,28 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
     Some(false)
 }
 
+fn attached(names: &[String]) -> Vec<attach::Info> { names.iter().take(MAX_ATTACH).map(|n| paths::base_name(n)).filter_map(|n| attach::info(&n)).collect() }
+/// A message's files, in the event that shows it.
+fn shown_with(event: &mut Value, infos: &[attach::Info]) {
+    let links = |kind: &str| infos.iter().filter(|i| i.kind == kind).map(|i| format!("/att/{}", i.name)).collect::<Vec<_>>();
+    event["images"] = json!(links("image"));
+    event["files"] = json!(infos.iter().filter(|i| i.kind != "image" && i.kind != "voice").map(|i| i.label.clone()).collect::<Vec<_>>());
+    event["voice"] = json!(links("voice"));
+    event["att"] = json!(infos.iter().map(|i| i.name.clone()).collect::<Vec<_>>());
+}
+/// What the AI is told of a message's files.
+fn with_files(infos: &[attach::Info]) -> String {
+    let (spoken, files): (Vec<_>, Vec<_>) = infos.iter().partition(|i| i.kind == "voice");
+    let mut said = String::new();
+    if !spoken.is_empty() { said += "\n\n[Spoken as a voice message: the text above is what was said, as transcribed.]"; }
+    if !files.is_empty() {
+        said += &format!("\n\n[The user attached {} file(s). Read each one with the Read tool before answering:\n", files.len());
+        said += &files.iter().map(|i| format!("- {}  ({})", i.read, i.note)).joined("\n");
+        said += "]";
+    }
+    said
+}
+
 fn queue_shown(st: &State) -> (Vec<Value>, bool) {
     (st.queue.iter().map(|(id, text, _)| json!({"qid": id, "text": text})).collect(), !(not_free(st) || st.compact_then.is_some()))
 }
@@ -925,8 +947,10 @@ struct State {
     last_ask: Ask,
     overnight_until: f64,
     halted: bool,
-    /// Messages steered into the kept Claude process that it has not read yet: (message id, text, options).
+    /// Messages steered into the kept Claude process, or into a Bot's turn, that it has not read yet: (message id, text, options).
     unread_steers: Vec<(String, String, Ask)>,
+    /// The turn that runs is a Bot's that hears what the user says meanwhile (`try_steer_bot`).
+    bot_takes: bool,
     claim: u64,
     overnight_fails: u32,
     overnight_done: u32,
@@ -2658,6 +2682,20 @@ fn try_steer_claude_live(st: &mut State, steered: &str, text: &str, ask: &Ask) -
         st.unread_steers.push((id, text.to_string(), ask.clone()));
     }
     true
+}
+
+/// Leaves a message for the Bot's turn that runs, which passes it on (`openmausbot::talk`), with its files. What the Bot has not got when
+/// that turn ends goes back to the queue (`finish_turn_state`), so it is never lost and never said twice.
+fn try_steer_bot(st: &mut State, text: &str, ask: &Ask) -> bool {
+    if !st.bot_takes || st.stopped || st.closed || st.phase != TurnPhase::Running || st.compact_turn.is_some() { return false; }
+    st.unread_steers.push((format!("fridae-{}", rc::random_hex(12)), text.to_string(), ask.clone()));
+    true
+}
+/// What the user wanted to steer in while the turn was only getting ready: it waited in the queue, and is heard now.
+fn steers_that_waited(st: &mut State) -> Vec<(String, Ask)> {
+    let (now, later) = mem::take(&mut st.queue).into_iter().partition(|(_, _, a)| a.steer == Some(true) && !a.interrupt && a.compact.is_none());
+    st.queue = later;
+    now.into_iter().filter(|(_, text, ask)| try_steer_bot(st, text, ask)).map(|(_, text, ask)| (text, ask)).collect()
 }
 
 fn try_steer_codex_live(st: &State, text: &str) -> bool {
@@ -5361,7 +5399,7 @@ impl Agent {
         let held = match outcome {
             Outcome::SteeredHook => {
                 on_accept();
-                self.put("user", json!({"text": text, "steered": true, "from": sender_for(ask).as_str()}));
+                self.put_steered(text, ask);
                 return Ok(None);
             }
             Outcome::Queued { stop_running } => {
@@ -5564,6 +5602,9 @@ impl Agent {
     }
 
     fn try_steer_running(&self, st: &mut State, text: &str, ask: &Ask, hook_ready: bool) -> bool {
+        if try_steer_bot(st, text, ask) {
+            return true;
+        }
         if !ask.attachments.is_empty() {
             return false;
         }
@@ -5586,6 +5627,20 @@ impl Agent {
             })
     }
 
+    /// The message, as the chat shows one that went to the turn that runs.
+    fn put_steered(&self, text: &str, ask: &Ask) {
+        let mut event = json!({"text": text, "steered": true, "from": sender_for(ask).as_str()});
+        if !ask.attachments.is_empty() { shown_with(&mut event, &attached(&ask.attachments)); }
+        self.put("user", event);
+    }
+    /// The next message that the Bot's turn is to pass on: its id, and the words as the Bot gets them.
+    pub(crate) fn next_steer(&self, but: &[String]) -> Option<(String, String)> {
+        let (id, text, ask) = self.lock().unread_steers.iter().find(|(id, _, _)| !but.contains(id)).cloned()?;
+        Some((id, text + &with_files(&attached(&ask.attachments))))
+    }
+    /// The Bot has it.
+    pub(crate) fn steer_told(&self, id: &str) { self.lock().unread_steers.retain(|(i, _, _)| i != id); }
+
     /// "Interrupt and send" on a queued message: the running turn is stopped and the message goes first.
     pub fn interrupt_now(self: &Arc<Self>, qid: &str) -> bool { self.send_queued(qid, true) }
     pub fn send_now(self: &Arc<Self>, qid: &str) -> bool { self.send_queued(qid, false) }
@@ -5594,7 +5649,7 @@ impl Agent {
         let hook = !interrupt && crate::steer::steerable_now(self);
         enum Now {
             Idle(String, Ask),
-            Steered(String, #[allow(dead_code)] bool, Sender),
+            Steered(String, Ask),
             First(bool),
         }
         let now = {
@@ -5604,7 +5659,7 @@ impl Agent {
             if !not_free(&st) {
                 Now::Idle(text, ask)
             } else if !interrupt && self.try_steer_running(&mut st, &text, &ask, hook) {
-                Now::Steered(text, st.queue.is_empty(), sender_for(&ask))
+                Now::Steered(text, ask)
             } else {
                 if st.compact_then.as_deref() == Some(id.as_str()) {
                     st.compact_then = None;
@@ -5620,10 +5675,10 @@ impl Agent {
                 self.save();
                 self.ask(&text, &ask);
             }
-            Now::Steered(text, _, from) => {
+            Now::Steered(text, ask) => {
                 self.show_queue();
                 self.save();
-                self.put("user", json!({"text": text, "steered": true, "from": from.as_str()}));
+                self.put_steered(&text, &ask);
             }
             Now::First(stop) => {
                 self.show_queue();
@@ -6022,7 +6077,9 @@ impl Agent {
 
     fn send_claimed(self: &Arc<Self>, text: &str, ask: &Ask, claimed: bool) {
         let _claim = claimed.then(|| Sending::new(self));
-        crate::orchestrator::EFFECTS.await_pending(&self.id);
+        // (a picture of the files takes long in a large project, and a Bot is talked to: its pictures take their turn behind the talk)
+        let bot = crate::bots::on_engine(&self.id);
+        if !bot { crate::orchestrator::EFFECTS.await_pending(&self.id); }
         #[cfg(test)]
         self.accounts_here();
         let compacting = ask.compact.clone();
@@ -6135,21 +6192,16 @@ impl Agent {
         let model = model_owned.as_deref();
         let effort_owned = normalize_effort(&self.ai(), model, ask.effort.as_deref());
         let effort = effort_owned.as_deref();
-        let infos: Vec<attach::Info> = attachments.iter().take(MAX_ATTACH).map(|n| paths::base_name(n)).filter_map(|n| attach::info(&n)).collect();
+        let infos = attached(attachments);
         if !resend && !ask.shown {
-            self.put(
-                "user",
-                json!({
+            let mut event = json!({
                     "text": text, "selftest": selftest, "model": model, "gemini": gemini, "autopilot": true, "auto": silent, "app": ask.wake || ask.app, "typed": ask.typed,
                     "from": sender_for(ask).as_str(), "overnight": ask.overnight, "full": ask.full, "until": self.lock().overnight_until,
                     "fallback": null,
                     "model_note": model_note.as_ref().map(|l| l.text.as_str()), "model_swap": model_note.as_ref().map(|l| l.swap), "model_told": model_note.as_ref().map(|l| l.told.clone()),
-                    "images": infos.iter().filter(|i| i.kind == "image").map(|i| format!("/att/{}", i.name)).collect::<Vec<_>>(),
-                    "files": infos.iter().filter(|i| i.kind != "image" && i.kind != "voice").map(|i| i.label.clone()).collect::<Vec<_>>(),
-                    "voice": infos.iter().filter(|i| i.kind == "voice").map(|i| format!("/att/{}", i.name)).collect::<Vec<_>>(),
-                    "att": infos.iter().map(|i| i.name.clone()).collect::<Vec<_>>(),
-                }),
-            );
+                });
+            shown_with(&mut event, &infos);
+            self.put("user", event);
             if fresh && !silent {
                 let att_labels: Vec<String> = infos.iter().map(|i| i.label.clone()).collect();
                 crate::chat_title::on_first_message(self, &raw, &att_labels);
@@ -6165,15 +6217,7 @@ impl Agent {
         }
         let mut text = resent.as_ref().map(|(_, body)| body.clone()).unwrap_or_else(|| text.to_string());
         if fresh { crate::manager::workspace_ready(&self.id); }
-        let (spoken, infos): (Vec<_>, Vec<_>) = infos.iter().partition(|i| i.kind == "voice");
-        if !spoken.is_empty() && !resend {
-            text += "\n\n[Spoken as a voice message: the text above is what was said, as transcribed.]";
-        }
-        if !infos.is_empty() && !resend {
-            text += &format!("\n\n[The user attached {} file(s). Read each one with the Read tool before answering:\n", infos.len());
-            text += &infos.iter().map(|i| format!("- {}  ({})", i.read, i.note)).joined("\n");
-            text += "]";
-        }
+        if !resend { text += &with_files(&infos); }
         match kickoff.filter(|_| !resend) {
             Some("new") => text += KICKOFF_NEW,
             Some("existing") => text += KICKOFF_EXISTING,
@@ -6217,8 +6261,9 @@ impl Agent {
             text += &format!("\n\n[{}]", notes.join("\n"));
         }
         if fresh {
-            let n = crate::turns::next_turn(self.lock().log.signs());
-            crate::turns::begin_async(&self.id, self.work_folder().as_deref(), n);
+            let (me, folder) = (self.clone(), self.work_folder());
+            let n = move || crate::turns::next_turn(me.lock().log.signs());
+            if bot { crate::turns::begin_in_turn(&self.id, folder, n); } else { crate::turns::begin_async(&self.id, folder.as_deref(), n()); }
         }
         if let Some(why) = &compacting {
             let row = {
@@ -7535,6 +7580,7 @@ impl Agent {
             for (_, text, ask) in unread.into_iter().rev() {
                 st.queue.insert(0, (paths::random_hex(1)[..8].to_string(), text, Ask { shown: true, ..ask }));
             }
+            st.bot_takes = false;
             st.phase = phase;
             st.pid = None;
             st.proc_ = None;
@@ -8013,9 +8059,20 @@ impl Agent {
     fn bot_turn(self: &Arc<Self>, seat: String, text: String, pick: crate::openmausbot::talk::Pick) {
         use crate::bots::Came;
         if self.stop_requested() { return self.stopped_before_start(); }
-        start_running(&mut self.lock(), None, None);
+        let waited = {
+            let hears = crate::bots::on_engine(&self.id);
+            let mut st = self.lock();
+            start_running(&mut st, None, None);
+            st.bot_takes = hears;
+            if hears { steers_that_waited(&mut st) } else { Vec::new() }
+        };
         let (me, kind, name) = (self.clone(), self.ai(), crate::bots::name_in(&self.id));
         self.put("model", json!({"name": name, "reported": true}));
+        if !waited.is_empty() {
+            self.show_queue();
+            self.save();
+            for (text, ask) in &waited { self.put_steered(text, ask); }
+        }
         thread::spawn(move || {
             let mut t = TurnEnd { result_said: true, ..Default::default() };
             // (a Bot that is spoken to directly says things one by one: each is shown when it comes)
@@ -8362,7 +8419,7 @@ impl Agent {
             row.state = if stopped { "stopped" } else if failure.is_some() { "failed" } else { "done" };
             self.show_row(&row, None, failure.as_deref().filter(|_| row.state == "failed"));
         }
-        if crate::turns::has_pending(&self.id) {
+        if crate::turns::has_pending(&self.id) || crate::bots::on_engine(&self.id) {
             let me = self.clone();
             crate::orchestrator::EFFECTS.enqueue_capture(&self.id, move || {
                 if let Some(changes) = crate::turns::end(&me.id) {
@@ -8564,6 +8621,13 @@ impl Agent {
 
     #[cfg(test)]
     pub fn set_parent_for_test(&self, parent: Option<&str>) { self.lock().parent = parent.map(str::to_string); }
+    /// A Bot's turn that hears what is said meanwhile, as `bot_turn` begins one; and its end.
+    #[cfg(test)]
+    pub(crate) fn bot_turn_for_test(&self) { let mut st = self.lock(); start_running(&mut st, None, None); st.bot_takes = true; }
+    #[cfg(test)]
+    pub(crate) fn end_for_test(&self) -> Vec<(String, Ask)> { self.turn_over(); self.lock().queue.iter().map(|(_, t, a)| (t.clone(), a.clone())).collect() }
+    #[cfg(test)]
+    pub(crate) fn stopped_for_test(&self) -> bool { self.lock().stopped }
     /// Marks this chat as a mirror-only Gemini helper (refuses messages), for tests.
     #[cfg(test)]
     pub fn mirror_only_for_test(&self) {
