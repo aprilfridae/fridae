@@ -123,7 +123,10 @@ impl Live {
 
     /// Steers a running Claude turn over stdin (`priority: "next"` preserves in-flight tools).
     pub fn steer(&self, uuid: &str, text: &str) -> io::Result<()> {
-        self.send_user(uuid, text, Some("next"))
+        // Only annotate the wire message. Keep the original for display and
+        // for recovery if this turn finishes without consuming the steer.
+        let prompt = format!("[Fridae] If this message asks a question, answer it now in a short, visible reply before your next tool call. Use ordinary assistant text. Then continue the work as directed.\n\n{text}");
+        self.send_user(uuid, &prompt, Some("next"))
     }
 
     /// Switches model live on a warm Claude CLI without respawning.
@@ -166,6 +169,24 @@ mod tests {
         assert_eq!(a.len(), 36);
         assert_eq!(a.matches('-').count(), 4);
         assert_ne!(a, b);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_steer_asks_for_a_public_answer_on_the_wire() {
+        let mut cmd = Command::new("/bin/cat");
+        paths::own_group(&mut cmd);
+        let live = Live::start(cmd, "fixture".into()).unwrap();
+        live.say("start", "Build it").unwrap();
+        live.steer("followup", "How far along?").unwrap();
+        let read = || serde_json::from_slice::<Value>(&live.lines().recv_timeout(secs(5)).unwrap().unwrap()).unwrap();
+        let (first, steer) = (read(), read());
+        live.close();
+        assert_eq!(first["message"]["content"][0]["text"], "Build it");
+        assert_eq!(steer["uuid"], "followup");
+        assert_eq!(steer["priority"], "next");
+        let text = steer["message"]["content"][0].text("text");
+        assert!(text.contains("before your next tool call") && text.ends_with("How far along?"));
     }
 
     #[cfg(unix)]

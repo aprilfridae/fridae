@@ -742,10 +742,12 @@ stdin, with an id of the app's own. The old way, a process per turn with `--resu
   keeps it in `State::unread_steers`. What was not read when the turn ends (Stop, an interrupt, or a message that
   came during the last answer) goes first in the chat's queue, and that process is closed: it would answer the
   message by itself in a turn nobody follows. A CLI that sends no such marks is taken to have read it.
-- **Notes to the user between steps** come as `thinking` blocks from newer Claude models, not as text. With summaries on
-  (`showThinkingSummaries`) nothing marks them, but reasoning comes first in a response and a note is a second such block
-  right after it (`Notes` in `agents/mod.rs`): that one is put in the chat as `text`. It is not streamed, being a
-  sentence or two. A note alone, with no reasoning before it, looks like reasoning and is kept as that.
+- **Replies between tools.** The live steer asks for a brief ordinary reply before more tools. The original message
+  stays in the chat and unread queue. Claude Code can also send a [public progress update](https://platform.claude.com/docs/en/build-with-claude/thinking/progress-updates).
+  With `showThinkingSummaries: false`, supporting CLIs request `display: updates`. Only a top-level assistant event
+  explicitly marked `thinking_display: "updates"` can publish its nonempty thinking block as chat text. Take the
+  whole block once, before the tool, and save it immediately. Ignore thinking deltas, unmarked blocks and summaries
+  even in pairs. Ordinary text streams on older CLIs too.
 - **A resumed conversation can answer something else first.** When background commands ended with the last process (the
   app was closed), the CLI begins with a turn of its own about them: an empty `result` whose `origin.kind` is
   `task-notification`, after our message is `queued` and before it is `started`. It is not the answer to our message
