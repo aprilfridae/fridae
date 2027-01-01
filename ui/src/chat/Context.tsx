@@ -1,7 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
 import { H } from "./host";
-import { api } from "../api";
-import { poke } from "./chatStore";
 import { cacheState, cannotCompact, compactNow, ctxOf, idleDue, meterOf, tokens, wakeAtExpiry } from "./compact";
 import { stroke } from "../ui/icons";
 
@@ -9,40 +7,14 @@ export const SHRINK = (
   stroke(16, 16, .8, "M8 1v5M5.5 3.5 8 6l2.5-2.5M2 8h12M8 15v-5m-2.5 2.5L8 10l2.5 2.5")
 );
 
-const used: Record<string, { at: number; asking: boolean; v: any }> = {};
-function chatUsage(id: string, fresh: number) {
-  const u = used[id];
-  if (id && (!u || (!u.asking && Date.now() - u.at > fresh))) {
-    used[id] = { at: u ? u.at : 0, asking: true, v: u ? u.v : null };
-    api("/api/chat-usage?chat=" + encodeURIComponent(id)).then(
-      (v) => { used[id] = { at: Date.now(), asking: false, v }; if (!u || JSON.stringify(u.v) !== JSON.stringify(v)) poke(); },
-      () => { used[id] = { at: Date.now(), asking: false, v: u ? u.v : null }; },
-    );
-  }
-  return used[id]?.v ?? null;
-}
-
-export function usageLine(u: any): string {
-  if (!u || !u.turns) return "";
-  const counted = u.turns - (u.unreported || 0), parts = [tokens(u.input) + " new", tokens(u.output) + " written"];
-  if (u.cache_read) parts.push(tokens(u.cache_read) + " read again from the cache");
-  const line = counted > 0 ? "This chat so far: " + tokens(u.total) + " tokens over " + counted + (counted === 1 ? " turn" : " turns") + " (" + parts.join(", ") + ")." : "This chat's AI has not reported its tokens.";
-  const cost = u.costed > 0
-    ? " About " + (Number(u.cost) > 0 && Number(u.cost) < 0.01 ? "<$0.01" : "$" + Number(u.cost).toFixed(2)) + " at API prices" + (u.costed < counted ? " for the turns that reported a cost." : ".")
-    : counted > 0 ? " Its AI does not report a cost." : "";
-  return line + cost;
-}
-
 function Meter({ p }: { p: any }) {
   const [now, setNow] = useState(() => Date.now() / 1000);
-  const c = ctxOf(p), id = p && !p.draft ? String(p.id || "") : "";
-  useEffect(() => { if (c && id) chatUsage(id, 30_000); }, [id, !!c]);
-  const all = usageLine(id ? used[id]?.v : null);
+  const c = ctxOf(p);
   if (!c) return null;
   const m = meterOf(c);
   const cache = cacheState(c, now);
-  const details = [m.tip, cache?.tip, all].filter(Boolean).join("\n\n");
-  const refresh = () => { setNow(Date.now() / 1000); chatUsage(id, 5_000); };
+  const details = [m.tip, cache?.tip].filter(Boolean).join("\n\n");
+  const refresh = () => setNow(Date.now() / 1000);
   return (
     <span class={"ctx-meter" + (m.tone ? " " + m.tone : "")} tabIndex={0} role="meter" aria-label={"Context: " + (m.pct !== null ? m.pct + "% used" : tokens(c.used) + " tokens used")}
       aria-valuemin={0} aria-valuemax={100} aria-valuenow={m.pct ?? undefined} title={details} aria-description={details}

@@ -1,6 +1,6 @@
 import { useState } from "preact/hooks";
 import { askManager, managers, type Manager } from "../manager/model";
-import { limitsOf, type Limits } from "../manager/jobCost";
+import { limitsOf, type Limits } from "../manager/requestLimits";
 
 export function RequestLimits() {
   const bots = Object.values(managers.use()).filter(m => m.on && !m.twin && m.limits);
