@@ -440,6 +440,14 @@ function handleText(p: any, e: any) {
   closeStreaming(p, "thinking");
   p.lastCompacted = false;
   const raw = String(e.text || "");
+  // a Bot's widget; it changes where it stands (`widget`, below)
+  if (e.widget?.root && e.widget.id) {
+    const pt = add(p, part("widget", { text: raw, widget: e.widget }));
+    pt.row = p.turn; (p.widgets ||= {})[e.widget.id] = pt;
+    calmSteps(p.turn);
+    p.now = "Writing";
+    return;
+  }
   if (e.grok && typeof e.grok === "object") {
     add(p, part("grok", { text: raw, card: e.grok }));
     calmSteps(p.turn);
@@ -674,6 +682,11 @@ export function event(p: any, e: any): string | void {
       const pt = p.asks?.[e.card];
       if (pt) { pt.said = e.outcome || "cancelled"; partChanged(pt.row, pt); delete p.asks[e.card]; if (p.last === "Needs you") p.last = pt.last; if (p.now === "Waiting for you") p.now = pt.now; }
       retouchCards(p); break;
+    }
+    case "widget": {
+      const pt = p.widgets?.[e.wid];
+      if (pt && e.root) { pt.widget = { id: e.wid, root: e.root, rev: e.rev || 0, settled: e.settled || null }; partChanged(pt.row, pt); }
+      break;
     }
     case "question": {
       p.questions ||= {};

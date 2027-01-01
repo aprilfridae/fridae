@@ -51,3 +51,28 @@ fn a_bot_is_known_by_its_main_conversation() {
     assert_eq!(bot_of(&json!({"id": "b-1", "threadId": "t-2", "mainThreadId": "t-1"})), Some(Bot { id: "b-1".into(), thread: "t-1".into() }));
     for bad in [json!({"id": "b/../x", "threadId": "t"}), json!({"id": "b"}), json!({"threadId": "t"})] { assert_eq!(bot_of(&bad), None); }
 }
+
+#[test]
+fn a_widget_goes_to_the_page_whole_and_its_change_names_it() {
+    let m = json!({"id": "m1", "role": "bot", "kind": "widget", "text": "Visitors: 120", "widget": {"v": 1, "root": {"type": "Card", "id": "n1"}, "rev": 2, "settled": {"ref": "n9", "label": "Book"}}});
+    let w = widget("t-1", &m).unwrap();
+    assert_eq!((w["text"].as_str(), &w["widget"]["id"], &w["widget"]["root"]["id"], &w["widget"]["rev"]), (Some("Visitors: 120"), &json!("m1"), &json!("n1"), &json!(2)));
+    let c = changed(&w["widget"]);
+    assert!(c["wid"] == "m1" && c["settled"]["label"] == "Book" && c["id"].is_null(), "an event's own id is another");
+    // the user's own message, another version, and no widget at all
+    for other in [json!({"role": "user"}), json!({"widget": {"v": 2, "root": {"type": "Card"}}}), json!({"widget": null})] {
+        let mut m = m.clone();
+        for (k, v) in other.as_object().unwrap() { m[k] = v.clone(); }
+        assert!(widget("t-1", &m).is_none(), "{other}");
+    }
+}
+
+#[test]
+fn a_press_goes_with_its_own_message_and_no_other() {
+    let chat = format!("c-{}", paths::random_hex(4));
+    lock(&PRESSED).push((chat.clone(), "Book\nDay: Tue".into(), json!({"ref": "n9"})));
+    assert!(pressed(&chat, "something else").is_none() && pressed("c-other", "Book\nDay: Tue").is_none());
+    assert_eq!(pressed(&chat, "Book\nDay: Tue\n\n[a note of fridae's]").unwrap()["ref"], "n9");
+    assert!(pressed(&chat, "Book\nDay: Tue").is_none(), "once");
+    assert!(press(&json!({"action": "press", "chat": chat, "text": "x"}))["ok"] != true);
+}

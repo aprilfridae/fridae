@@ -123,7 +123,7 @@ pub fn use_model(b: &Bot, p: &Pick) -> Result {
 // --------------------------------------------------------------------------------------------------- what comes in
 
 /// What a turn of fridae's hears from the connection.
-enum News { Event(Value), /** it broke off, and something may be missing */ Cut }
+enum News { Event(Value), /** a widget to show */ Widget(Value), /** it broke off, and something may be missing */ Cut }
 /// A question that the user has not answered yet: which one it is there, and whether it asks for a yes.
 #[derive(Clone)]
 struct Asked { id: String, leave: bool }
@@ -166,7 +166,11 @@ fn listen(port: u16, gen_: u64) -> Result {
         if io::BufRead::read_until(&mut lines, b'\n', &mut line).str_err()? == 0 { return Ok(()); }
         if lock(&HUB).gen_ != gen_ { return Ok(()); }
         let Some(v) = line.strip_prefix(b"data:").and_then(|d| serde_json::from_slice::<Value>(d).ok()) else { continue };
-        if v["kind"] == "runtime" { take(v["event"].clone()); }
+        match v.text("kind") {
+            "runtime" => take(v["event"].clone()),
+            k @ ("message" | "message.patch") => if let Some(w) = widget(v.text("threadId"), &v["message"]) { shown(v.text("threadId"), w, k == "message"); },
+            _ => {}
+        }
     }
 }
 
@@ -180,6 +184,21 @@ fn take(e: Value) {
         "request.opened" => { drop(h); thread::spawn(move || tell(&thread, |a, _| put(a, &thread, &e))); }
         _ => {}
     }
+}
+/// A widget in a Bot's message, as fridae's page draws it (`ui/src/chat/BotWidget.tsx`). `text` says it in words, for where nothing
+/// can be drawn.
+fn widget(thread: &str, m: &Value) -> Option<Value> {
+    let w = &m["widget"];
+    if m["role"] != "bot" || w["v"] != 1 || !w["root"].is_object() || serde_json::to_vec(w).ok()?.len() > 200_000 { return None; }
+    Some(json!({"text": m["text"], "widget": {"id": m["id"], "thread": thread, "root": w["root"], "rev": w["rev"].as_u64().unwrap_or(0), "settled": w["settled"]}}))
+}
+/// What changes one that is there. (An event has an `id` of its own.)
+fn changed(w: &Value) -> Value { json!({"wid": w["id"], "root": w["root"], "rev": w["rev"], "settled": w["settled"]}) }
+/// A new one is part of what the Bot says. One that changed (it was answered, or the Bot drew it anew) changes where it stands.
+fn shown(thread: &str, w: Value, new: bool) {
+    if new && let Some(to) = lock(&HUB).open.get(thread) && to.send(News::Widget(w.clone())).is_ok() { return; }
+    let thread = thread.to_string();
+    thread::spawn(move || tell(&thread, |a, who| if new { a.said_event(who, w) } else { a.put("widget", changed(&w["widget"])) }));
 }
 /// The chat in fridae that a conversation there is, and what its Bot is called.
 fn tell(thread: &str, f: impl FnOnce(&Arc<agents::Agent>, &str)) {
@@ -219,6 +238,32 @@ fn answer_to(q: &Asked, text: &str) -> Value {
     v
 }
 
+// ------------------------------------------------------------------------------------------------- a widget's button
+
+/// What was pressed, until the turn that takes it along: by chat, with the words that go as the user's message.
+static PRESSED: Mutex<Vec<(String, String, Value)>> = Mutex::new(Vec::new());
+
+/// The user pressed a button of a widget, or sent its form: `{chat, id, ref, rev, values, other, text}`. It goes as a message of
+/// theirs, which the chat shows, and the Bot is told which button it was.
+pub fn press(body: &Value) -> Value {
+    let (chat, text) = (body.text("chat"), clamp_chars(body.text("text").trim(), 4000));
+    let Some(a) = agents::get(chat) else { return err_json("That chat is gone.") };
+    if body.text("action") != "press" || text.is_empty() || crate::bots::runs_chat(chat).is_none() { return err_json("That can't be sent from here."); }
+    let mut action = json!({"messageId": body["id"], "ref": body["ref"], "rev": body["rev"]});
+    for k in ["values", "other"] { if body[k].as_object().is_some_and(|o| !o.is_empty()) { action[k] = body[k].clone(); } }
+    { let mut all = lock(&PRESSED); all.retain(|p| p.0 != chat); all.push((chat.into(), text.clone(), action)); }
+    match crate::app_mcp::tools::ask::send_as_you(&a, &text) {
+        Ok(()) => json!({"ok": true}),
+        Err(e) => { lock(&PRESSED).retain(|p| p.0 != chat); err_json(e) }
+    }
+}
+/// The press that a message is. (Any other message leaves it: that one waits in the queue.)
+fn pressed(chat: &str, text: &str) -> Option<Value> {
+    let mut all = lock(&PRESSED);
+    let i = all.iter().position(|(c, words, _)| c == chat && text.starts_with(words.as_str()))?;
+    Some(all.remove(i).2)
+}
+
 // ---------------------------------------------------------------------------------------------------------- a turn
 
 /// An open turn's place in the hub, given up with it.
@@ -232,10 +277,15 @@ pub fn turn(b: &Bot, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut
     // (before it goes out: the first word may be faster than the way back)
     let asked = { let mut h = lock(&HUB); h.open.insert(b.thread.clone(), to); h.asked.remove(&b.thread) };
     let _seat = Seat(b.thread.clone());
-    let answered = asked.is_some_and(|q| { let mut v = answer_to(&q, text); v["threadId"] = json!(b.thread); ask("POST", &format!("/api/bots/{}/respond", b.id), Some(v)).is_ok_and(|r| r["outcome"] != "unavailable") });
+    let button = pressed(chat, text);
+    let answered = button.is_none() && asked.is_some_and(|q| { let mut v = answer_to(&q, text); v["threadId"] = json!(b.thread); ask("POST", &format!("/api/bots/{}/respond", b.id), Some(v)).is_ok_and(|r| r["outcome"] != "unavailable") });
     // (it is at something else already: that ends first)
     let mut first = false;
-    if !answered { first = ask("POST", &format!("/api/bots/{}/messages", b.id), Some(json!({"text": text})))?["queued"] == true; }
+    if !answered {
+        let mut m = json!({"text": text});
+        if let Some(w) = button { (m["widgetAction"], m["sendId"], m["threadId"]) = (w, json!(format!("fridae-{}", rc::random_hex(12))), json!(b.thread)); }
+        first = ask("POST", &format!("/api/bots/{}/messages", b.id), Some(m))?["queued"] == true;
+    }
     let (mut said, mut ended): (Vec<String>, Option<Instant>) = (vec![], None);
     loop {
         if over() {
@@ -245,6 +295,7 @@ pub fn turn(b: &Bot, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut
         if ended.is_some_and(|t| t.elapsed() > millis(1500)) { return Ok(Came::Told(said.join("\n\n"))); }
         let e = match news.recv_timeout(millis(200)) {
             Ok(News::Event(e)) => e,
+            Ok(News::Widget(w)) => { said.push(w.text("text").into()); hear(Heard::Said(w)); continue }
             Ok(News::Cut) => { if !at_work(b)? { return if said.is_empty() { Err("The Bot's answer got lost on the way. Ask it again.".into()) } else { Ok(Came::Told(said.join("\n\n"))) }; } continue }
             Err(_) => continue,
         };
@@ -284,8 +335,8 @@ fn outs(e: &Value) -> Vec<Out> {
         "content.delta" if thinks(e.text("streamKind")) => vec![Out::ThinkingDelta(e.text("delta").into())],
         "item.completed" if e["itemType"] == "assistant_text" => vec![Out::Text(e.text("text").into())],
         "item.completed" if thinks(e.text("itemType")) => vec![Out::Thinking(e.text("text").into())],
-        // (its question is shown as a card)
-        "item.started" if e["itemType"] == "tool" && !e.text("title").ends_with("__ask_user") => vec![Out::ToolArgs(e.text("title").into(), serde_json::from_str(e.text("input")).unwrap_or(Value::Null))],
+        // (its question and its widget are there to see)
+        "item.started" if e["itemType"] == "tool" && !["__ask_user", "__show_widget"].iter().any(|t| e.text("title").ends_with(t)) => vec![Out::ToolArgs(e.text("title").into(), serde_json::from_str(e.text("input")).unwrap_or(Value::Null))],
         "thread.token-usage.updated" => e["contextTokens"].as_u64().filter(|n| *n > 0).map(|used| Out::Context { used, max: None }).into_iter().collect(),
         _ => vec![],
     }

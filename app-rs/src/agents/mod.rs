@@ -8010,7 +8010,7 @@ impl Agent {
             // (a Bot that is spoken to directly says things one by one: each is shown when it comes)
             let got = crate::bots::turn(&seat, &me.id, &text, &pick, || { let st = me.lock(); st.stopped || st.closed || shutting() }, |h| match h {
                 crate::bots::grok::Heard::Said(event) => {
-                    if event.get("grok").is_some() { me.put("text", event); }
+                    if event.get("grok").is_some() || event.get("widget").is_some() { me.put("text", event); }
                     else { me.take(Out::Text(event.text("text").into()), &mut t); }
                 }
                 crate::bots::grok::Heard::Doing(what) => me.put("starting", json!({"phase": "doing", "say": what})),

@@ -1202,6 +1202,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/pulls" => crate::pulls::api(body),
         "/api/manager" => crate::manager::api_post(body),
         "/api/bots" => crate::bots::api_post(body),
+        "/api/openmausbot" => crate::openmausbot::talk::press(body),
         "/api/git" => projects::git(&text_of("path"), &text_of("action"), body),
         "/api/pick-files" => json!({"paths": promo::pick_files(&text_of("kind"))}),
         "/api/copy" => ok_if(textures::set_clipboard_text(&text_of("text"))),

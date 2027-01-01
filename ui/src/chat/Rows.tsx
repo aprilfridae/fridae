@@ -29,6 +29,7 @@ import { AppCard } from "./AppCard";
 import { Question } from "./Question";
 import { SecretCard } from "./SecretCard";
 import { legacyGrok } from "./grok";
+import { BotWidget } from "./BotWidget";
 import { GrokCard, Pages, RecentCards } from "./GrokCard";
 import { counted, known, openLink, openPage, wireChips, type Link } from "./appTools";
 import { compactWords } from "./compact";
@@ -303,6 +304,7 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
       {!pt.streaming && legacyGrok(pt.text) && <RecentCards load={() => api("/api/grok-cards", { agent: p.id })} open={openPage} />}
       {!pt.streaming && pt.text.includes("https://cursor.com/canvas/") && <Pages text={pt.text} open={openPage} />}
     </> : null;
+    case "widget": return <BotWidget pt={pt as any} chat={p.id} />;
     case "grok": return <GrokCard card={pt.card} text={pt.text} open={openPage} send={async text => {
       const result = await api("/api/send", { agent: p.id, grok_agent: pt.card.agent, text, ...sendOpts(p), attachments: [], client_request_id: reqId() });
       return !!result?.ok;
