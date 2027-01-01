@@ -830,7 +830,7 @@ static WORDS: Pattern = Pattern::new(r"[A-Za-z0-9]+");
 mod bus;
 #[cfg(target_os = "linux")]
 mod desktop;
-mod handover;
+pub(crate) mod handover;
 mod history_window;
 mod log;
 pub use bus::*;
@@ -3310,7 +3310,7 @@ impl CursorLaunch {
             st.session = None;
             handover_before_last_user(&mut st, "Cursor", true)
         };
-        a.fit_handover("cursor", self.model.as_deref(), self.prompt.len() + self.body.len());
+        a.fit_handover("cursor", self.model.as_deref(), self.prompt.len() + self.body.len(), false);
         let text = antigravity::with_instructions(&self.prompt, &with_handover(&a.lock(), &self.body));
         if had {
             a.put_error(CURSOR_HANDED_OVER);
@@ -6137,7 +6137,7 @@ impl Agent {
             if self.before_it_goes_for(&kind, model).is_none() {
                 return self.stopped_before_start();
             }
-            self.fit_handover(&kind, model, text.len());
+            self.fit_handover(&kind, model, text.len(), resend);
             let mut st = self.lock();
             let went = with_handover(&st, &text);
             st.went_for_test.push(went);
@@ -6196,7 +6196,7 @@ impl Agent {
         text = expand_feature_command(&text);
         if manager && compacting.is_none() && !text.trim_start().starts_with('/') { text += crate::manager::lock::REMINDER; }
         let body = text.clone();
-        self.fit_handover(&kind, model, text.len());
+        self.fit_handover(&kind, model, text.len(), resend);
         text = with_handover(&self.lock(), &text);
         let switches = if manager { manager_switches(ask.overnight) } else { switches_for(selftest, gemini, ask.overnight) };
         // `project` is the project the chat is in (its board, notes and rules); `here` is the folder its AI works in,
@@ -7664,15 +7664,17 @@ impl Agent {
     }
 
     /// A pending hand-over, made for the model that it goes to now and the `beside` bytes that go with it. What is in the
-    /// chat by now is in it, but for the message that is being sent. No AI is asked.
-    fn fit_handover(&self, kind: &str, model: Option<&str>, beside: usize) {
+    /// chat by now is in it, but for the message that is being sent. `again`: that one was cut off and is sent once more
+    /// (`roll_over`). No AI is asked.
+    fn fit_handover(&self, kind: &str, model: Option<&str>, beside: usize, again: bool) {
         let (was, kept, log, skip, summary) = {
             let st = self.lock();
-            let Some((was, kept)) = st.handover.as_ref().and_then(|h| Some((h.len(), handover::apart(h)?))) else { return };
-            let now = st.log.last_user();
-            // (what was done for a message that is sent again is told after the chat: `roll_over`)
-            let end = if kept.after.is_empty() { st.log.len() } else { now };
-            (was, kept, st.log.range(0..end), Some(now), st.handover_summary.clone())
+            let Some((was, mut kept)) = st.handover.as_ref().and_then(|h| Some((h.len(), handover::apart(h)?))) else { return };
+            // what was done for a message that is sent again stands after the chat. Another message has nothing to do with that:
+            // it is part of the chat then
+            if !again { kept.after.clear(); }
+            let (end, skip) = if again { (st.log.sent_again(), None) } else { (st.log.len(), Some(st.log.last_user())) };
+            (was, kept, st.log.range(0..end), skip, st.handover_summary.clone())
         };
         let from = kept.from.as_deref().unwrap_or(ai_label(kind));
         let room = handover::room(handover::window(kind, model), beside + kept.before.len() + kept.after.len());
@@ -8049,10 +8051,13 @@ impl Agent {
             }
             let tried: Vec<u8> = st.tried.iter().filter_map(|name| if name.is_empty() { Some(1) } else { at(name) }).collect();
             let Some(to) = accounts::next_best(kind, &list, &slots, model.as_deref(), now, from.unwrap_or(0), &tried) else { return false };
-            let upto = st.log.last_user();
-            let no_session = st.session.is_none();
-            handover_before_last_user(&mut st, ai_label(kind), no_session);
-            let done = handover::done_before(st.log.get(upto + 1..).unwrap_or_default(), ai_label(kind));
+            // (what the user put in while it worked is part of what came after the message)
+            let upto = st.log.sent_again();
+            let done = handover::done_before(&st.log, upto, ai_label(kind));
+            let said = st.log[..upto].iter().any(|e| is_user(e) || e["kind"] == "text");
+            if (said || !done.is_empty()) && (st.session.is_some() || st.handover.is_none()) {
+                hand_over(&mut st, upto, ai_label(kind), true);
+            }
             if let Some(h) = st.handover.as_mut() { *h += &done; }
             st.session = None;
             st.tried.push(from_name.clone().unwrap_or_default());

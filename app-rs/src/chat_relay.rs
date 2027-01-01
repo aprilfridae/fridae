@@ -991,7 +991,7 @@ pub fn api_get(path: &str, url: &str, remote_device: Option<&str>) -> Value {
         }
         "/api/chat-relay/read" => {
             let mut params = Map::new();
-            for key in ["view", "itemId"] { if let Some(v) = q(key) { params.insert(key.into(), json!(v)); } }
+            for key in ["view", "itemId", "find"] { if let Some(v) = q(key) { params.insert(key.into(), json!(v)); } }
             for key in ["limit", "maxCharsPerItem", "afterPosition", "beforePosition", "textOffset", "around", "radius"] {
                 if let Some(n) = q(key).and_then(|v| v.parse::<i64>().ok()) { params.insert(key.into(), json!(n)); }
             }

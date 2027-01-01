@@ -160,6 +160,9 @@ impl Log {
     /// Where the user's latest message is; the end when there is none.
     pub fn last_user(&self) -> usize { self.latest("user", |_| true).unwrap_or(self.len()) }
 
+    /// Where the message is that a turn was begun with: the latest that was not put into a running one.
+    pub fn sent_again(&self) -> usize { self.latest("user", |e| e["steered"] != true).unwrap_or(self.len()) }
+
     /// What came after the user's latest message.
     pub fn last_turn(&self) -> &[Value] { &self.kept[self.kept.iter().rposition(is_user).map_or(0, |i| i + 1)..] }
 
