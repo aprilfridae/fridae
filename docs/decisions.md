@@ -1,5 +1,6 @@
 # Earlier project decisions
 
+- Paired sign-in needs an explicit reachable server origin. Validate it before reserving a grant, keep CLI loopback for SSH tunnels, and distinguish setup, capacity and clipboard failures.
 - 2026-12-29 — PR #52 keeps issue links alongside attempt history in both job responses so retries retain tracker context. Verify with manager tests and a pinned UI rebuild.
 - 2026-12-29 — Use short, directly read Markdown files. Keep personal data and backups outside Git. Export before switching readers because the old database and Markdown can hold different information.
 - 2026-12-29 — Resolve notes from the active chat and carry a job checkpoint on handoff. Bind offline preferences to the paired server. Create USER.md only after verified export and only for unambiguous explicit global rules, so a conflict or old profile cannot silently become a preference.

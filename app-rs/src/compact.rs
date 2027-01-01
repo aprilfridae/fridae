@@ -115,24 +115,30 @@ fn mask_for_sharing_with(text: &str, home: &str, user: &str) -> String {
     out
 }
 
-fn mask_with(text: &str, secrets: &[String]) -> String {
+/// `mask`, but for what only looks like a key by its length (a commit's id, a checksum, a long path): for text that an AI
+/// works from, which has to keep those as they are. `secrets`: `known_secrets`.
+pub(crate) fn mask_known(text: &str, secrets: &[String]) -> String {
     static PEM: Pattern = Pattern::new(r"-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----");
     static COOKIE: Pattern = Pattern::new(r#"_\|WARNING:-DO-NOT-SHARE-THIS[^\s"']*"#);
     static SHAPES: Pattern = Pattern::new(r"\b(?:sk-[A-Za-z0-9_-]{12,}|[sr]k_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[a-z]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})");
     static BEARER: Pattern = Pattern::new(r"(?i)\b(bearer|basic)(\s+)([A-Za-z0-9._~+/=-]{12,})");
     static NAMED: Pattern = Pattern::new(r#"(?i)([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|key|cookie|auth)[A-Za-z0-9_]*)(["']?\s*[:=]\s*["']?)([^\s"',;&]{8,})"#);
-    static HEX: Pattern = Pattern::new(r"[0-9a-fA-F]{32,}");
-    static RUNS: Pattern = Pattern::new(r"[A-Za-z0-9+/_-]{40,}={0,2}");
     let mut out = text.to_string();
     for s in secrets { out = out.replace(s.trim(), MASK); }
     let out = PEM.replace_all(&out, MASK);
     let out = COOKIE.replace_all(&out, MASK);
     let out = SHAPES.replace_all(&out, MASK);
     let out = BEARER.replace_all(&out, |c: &regex::Captures| if looks_secret(&c[3], 12) { format!("{}{}{MASK}", &c[1], &c[2]) } else { c[0].into() });
-    let text = NAMED.replace_all(&out, |c: &regex::Captures| match secret_name(&c[1]) {
+    NAMED.replace_all(&out, |c: &regex::Captures| match secret_name(&c[1]) {
         Some(password) if looks_secret(&c[3], if password { 8 } else { 12 }) => format!("{}{}{MASK}", &c[1], &c[2]),
         _ => c[0].into(),
-    }).into_owned();
+    }).into_owned()
+}
+
+fn mask_with(text: &str, secrets: &[String]) -> String {
+    static HEX: Pattern = Pattern::new(r"[0-9a-fA-F]{32,}");
+    static RUNS: Pattern = Pattern::new(r"[A-Za-z0-9+/_-]{40,}={0,2}");
+    let text = mask_known(text, secrets);
     let out = HEX.replace_all(&text, |c: &regex::Captures| {
         let m = c.get(0).unwrap();
         let joined = |ch: Option<char>| ch.is_some_and(|ch| ch.is_ascii_alphanumeric());

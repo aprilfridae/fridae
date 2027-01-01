@@ -457,7 +457,8 @@ impl RelayHub {
         let item_id = params.filled("itemId");
 
         let activity = params.str("view") == Some("activity");
-        let part = Part { activity, item: item_id, offset: if item_id.is_some() { offset } else { 0 }, limit, max, after, before, around, radius };
+        let find = params.str("find").nonblank();
+        let part = Part { find, activity, item: item_id, offset: if item_id.is_some() { offset } else { 0 }, limit, max, after, before, around, radius };
         read_part(&chat, &events, base_position, &part).ok_or_else(|| err("invalid_request", NOT_IN_VIEW))
     }
 
@@ -861,7 +862,7 @@ pub fn list_remote_chats(machine_filter: Option<&str>) -> Vec<Value> {
 pub fn read_remote_chat(machine_id: &str, raw_chat_id: &str, args: &Object) -> Result<Value, (String, String)> {
     if let Some(peer) = paired::primary_server_peer() {
         let mut qs = vec![format!("machine={}", encode_query_component(machine_id)), format!("chat={}", encode_query_component(raw_chat_id))];
-        for key in ["view", "limit", "maxCharsPerItem", "afterPosition", "beforePosition", "textOffset", "around", "radius", "itemId"] {
+        for key in ["view", "limit", "maxCharsPerItem", "afterPosition", "beforePosition", "textOffset", "around", "radius", "itemId", "find"] {
             if let Some(s) = args.get(key).and_then(|v| match v {
                 Value::String(st) => Some(st.clone()),
                 Value::Number(n) => Some(n.to_string()),
