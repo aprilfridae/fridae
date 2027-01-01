@@ -600,6 +600,7 @@ fn view(path: &str, url: &str) -> Option<Value> {
         })),
         "/api/manager" => crate::manager::api_get(),
         "/api/bots" => crate::bots::api_get(),
+        "/api/openmausbot" => crate::openmausbot::state(),
         "/api/agy-fast" => crate::agy_fast::status(),
         "/api/skills" => crate::skills::api_get(),
         "/api/remote/host" => crate::remote_host::api_get(),

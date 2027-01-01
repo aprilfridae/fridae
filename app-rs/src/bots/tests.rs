@@ -1666,7 +1666,7 @@ fn the_users_muse_is_paired_by_their_phone_and_runs_a_project() {
     let r = Rig::new("muse");
     let m = manager::of_chat(&manager::add_one(&r.project, "Wave", "coordinates the chats", Some(&id)).unwrap().chat).unwrap();
     assert!(m.bot_runs() && m.by == id);
-    let say = |text: &str| { let mut out = Vec::new(); let got = turn(&m.seat(), &m.chat, text, || false, |h| match h { grok::Heard::Out(crate::antigravity::Out::TextDelta(t)) => out.push(t), grok::Heard::Out(crate::antigravity::Out::Error(t)) => out.push(format!("! {t}")), _ => {} }); (got, out) };
+    let say = |text: &str| { let mut out = Vec::new(); let got = turn(&m.seat(), &m.chat, text, &Default::default(), || false, |h| match h { grok::Heard::Out(crate::antigravity::Out::TextDelta(t)) => out.push(t), grok::Heard::Out(crate::antigravity::Out::Error(t)) => out.push(format!("! {t}")), _ => {} }); (got, out) };
     let (got, out) = say("Hi.");
     assert!(matches!(&got, Ok(Came::Told(t)) if t == "Hello.") && out == ["Hel", "lo."], "{:?} {out:?}", got.err());
     let _ = say("And now?");
@@ -1688,7 +1688,7 @@ fn the_users_muse_is_paired_by_their_phone_and_runs_a_project() {
     assert!(matches!(got, Ok(Came::Told(t)) if t == "Half of it") && out == ["! Muse has not finished."]);
     // the user stops it: Muse is not waited for, and the next is answered
     let n = std::cell::Cell::new(0);
-    assert!(matches!(turn(&m.seat(), &m.chat, "slow", || { n.set(n.get() + 1); n.get() > 3 }, |_| {}), Ok(Came::Stopped)));
+    assert!(matches!(turn(&m.seat(), &m.chat, "slow", &Default::default(), || { n.set(n.get() + 1); n.get() > 3 }, |_| {}), Ok(Came::Stopped)));
     until("it to hear that", || heard().iter().any(|m| m["op"] == "cancel"));
     assert!(say("Still there?").0.is_ok());
 
@@ -1837,7 +1837,7 @@ fn a_program_here_is_a_bot_like_any_other() {
     let m = manager::of_chat(&m.chat).unwrap();
     assert!(m.there && m.bot_runs() && !m.works && manager::lock::locked(&m.chat), "one that leads keeps a lead's limits: {m:?}");
 
-    let say = |text: &str| { let mut out = Vec::new(); let got = turn(&m.seat(), &m.chat, text, || false, |h| if let grok::Heard::Out(o) = h { out.push(o); }); (got, out) };
+    let say = |text: &str| { let mut out = Vec::new(); let got = turn(&m.seat(), &m.chat, text, &Default::default(), || false, |h| if let grok::Heard::Out(o) = h { out.push(o); }); (got, out) };
     let (got, out) = say("Hi.");
     assert!(matches!(&got, Ok(Came::Told(t)) if t == "Hello there."), "{:?}", got.err());
     assert!(out.iter().any(|o| matches!(o, crate::antigravity::Out::TextDelta(_))), "it is shown as it is said");
@@ -1889,7 +1889,7 @@ fn a_program_here_is_a_bot_like_any_other() {
 
     // the user stops it
     let n = std::cell::Cell::new(0);
-    let got = turn(&m.seat(), &m.chat, "slow", || { n.set(n.get() + 1); n.get() > 2 }, |_| {});
+    let got = turn(&m.seat(), &m.chat, "slow", &Default::default(), || { n.set(n.get() + 1); n.get() > 2 }, |_| {});
     assert!(matches!(got, Ok(Came::Stopped)));
     assert!(say("Go on.").0.is_ok(), "and it answers the next");
 
@@ -2119,7 +2119,7 @@ fn lite_installed_program_chats_in_its_project_without_automatic_runs() {
         crate::routines::api_post(&json!({"action":"delete","id":job["id"]}));
     }
     assert!(tool.heard("session/prompt").is_empty());
-    let reply = turn(&m.seat(), &m.chat, "Hi.", || false, |_| {});
+    let reply = turn(&m.seat(), &m.chat, "Hi.", &Default::default(), || false, |_| {});
     assert!(matches!(reply, Ok(Came::Told(t)) if t == "Hello there."));
     assert_eq!(tool.heard("session/new").last().unwrap()["params"]["cwd"], r.project);
     cli::end_chat(&m.chat);

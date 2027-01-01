@@ -70,6 +70,7 @@ mod signin;
 mod skills;
 mod skill_usage;
 mod paired;
+mod openmausbot;
 mod paths;
 mod pricing;
 mod prelude;
@@ -207,6 +208,7 @@ fn app_start() -> Option<String> {
     pulls::start_watcher();
     manager::start_up();
     bots::start_up();
+    openmausbot::start_up();
     trash::start_up();
     project_delete::start_up();
     None

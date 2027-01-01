@@ -6240,7 +6240,8 @@ impl Agent {
         }
         let kind = self.ai();
         if compacting.is_none() && let Some(project) = crate::bots::runs_chat(&self.id) {
-            return self.bot_turn(project, text);
+            let pick = crate::openmausbot::talk::Pick { ai: kind, model: model_owned.clone(), effort: ask.effort.clone() };
+            return self.bot_turn(project, text, pick);
         }
         crate::bots::answers_else(&self.id);
         #[cfg(test)]
@@ -7998,7 +7999,7 @@ impl Agent {
 
     /// A turn that one of the user's bots takes, in its own chat or as a project's: the message goes to it, and the turn is
     /// open until it answers (`bots`). One that cannot be woken finds the message later, and the turn ends at once.
-    fn bot_turn(self: &Arc<Self>, seat: String, text: String) {
+    fn bot_turn(self: &Arc<Self>, seat: String, text: String, pick: crate::openmausbot::talk::Pick) {
         use crate::bots::Came;
         if self.stop_requested() { return self.stopped_before_start(); }
         start_running(&mut self.lock(), None, None);
@@ -8007,7 +8008,7 @@ impl Agent {
         thread::spawn(move || {
             let mut t = TurnEnd { result_said: true, ..Default::default() };
             // (a Bot that is spoken to directly says things one by one: each is shown when it comes)
-            let got = crate::bots::turn(&seat, &me.id, &text, || { let st = me.lock(); st.stopped || st.closed || shutting() }, |h| match h {
+            let got = crate::bots::turn(&seat, &me.id, &text, &pick, || { let st = me.lock(); st.stopped || st.closed || shutting() }, |h| match h {
                 crate::bots::grok::Heard::Said(event) => {
                     if event.get("grok").is_some() { me.put("text", event); }
                     else { me.take(Out::Text(event.text("text").into()), &mut t); }
@@ -10205,6 +10206,7 @@ pub fn shut_down() {
     crate::plugin::wake_sync();
     crate::promo::stop_install();
     crate::tts::stop();
+    crate::openmausbot::shut_down();
     let all = agents_and_closing();
     let turns: Vec<Arc<TurnProc>> = all.iter().filter_map(|a| a.stop_turn()).collect();
     {

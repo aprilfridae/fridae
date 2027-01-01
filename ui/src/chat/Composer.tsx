@@ -413,7 +413,7 @@ function QuotesTray({ quotes }: { quotes: ReplyQuote[] }) {
 export function Dock() {
   useTick();
   const followUp = useStore("followUp"), p = H.agents.get(H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
-  const v = voice.use(), runs = managerByChat(managers.use(), p?.id || ""), home = homeOf(bots.use(), p?.id || ""), botRuns = home ? home.name : runs && byBot(runs) && runs.ready && runs.there ? runs.bot?.name || "Bot" : "";
+  const v = voice.use(), runs = managerByChat(managers.use(), p?.id || ""), home = homeOf(bots.use(), p?.id || ""), botRuns = home?.kind === "openmausbot" || runs?.by === "openmausbot" ? "" : home ? home.name : runs && byBot(runs) && runs.ready && runs.there ? runs.bot?.name || "Bot" : "";
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
   const inlinePaste = useRef(false);
   // a Bot's chat that is looked at for a moment is likely to be written to

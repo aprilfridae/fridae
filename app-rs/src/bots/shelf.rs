@@ -130,7 +130,7 @@ pub(super) fn fetch(id: &str) -> Result<Program> {
 }
 
 /// The program out of its archive, in `here`.
-fn unpacked(v: &Value, here: &Path) -> Result<PathBuf> {
+pub(crate) fn unpacked(v: &Value, here: &Path) -> Result<PathBuf> {
     let inside = Path::new(v.text("cmd").trim_start_matches("./"));
     if inside.as_os_str().is_empty() || !inside.components().all(|c| matches!(c, std::path::Component::Normal(_))) { bail!("The list has it in a way fridae cannot read."); }
     if here.join(inside).is_file() { return Ok(here.join(inside)); }

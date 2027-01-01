@@ -123,6 +123,30 @@ fn a_deleted_bot_is_gone_until_it_is_asked_for() {
 }
 
 #[test]
+fn a_deleted_bots_name_is_free_and_the_first_one_made_runs_the_project() {
+    let _s = serial();
+    let r = Rig::new("renew");
+    let name = r.m().bot.name;
+    assert!(add_one(&r.project, &name.to_uppercase(), "", None).is_err(), "taken while it is there");
+    assert!(agents::delete_chat(&r.chat));
+    let new = add_one(&r.project, &name.to_uppercase(), "Everything in this project", Some("claude")).unwrap();
+    assert!(new.id.is_empty() && !new.works && new.jobs.is_empty() && r.m().chat == new.chat, "the project has one that runs it");
+    assert_eq!(read(|all| all.iter().filter(|m| m.sits(&r.project)).count()), 1, "and one record");
+    let told = prompt(&new.chat);
+    assert!(told.contains("for this: Everything in this project.\n") && !told.contains("Another manager has the rest"));
+    let more = add_one(&r.project, "Scout", "Watches prices", Some("claude")).unwrap();
+    assert!(!more.id.is_empty() && more.works, "the next one is its crew");
+    // another took the name while one was gone: that one comes back by a new one
+    change(&r.project, |m| m.bot.name.clone_from(&name));
+    assert!(agents::delete_chat(&new.chat));
+    change(&more.seat(), |m| m.bot.name = name.to_uppercase());
+    let back = turn_on(&r.project).unwrap();
+    assert!(back.id.is_empty() && back.bot.name.starts_with(&name) && back.bot.name != name && agents::get(&back.chat).unwrap().name() == back.bot.name);
+    assert!(remove_one(&more.seat()));
+    for c in [&back.chat, &more.chat] { if let Some(a) = agents::get(c) { drop_chat(&a); } }
+}
+
+#[test]
 fn a_bot_nobody_wrote_to_is_the_same_one_after_a_restart() {
     let _s = serial();
     let r = Rig::new("restart");
