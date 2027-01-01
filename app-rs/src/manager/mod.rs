@@ -484,7 +484,7 @@ pub fn prompt(chat: &str) -> String {
         return if job_id_for_notes(chat).is_some() { handoff::GUIDE.into() } else { String::new() };
     };
     let name = if !m.bot.name.is_empty() { format!("\n- The user calls you \"{}\", and this project's {}.\n", m.bot.name, kind()) } else { String::new() };
-    let role = if m.role.is_empty() { String::new() } else { format!("\n- The user made you, \"{}\", for this: {}. Another manager has the rest of the project, so keep to your part.\n", m.bot.name, m.role) };
+    let role = if m.role.is_empty() { String::new() } else { format!("\n- The user made you, \"{}\", for this: {}.{}\n", m.bot.name, m.role, if m.captain() { "" } else { " Another manager has the rest of the project, so keep to your part." }) };
     let role = if m.works && !m.role.is_empty() { format!("\n- Your job, in the user's words: {}.\n", m.role) } else { role };
     let rank = if m.captain() { CAPTAIN } else { "" };
     let lead = if m.captain() { PROMPT.to_string() } else { PROMPT.replace("YOU ARE THIS PROJECT'S CAPTAIN.", "YOU LEAD A PART OF THIS PROJECT. Its captain runs the rest, and may give you work.") };
@@ -553,10 +553,11 @@ const PLAIN: &str = "Manager";
 /// What works for a project here: a Bot on the Linux server, with a computer of its own, and a lead anywhere else.
 pub(crate) fn kind() -> &'static str { if crate::computer::servers_build() { "Bot" } else { "lead" } }
 /// The name of a project's Bot: once it has one it keeps it, since the user's main Bot finds it by that.
+/// Whether another Bot that is there is called that. One the user deleted keeps its name for when they want it back, and holds it against nobody.
+fn name_taken(name: &str, project: &str) -> bool { read(|all| all.iter().any(|m| !m.off && m.bot.name.eq_ignore_ascii_case(name) && !m.sits(project))) }
 fn bot_name(project: &str) -> String {
     let own = format!("{} {}", clamp_chars(projects::name_of(folder(project)).trim(), 40), kind());
-    let taken = read(|all| all.iter().any(|m| m.bot.name == own && !m.sits(project)));
-    if taken { format!("{own} {}", &crate::app_mcp::project_id(folder(project))[1..4]) } else { own }
+    if name_taken(&own, project) { format!("{own} {}", &crate::app_mcp::project_id(folder(project))[1..4]) } else { own }
 }
 /// A service has a project from now on, by a Bot of its own.
 /// A project's new Bot goes to whoever the user wants new ones to run on. With an AI of theirs that answers in its chat, and a
@@ -671,7 +672,8 @@ pub fn one_for_each() {
 }
 /// How many Bots a project may have besides its first.
 const MOST_MORE: usize = 8;
-/// Another one for a project, by a name and for a part of the work that the user gives. `by`: who it is, a service or one of
+/// A Bot for a project, by a name and for the work that the user gives. Where none runs the project it is the one that does, else one of
+/// the crew. `by`: who it is, a service or one of
 /// the user's AIs; without it whom the settings say.
 pub fn add_one(project: &str, name: &str, role: &str, by: Option<&str>) -> Result<Manager> {
     let (name, role) = (clamp_chars(name.split_whitespace().joined(" ").as_str(), 40), clamp_chars(role.split_whitespace().joined(" ").trim_end_matches('.'), 300));
@@ -687,10 +689,13 @@ pub fn add_one(project: &str, name: &str, role: &str, by: Option<&str>) -> Resul
         let mut all = lock(&STORE);
         let list = all.get_or_insert_with(load);
         // (a service finds each by its name, whatever project it is of)
-        if list.iter().any(|m| m.bot.name.eq_ignore_ascii_case(&name)) { Err(format!("There is already one called {name}.")) }
-        else if list.iter().filter(|m| !m.id.is_empty() && projects::same(&m.project, project)).count() >= MOST_MORE { Err(format!("A project can have {MOST_MORE} more besides its first.")) }
+        let first = !list.iter().any(|m| !m.off && m.sits(project));
+        if list.iter().any(|m| !m.off && m.bot.name.eq_ignore_ascii_case(&name)) { Err(format!("There is already one called {name}.")) }
+        else if !first && list.iter().filter(|m| !m.id.is_empty() && projects::same(&m.project, project)).count() >= MOST_MORE { Err(format!("A project can have {MOST_MORE} more besides its first.")) }
         else {
-            let m = Manager { project: project.to_string(), id, works: sounds_like_work(&role), role, chat: chat.clone(), by: by.filter(|b| *b == "fridae" || bots::known(b)).owned().or_else(bots::new_on).unwrap_or_else(|| "fridae".into()), bot: Bot { name, ..Default::default() }, ..Default::default() };
+            // (what is left of one that was deleted goes; the one that runs the project leads, whatever it was made for)
+            if first { list.retain(|m| !m.sits(project)); }
+            let m = Manager { project: project.to_string(), id: if first { String::new() } else { id }, works: !first && sounds_like_work(&role), role, chat: chat.clone(), by: by.filter(|b| *b == "fridae" || bots::known(b)).owned().or_else(bots::new_on).unwrap_or_else(|| "fridae".into()), bot: Bot { name, ..Default::default() }, ..Default::default() };
             list.push(m.clone());
             save(list);
             Ok(m)
@@ -779,8 +784,11 @@ pub fn turn_on(project: &str) -> Result<Manager> {
     }
     // (every one is called something: the user talks to it)
     let name = bot_name(project);
-    let named = change(project, |m| m.bot.name.is_empty().then(|| { m.bot.name.clone_from(&name); m.chat.clone() })).flatten();
-    if let Some(a) = named.and_then(|c| agents::get(&c)) && a.name() == PLAIN { a.rename(&name); a.save(); }
+    let was = read(|all| all.iter().find(|m| m.sits(project)).map(|m| m.bot.name.clone())).unwrap_or_default();
+    // (another got the name while this one was gone)
+    let lost = !was.is_empty() && name_taken(&was, project);
+    let named = change(project, |m| (m.bot.name.is_empty() || lost).then(|| { m.bot.name.clone_from(&name); m.chat.clone() })).flatten();
+    if let Some(a) = named.and_then(|c| agents::get(&c)) && (a.name() == PLAIN || (lost && a.name() == was)) { a.rename(&name); a.save(); }
     let m = of_project(project).ok_or("The manager could not be saved.")?;
     keep_chat(&m.chat);
     tell(&m.seat(), &m.json());

@@ -29,7 +29,8 @@ use super::{Access, Failure, Hints, Labels, Summary, ToolDef, invalid};
 pub(super) fn visible(chat: &str, name: &str) -> bool {
     if crate::manager::lock::refuses(chat, name) { return false; }
     if name == bots::NAME { return crate::master::leads(chat); }
-    if name == computer::NAME { return agents::get(chat).and_then(|a| a.computer()).is_some(); }
+    // (an AI asks for its tools once, often before the first message: whether a turn may use it is asked at each call)
+    if name == computer::NAME { return agents::get(chat).is_some_and(|a| a.has_computer()); }
     true
 }
 

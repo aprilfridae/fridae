@@ -12,7 +12,7 @@ import { ProgramMark } from "../settings/CliBots";
 import { OtherMark } from "../settings/OtherBots";
 import { AI_NAME, AiLogo } from "../ui/AiLogo";
 import { projectName } from "./model";
-import { makeBot, placeFor } from "./place";
+import { leadFor, makeBot, placeFor } from "./place";
 import { kindOf } from "./servers";
 import { ProjectFace } from "./ProjectBotFace";
 import "./manager.css";
@@ -24,14 +24,14 @@ const AIS = ["claude", "chatgpt", "gemini", "opencode", "cursor"];
 
 export function NewBot() {
   const a = asking.use(), wrap = useRef<HTMLDivElement>(null), project = a.project, place = placeFor(project), m = machineOf(place), kind = kindOf(place);
-  const [name, setName] = useState(""), [role, setRole] = useState(""), [by, setBy] = useState(""), [busy, setBusy] = useState(false), [err, setErr] = useState(""), [made, setMade] = useState(0);
+  const [name, setName] = useState(""), [role, setRole] = useState(""), [by, setBy] = useState(""), [busy, setBusy] = useState(false), [err, setErr] = useState(""), [made, setMade] = useState(0), [first, setFirst] = useState(false);
   /* what is connected where the project is: that may be another computer */
   const [b, setB] = useState<Bots | null>(null), own: any = useStore("status"), ai: any = (m ? boxStatus(m) : own)?.ai || {};
   const live = b ? b.services.filter((s) => s.ready) : [], mine = AIS.filter((id) => ai.installed?.[id]);
   const usual = (b && (b.start || b.lead)) || (mine.includes(ai.default) ? ai.default : mine[0]) || "", pick = by || usual;
   useEffect(() => {
     if (!a.on) return;
-    setName(""); setRole(""); setBy(""); setErr(""); setBusy(false); setB(null);
+    setName(""); setRole(""); setBy(""); setErr(""); setBusy(false); setB(null); setFirst(!leadFor(project));
     let on = true;
     void api(at(m, "/api/bots")).then((r: any) => { if (on && r?.bots) setB(r.bots); }, () => {});
     const was = document.activeElement as HTMLElement | null;
@@ -66,7 +66,7 @@ export function NewBot() {
     <ModalShell id="nb" on={a.on} busy={busy} title={"New " + kind} err={err} descId="nb-about" okLabel="Make it" onClose={close} onConfirm={() => void go()} wrapRef={wrap}
       getStops={() => [get("nb-name"), get("nb-role"), get("nb-by-" + pick), get("nb-no"), get("nb-go")]}>
       <div class="nb-face">{a.on && project && <ProjectFace project={project} size={76} done={made} />}</div>
-      <p class="sub" id="nb-about">{a.on && `Another one for ${projectName(project)}. It has its own chat and its own jobs${kind === "Bot" ? ", and a computer of its own on the server" : ""}.`}</p>
+      <p class="sub" id="nb-about">{a.on && `${first ? `It runs ${projectName(project)}` : `Another one for ${projectName(project)}`}. It has its own chat and its own jobs${kind === "Bot" ? ", and a computer of its own on the server" : ""}.`}</p>
       <label class="nb-f"><span>Name</span><input class="field" id="nb-name" maxLength={40} autocomplete="off" placeholder="Scout" value={name} onInput={(e) => setName(e.currentTarget.value)} onKeyDown={enter} /></label>
       <label class="nb-f"><span>What is it for?</span><input class="field" id="nb-role" maxLength={300} autocomplete="off" placeholder="Answers support mail" value={role} onInput={(e) => setRole(e.currentTarget.value)} onKeyDown={enter} /></label>
       {choices.length > 1 && <div class="nb-f"><span id="nb-by-l">Runs on</span>

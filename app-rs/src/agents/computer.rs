@@ -34,5 +34,7 @@ impl Agent {
         };
         (keys::global().current(&lease.scope) && owner(&self.id, &lease.scope.ai)? == lease.owner).then_some(lease)
     }
+    /// Whether the chat's turns have one, also while none runs.
+    pub(crate) fn has_computer(&self) -> bool { owner(&self.id, &self.ai()).is_some() }
     pub(crate) fn computer_for(&self, scope: &keys::Scope) -> Option<Arc<Lease>> { self.computer().filter(|l| l.scope == *scope) }
 }

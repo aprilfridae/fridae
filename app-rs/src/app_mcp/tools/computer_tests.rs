@@ -26,7 +26,8 @@ fn a_bot_itself_and_its_jobs_get_the_computer_with_every_ai_and_lose_it_with_the
     for ai in ["claude", "chatgpt", "gemini", "opencode"] {
         let r = Rig::new(&format!("computer-{ai}"));
         let (a, scope) = worker(&r, ai);
-        assert!(!listed(&a.id), "not before its turn has it");
+        assert!(listed(&a.id), "an AI that is opened ahead of the first message asks for its tools then, and not again");
+        assert_eq!(run(&scope, NAME, json!({"action": "logins"}))["isError"], true, "but it is the turn's to use");
         a.bind_computer(&scope);
         assert!(listed(&a.id) && run(&scope, "tool_search", json!({"query": NAME})).to_string().contains("ask_sign_in"));
         assert!(app_mcp::http::list_size_for_test(&a.id) < 12_000);
@@ -44,7 +45,7 @@ fn a_bot_itself_and_its_jobs_get_the_computer_with_every_ai_and_lose_it_with_the
         }
         assert_eq!(run(&scope, NAME, json!({"action": "logins"}))["isError"], false);
         a.stop();
-        assert!(a.computer().is_none() && !listed(&a.id));
+        assert!(a.computer().is_none());
         assert_eq!(run(&scope, NAME, json!({"action": "logins"}))["isError"], true);
 
         // the Bot in whose chat the user writes: it hands work out, and still has this one
