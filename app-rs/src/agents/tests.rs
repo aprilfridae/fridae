@@ -1847,7 +1847,8 @@ fn only_one_gemini_account_runs_at_a_time_on_this_machine() {
         crate::accounts::stand_in(true, true);
         o.send("Make it blue", &Ask::default());
     });
-    thread::sleep(Duration::from_millis(500));
+    // (waited for, not timed: a busy computer may take longer than any pause to get there)
+    until(&other, |st| st.log.iter().any(|e| e["kind"] == "tool" && e["label"] == GATE_WAIT));
     assert!(other.st.lock().unwrap().went_for_test.is_empty(), "nothing went while the other account ran");
     assert!(other.st.lock().unwrap().log.iter().any(|e| e["kind"] == "tool" && e["label"] == GATE_WAIT), "the chat says why it waits");
     assert_eq!(g.running().as_deref(), Some(added.as_str()));
