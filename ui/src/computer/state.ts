@@ -6,8 +6,8 @@ import { cell } from "../store";
 import { newId, quiet } from "../util";
 
 export type Hand = "bot" | "you" | "other" | "";
-export type Look = { chat: string; has: boolean; id: string; on: boolean; /** it is being turned on */ starting: boolean; /** what all of them are made from is being fetched, once */ preparing: boolean; by: Hand; w: number; h: number };
-const NONE: Look = { chat: "", has: false, id: "", on: false, starting: false, preparing: false, by: "", w: 1280, h: 900 };
+export type Look = { chat: string; has: boolean; id: string; on: boolean; /** it is being turned on */ starting: boolean; /** what all of them are made from is being fetched, once */ preparing: boolean; /** the user lets the Bot have one */ allowed: boolean; by: Hand; w: number; h: number };
+const NONE: Look = { chat: "", has: false, id: "", on: false, starting: false, preparing: false, allowed: true, by: "", w: 1280, h: 900 };
 
 export const look = cell<Look>(NONE);
 /** The chat whose computer is in view, or "". `n` counts the times it was opened, so that one can be opened from a card. */
@@ -20,7 +20,7 @@ const at = (chat: string, more = "") => `?chat=${encodeURIComponent(chat)}&viewe
 /** What the server said of a chat's computer. A server from before there were any says nothing of use. */
 export function readLook(chat: string, r: any): Look {
   if (!r?.has) return { ...NONE, chat };
-  return { chat, has: true, id: r.computer || "", on: !!r.on, starting: !!r.starting, preparing: !!r.preparing, by: ["bot", "you", "other"].includes(r.by) ? r.by : "", w: r.width || NONE.w, h: r.height || NONE.h };
+  return { chat, has: true, id: r.computer || "", on: !!r.on, starting: !!r.starting, preparing: !!r.preparing, allowed: r.allowed !== false, by: ["bot", "you", "other"].includes(r.by) ? r.by : "", w: r.width || NONE.w, h: r.height || NONE.h };
 }
 export function take(chat: string, r: any): Look {
   const next = readLook(chat, r), was = look.get();
@@ -29,11 +29,10 @@ export function take(chat: string, r: any): Look {
 }
 
 let rest = 0;
-/** `warm`: the chat was just opened. Its computer is turned on ahead of the first word, which takes half a minute after a rest. */
-export async function lookAgain(chat = H.current || "", warm = false) {
+export async function lookAgain(chat = H.current || "") {
   clearTimeout(rest);
   if (!chat) { look.set(NONE); return; }
-  const r = await api("/api/computer" + at(chat, warm ? "&warm=1" : "")).catch(() => null);
+  const r = await api("/api/computer" + at(chat)).catch(() => null);
   if (chat !== H.current || !r) return;
   /* the Bot's hand is only on for a moment after its last step: seen once more when that is over */
   if (take(chat, r).by === "bot") rest = window.setTimeout(() => void lookAgain(chat), 9000);
@@ -51,7 +50,7 @@ export function closeView() {
 }
 export const toggleView = (chat: string) => { view.get().chat === chat ? closeView() : openView(chat); };
 
-export async function act(chat: string, action: "start" | "stop" | "take" | "give") {
+export async function act(chat: string, action: "start" | "stop" | "take" | "give" | "allow" | "never") {
   const r = await quiet("/api/computer", { chat, viewer: VIEWER, action });
   if (r) take(chat, r);
   return r;

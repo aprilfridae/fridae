@@ -121,7 +121,7 @@ function TypeLine({ chat, say }: { chat: string; say: (why: string) => void }) {
 function Machine({ chat, bot, l }: { chat: string; bot: string; l: Look }) {
   const v = view.use(), [err, setErr] = useState(""), [busy, setBusy] = useState(""), [typing, setTyping] = useState(false), mine = l.by === "you";
   useEffect(() => { if (!mine) setTyping(false); else setErr(""); }, [mine]);
-  const run = async (what: "start" | "stop" | "take" | "give") => {
+  const run = async (what: "start" | "stop" | "take" | "give" | "allow" | "never") => {
     if (busy) return;
     setBusy(what); setErr("");
     const r = await act(chat, what);
@@ -129,10 +129,17 @@ function Machine({ chat, bot, l }: { chat: string; bot: string; l: Look }) {
     if (!r?.ok) setErr(r?.error || "The server didn't answer. Try again.");
   };
   const on = l.starting || busy === "start";
+  if (!l.allowed) return (
+    <section class="cp-box" aria-label={`${bot}'s computer`}>
+      <header class="cp-bar"><span class="cp-by by-off" role="status">{bot} works without a computer</span><button type="button" class="cp-go" disabled={!!busy} onClick={() => void run("allow")}>Give it one</button></header>
+      {err && <p class="cp-err" role="alert">{err}</p>}
+    </section>
+  );
   return (
     <section class={"cp-box" + (l.on ? " on" : "") + (mine ? " mine" : "")} aria-label={`${bot}'s computer`}>
       <header class="cp-bar">
         <span class={"cp-by by-" + (l.on ? l.by || "free" : "off")} role="status">{on && !l.on ? "Turning on" : wordOf(l, bot)}</span>
+        {!l.on && !on && <button type="button" class="linkish cp-never" title={`${bot} only talks and hands out work. What is on its computer stays, and you can give it back.`} disabled={!!busy} onClick={() => void run("never")}>Never use one</button>}
         {!l.on && !l.preparing && <button type="button" class="cp-go" disabled={on} onClick={() => void run("start")}>{on ? "One moment…" : "Turn on"}</button>}
         {l.on && !mine && <button type="button" class="cp-go" disabled={!!busy} onClick={() => void run("take")}>{Hand}Take control</button>}
         {l.on && !mine && <button type="button" class="icon" aria-label="Turn it off" title="Turn it off. What is on it stays." disabled={!!busy} onClick={() => void run("stop")}>{Power}</button>}
@@ -234,7 +241,7 @@ export function ComputerSide() {
   const v = view.use(), l = look.use(), nav = useStore("nav"), aside = useRef<HTMLDivElement>(null), all = managers.use(), page = botsPage.use();
   const chat = nav.view === "chat" ? nav.chat || "" : "", bot = !!chat && !!managerByChat(all, chat), open = bot && v.chat === chat;
   const [stays, setStays] = useState(open);
-  useEffect(() => { void lookAgain(bot ? chat : "", true); if (v.chat && v.chat !== chat) closeView(); }, [chat, bot]);
+  useEffect(() => { void lookAgain(bot ? chat : ""); if (v.chat && v.chat !== chat) closeView(); }, [chat, bot]);
   useEffect(() => { if (page && bot && roomFor() && remembered(SHUT) !== "shut") openView(chat); }, [chat, page, bot]);
   if (open && !stays) setStays(true);
   useLayoutEffect(() => {

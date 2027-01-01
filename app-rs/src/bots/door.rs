@@ -381,6 +381,9 @@ fn app_tool_in(who: &str, home: &Arc<agents::Agent>, name: &str, args: &Value) -
     if !looks && !home.is_working() { home.put("model", json!({"name": super::name_in(&home.id), "reported": true})); }
     let out = crate::app_mcp::call_tool(&scope, name, args.clone(), &AtomicBool::new(false), crate::app_mcp::exposure::Mode::Full);
     home.save();
+    if engine(who) && matches!(name, "chat_launch" | "chat_send") && let Ok(v) = &out && v["isError"] != true {
+        crate::openmausbot::follow::start(v["structuredContent"].str("chatId").nonempty().unwrap_or(args.text("chatId")));
+    }
     out
 }
 
@@ -431,6 +434,8 @@ fn call(who: &str, name: &str, args: &Value) -> Option<Result<Value>> {
     if !name.starts_with("manager_") { return None; }
     let named = args.text("project");
     let mut project = manager::seats_of(who).into_iter().find(|p| manager::seat_id(p) == named);
+    // (the Chief of Staff makes no Bot that the user did not ask for)
+    if project.is_none() && engine(who) { return Some(Err("This project has no Bot, so it has no jobs. Use its ordinary chats: chat_launch with its projectId, a title and the whole task as the message, or chat_send to one that is open. You are told here, with a message that begins with [Jobs], when it stops.".into())); }
     if project.is_none() && super::manages(who) && let Some(p) = crate::app_mcp::tools::projects::path_of(named) {
         // (only a first job makes it the manager; looking changes nothing)
         if matches!(name, "manager_start" | "manager_own") && let Err(e) = manager::for_bot(&p, who) { return Some(Err(e)); }

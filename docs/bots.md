@@ -6,7 +6,7 @@ Underneath, each Bot is a bot of [OpenMausBot](https://github.com/milind-soni/Op
 
 ## The Bots page
 
-The face button over the sidebar opens it. On top is the Chief of Staff, who knows all your Bots: tell it what you want and it hands the work to the right one and tells you what came of it. Below are the Bots by project. A project without one has **Add Bot** beside it, and the **+** beside a Bot adds another for the same project. Talking to chats directly works as it always did.
+The face button over the sidebar opens it. On top is the Chief of Staff, who knows all your Bots: tell it what you want and it hands the work to the right one and tells you what came of it. It has no computer, and it needs no Bots either: in a project without one it starts ordinary chats, checks what came back and reports to you. Below are the Bots by project. A project without one has **Add Bot** beside it, and the **+** beside a Bot adds another for the same project. Talking to chats directly works as it always did.
 
 New projects get a Bot by themselves. Switch that off in Settings, Computers & Tools, Bots.
 
@@ -16,11 +16,12 @@ Pick the AI, the model and the effort under the message box, as in any chat. It 
 
 ## A Bot's own computer
 
-With Docker or Podman on the server, each Bot has a Linux desktop of its own with a browser and a terminal. fridae prepares it once in the background, a download of about 450 MB. It starts when you open the Bot's chat or when the Bot needs it, and turns itself off after an hour without work. What is on it stays. A server has room for one for every 2 GB of memory, at most eight.
+With Docker or Podman on the server, each Bot has a Linux desktop of its own with a browser and a terminal. fridae prepares it once in the background, a download of about 450 MB. It is off while you only talk. The Bot turns it on itself when it needs a browser or a program, and it goes off after 20 minutes without work. What is on it stays. A server has room for one for every 2 GB of memory, at most eight.
 
 - The panel beside the chat shows the screen live. **Take control** gives you its mouse and keyboard, and the Bot waits until you hand them back.
 - When a page needs a sign-in, a code or a payment, the Bot asks for you with a card. Do it on its screen and press **Done**. What you type there does not go through the chat. A Bot that works for the Chief of Staff asks in its own chat.
 - A Bot may install what it needs, with `sudo`, inside its own computer.
+- A Bot can do without one: press **Never use one** in the panel, or switch it off when you make the Bot. It then talks and hands out work.
 - Deleting a Bot deletes its computer.
 
 Anybody who may use Docker on a machine can become its administrator. That is so without Bots too, but keep it in mind before you give others an account on the server.

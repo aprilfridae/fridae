@@ -101,7 +101,7 @@ export function chiefLine(e: Engine, chat?: Chat): { words: string; needs: boole
   if (chat?.asking) return { words: "Has a question for you", needs: true };
   if (chat?.busy) return { words: chat.doing || "Working", needs: false };
   if (e.m && !store.get().machines.find((x) => x.id === e.m)?.online) return { words: `${nameOf(e.m)} can't be reached`, needs: false };
-  return { words: e.on ? "Knows all your Bots" : e.doing || (e.error ? "Not running right now" : "Starting"), needs: false };
+  return { words: e.on ? "Ask me about any project" : e.doing || (e.error ? "Not running right now" : "Starting"), needs: false };
 }
 
 export type Part = { m: string; teams: { project: string; bots: Manager[] }[] };

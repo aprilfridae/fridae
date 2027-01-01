@@ -9,7 +9,7 @@ use crate::manager;
 use crate::prelude::*;
 
 /// Nobody used it for this long: it is turned off. What is on it stays.
-const IDLE_MINUTES: u64 = 60;
+const IDLE_MINUTES: u64 = 20;
 /// OpenMausBot has no more of them on one machine.
 const MOST: u64 = 8;
 /// Nobody asked for a picture for this long: nobody looks.
@@ -72,7 +72,9 @@ pub(super) fn tend(gen_: u64) {
                 Err(e) => { eprintln!("[openmausbot] computers: {e}"); { let mut p = lock(&PLACE); (p.doing, p.error) = (false, e); } say_all(); rest(gen_, secs(600)); }
             }
         }
-        thread::spawn(move || while talk::runs(gen_) { watch(gen_); rest(gen_, secs(3)); });
+        // (it waits by itself: `rest` is for the one who hands them out, whose wake-up it would take)
+        thread::spawn(move || while talk::runs(gen_) { watch(gen_); sleep(secs(3)); });
+        talk::let_go_of_computers(None);
         while talk::runs(gen_) {
             if let Err(e) = hand_out() { eprintln!("[openmausbot] computers: {e}"); }
             rest(gen_, secs(300));
@@ -112,15 +114,18 @@ fn memory_gb() -> u64 {
     let kb = fs::read_to_string("/proc/meminfo").ok().and_then(|s| s.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse::<u64>().ok()).unwrap_or(0);
     (kb + (1 << 19)) >> 20
 }
-/// The projects' Bots have one, as far as there is room. The Chief of Staff hands work on and needs none.
+/// The projects' Bots have one, as far as there is room and the user wants it. The Chief of Staff hands work on and needs none.
+/// "browser" is the engine's word for a Bot that starts without one and turns its own on when it picks it; the browser that is meant
+/// by it is not there. With "vm" the computer would be started for every word said.
 fn hand_out() -> Result {
     let made: HashSet<String> = run(&["ps", "--all", "--filter", &format!("name={PREFIX}"), "--format", "{{.Names}}"], secs(20))?.lines().map(str::to_string).collect();
     let (bots, most) = (talk::all()?, lock(&PLACE).most as usize);
     let mine = |b: &&Value| manager::who_lives(b.text("id")).is_some();
-    let mut room = most.saturating_sub(bots.iter().filter(mine).filter(|b| made.contains(&container(b.text("id")))).count());
+    let wanted = |b: &&Value| mine(b) && manager::may_have_computer(b.text("id"));
+    let mut room = most.saturating_sub(bots.iter().filter(wanted).filter(|b| made.contains(&container(b.text("id")))).count());
     for b in &bots {
-        let has = mine(&b) && (made.contains(&container(b.text("id"))) || (room > 0 && { room -= 1; true }));
-        let want = if has { "vm" } else { "off" };
+        let has = wanted(&b) && (made.contains(&container(b.text("id"))) || (room > 0 && { room -= 1; true }));
+        let want = if has { "browser" } else { "off" };
         if b["computer"] != want && (has || b["chiefOfStaff"] == true || mine(&b)) { ask("PATCH", &format!("/api/bots/{}", b.text("id")), Some(json!({"computer": want})))?; }
     }
     Ok(())
@@ -128,7 +133,7 @@ fn hand_out() -> Result {
 
 /// Looks on while they start and stop, whoever did it: the engine for a Bot's turn, or the user here.
 fn watch(gen_: u64) {
-    let mut child = match program().args(["events", "--filter", "type=container", "--filter", "event=start", "--filter", "event=die", "--format", "{{.ID}}"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).start() { Ok(c) => c, Err(_) => return };
+    let mut child = match program().args(["events", "--filter", "type=container", "--filter", "event=start", "--filter", "event=die", "--filter", "event=died"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).start() { Ok(c) => c, Err(_) => return };
     let (to, news) = mpsc::channel();
     if let Some(out) = child.stdout.take() { thread::spawn(move || for l in io::BufRead::lines(io::BufReader::new(out)) { if l.is_err() || to.send(()).is_err() { return; } }); }
     relist();
@@ -181,6 +186,8 @@ impl Desk {
         self.let_go();
         { let mut p = lock(&self.picture.0); (p.n, p.jpeg, p.asked) = (0, Default::default(), None); }
         self.picture.1.notify_all();
+        let bot = self.bot.clone();
+        thread::spawn(move || talk::let_go_of_computers(Some(&bot)));
     }
     fn let_go(&self) { if let Some(mut c) = lock(&self.hands).take() { let _ = c.kill(); let _ = c.wait(); } }
 
@@ -204,7 +211,12 @@ impl Desk {
     }
     fn stop(&self) -> Result {
         if !self.on.get() { return Ok(()); }
-        ask_long(&format!("/api/bots/{}/local-computer/stop", self.bot), 60).map_err(|_| "The Bot is using its computer. Stop the Bot first.".to_string())?;
+        // (the engine holds on to it for some seconds after the Bot's last word)
+        let end = Instant::now() + secs(25);
+        while ask_long(&format!("/api/bots/{}/local-computer/stop", self.bot), 60).is_err() {
+            if talk::busy(&self.bot) || Instant::now() > end { bail!("The Bot is using its computer. Stop the Bot first."); }
+            sleep(secs(1));
+        }
         relist();
         Ok(())
     }
@@ -403,9 +415,10 @@ fn bot_in(chat: &str) -> Option<manager::Manager> { manager::of_chat(chat).filte
 fn shown_for(chat: &str) -> Option<Arc<Desk>> { bot_in(chat).filter(|m| !m.bot.agent.is_empty()).map(|m| of(&m.bot.agent)) }
 /// Those that are made right now, so that they have one.
 static MAKING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
-/// Turned on, for a Bot that nobody has spoken to yet too: it is made for that.
+/// Turned on by the user, for a Bot that nobody has spoken to yet too: it is made for that.
 fn turn_on(chat: &str) -> Result {
     let m = bot_in(chat).ok_or(NONE)?;
+    if m.no_computer { bail!("This Bot works without a computer. Give it one first."); }
     if !lock(&PLACE).ready { bail!("The Bots' computers are still being set up. Try again in a few minutes."); }
     if !m.bot.agent.is_empty() && talk::has_desk(&m.bot.agent) { return of(&m.bot.agent).start(); }
     if !lock(&MAKING).insert(m.seat()) { return Ok(()); }
@@ -420,19 +433,14 @@ fn stands(chat: &str, viewer: &str) -> Value {
     let Some(m) = bot_in(chat) else { return json!({"ok": true, "has": false}) };
     // (one lock after the other, never two at once)
     let making = lock(&MAKING).contains(&m.seat());
-    if !m.bot.agent.is_empty() { let mut s = of(&m.bot.agent).state(viewer); if making { s["starting"] = json!(true); } return s; }
+    if !m.bot.agent.is_empty() { let mut s = of(&m.bot.agent).state(viewer); if making { s["starting"] = json!(true); } s["allowed"] = json!(!m.no_computer); return s; }
     let (ready, doing) = { let p = lock(&PLACE); (p.ready, p.doing) };
-    json!({"ok": true, "has": ready || doing, "computer": "", "on": false, "starting": making, "preparing": doing, "by": "", "width": 1280, "height": 900})
+    json!({"ok": true, "has": ready || doing, "computer": "", "on": false, "starting": making, "preparing": doing, "allowed": !m.no_computer, "by": "", "width": 1280, "height": 900})
 }
 
-/// GET /api/computer?chat=&viewer=[&warm=1]: how it stands. `warm`: its chat was just opened, so it is started ahead of the first word.
-pub fn api_get(chat: &str, viewer: &str, warm: bool) -> Value {
-    let d = shown_for(chat);
-    if let Some(d) = &d { d.beat(viewer); }
-    if warm && lock(&PLACE).ready && bot_in(chat).is_some() && !d.is_some_and(|d| d.on.get()) {
-        let chat = chat.to_string();
-        thread::spawn(move || if let Err(e) = turn_on(&chat) { eprintln!("[openmausbot] {e}"); });
-    }
+/// GET /api/computer?chat=&viewer=: how it stands.
+pub fn api_get(chat: &str, viewer: &str) -> Value {
+    if let Some(d) = shown_for(chat) { d.beat(viewer); }
     stands(chat, viewer)
 }
 /// GET /api/computer/frame?chat=&viewer=&after=: the screen once it differs from picture `after`, or nothing after a while.
@@ -445,9 +453,18 @@ pub fn api_frame(chat: &str, viewer: &str, after: u64) -> Value {
     if let Some((n, jpeg)) = got { (out["n"], out["jpeg"]) = (json!(n), json!(base64::engine::general_purpose::STANDARD.encode(&*jpeg))); }
     out
 }
-/// POST /api/computer {chat, viewer, action: start | stop | take | give | input}
+/// POST /api/computer {chat, viewer, action: start | stop | take | give | input | allow | never}
 pub fn api_post(body: &Value) -> Value {
     let (chat, viewer) = (body.text("chat"), body.text("viewer"));
+    if let on @ ("allow" | "never") = body.text("action") {
+        let Some(m) = bot_in(chat) else { return err_json(NONE) };
+        manager::set_computer(&m.seat(), on == "allow");
+        if on == "never" && let Some(d) = shown_for(chat) { d.give(None); let _ = d.stop(); }
+        // (what the Bot knows of itself changes with its next message)
+        again();
+        say_all();
+        return stands(chat, viewer);
+    }
     if body.text("action") == "start" { let done = turn_on(chat); let mut s = stands(chat, viewer); if let Err(e) = done { (s["ok"], s["error"]) = (json!(false), json!(e)); } return s; }
     let Some(d) = shown_for(chat) else { return err_json(NONE) };
     if viewer.is_empty() || viewer.len() > 64 { return err_json("The view has no name."); }
