@@ -1101,7 +1101,11 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
             },
             _ => ok_if(false),
         },
-        "/api/chat-model" => target.map_or_else(gone, |a| { a.set_pick(body.str("model"), body.str("effort")); ok_json() }),
+        "/api/chat-model" => target.map_or_else(gone, |a| {
+            a.set_pick(body.str("model"), body.str("effort"));
+            a.save();
+            ok_json()
+        }),
         "/api/chat-account" => target.map_or_else(gone, |a| match a.pick_account(&text_of("account")) {
             Ok(n) => json!({"ok": true, "account": n}),
             Err(e) => err_json(e),
@@ -2318,6 +2322,21 @@ mod tests {
         assert_eq!(head("Content-Security-Policy").as_deref(), Some("sandbox"));
         assert_eq!(head("X-Content-Type-Options").as_deref(), Some("nosniff"));
         assert!(head("Content-Disposition").is_some_and(|v| v.starts_with("attachment;")));
+    }
+
+    #[test]
+    fn chat_model_saves_a_later_pick_without_rewriting_the_turn() {
+        let _guard = crate::app_mcp::tools::testing::serial();
+        let a = crate::app_mcp::test_chat("chatgpt");
+        let model = "gpt-6.3-astra";
+        a.put("user", json!({"text": "Check it", "model": model, "effort": "ultra"}));
+        let reply = answer("/api/chat-model", &json!({"agent": a.id, "model": model, "effort": "low"})).unwrap();
+        assert_eq!(reply["ok"], true);
+        agents::unregister_open_for_test(&a.id);
+        let back = agents::open_chat(&a.id).unwrap();
+        assert_eq!(back.last_ask().effort.as_deref(), Some("low"));
+        assert_eq!(back.last_user_event_for_test().unwrap()["effort"], "ultra");
+        crate::app_mcp::drop_chat(&back);
     }
 
     #[test]
