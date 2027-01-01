@@ -909,7 +909,7 @@ fn serve<S: Read + Write>(ctx: &Ctx, slot: &Slot, s: &mut S) {
             ("GET", "/remote/hello") => {
                 slot.read();
                 let pairing = lock().live_code(now()).is_some();
-                answer_ka(r.get_mut(), 200, &json!({"fridae": 1, "id": ctx.id, "name": (ctx.name)(), "version": paths::VERSION, "pairing": pairing, "server": crate::web_ui::ENABLED_ON_THIS_BUILD}), keep_alive);
+                answer_ka(r.get_mut(), 200, &json!({"fridae": 1, "id": ctx.id, "name": (ctx.name)(), "version": paths::VERSION, "pairing": pairing}), keep_alive);
             }
             ("POST", "/remote/pair") => {
                 let Some((body_ok, v)) = read_json_req(&mut r, slot, &head, 16 * 1024) else { return };

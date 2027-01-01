@@ -25,8 +25,8 @@ test("a project's row stands for its copies on every computer", () => {
   assert.deepEqual(copiesOf("/w/tide", all), ["/w/tide", `${M}~C:\\w\\tide`, `${N}~/srv/tide`], "never another folder of that name on the same computer");
   assert.deepEqual(copiesOf(`${N}~/srv/isles/`, all), [`${N}~/srv/isles`]);
   assert.deepEqual(copiesOf("/gone", all), ["/gone"], "one that is on no list any more");
-  assert.equal(goes([]), "This deletes its folder with every file in it, its chats and its Bot or lead.");
-  assert.equal(goes(["This PC", "Desk", "Server"]), "This deletes its folder with every file in it, its chats and its Bot or lead, on This PC, Desk and Server.");
+  assert.equal(goes([]), "This deletes its folder with every file in it, its chats and its Bot.");
+  assert.equal(goes(["This PC", "Desk", "Server"]), "This deletes its folder with every file in it, its chats and its Bot, on This PC, Desk and Server.");
 });
 
 test("this computer's app is asked once, for all of them", async () => {

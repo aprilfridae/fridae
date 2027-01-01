@@ -483,7 +483,7 @@ pub fn prompt(chat: &str) -> String {
     let Some(m) = of_chat(chat) else {
         return if job_id_for_notes(chat).is_some() { handoff::GUIDE.into() } else { String::new() };
     };
-    let name = if !m.bot.name.is_empty() { format!("\n- The user calls you \"{}\", and this project's {}.\n", m.bot.name, kind()) } else { String::new() };
+    let name = if !m.bot.name.is_empty() { format!("\n- The user calls you \"{}\", and this project's Bot.\n", m.bot.name) } else { String::new() };
     let role = if m.role.is_empty() { String::new() } else { format!("\n- The user made you, \"{}\", for this: {}. Another manager has the rest of the project, so keep to your part.\n", m.bot.name, m.role) };
     let role = if m.works && !m.role.is_empty() { format!("\n- Your job, in the user's words: {}.\n", m.role) } else { role };
     let rank = if m.captain() { CAPTAIN } else { "" };
@@ -550,11 +550,9 @@ pub(crate) fn who_answers() -> Option<&'static str> {
 }
 
 const PLAIN: &str = "Manager";
-/// What works for a project here: a Bot on the Linux server, with a computer of its own, and a lead anywhere else.
-pub(crate) fn kind() -> &'static str { if crate::computer::servers_build() { "Bot" } else { "lead" } }
 /// The name of a project's Bot: once it has one it keeps it, since the user's main Bot finds it by that.
 fn bot_name(project: &str) -> String {
-    let own = format!("{} {}", clamp_chars(projects::name_of(folder(project)).trim(), 40), kind());
+    let own = format!("{} Bot", clamp_chars(projects::name_of(folder(project)).trim(), 40));
     let taken = read(|all| all.iter().any(|m| m.bot.name == own && !m.sits(project)));
     if taken { format!("{own} {}", &crate::app_mcp::project_id(folder(project))[1..4]) } else { own }
 }
@@ -642,16 +640,6 @@ fn make_there() {
 /// What is known of a project's Bot.
 pub fn bot_is(project: &str, state: &str, error: &str) {
     change(project, |m| if m.there && m.by_bot() { m.bot.state = state.into(); m.bot.error = clamp_chars(error.trim(), 300); m.bot.made |= state == READY; });
-}
-/// One that fridae named "… Bot" on a computer that is no server is called a lead. A name the user or a service gave stays.
-fn rename_leads() {
-    if kind() == "Bot" { return; }
-    for m in read(|all| all.iter().filter(|m| m.id.is_empty() && !m.there).cloned().collect::<Vec<_>>()) {
-        if m.bot.name != format!("{} Bot", clamp_chars(projects::name_of(folder(&m.project)).trim(), 40)) { continue; }
-        let name = bot_name(&m.project);
-        change(&m.seat(), |x| x.bot.name.clone_from(&name));
-        if let Some(a) = agents::get(&m.chat).filter(|a| a.name() == m.bot.name) { a.rename(&name); a.save(); }
-    }
 }
 /// Every project that has no manager gets a Bot. (One the user switched off stays off.)
 pub fn one_for_each() {
@@ -813,19 +801,6 @@ pub(crate) fn left_bot(chat: String, name: String) {
         while a.is_working() && Instant::now() < end { sleep(millis(50)); }
         a.taken_over_from(&name);
     });
-}
-
-/// A Bot that a service of the user's answered for is one of their own from now on: one of their AIs answers in its chat, here,
-/// and is handed what was said. Its chat, jobs, routines, name and notes stay, and nothing is deleted at the service.
-pub fn make_own(seat: &str) -> Result {
-    let m = of_project(seat).ok_or("This project has no Bot.")?;
-    if !m.by_bot() { return Ok(()); }
-    if bots::runs_here(&m.by) { bail!("That Bot is a program on this computer already."); }
-    let answered = m.there;
-    change(seat, |m| { (m.by, m.there) = ("fridae".into(), false); m.bot.forget_state(); });
-    if answered { changed_hands(seat); left_bot(m.chat, m.bot.name); }
-    pump(seat);
-    Ok(())
 }
 
 /// A bot takes work for a project on by itself: it gets the project, unless somebody else has it.
@@ -1622,7 +1597,6 @@ fn routine_report(found: &[&Found]) -> String {
 /// When the app starts: chats that were cut off are no longer working, and their manager hears of it.
 pub fn start_up() {
     thread::spawn(|| {
-        rename_leads();
         // Bots of 3.0.37's first day: every turn of theirs went out. From now on one of the user's AIs answers at once,
         // and is handed what was said.
         for m in read(|all| all.iter().filter(|m| !m.off && !m.there && m.by_bot() && !m.bot.state.is_empty()).cloned().collect::<Vec<_>>()) {
@@ -1682,7 +1656,6 @@ pub fn api_post(body: &Value) -> Value {
         }
         // what a job asks, answered in the Bot's chat: the job may be on a computer that the page does not reach
         "answer" => match answer_as_user(project, body) { Ok(()) => now(), Err(e) => err_json(e) },
-        "own" => match make_own(project) { Ok(()) => now(), Err(e) => err_json(e) },
         "take_over" => match adopt(project, body.text("chat"), true) { Ok(_) => now(), Err(e) => err_json(e) },
         "give_back" => match release(project, body.text("chat"), true) { Ok(_) => now(), Err(e) => err_json(e) },
         _ => err_json("Unknown action."),

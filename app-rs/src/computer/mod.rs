@@ -73,14 +73,11 @@ thread_local! { static SERVER_FOR_TEST: std::cell::Cell<bool> = const { std::cel
 #[cfg(test)]
 pub(crate) fn server_for_test(on: bool) { SERVER_FOR_TEST.with(|s| s.set(on)); }
 
-/// Whether this is the Linux server, where Bots have computers. Elsewhere they are leads and have none.
-pub(crate) fn server() -> bool {
+fn server() -> bool {
     #[cfg(test)]
     if SERVER_FOR_TEST.with(|s| s.get()) { return true; }
     crate::cli_bot::server()
 }
-/// The same from the program's first moment on: `server` only knows once the server is up, and names are given before that.
-pub(crate) fn servers_build() -> bool { if cfg!(test) { server() } else { crate::web_ui::ENABLED_ON_THIS_BUILD } }
 
 // ----------------------------------------------------------------------------------------------------- whose it is
 

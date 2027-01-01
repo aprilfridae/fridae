@@ -26,7 +26,6 @@ import { look as computer, view as computerView } from "../computer/state";
 import { flipPanel } from "../computer/Computer";
 import { isMaster, master } from "../bots/page";
 import { managerByChat, managers } from "../manager/model";
-import { kindOf, servers, yours } from "../manager/servers";
 import { BotFace } from "../ui/BotFace";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
 import { ProjectBadgeMark } from "../ui/projectIcon";
@@ -151,9 +150,9 @@ export function TopBar() {
           <ContextTop p={cur} />
           {cur && ((comp.has && comp.chat === cur.id) || isMaster(cur.id) || !!managerByChat(all, cur.id)) && (
             <button type="button" id="chat-computer" class={"icon" + (compOpen === cur.id ? " on" : "") + (comp.by === "bot" && compOpen !== cur.id ? " busy" : "")} aria-pressed={compOpen === cur.id}
-              aria-label={isMaster(cur.id) ? yours() : `The ${kindOf(cur.id)}'s panel`} title={isMaster(cur.id) ? yours() + (servers().length ? ", live" : "") : comp.by === "bot" ? `${comp.bot} is using its computer. Watch it live.` : kindOf(cur.id) === "Bot" ? "The Bot's computer and crew" : "Its crew and what comes up"}
+              aria-label={isMaster(cur.id) ? "Your Bots" : "The Bot's panel"} title={isMaster(cur.id) ? "Your Bots, live" : comp.by === "bot" ? `${comp.bot} is using its computer. Watch it live.` : "The Bot's computer and crew"}
               onClick={(ev) => { ev.stopPropagation(); closePops(); flipPanel(cur.id); }}>
-              {comp.has || (isMaster(cur.id) ? servers().length > 0 : kindOf(cur.id) === "Bot") ? ComputerIcon : CrewIcon}<span aria-hidden="true"><i>Watch</i></span>
+              {ComputerIcon}<span aria-hidden="true"><i>Watch</i></span>
             </button>
           )}
           <button
@@ -181,8 +180,6 @@ export function TopBar() {
   );
 }
 
-/** A lead has no computer: its panel is its crew and its routines. */
-const CrewIcon = stroke(17, 24, 1.7, <><path d="M12.250 8.500a3.250 3.250 0 1 1-6.500 0a3.250 3.250 0 0 1 6.500 0M3 19c.6-3.300 3-5 6-5s5.400 1.700 6 5M15.500 5.400a3.250 3.250 0 0 1 0 6.200M17.700 14.500c1.900.7 3 2.200 3.300 4.500" /></>);
 const ComputerIcon = stroke(17, 24, 1.7, <><path d="M3 4.500h18v12H3zM9 20.500h6M12 16.500v4" /><circle cx="12" cy="10.500" r="3" /></>);
 
 function metaOf(p: any): string {
@@ -318,7 +315,7 @@ function ChatActions({ p, label }: { p: any; label: string }) {
             askDeleteChat(p.id);
           }}
         >
-          <ActionIcon path="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" />{H.isHelper(p) ? "Delete expert" : isBotChat(p.id) ? "Delete " + kindOf(p.id) : "Delete chat"}{Chevron}
+          <ActionIcon path="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" />{H.isHelper(p) ? "Delete expert" : isBotChat(p.id) ? "Delete Bot" : "Delete chat"}{Chevron}
         </button>}
   </>;
   const ai = H.chatAi(p);

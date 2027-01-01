@@ -7,12 +7,10 @@ import { useTick } from "../chat/chatStore";
 import { CardFold } from "../chat/CardFold";
 import { useStore } from "../store";
 import { botsPage, isMaster, master } from "../bots/page";
-import { Crew, Wall, wallTitle } from "../bots/Wall";
+import { Crew, Wall } from "../bots/Wall";
 import "../bots/bots.css";
-import { bots, serviceOf } from "../settings/bots";
-import { askManager, dueLine, dueOf, due, managerByChat, managers, managersOf, type Manager } from "../manager/model";
+import { dueLine, dueOf, due, managerByChat, managers, managersOf, type Manager } from "../manager/model";
 import { newBot } from "../manager/NewBot";
-import { kindOf } from "../manager/servers";
 import { remember, remembered } from "../saved";
 import { Check, stroke, X } from "../ui/icons";
 import { halt, quiet, still } from "../util";
@@ -191,18 +189,10 @@ function ComingUp({ m }: { m: Manager }) {
   );
 }
 
-/** One that Grok (or another service) answers for can become the user's own. On the server it then uses its computer itself. */
-function OwnIt({ m, name }: { m: Manager; name: string }) {
-  const [busy, setBusy] = useState(false), [err, setErr] = useState(""), who = serviceOf(bots.use(), m.by), bot = kindOf(m.project) === "Bot";
-  if (who?.program) return null;
-  const go = async () => { if (busy) return; setBusy(true); setErr(""); const r = await askManager(m.key, { action: "own" }); setBusy(false); if (!r?.ok) setErr(r?.error || "That didn't work. Try again."); };
-  return <section><p class="cp-say">{name} is answered by {who?.name || "another service"}, {bot ? "so only its chats use this computer" : "not by your own AI"}. <button type="button" class="linkish" disabled={busy} onClick={() => void go()}>{busy ? "Moving…" : "Run it on my own AI"}</button>{bot && " to have it use the computer itself"}. Its chat, jobs and routines stay.</p>{err && <p class="cp-err" role="alert">{err}</p>}</section>;
-}
-
 function Panel({ chat }: { chat: string }) {
   const l = look.use(), v = view.use(), all = managers.use(), top = isMaster(chat), m = managerByChat(all, chat);
   master.use();
-  const crew = m && !m.id ? managersOf(all, m.project).filter((x) => x.id && !x.twin) : [], name = top ? wallTitle(all) : m?.name || l.bot;
+  const crew = m && !m.id ? managersOf(all, m.project).filter((x) => x.id && !x.twin) : [], name = top ? "Your Bots" : m?.name || l.bot;
   const has = l.has && l.chat === chat;
   return (
     <section class={"cp" + (v.big && l.on ? " full" : "")} aria-label={top ? name : name + "'s panel"} onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) { halt(e); shut(); document.getElementById("chat-computer")?.focus(); } }}>
@@ -214,10 +204,9 @@ function Panel({ chat }: { chat: string }) {
         {top && <Wall />}
         {has && top && <h3>The master Bot's own computer</h3>}
         {has && <Machine chat={chat} l={l} />}
-        {m?.there && <OwnIt key={m.key} m={m} name={name} />}
         {m && !m.id && <section aria-label="Crew">
-          <h3>Crew{crew.length > 0 && <button type="button" class="linkish" onClick={() => newBot(m.project)}>Add one</button>}</h3>
-          {crew.length ? <Crew crew={crew} /> : <p class="cp-say">{name} works alone. <button type="button" class="linkish" onClick={() => newBot(m.project)}>Give it a crew</button> for work it should hand on.</p>}
+          <h3>Crew{crew.length > 0 && <button type="button" class="linkish" onClick={() => newBot(m.project)}>Add a Bot</button>}</h3>
+          {crew.length ? <Crew crew={crew} /> : <p class="cp-say">{name} works alone. <button type="button" class="linkish" onClick={() => newBot(m.project)}>Add a Bot to its crew</button> for work it should hand on.</p>}
         </section>}
         {m && <ComingUp m={m} />}
         {has && <SignedIn chat={chat} l={l} />}

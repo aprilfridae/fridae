@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { masterLine, orderOf, readMaster, teams } from "../src/bots/page";
-import { store } from "../src/store";
 import type { Manager } from "../src/manager/model";
 
 const order = (more: object) => ({ id: "o1", from: "m", chat: "a", name: "Tidewater", title: "New logo", state: "working", note: "", at: 1, over: 0, ...more });
@@ -36,14 +35,4 @@ test("each lead stands with its crew, and a project without a lead keeps its Bot
   const all = Object.fromEntries([bot("/tide", "b2", "Support"), bot("/tide", "", "Tide Bot"), bot("/tide", "b1", "Pictures"), bot("/ledger", "b9", "Helper")].map((m) => [m.key, m]));
   const [part] = teams({ ...all, twin: { ...bot("/x", "", "Twin"), twin: "elsewhere" } }, "", (p) => p);
   assert.deepEqual(part.teams.map((t) => [t.project, t.lead?.name || "", t.crew.map((c) => c.name)]), [["/ledger", "", ["Helper"]], ["/tide", "Tide Bot", ["Pictures", "Support"]]]);
-});
-
-test("the server's Bots come before other computers' leads", () => {
-  const was = store.get();
-  store.set({ machines: [{ id: "a-pc", name: "PC", addr: "", port: 1, fp: "", online: true, server: false }, { id: "box", name: "Box", addr: "", port: 1, fp: "", online: true, server: true }] } as any);
-  const all = Object.fromEntries([bot("/tide", "", "tide lead"), bot("a-pc~/art", "", "art lead"), bot("box~/shop", "", "shop Bot")].map((m) => [m.key, m]));
-  const parts = (first: string) => teams(all, first, (p) => p).map((p) => [p.m, p.bots]);
-  assert.deepEqual(parts("box"), [["box", true], ["", false], ["a-pc", false]]);
-  assert.deepEqual(parts(""), [["", false], ["box", true], ["a-pc", false]]);
-  store.set(was);
 });

@@ -49,7 +49,6 @@
 .wl-none { margin: 0 2px; font-size: 13px; line-height: 20px; color: var(--dim); }
 .wl-crew { margin: 0; padding: 0; list-style: none; }
 .wl-crew button { display: flex; align-items: center; gap: 10px; width: calc(100% + 16px); height: 40px; margin: 0 -8px; padding: 0 10px; border-radius: var(--r-s); font-size: 13px; text-align: left; }
-.wl-crew.under .of { padding-left: 34px; }
 .wl-crew button:hover { background: var(--ctl-hover); }
 .wl-crew .bot-face { flex: none; }
 .wl-crew b { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
