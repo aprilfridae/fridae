@@ -66,7 +66,7 @@ const HEARD: Record<string, (e: any) => void> = {
   setup: (e) => store.set({ setupOut: e.text }), promo_engine: onEngine, tts: () => void loadVoice(),
   manager: onManagerEvent, bots: (e) => bots.set(e.bots), due: () => { void loadManagers(); if (routines.get()) void loadRoutines(); },
   official_plugins: () => void refresh(), settings_changed: () => void refresh(), accounts_changed: () => void refresh(),
-  projects_changed: () => void loadProjects(), server_hooks_changed: () => { window.dispatchEvent(new Event("server_hooks")); },
+  projects_changed: () => void loadProjects(),
   user_css: (e) => { (window as any).__applyUserCss?.(e); }, theme_set: themeHost.take,
   ui_updated: reloadSoon, busy: lookSoon, done: lookSoon, error: lookSoon, agent_removed: lookSoon,
 };

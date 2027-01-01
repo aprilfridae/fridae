@@ -18,7 +18,8 @@ export const book: Book = {
     { title: "Work", pages: [
       theirs("ais"),
       { id: "bots", name: "Bots & routines", icon: svg(<><rect x="2.5" y="5" width="11" height="8" rx="2" /><path d="M8 2.250V5M5.750 8.500v1M10.250 8.500v1" /></>) },
-      { id: "apps", name: "Integrations", icon: svg(<><path d="M6 2v3M10 2v3M4 5h8v2.500a4 4 0 0 1-8 0zM8 11.500V14" /></>) },
+      theirs("apps"),
+      { id: "github", name: "GitHub & tools", icon: svg(<><path d="M5.500 5 2.500 8l3 3M10.500 5l3 3-3 3" /></>) },
     ] },
     { title: "Plugins", pages: [theirs("plugins"), ...catalog] },
     { title: "Access", pages: [
@@ -29,14 +30,14 @@ export const book: Book = {
   ],
   home: "server",
   // what Settings' parts call their pages
-  legacy: { connections: "shorts", voice: "shorts", studio: "roblox", tools: "roblox", images: "ais", experts: "ais", github: "apps", remote: "computers", about: "updates" },
+  legacy: { connections: "shorts", voice: "shorts", studio: "roblox", tools: "roblox", images: "ais", experts: "ais", remote: "computers", about: "updates" },
   targets: { github: "set-github", images: "set-ai-images", voice: "set-engine" },
   // the app's own settings are beside it, not in here
   away: (page) => toChat({ settings: page }),
 };
 
 /* The search: Settings' entries, on the page they are on here, and the server's own. */
-const MOVED: Record<string, string> = { "set-bots": "bots", "set-github": "apps", "set-connections": "apps", "set-agy-fast": "apps", "set-check": "apps" };
+const MOVED: Record<string, string> = { "set-bots": "bots", "set-github": "github", "set-agy-fast": "github", "set-check": "github" };
 const GONE = new Set(["set-computers", "set-rice"]);
 const OWN: Entries = {
   server: [["cn-server", "Server status", "overview running uptime chats working health"], ["cn-running", "Restart", "start again stop reboot idle"], ["cn-address", "Address", "url link web open"], ["cn-disk", "Disk", "space free full"]],

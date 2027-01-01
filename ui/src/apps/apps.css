@@ -1,0 +1,64 @@
+/* Connected apps (.ba-*): rows for what is connected, tiles for what can be, and the dialog that connects one. */
+.ba-mark { flex: none; display: grid; place-items: center; border-radius: 28%; border: 1px solid var(--outline); background: color-mix(in srgb, var(--panel) 80%, transparent); color: var(--text); }
+.ba-mark b { font-weight: 600; line-height: 1; color: var(--dim); }
+.ba-text { flex: 1; display: flex; flex-direction: column; gap: 1px; min-width: 0; text-align: left; }
+.ba-text b { overflow: hidden; text-overflow: ellipsis; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--text); }
+.ba-text small { font-size: 12px; line-height: 17px; color: var(--dim); }
+.ba-text small.bad { color: var(--warn); }
+
+.ba-list, .ba-accounts, .ba-grid, .ba-steps { margin: 0; padding: 0; list-style: none; }
+.ba-list { container: ba-list / inline-size; }
+.ba-list > li + li { border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+.ba-app { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 10px 16px; }
+.ba-acts { flex: none; display: flex; align-items: center; gap: 8px; }
+.ba-more { display: inline-flex; align-items: center; gap: 5px; }
+.ba-accounts { padding: 0 16px 10px 60px; }
+.ba-accounts li { display: flex; align-items: center; gap: 12px; min-height: 40px; }
+.ba-accounts .ba-text b { font-size: 13px; }
+.ba-part { margin: 0; padding: 10px 16px; font-size: 12px; color: var(--dim); }
+.ba-err { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 52px; padding: 10px 16px; font-size: 13px; line-height: 1.5; color: var(--warn); }
+@container ba-list (max-width: 440px) {
+  .ba-more span { display: none; }
+  .ba-more { padding-inline: 8px; }
+  .ba-app:has(.main) { flex-wrap: wrap; }
+  .ba-app:has(.main) .ba-text { flex-basis: calc(100% - 44px); }
+  .ba-app:has(.main) .ba-acts { padding-left: 44px; }
+  .ba-accounts { padding-left: 16px; }
+}
+
+.ba-lede { margin: 0; padding: 0 4px 4px; max-width: 560px; font-size: 14px; line-height: 1.55; color: var(--dim); text-wrap: pretty; }
+#set-apps .mp-search-box, #set-apps-add .mp-search-box { flex: none; }
+.ba-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: 8px; }
+.ba-grid button { display: flex; align-items: center; gap: 12px; width: 100%; height: 100%; min-height: 60px; padding: 10px 12px; border-radius: var(--r-m); border: 1px solid var(--outline); background: color-mix(in srgb, var(--card) 40%, transparent); transition: background-color var(--t-fast) ease; }
+.ba-grid button:hover { background: var(--hover); }
+.ba-grid button:active { background: var(--press); }
+.ba-grid button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.ba-grid .ba-text :is(b, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ba-grid i { flex: none; display: grid; color: var(--faint); transition: color var(--t-fast) ease; }
+.ba-grid button:is(:hover, :focus-visible) i { color: var(--text); }
+.ba-all { align-self: center; margin-top: 4px; }
+.ba-bot > .sr-in { flex-direction: row; align-items: center; }
+.ba-bot .sr-ctl { width: auto; }
+
+.ba-dlg { position: relative; width: min(420px, 100%); }
+.ba-x { position: absolute; top: 12px; right: 12px; }
+.ba-top { position: relative; width: 44px; margin-bottom: 14px; }
+.ba-top > i { position: absolute; right: -6px; bottom: -6px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--main); color: var(--main-ink); box-shadow: 0 0 0 2px var(--raised); }
+.ba-steps { display: grid; gap: 14px; margin-top: 14px; }
+.ba-steps li { display: flex; gap: 12px; }
+.ba-n { flex: none; display: grid; place-items: center; width: 22px; height: 22px; margin-top: -1px; border-radius: 50%; border: 1px solid var(--outline); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--dim); }
+.ba-steps .on .ba-n { background: var(--main); border-color: transparent; color: var(--main-ink); }
+.ba-steps .done .ba-n { color: var(--text); }
+.ba-steps .done small { display: none; }
+.ba-steps b { display: block; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--dim); }
+.ba-steps .on b { color: var(--text); }
+.ba-steps small { display: block; margin-top: 2px; font-size: 12.5px; line-height: 1.5; color: var(--dim); text-wrap: pretty; }
+.ba-label { display: grid; gap: 6px; margin-top: 14px; }
+.ba-label label { font-size: 13px; font-weight: 500; }
+.ba-wait { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 16px; padding: 10px 12px; border-radius: var(--r-s); background: var(--muted-bg); font-size: 13px; line-height: 1.45; color: var(--text); }
+.ba-wait > span:nth-child(2) { flex: 1 1 200px; }
+.ba-wait a { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.ba-places { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.ba-dlg .notice { margin-top: 14px; }
+@media (max-width: 520px) { .ba-dlg .act .pill { flex: 1; } }
+@media (pointer: coarse) { .ba-acts .pill, .ba-all { min-height: 36px; } .ba-wait a { padding-block: 6px; } }

@@ -36,6 +36,26 @@ A Bot has fridae's own tools: it starts chats as jobs, hears when one stops, che
 
 A Bot's routines are OpenMausBot's own. Ask the Bot to do something every morning, every hour or on certain days, and it sets that up itself. The panel beside its chat lists them: switch one off, run it now or delete it there. What a routine finds is said in the chat. Grok Bot and other bots you connect use the routines of their own apps in the same way. Fridae's Routines page is for ordinary chats and has no part in this.
 
+## Connected apps
+
+Settings, Connected apps is where you let your Bots use your mail, calendar, Slack, Notion and hundreds of others. It is on a server's own page too, and the Bots page leads there. Press an app, sign in on its own page, and every Bot can use it. Nothing of it happens outside fridae but the sign-in itself.
+
+- **The first time** you also sign in to [Composio](https://composio.dev), once. It is the service through which OpenMausBot reaches apps, and it keeps their sign-ins. Neither fridae nor a Bot sees a password or an app's token.
+- **Several accounts** of one app each have a name of yours, such as Work, so that you and the Bot can tell them apart.
+- **Sign in again** is there when an app's sign-in has run out. The old account goes once the new one works.
+- **Disconnect** asks first, and signs the app out at Composio as well, for everything that uses it there.
+- **Who can use them**: all Bots, unless you switch one off. Bots act on their own, which includes sending, changing and deleting.
+- A Bot that lacks an app says so in its chat, and goes on by itself once you connected it.
+
+What to know:
+
+- Composio's key is in the engine's `config.json` in fridae's data folder on the server, readable by your account only and not encrypted. A program that runs as you there can read it, and so can a Bot. Signing out on the page removes it there, also from the engine's older copies. Composio lists and ends its own sign-ins at composio.dev.
+- What an app may do is what its own page asks for. Composio decides that, and fridae can't narrow it.
+- A few apps, X among them, need a developer app of your own at Composio. The page says so when you press one.
+- Connected apps are for Bots. Ordinary chats don't have them, and give such work to their project's Bot.
+
+The page "App integrations" that was in Computers & Tools before is gone. What was set up there (programs chats can use, alerts, webhooks and saved website logins) is kept and goes on working. Only the page for it is no longer there.
+
 ## When something is wrong
 
 Settings, Computers & Tools, Bots says how the engine and the computers stand. The engine comes back by itself when it ends. Its log is `openmausbot/log.txt` in fridae's data folder on the server.

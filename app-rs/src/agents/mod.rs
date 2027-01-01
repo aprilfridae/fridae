@@ -5992,7 +5992,7 @@ impl Agent {
                 prompt += &format!(
                     "\n\nConnected integrations ready in this session: {}.\n\
                      - Use `browser_*` tools directly for websites (persistent real Chrome) and `web_search` / `web_fetch` for fast web lookup.\n\
-                     - For website logins, call `credentials_list` and `browser_fill_login` — NEVER ask the user to paste passwords in chat; tell them to add/edit logins in Agents -> Connections -> Website Logins or use the Live Chrome Viewer URL (`browser_status`) for CAPTCHA/2FA.\n",
+                     - For website logins, call `credentials_list` and `browser_fill_login` — NEVER ask the user to paste passwords in chat; when a login isn't saved, or for CAPTCHA/2FA, have them sign in themselves at the Live Chrome Viewer URL (`browser_status`).\n",
                     names.join(", ")
                 );
             }

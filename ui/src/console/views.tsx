@@ -8,6 +8,6 @@ import { Updates } from "./Updates";
 
 export const views: Views = {
   ...VIEWS, server: Overview, updates: Updates, logs: Logs, access: Access, bots: Bots,
-  apps: lazyPage(() => import("./Apps").then((m) => m.Apps)),
+  github: lazyPage(() => import("../settings/Tools").then((m) => m.ServerTools)),
   computers: lazyPage(() => import("../settings/Remote").then((m) => m.ServerComputers), true),
 };

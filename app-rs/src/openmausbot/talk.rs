@@ -241,6 +241,7 @@ fn listen(port: u16, gen_: u64) -> Result {
             // what came of a routine of its own is said in the Bot's conversation, by nobody's turn
             "message" if v["message"]["automation"].is_object() => { routines::again(); if let Some(w) = of_routine(&v["message"]) { shown(v.text("threadId"), w, true); } }
             "message" if hand_needed(&v["message"]) => take(json!({"type": "request.opened", "requestType": "hand", "requestId": v["message"]["id"], "threadId": v["threadId"], "card": v["message"]["signIn"]})),
+            "message" if super::apps::wanted(&v["message"]).is_some() => if let Some(w) = super::apps::wanted(&v["message"]) { let thread = v.text("threadId").to_string(); thread::spawn(move || tell(&thread, true, |a, _, who| a.said_event(who, w))); },
             k @ ("message" | "message.patch") => if let Some(w) = widget(v.text("threadId"), &v["message"]) { shown(v.text("threadId"), w, k == "message"); },
             _ => {}
         }

@@ -152,12 +152,14 @@ function Check() {
 }
 
 /** `bots`: off where they have a page of their own (a server's). */
+/** The same on a server's own page, where the Bots have a page of their own. */
+export const ServerTools = () => <Tools bots={false} />;
 export function Tools({ bots = true }: { bots?: boolean }) {
   const [checkFast, setCheckFast] = useState(false);
   return <Group title="Tools">
     <Fold title="GitHub"><div class="sg" id="set-github"><GitHub /></div></Fold>
     {bots && <Fold title="Bots"><div class="sg" id="set-bots"><BotSettings /></div></Fold>}
     <Fold title="Antigravity accelerator" onOpenChange={setCheckFast}><AgyFast open={checkFast} /></Fold>
-    <Fold title="Check tools and connect apps"><Check /></Fold>
+    <Fold title="Check tools"><Check /></Fold>
   </Group>;
 }

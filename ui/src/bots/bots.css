@@ -28,5 +28,7 @@
 .bt-alone li > span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bt-alone button { flex: none; height: 26px; padding: 0 8px; border-radius: var(--r-s); font-size: 12.5px; color: var(--side-dim); }
 .bt-alone button:is(:hover, :focus-visible) { background: var(--side-hover); color: var(--side-ink); }
+.bt-apps { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; margin-top: 16px; padding: 0 18px; border-radius: 10px; text-align: left; font-size: 13px; color: var(--side-dim); }
+.bt-apps:is(:hover, :focus-visible) { background: var(--side-hover); color: var(--side-ink); }
 
 @media (prefers-reduced-motion: reduce) { .bt-side { animation: none; } .bt-more { transition: none; } }
