@@ -11,8 +11,9 @@ import { BotFaceOf } from "../manager/ProjectBotFace";
 import { remember, remembered } from "../saved";
 import { stroke, X } from "../ui/icons";
 import { Switch } from "../ui/Switch";
-import { halt, quiet, still } from "../util";
+import { halt, listen, quiet, still } from "../util";
 import { act, closeView, frame, hands, keyMove, look, lookAgain, openView, placeOf, view, type Look, type Move } from "./state";
+import { atOnce, Edge } from "./Edge";
 import "./computer.css";
 
 const Grow = stroke(14, 14, 1.4, "M8.5 2H12v3.5M12 2 8 6M5.5 12H2V8.5M2 12l4-4");
@@ -208,12 +209,12 @@ function Mate({ m }: { m: Manager }) {
   return <li><button type="button" title={m.role} onClick={() => host.openChatById(m.chat)}><BotFaceOf m={m} size={24} /><b>{m.name || projectName(m.project) + " Bot"}</b><small class={needs ? "needs" : ""}>{needs ? "Needs you" : chat?.busy ? chat.doing || "Working" : m.role}</small></button></li>;
 }
 
-function Panel({ chat }: { chat: string }) {
-  const l = look.use(), v = view.use(), all = managers.use(), m = managerByChat(all, chat);
+function Panel({ chat, big }: { chat: string; big: boolean }) {
+  const l = look.use(), all = managers.use(), m = managerByChat(all, chat);
   if (!m) return null;
   const others = managersOf(all, m.project).filter((x) => x.chat !== chat && !x.twin), name = m.name || projectName(m.project) + " Bot", has = l.has && l.chat === chat;
   return (
-    <section class={"cp" + (v.big && l.on ? " full" : "")} aria-label={name + "'s panel"} onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) { halt(e); shut(); document.getElementById("chat-computer")?.focus(); } }}>
+    <section class={"cp" + (big ? " full" : "")} aria-label={name + "'s panel"} onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) { halt(e); shut(); document.getElementById("chat-computer")?.focus(); } }}>
       <header class="cp-head">
         <b>{name}</b>{m.role && <span title={m.role}>{m.role}</span>}
         <button type="button" class="icon" aria-label="Close" title="Close (Esc)" onClick={shut}>{X}</button>
@@ -236,21 +237,54 @@ const roomFor = () => document.body.offsetWidth >= 1180;
 function shut() { closeView(); if (botsPage.get()) remember(SHUT, "shut"); }
 export function flipPanel(chat: string) { if (view.get().chat === chat) shut(); else { remember(SHUT, ""); openView(chat); } }
 
-/** Beside the chat where there is room, over it where there is none. */
+/* The same width as in computer.css: from there down the panel lies over the chat and slides in by itself. */
+const beside = () => !matchMedia("(max-width: 1080px)").matches;
+/** When the fade of `what` in the chat's body (computer.css) is done; on a slow computer that is later than the clock says.
+    Only that one is waited for: the others end in the same frame, and would pass for the end of the fade after it. */
+function faded(body: HTMLElement, what: ".scroll-frame" | ".cp-in", then: () => void) {
+  const over = () => { off(); clearTimeout(late); }, go = () => { over(); then(); };
+  const off = listen(body, "transitionend", (e: TransitionEvent) => { if (e.propertyName === "opacity" && (e.target as Element).matches(what)) go(); });
+  const late = setTimeout(go, 400);
+  return over;
+}
+
+/** Beside the chat where there is room, over it where there is none. Beside it, the words of the chat are never squeezed while
+    the panel comes: what is there fades out, everything takes its last place at once, and fades in there. */
 export function ComputerSide() {
   const v = view.use(), l = look.use(), nav = useStore("nav"), aside = useRef<HTMLDivElement>(null), all = managers.use(), page = botsPage.use();
   const chat = nav.view === "chat" ? nav.chat || "" : "", bot = !!chat && !!managerByChat(all, chat), open = bot && v.chat === chat;
   const [stays, setStays] = useState(open);
-  useEffect(() => { void lookAgain(bot ? chat : ""); if (v.chat && v.chat !== chat) closeView(); }, [chat, bot]);
-  useEffect(() => { if (page && bot && roomFor() && remembered(SHUT) !== "shut") openView(chat); }, [chat, page, bot]);
+  /* whose panel it is and how big, which hold until it is out of sight */
+  const last = useRef({ chat: "", big: false });
+  if (open) last.current = { chat, big: v.big && l.on };
+  const { chat: shown, big } = last.current;
+  const swap = useRef({ chat, byItself: false, stop: () => {} }), s = swap.current;
+  useEffect(() => { void lookAgain(bot ? chat : ""); }, [chat, bot]);
+  /* before anything is painted, so that going from Bot to Bot never shows a chat without its panel in between */
+  useLayoutEffect(() => {
+    if (v.chat && v.chat !== chat) closeView();
+    if (page && bot && roomFor() && remembered(SHUT) !== "shut" && view.get().chat !== chat) { s.byItself = true; openView(chat); }
+  }, [chat, page, bot]);
   if (open && !stays) setStays(true);
   useLayoutEffect(() => {
-    const el = aside.current?.parentElement;
-    el?.classList.toggle("on", open);
-    el?.classList.toggle("big", open && v.big && l.on);
-    if (open || !stays) return;
-    const t = setTimeout(() => setStays(false), still() ? 0 : 180);
-    return () => clearTimeout(t);
-  }, [open, v.big, l.on, stays]);
-  return <div class="cp-in" ref={aside} inert={!open}>{stays && <Panel key={v.chat || "last"} chat={v.chat || chat} />}</div>;
+    const el = aside.current!.parentElement!, body = el.parentElement!, was = el.classList.contains("on");
+    /* only what the user asks for in the chat in front is shown happening */
+    const plain = s.chat !== chat || s.byItself || still();
+    s.chat = chat; s.byItself = false;
+    s.stop();
+    const put = () => atOnce(body, () => { el.classList.toggle("on", open); el.classList.toggle("big", open && last.current.big); });
+    const done = () => { delete body.dataset.cp; if (!open) setStays(false); };
+    if (plain || !beside()) {
+      put();
+      if (plain || open) done(); else s.stop = faded(body, ".cp-in", done);
+      return;
+    }
+    const arrive = () => { put(); body.dataset.cp = open ? "in" : "back"; s.stop = faded(body, ".scroll-frame", done); };
+    if (was === open) { if (body.dataset.cp) arrive(); else { put(); done(); } return; }
+    body.dataset.cp = "out";
+    s.stop = faded(body, ".scroll-frame", arrive);
+  }, [open, chat]);
+  useLayoutEffect(() => { if (open) { const el = aside.current!.parentElement!; if (el.classList.contains("on")) el.classList.toggle("big", big); } }, [open, big]);
+  useEffect(() => () => s.stop(), []);
+  return <><div class="cp-in" ref={aside} inert={!open}>{stays && <Panel key={shown || "last"} chat={shown || chat} big={big} />}</div><Edge /></>;
 }
