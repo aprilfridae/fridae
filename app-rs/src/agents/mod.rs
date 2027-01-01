@@ -8861,6 +8861,9 @@ pub fn keep_awake() {
 
 /// Persist the list of open top-level chats so they reopen on next startup.
 pub fn remember_open() {
+    // (listed and written in one go: a list from before a chat was closed must not be written over the one from after)
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = lock(&ONE);
     let ids: Vec<String> = agents()
         .iter()
         .filter(|a| {
@@ -8870,7 +8873,13 @@ pub fn remember_open() {
         })
         .map(|a| a.id.clone())
         .collect();
+    #[cfg(test)]
+    if let Some(f) = BEFORE_OPEN_SAVED_FOR_TEST.with(|f| f.borrow_mut().take()) { f(); }
     let _ = crate::chat_db::ChatDb::shared().save_open_ids(&ids);
+}
+#[cfg(test)]
+thread_local! {
+    static BEFORE_OPEN_SAVED_FOR_TEST: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -9450,6 +9459,9 @@ pub fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<A
                 st.log.is_empty() && !st.named && !st.persistent && !is_helper(&st)
             })
             .collect();
+        // (the chats of all tests are in one list: another test's, not named yet, is no placeholder)
+        #[cfg(test)]
+        let placeholders = placeholders.into_iter().filter(|o| o.of_this_test());
         for other in placeholders {
             AGENTS.lock().unwrap().retain(|a| a.id != other.id);
             BUS.put("agent_removed", json!({"agent": other.id}));

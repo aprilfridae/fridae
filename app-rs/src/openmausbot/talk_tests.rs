@@ -222,6 +222,7 @@ fn what_is_said_while_a_bot_works_reaches_it_at_once_and_stops_nothing() {
     assert!(matches!(came, Ok(Came::Told(_))) && said == ["All three are at it."], "{said:?}");
     assert!(!e.interrupted() && !a.stopped_for_test(), "nothing was stopped for it");
     assert!(a.end_for_test().is_empty() && e.messages().len() == 2, "and it is not said a second time");
+    agents::remove_agent(&a.id);
 }
 #[test]
 fn a_bot_whose_engine_ends_the_turn_for_the_user_answers_in_the_same_reply() {
@@ -240,6 +241,7 @@ fn a_bot_whose_engine_ends_the_turn_for_the_user_answers_in_the_same_reply() {
     let (came, said) = turn.join().unwrap();
     assert!(matches!(came, Ok(Came::Told(_))) && said == ["Half of it is done."], "{said:?}");
     assert!(a.end_for_test().is_empty() && e.messages().len() == 2);
+    agents::remove_agent(&a.id);
 }
 #[test]
 fn a_message_whose_receipt_got_lost_is_sent_again_as_the_same_one() {
@@ -255,6 +257,7 @@ fn a_message_whose_receipt_got_lost_is_sent_again_as_the_same_one() {
     happens(&t, json!({"type": "turn.completed", "ok": true}));
     assert!(turn.join().unwrap().0.is_ok());
     assert!(a.end_for_test().is_empty() && e.messages().len() == 4);
+    agents::remove_agent(&a.id);
 }
 #[test]
 fn what_a_bot_did_not_get_goes_first_when_its_turn_ends() {
@@ -270,6 +273,7 @@ fn what_a_bot_did_not_get_goes_first_when_its_turn_ends() {
     let left = a.end_for_test();
     assert!(left.len() == 1 && left[0].0 == "and use blue" && left[0].1.shown, "it stands in the chat already");
     assert!(a.next_steer(&[]).is_none(), "and no later turn hears it a second time");
+    agents::remove_agent(&a.id);
 }
 #[test]
 fn stop_still_stops_a_bot_and_interrupt_too() {
@@ -279,4 +283,5 @@ fn stop_still_stops_a_bot_and_interrupt_too() {
     a.ask("no, this first", &agents::Ask { interrupt: true, ..steer() });
     assert!(matches!(turn.join().unwrap().0, Ok(Came::Stopped)) && e.interrupted());
     assert_eq!(a.end_for_test().iter().map(|q| q.0.as_str()).collect::<Vec<_>>(), ["no, this first"]);
+    agents::remove_agent(&a.id);
 }

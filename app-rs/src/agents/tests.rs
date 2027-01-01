@@ -5101,6 +5101,26 @@ fn settled_chats_go_for_good_after_their_time_and_no_others() {
 }
 
 #[test]
+fn a_chat_closed_while_the_open_ones_are_written_down_is_not_among_them() {
+    let _s = crate::app_mcp::tools::testing::serial();
+    let a = new_agent(Some("claude"));
+    a.add_user_event_for_test("hello");
+    a.save();
+    // another chat's first message has listed the open chats, and is slow to write them
+    let (listed, heard) = mpsc::channel();
+    let slow = thread::spawn(move || {
+        BEFORE_OPEN_SAVED_FOR_TEST.with(|f| *f.borrow_mut() = Some(Box::new(move || { listed.send(()).unwrap(); sleep(millis(400)); })));
+        remember_open();
+    });
+    heard.recv().unwrap();
+    remove_agent(&a.id);
+    slow.join().unwrap();
+    let store = crate::chat_db::ChatDb::shared();
+    assert!(!store.load_open_ids().contains(&a.id), "it would open again at the next start, and never be swept");
+    store.purge_chat(&a.id);
+}
+
+#[test]
 fn restored_open_chats_keep_their_updated_timestamp_instead_of_zero() {
     let _s = crate::app_mcp::tools::testing::serial();
     let store = crate::chat_db::ChatDb::shared();
