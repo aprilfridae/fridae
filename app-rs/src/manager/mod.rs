@@ -613,6 +613,10 @@ pub fn bot_lives(project: &str, agent: &str, told: &str) {
 pub fn bot_pending(project: &str, id: &str) { change(project, |m| m.bot.pending = id.into()); }
 /// The chat and the seat of the Bot with this id.
 pub fn who_lives(agent: &str) -> Option<(String, String)> { find(|m| !agent.is_empty() && m.bot.agent == agent && m.bot_runs()).map(|m| (m.chat.clone(), m.seat())) }
+/// A project's Bot on a server that has a computer, its first before the others.
+pub fn with_computer(project: &str) -> Option<Manager> {
+    read(|all| all.iter().filter(|m| !m.off && !m.no_computer && m.by == bots::ENGINE && projects::same(&m.project, project)).min_by_key(|m| !m.id.is_empty()).cloned())
+}
 /// Whether the user lets this Bot have a computer.
 pub fn may_have_computer(agent: &str) -> bool { find(|m| !agent.is_empty() && m.bot.agent == agent).is_none_or(|m| !m.no_computer) }
 pub fn set_computer(seat: &str, on: bool) { change(seat, |m| m.no_computer = !on); }
@@ -638,6 +642,8 @@ fn make_there() {
         if bots::direct(&m.by) && !bots::runs_here(&m.by) && projects::known(folder(&m.project)) && !bots::grok::made_elsewhere(&m.seat()) && let Err(e) = bots::grok::ensure(&m.seat()) { eprintln!("[bots] {}: {e}", m.bot.name); }
     });
 }
+#[cfg(test)]
+pub(crate) fn give_for_test(project: &str, service: &str) { give_to_bot(project, service); }
 #[cfg(test)]
 pub(crate) fn set_there_for_test(project: &str, on: bool) { change(project, |m| m.there = on); }
 /// What is known of a project's Bot.
@@ -1347,7 +1353,7 @@ pub fn chat_ended(chat: &str, outcome: &Outcome, reply: &str) {
             let n = { let mut t = lock(&TRIES); let n = t.get_or_insert_with(HashMap::new).entry(m.seat()).or_default(); *n += 1; *n };
             wake_in(&m.seat(), if cfg!(test) { GATHER } else { secs(AGAIN[(n - 1).min(AGAIN.len() - 1)]) });
         }
-    } else {
+    } else if !(matches!(outcome, Outcome::Done) && bots::waits(chat)) {
         crate::openmausbot::follow::ended(chat, how.0, &how.1, reply);
     }
 }

@@ -920,6 +920,8 @@ struct State {
     busy_since: f64,
     log_seq: u64,
     autopilot_left: u32,
+    /// it waits for its project's Bot, and had a turn since to do what needs no answer
+    bot_waits: bool,
     last_ask: Ask,
     overnight_until: f64,
     halted: bool,
@@ -8383,6 +8385,7 @@ impl Agent {
         }
         let mut night_over: Option<&str> = None;
         let manages = crate::manager::is_manager(&self.id) || crate::bots::home_of(&self.id).is_some();
+        let waits = crate::bots::waits(&self.id);
         let carry_on: Option<(Ask, &str)> = {
             let mut st = self.lock();
             let next = Ask { kickoff: Some("auto".to_string()), from: Sender::App, ..st.last_ask.clone() };
@@ -8393,7 +8396,10 @@ impl Agent {
             let mut ls = LoopState { autopilot_left: st.autopilot_left, fails: st.overnight_fails, done: st.overnight_done, night };
             // Overnight continuation is another automatic attempt, even without an account change.
             let halt = stopped || (protected && (!got_result || result_error));
-            let step = next_step(loop_mode(halt, !held.is_empty(), night), got_result && !result_error, &said, &mut ls);
+            // (it waits for the Bot, and has had a turn since for what does not need the answer: that answer starts it again)
+            let rests = waits && mem::replace(&mut st.bot_waits, waits);
+            st.bot_waits = waits;
+            let step = if rests && !stopped { Step::Idle } else { next_step(loop_mode(halt, !held.is_empty(), night), got_result && !result_error, &said, &mut ls) };
             st.autopilot_left = ls.autopilot_left;
             st.overnight_fails = ls.fails;
             st.overnight_done = ls.done;

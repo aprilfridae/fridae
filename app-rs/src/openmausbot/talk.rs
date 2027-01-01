@@ -444,7 +444,7 @@ fn take_turn(b: &Bot, a: &Arc<agents::Agent>, text: &str, first_time: bool, news
         a.question_told(&card);
         let next = put_next(a);
         if answered && q.thread != b.thread {
-            a.said_by("fridae", "Passed on. The Bot goes on with what the Chief of Staff gave it, and its answer goes there.");
+            a.said_by("fridae", "Passed on. The Bot goes on with it, and what comes of it goes to whoever asked for it.");
             return nothing();
         }
         // (it waits for that one too)
@@ -463,6 +463,10 @@ fn take_turn(b: &Bot, a: &Arc<agents::Agent>, text: &str, first_time: bool, news
             return nothing();
         }
     }
+    listen_to(b, a, first, news, hand, over, hear)
+}
+/// What a conversation says and does, until the Bot is done there or asks something. `first`: something else is done there before.
+fn listen_to(b: &Bot, a: &Arc<agents::Agent>, mut first: bool, news: &mpsc::Receiver<News>, hand: &mut Option<Value>, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
     let (mut said, mut ended): (Vec<String>, Option<Instant>) = (vec![], None);
     // (when the last word came, and how often it was seen doing nothing since)
     let (mut heard, mut idle) = (Instant::now(), 0);
@@ -509,6 +513,48 @@ fn take_turn(b: &Bot, a: &Arc<agents::Agent>, text: &str, first_time: bool, news
             }
         }
     }
+}
+/// Something a chat of its project needs done in a browser. The Bot does it in a conversation of its own, so it stays free for the user
+/// in its chat, where a line says what it is at and where its questions are asked. What it says last is the answer.
+pub fn errand(seat: &str, who: &str, title: &str, task: &str, over: &dyn Fn() -> bool) -> Result<String> {
+    const MOST: Duration = secs(12 * 3600);
+    let main = ensure(seat)?;
+    let m = manager::of_project(seat).ok_or("This project has no Bot.")?;
+    let a = agents::get(&m.chat).or_else(|| agents::open_chat(&m.chat)).ok_or("The Bot's chat is gone.")?;
+    let (who, title) = (crate::store_util::flat_ws(who), crate::store_util::flat_ws(title));
+    let made = ask("POST", &format!("/api/bots/{}/tasks", main.id), Some(json!({"title": clamp_chars(&title, 80), "select": false})))?;
+    let thread = made["task"].str("threadId").nonempty().filter(|t| t.is_plain("-_")).ok_or("The Bot could not begin.")?;
+    let b = Bot { id: main.id, thread: thread.into() };
+    let (to, news) = mpsc::channel();
+    lock(&HUB).open.insert(b.thread.clone(), to);
+    let _seat = Seat(b.thread.clone());
+    desk::knows(&b);
+    a.said_by("fridae", &format!("**{title}** is being done for the chat \"{who}\"."));
+    let words = format!("From the app, not from the user. The chat \"{who}\" of your project needs this and has no browser. Do it yourself, now, on your computer: it is not for another chat. What is open there may be from something else you did, so begin on a fresh page. What you say last goes to that chat, so end with the result: the facts, links and exact values it asked for, or plainly what did not work. Never write a password or a key there: say where it is.\n\n{task}");
+    ask("POST", &format!("/api/bots/{}/messages", b.id), Some(json!({"text": words, "threadId": b.thread})))?;
+    let (end, mut last, mut spoke) = (Instant::now() + MOST, String::new(), false);
+    loop {
+        let mut hand = None;
+        let over = || over() || Instant::now() > end;
+        let came = listen_to(&b, &a, false, &news, &mut hand, &over, &mut |h| if let Heard::Out(Out::Text(t)) = h && !t.trim().is_empty() { last = t; });
+        let waits = hand.is_some();
+        if let Some(e) = hand { put(&a, &b.id, &e); }
+        match came {
+            // (it was done before, and only looked busy for a moment more)
+            Err(_) if spoke && !at_work(&b)? => break,
+            Err(e) => { a.said_by("fridae", &format!("**{title}** did not work out. {e}")); return Err(e); }
+            Ok(Came::Stopped) => { a.said_by("fridae", &format!("**{title}** was stopped.")); bail!("It was stopped."); }
+            Ok(_) => {}
+        }
+        // (the engine goes on by itself once the user did their part: until then nothing happens there)
+        if waits { while !over() { match news.recv_timeout(secs(1)) { Ok(News::Event(e)) if e["type"] == "turn.started" => break, Err(mpsc::RecvTimeoutError::Disconnected) => break, _ => {} } } continue; }
+        sleep(millis(1500));
+        if at_work(&b)? { spoke = true; continue; }
+        break;
+    }
+    if last.trim().is_empty() { bail!("The Bot said nothing of what came of it."); }
+    a.said_by("fridae", &format!("**{title}** is done. The chat \"{who}\" has the answer: {}", clamp_chars(&crate::store_util::flat_ws(&last), 300)));
+    Ok(last)
 }
 /// Whether nobody has spoken to it yet.
 fn unheard(b: &Bot) -> bool { ask("GET", &format!("/api/threads/{}/messages", b.thread), None).is_ok_and(|v| v["messages"].as_array().is_some_and(|all| all.iter().all(|m| m["role"] != "user"))) }
