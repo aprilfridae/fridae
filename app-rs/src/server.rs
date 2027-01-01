@@ -601,7 +601,7 @@ fn view(path: &str, url: &str) -> Option<Value> {
         "/api/manager" => crate::manager::api_get(),
         "/api/bots" => crate::bots::api_get(),
         "/api/openmausbot" => crate::openmausbot::state(),
-        "/api/computer" => crate::openmausbot::desk::api_get(&qp(url, "chat"), &qp(url, "viewer"), qp(url, "warm") == "1"),
+        "/api/computer" => crate::openmausbot::desk::api_get(&qp(url, "chat"), &qp(url, "viewer")),
         "/api/computer/frame" => crate::openmausbot::desk::api_frame(&qp(url, "chat"), &qp(url, "viewer"), number(url, "after").unwrap_or(0)),
         "/api/agy-fast" => crate::agy_fast::status(),
         "/api/skills" => crate::skills::api_get(),

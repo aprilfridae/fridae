@@ -11,6 +11,7 @@ import type { Bots } from "../settings/bots";
 import { ProgramMark } from "../settings/CliBots";
 import { OtherMark } from "../settings/OtherBots";
 import { AI_NAME, AiLogo } from "../ui/AiLogo";
+import { Switch } from "../ui/Switch";
 import { askManager, projectName } from "./model";
 import { ProjectFace } from "./ProjectBotFace";
 import "./manager.css";
@@ -22,7 +23,7 @@ const AIS = ["claude", "chatgpt", "gemini", "opencode", "cursor"];
 
 export function NewBot() {
   const a = asking.use(), wrap = useRef<HTMLDivElement>(null), project = a.project, m = machineOf(project);
-  const [name, setName] = useState(""), [role, setRole] = useState(""), [by, setBy] = useState(""), [busy, setBusy] = useState(false), [err, setErr] = useState(""), [made, setMade] = useState(0);
+  const [name, setName] = useState(""), [role, setRole] = useState(""), [by, setBy] = useState(""), [desk, setDesk] = useState(true), [busy, setBusy] = useState(false), [err, setErr] = useState(""), [made, setMade] = useState(0);
   /* what is connected where the project is: that may be another computer */
   const [b, setB] = useState<Bots | null>(null), own: any = useStore("status"), ai: any = (m ? boxStatus(m) : own)?.ai || {};
   const live = b ? b.services.filter((s) => s.ready) : [], server = live.some((s) => s.kind === "openmausbot"),
@@ -31,7 +32,7 @@ export function NewBot() {
   const usual = (b && (b.start || b.lead)) || (mine.includes(ai.default) ? ai.default : mine[0]) || "", pick = by || usual;
   useEffect(() => {
     if (!a.on) return;
-    setName(""); setRole(""); setBy(""); setErr(""); setBusy(false); setB(null);
+    setName(""); setRole(""); setBy(""); setDesk(true); setErr(""); setBusy(false); setB(null);
     let on = true;
     void api(at(m, "/api/bots")).then((r: any) => { if (on && r?.bots) setB(r.bots); }, () => {});
     const was = document.activeElement as HTMLElement | null;
@@ -44,7 +45,7 @@ export function NewBot() {
     setBusy(true); setErr("");
     /* an app from before new Bots could be an AI makes it the usual way; it is handed over after that */
     const isAi = AIS.includes(pick), old = isAi && b?.start === undefined;
-    const r = await askManager(project, { action: "add", name: name.trim(), role: role.trim(), ...(pick ? { by: old ? "fridae" : pick } : {}) });
+    const r = await askManager(project, { action: "add", name: name.trim(), role: role.trim(), ...(pick ? { by: old ? "fridae" : pick } : {}), ...(server && !desk ? { computer: false } : {}) });
     const chat = r.manager?.chat, id = chat ? withM(m, chat) : "";
     const why = r.ok && old && id ? await giveChat(id, pick, "") : "";
     setBusy(false);
@@ -64,11 +65,12 @@ export function NewBot() {
   };
   return (
     <ModalShell id="nb" on={a.on} busy={busy} title="New Bot" err={err} descId="nb-about" okLabel="Make it" onClose={close} onConfirm={() => void go()} wrapRef={wrap}
-      getStops={() => [get("nb-name"), get("nb-role"), get("nb-by-" + pick), get("nb-no"), get("nb-go")]}>
+      getStops={() => [get("nb-name"), get("nb-role"), get("nb-desk"), get("nb-by-" + pick), get("nb-no"), get("nb-go")]}>
       <div class="nb-face">{a.on && project && <ProjectFace project={project} size={76} done={made} />}</div>
       <p class="sub" id="nb-about">{a.on && `Another one for ${projectName(project)}. It has its own chat and its own jobs.`}</p>
       <label class="nb-f"><span>Name</span><input class="field" id="nb-name" maxLength={40} autocomplete="off" placeholder="Scout" value={name} onInput={(e) => setName(e.currentTarget.value)} onKeyDown={enter} /></label>
       <label class="nb-f"><span>What is it for?</span><input class="field" id="nb-role" maxLength={300} autocomplete="off" placeholder="Answers support mail" value={role} onInput={(e) => setRole(e.currentTarget.value)} onKeyDown={enter} /></label>
+      {server && <div class="nb-f nb-desk"><label for="nb-desk"><span>A computer of its own</span><small>For a browser and programs, on only when it needs it. Without one it talks and hands out work.</small></label><Switch id="nb-desk" label="A computer of its own" on={desk} disabled={busy} onChange={setDesk} /></div>}
       {choices.length > 1 && <div class="nb-f"><span id="nb-by-l">Runs on</span>
         <div class={"nb-by" + (choices.some((c) => c.name.length > 10) ? " two" : "")} role="radiogroup" aria-labelledby="nb-by-l" onKeyDown={move}>{choices.map((c) =>
           <button key={c.id} type="button" id={"nb-by-" + c.id} role="radio" aria-checked={c.id === pick} tabIndex={c.id === pick ? 0 : -1} disabled={busy} title={c.name} onClick={() => setBy(c.id)}>{c.icon}<span>{c.name}</span></button>)}</div>

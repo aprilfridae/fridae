@@ -32,7 +32,7 @@ fn nothing_a_caller_sent_reaches_the_mouse_program_as_it_is() {
 }
 #[test]
 fn a_chat_that_is_no_bot_has_no_computer() {
-    assert_eq!(api_get("nobody", "v", true)["has"], false);
+    assert_eq!(api_get("nobody", "v")["has"], false);
     assert_eq!(api_frame("nobody", "v", 0)["ok"], false);
     for action in ["start", "stop", "take", "give", "input", "else"] { assert_eq!(api_post(&json!({"chat": "nobody", "viewer": "v", "action": action}))["ok"], false, "{action}"); }
 }

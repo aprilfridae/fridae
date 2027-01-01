@@ -29,6 +29,6 @@ test("any project on a server can get a Bot, and one on a computer without it ca
 });
 test("the Chief's line says what it waits for", () => {
   const words = (e: Engine, chat?: any) => chiefLine(e, chat).words;
-  assert.deepEqual([words(engine("")), words(engine("", { on: false })), words(engine("", { on: false, doing: "Getting the Bots ready" })), words(engine("", { on: false, error: "no" }))], ["Knows all your Bots", "Starting", "Getting the Bots ready", "Not running right now"]);
+  assert.deepEqual([words(engine("")), words(engine("", { on: false })), words(engine("", { on: false, doing: "Getting the Bots ready" })), words(engine("", { on: false, error: "no" }))], ["Runs all your projects", "Starting", "Getting the Bots ready", "Not running right now"]);
   assert.deepEqual(chiefLine(engine(""), { asking: true, busy: true } as any), { words: "Has a question for you", needs: true });
 });

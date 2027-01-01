@@ -250,6 +250,8 @@ pub struct Manager {
     pub used: bool,
     /// switched off: kept as it was, for when it is switched on again
     pub off: bool,
+    /// a Bot of a server without a computer of its own, as the user wants it
+    pub no_computer: bool,
     /// reports sent since the user last said anything here
     pub wakes: u32,
     /// what it is doing, in its own words, for its card in the sidebar. "" when it said nothing, was stopped or failed
@@ -611,6 +613,9 @@ pub fn bot_lives(project: &str, agent: &str, told: &str) {
 pub fn bot_pending(project: &str, id: &str) { change(project, |m| m.bot.pending = id.into()); }
 /// The chat and the seat of the Bot with this id.
 pub fn who_lives(agent: &str) -> Option<(String, String)> { find(|m| !agent.is_empty() && m.bot.agent == agent && m.bot_runs()).map(|m| (m.chat.clone(), m.seat())) }
+/// Whether the user lets this Bot have a computer.
+pub fn may_have_computer(agent: &str) -> bool { find(|m| !agent.is_empty() && m.bot.agent == agent).is_none_or(|m| !m.no_computer) }
+pub fn set_computer(seat: &str, on: bool) { change(seat, |m| m.no_computer = !on); }
 /// Every seat whose Bot has an id, with that.
 pub fn living() -> Vec<(String, String)> { read(|all| all.iter().filter(|m| !m.off && m.there && !m.bot.agent.is_empty()).map(|m| (m.seat(), m.bot.agent.clone())).collect()) }
 /// The Bots that one of the user's AIs was so far go over to a service, each with its chat.
@@ -1342,11 +1347,14 @@ pub fn chat_ended(chat: &str, outcome: &Outcome, reply: &str) {
             let n = { let mut t = lock(&TRIES); let n = t.get_or_insert_with(HashMap::new).entry(m.seat()).or_default(); *n += 1; *n };
             wake_in(&m.seat(), if cfg!(test) { GATHER } else { secs(AGAIN[(n - 1).min(AGAIN.len() - 1)]) });
         }
+    } else {
+        crate::openmausbot::follow::ended(chat, how.0, &how.1, reply);
     }
 }
 
 /// A chat was closed (settled): a job that was over is done, one that was working stopped.
 pub fn chat_closed(chat: &str) {
+    if !agents::shutting() { crate::openmausbot::follow::closed(chat); }
     if agents::shutting() || lent::closed(chat) { return; }
     let Some((project, job)) = job_of(chat) else { return };
     change(&project, |m| {
@@ -1633,7 +1641,7 @@ pub fn due_changed() { if let Some(p) = read(|all| all.iter().find(|m| !m.off).m
 
 pub fn api_post(body: &Value) -> Value {
     let Some(project) = body.str("project").filter(|p| !p.contains(SEP)).nonempty() else { return err_json("Which project?") };
-    if body.text("action") == "add" { return match add_one(project, body.text("name"), body.text("role"), body.str("by")) { Ok(m) => json!({"ok": true, "manager": m.json()}), Err(e) => err_json(e) }; }
+    if body.text("action") == "add" { return match add_one(project, body.text("name"), body.text("role"), body.str("by")) { Ok(m) => { if body["computer"] == false { set_computer(&m.seat(), false); } json!({"ok": true, "manager": m.json()}) } Err(e) => err_json(e) }; }
     // which of the project's: nothing for its first
     let seat = match body.str("bot").nonempty() { Some(b) => format!("{project}{SEP}{b}"), None => project.to_string() };
     let project = seat.as_str();

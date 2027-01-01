@@ -2,7 +2,7 @@
 //! main one. What the bot says and does comes over one connection for all of them.
 use crate::antigravity::Out;
 use crate::bots::{Came, grok::Heard};
-use super::{desk, routines};
+use super::{desk, follow, routines};
 use crate::manager;
 use crate::prelude::*;
 
@@ -49,10 +49,18 @@ pub(super) fn all() -> Result<Vec<Value>> { Ok(ask("GET", "/api/bots", None)?["b
 /// What a project's Bot is there. It works in the project's folder, and runs what it needs without asking first, as a chat does on
 /// Full auto: that is how the engine makes them.
 fn part(m: &manager::Manager) -> Value {
-    json!({"name": m.bot.name, "description": m.role, "cwd": manager::folder(&m.project), "soul": format!("{}\n\nYour project's id in fridae's tools is `{}`.", include_str!("../text/openmausbot.txt").trim(), manager::seat_id(&m.seat()))})
+    json!({"name": m.bot.name, "description": m.role, "cwd": manager::folder(&m.project), "soul": format!("{}\n\n{}\n\nYour project's id in fridae's tools is `{}`.", include_str!("../text/openmausbot.txt").trim(), if m.no_computer { include_str!("../text/openmausbot_no_computer.txt") } else { include_str!("../text/openmausbot_computer.txt") }.trim(), manager::seat_id(&m.seat()))})
 }
 /// Whether this Bot may have a computer (`desk.rs` gives them out).
-pub(super) fn has_desk(id: &str) -> bool { all().is_ok_and(|all| all.iter().any(|b| b["id"] == id && b["computer"] == "vm")) }
+pub(super) fn has_desk(id: &str) -> bool { all().is_ok_and(|all| all.iter().any(|b| b["id"] == id && b["computer"] == "browser")) }
+pub(super) fn busy(id: &str) -> bool { all().is_ok_and(|all| all.iter().any(|b| b["id"] == id && b["tasks"].as_array().into_iter().flatten().any(|t| t["busy"] == true))) }
+/// A conversation in which the Bot picked its computer keeps it, and would start it again for every word. So once the computer is off it
+/// is let go of: of one Bot, or of all.
+pub(super) fn let_go_of_computers(bot: Option<&str>) {
+    for b in all().unwrap_or_default().iter().filter(|b| bot.is_none_or(|id| b["id"] == id)) {
+        for t in b["tasks"].as_array().into_iter().flatten().filter(|t| t["surface"] == "vm" && t["busy"] != true) { let _ = ask("PATCH", &format!("/api/bots/{}/tasks/{}", b.text("id"), t.text("threadId")), Some(json!({"surface": null}))); }
+    }
+}
 /// A project's Bot, made when there is none, and told when its name, its work or its folder changed.
 pub fn ensure(seat: &str) -> Result<Bot> {
     static ONE: Mutex<()> = Mutex::new(());
@@ -201,6 +209,7 @@ pub(super) fn came_on(port: u16) {
     crate::bots::engine_is_on();
     thread::spawn(move || while runs(gen_) { for id in going(|_| ()) { let _ = end(&id); } routines::refresh(); for _ in 0..60 { if !runs(gen_) { return; } sleep(secs(1)); } });
     thread::spawn(|| if let Err(e) = lend_tools() { eprintln!("[openmausbot] fridae's tools: {e}"); });
+    thread::spawn(|| { sleep(secs(20)); follow::catch_up(); });
     desk::tend(gen_);
     thread::spawn(move || while lock(&HUB).gen_ == gen_ && !agents::shutting() {
         if let Err(e) = listen(port, gen_) && lock(&HUB).gen_ == gen_ { eprintln!("[openmausbot] events: {e}"); }
@@ -422,6 +431,7 @@ pub fn turn(b: &Bot, chat: &str, text: &str, over: &dyn Fn() -> bool, hear: &mut
 #[allow(clippy::too_many_arguments)]
 fn take_turn(b: &Bot, a: &Arc<agents::Agent>, text: &str, first_time: bool, news: &mpsc::Receiver<News>, hand: &mut Option<Value>, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
     let nothing = || Ok(Came::Told(String::new()));
+    if !text.starts_with("[Jobs] ") { follow::heard_user(); }
     let button = pressed(&a.id, text);
     let mut answered = false;
     if button.is_none() && let Some((q, card)) = a.last_question().and_then(|c| answers(&c, text)) {
@@ -451,6 +461,8 @@ fn take_turn(b: &Bot, a: &Arc<agents::Agent>, text: &str, first_time: bool, news
     let (mut said, mut ended): (Vec<String>, Option<Instant>) = (vec![], None);
     // (when the last word came, and how often it was seen doing nothing since)
     let (mut heard, mut idle) = (Instant::now(), 0);
+    // (it picked its computer: the engine ends the turn for that, turns it on, and goes on by itself)
+    let (mut switching, mut patience) = (false, millis(1500));
     let all_of = |said: &[String]| Ok(Came::Told(said.join("\n\n")));
     loop {
         if over() {
@@ -458,7 +470,7 @@ fn take_turn(b: &Bot, a: &Arc<agents::Agent>, text: &str, first_time: bool, news
             return Ok(Came::Stopped);
         }
         // (what waited behind that turn has one of its own, which takes a moment to start)
-        if ended.is_some_and(|t| t.elapsed() > millis(1500)) { if !at_work(b)? { return all_of(&said); } ended = Some(Instant::now()); }
+        if ended.is_some_and(|t| t.elapsed() > patience) { if !at_work(b)? { return all_of(&said); } ended = Some(Instant::now()); }
         let e = match news.recv_timeout(millis(200)) {
             Ok(News::Event(e)) => e,
             Ok(News::Widget(w)) => { said.push(w.text("text").into()); hear(Heard::Said(w)); continue }
@@ -474,7 +486,11 @@ fn take_turn(b: &Bot, a: &Arc<agents::Agent>, text: &str, first_time: bool, news
         };
         (heard, idle) = (Instant::now(), 0);
         match e.text("type") {
-            "turn.started" => ended = None,
+            "turn.started" => (ended, patience) = (None, millis(1500)),
+            "turn.completed" if e["ok"] == true && switching => {
+                hear(Heard::Doing("Turning on its computer".into()));
+                (switching, patience, ended) = (false, secs(20), Some(Instant::now()));
+            }
             "turn.completed" if e["ok"] == true && first => { first = false; ended = Some(Instant::now()); }
             "turn.completed" => {
                 if e["ok"] != true && e["stopReason"] != "interrupted" { return Err(trouble(b)); }
@@ -482,7 +498,10 @@ fn take_turn(b: &Bot, a: &Arc<agents::Agent>, text: &str, first_time: bool, news
             }
             "request.opened" if e["requestType"] == "hand" && hand.is_none() => *hand = Some(e),
             "request.opened" => { put(a, &b.id, &e); return all_of(&said); }
-            _ => for out in outs(&e) { if let Out::Text(t) = &out { said.push(t.clone()); } hear(Heard::Out(out)); },
+            _ => {
+                if e["type"] == "item.started" && e.text("title").ends_with("__select_computer") && e.text("input").contains("surface") { switching = true; }
+                for out in outs(&e) { if let Out::Text(t) = &out { said.push(t.clone()); } hear(Heard::Out(out)); }
+            }
         }
     }
 }
@@ -518,7 +537,7 @@ fn outs(e: &Value) -> Vec<Out> {
         "item.completed" if e["itemType"] == "assistant_text" => vec![Out::Text(e.text("text").into())],
         "item.completed" if thinks(e.text("itemType")) => vec![Out::Thinking(e.text("text").into())],
         // (its question and its widget are there to see)
-        "item.started" if e["itemType"] == "tool" && !["__ask_user", "__show_widget"].iter().any(|t| e.text("title").ends_with(t)) => vec![Out::ToolArgs(e.text("title").into(), serde_json::from_str(e.text("input")).unwrap_or(Value::Null))],
+        "item.started" if e["itemType"] == "tool" && !["__ask_user", "__show_widget", "__select_computer"].iter().any(|t| e.text("title").ends_with(t)) => vec![Out::ToolArgs(e.text("title").into(), serde_json::from_str(e.text("input")).unwrap_or(Value::Null))],
         "thread.token-usage.updated" => e["contextTokens"].as_u64().filter(|n| *n > 0).map(|used| Out::Context { used, max: None }).into_iter().collect(),
         _ => vec![],
     }
