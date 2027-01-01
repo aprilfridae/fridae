@@ -482,8 +482,6 @@ impl Browser {
     }
 
     /// Whether the page waits for a file.
-    /// Nobody gives it one.
-    pub(super) fn no_file(&self) { lock(&self.seen).chooser = None; }
     pub(super) fn wants_file(&self) -> bool { lock(&self.seen).chooser.is_some() }
     /// Gives a file that lies on this computer to the page: to the box behind `r`, or to the one its button opens.
     pub(super) fn give_file(&self, r: Option<&str>, file: &str) -> Result<Said> {
@@ -552,12 +550,6 @@ impl Browser {
         (!found.is_empty()).then(|| { let (_, at, f) = found.remove(0); (at, f) })
     }
 
-    /// Whether the page in front has these words on it.
-    pub(super) fn says(&self, words: &str) -> bool { self.wait_for(words, Duration::ZERO, &|| false) }
-
-    /// Whether the code it wants went out by mail, and is not one of an authenticator app.
-    pub(super) fn mailed(&self) -> bool { ["mail", "inbox", "posteingang"].iter().any(|w| self.says(w)) && !self.says("authenticator") }
-
     /// Whether the page in front asks for a sign-in, and what for.
     pub(super) fn asks_for(&self) -> Option<&'static str> {
         self.form().map(|(_, f)| if f["pass"].is_u64() { "password" } else if f["code"].as_array().is_some_and(|c| !c.is_empty()) { "code" } else { "name" })
@@ -582,7 +574,6 @@ impl Browser {
                 put(n, &login.password)?;
                 now.push("password");
             } else if let Some(n) = codes.first().filter(|_| !f["pass"].is_u64() && !filled.contains(&"code")) {
-                if login.code.is_none() && login.by_mail && self.mailed() { break; }
                 let Some(code) = login.code() else { break };
                 put(*n, &code)?;
                 now.push("code");
@@ -604,11 +595,9 @@ impl Browser {
 pub(super) struct SignIn { pub filled: Vec<&'static str>, /** what the page still asks for */ pub left: Option<&'static str> }
 
 /// A saved login, for the one moment it is typed.
-#[derive(Default)]
-pub(super) struct Login { pub domain: String, pub username: String, pub password: String, pub totp: String, /** one the site sent */ pub code: Option<String>, /** a code that the page says it mailed is left to be fetched */ pub by_mail: bool }
+pub(super) struct Login { pub domain: String, pub username: String, pub password: String, pub totp: String }
 impl Login {
     fn code(&self) -> Option<String> {
-        if self.code.is_some() { return self.code.clone(); }
         let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
         // (one that is about to run out would be refused by the time it is sent)
         if now % 30 > 26 && !cfg!(test) { sleep(secs(31 - now % 30)); }

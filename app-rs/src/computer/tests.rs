@@ -24,12 +24,6 @@ fn a_bot_and_its_jobs_have_one_computer_and_nobody_else_has_any() {
     for t in [told(&a.chat), told(&job.chat)] { assert!(t.contains("`computer`") && t.contains("ask_sign_in") && !t.contains("{who}")); }
     assert_eq!(api_get(&plain.id, "v")["has"], false);
     assert_eq!(api_post(&json!({"chat": plain.id, "viewer": "v", "action": "start"}))["ok"], false);
-    // one that a service of the user's answers for does nothing there itself, and shows what its jobs do
-    let key = owner(&a.chat).unwrap();
-    let _grok = crate::bots::tests::connected(200);
-    a.by_bot();
-    assert_eq!((owner(&a.chat), shown_for(&a.chat), owner(&job.chat)), (None, Some(key.clone()), Some(key)));
-    assert!(told(&a.chat).is_empty() && api_get(&a.chat, "v")["has"] == true);
     server_for_test(false);
     crate::app_mcp::drop_chat(&plain);
 }
@@ -170,7 +164,7 @@ fn computer_live_signs_in_does_a_job_and_is_still_signed_in_after_a_restart() {
 
     // three steps of a sign-in in one, and neither the password nor the code is in anything the Bot hears
     let b = c.browser().unwrap();
-    let login = |p: &str| browser::Login { domain: host.clone(), username: "bot@test.invalid".into(), password: p.into(), totp: KEY.into(), code: None, by_mail: false };
+    let login = |p: &str| browser::Login { domain: host.clone(), username: "bot@test.invalid".into(), password: p.into(), totp: KEY.into() };
     let elsewhere = browser::Login { domain: "example.com".into(), ..login(PASSWORD) };
     assert!(b.sign_in(&elsewhere, true).err().unwrap().contains("not filled in"));
     lock(&c.held).insert(PASSWORD.into());

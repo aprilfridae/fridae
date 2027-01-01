@@ -156,7 +156,7 @@ pub fn give(leader: &str, which: &str, title: &str, message: &str, answers: Opti
     if let Some(q) = bot.open_question() {
         match answers {
             None => bail!("Nothing was sent. {} waits for the user's answer to: \"{}\". Tell it again with `answers`: true if your message gives it the user's answer, false if it is about something else.", m.bot.name, clamp_chars(q.text("question"), 300)),
-            Some(true) => { bot.set_question(q.text("card"), "answered", json!({"in_chat": true})); goes_on(&m.chat); }
+            Some(true) => { bot.set_question(q.text("card"), "answered", json!({"in_chat": true})); }
             Some(false) => {}
         }
     }
@@ -198,15 +198,7 @@ pub fn set_status(line: &str) -> String {
 // ------------------------------------------------------------------------------------------------ what the chats tell us
 
 /// The user wrote to a chat: whoever leads there may be woken as often as before again.
-pub fn began(chat: &str, you: bool) {
-    if you && read(|m| m.wakes.contains_key(chat)) { change(|m| m.wakes.remove(chat)); }
-    if you { goes_on(chat); }
-}
-/// The user answered: what waited for them is at work again.
-fn goes_on(chat: &str) {
-    let waits = |o: &Order| o.chat == chat && o.state == NEEDS;
-    if read(|m| m.orders.iter().any(waits)) { change(|m| m.orders.iter_mut().filter(|o| waits(o)).for_each(|o| (o.state, o.note) = (WORKING.into(), String::new()))); }
-}
+pub fn began(chat: &str, you: bool) { if you && read(|m| m.wakes.contains_key(chat)) { change(|m| m.wakes.remove(chat)); } }
 
 /// A chat stopped working and does not go on by itself (`manager::chat_ended`, which has noted it already).
 pub fn chat_ended(chat: &str, state: &str, note: &str) {
@@ -300,22 +292,19 @@ fn report(news: &[Order], all: &[Order]) -> String {
 
 /// After a start of the app: what was cut off is seen as it now stands.
 pub fn start_up() {
-    if read(|m| m.orders.is_empty()) { return; }
-    // (at once: what is told from here on is being read, and must not be told a second time)
-    change(|m| m.orders.iter_mut().for_each(|o| o.told = false));
-    let began = paths::now_secs();
-    thread::spawn(move || { sleep(secs(30)); catch_up(began); });
-}
-/// Orders from before the app started whose Bot is not at work any more, and what was never told.
-fn catch_up(began: f64) {
-    for o in read(|m| m.orders.clone()).into_iter().filter(|o| o.state == WORKING && o.at < began) {
-        match manager::of_chat(&o.chat) {
-            None => bot_gone(&o.seat),
-            Some(m) if stands(&m) == "free" => chat_ended(&o.chat, DONE, ""),
-            _ => {}
+    thread::spawn(|| {
+        sleep(secs(30));
+        if read(|m| m.orders.is_empty()) { return; }
+        change(|m| m.orders.iter_mut().for_each(|o| o.told = false));
+        for o in read(|m| m.orders.clone()).into_iter().filter(|o| o.state == WORKING) {
+            match manager::of_chat(&o.chat) {
+                None => bot_gone(&o.seat),
+                Some(m) if stands(&m) == "free" => chat_ended(&o.chat, DONE, ""),
+                _ => {}
+            }
         }
-    }
-    for leader in read(|m| m.orders.iter().filter(|o| o.news && !o.told).map(|o| o.from.clone()).collect::<HashSet<_>>()) { wake(&leader); }
+        for leader in read(|m| m.orders.iter().filter(|o| o.news).map(|o| o.from.clone()).collect::<HashSet<_>>()) { wake(&leader); }
+    });
 }
 
 // ----------------------------------------------------------------------------------------------------------- the page

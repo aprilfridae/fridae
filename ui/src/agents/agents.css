@@ -166,6 +166,3 @@
 @media (prefers-reduced-motion: reduce) {
    .cn-app { transition: none; }
 }
-.cn-vaults { margin-bottom: 6px; }
-.cn-vault-form { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
-.cn-vault-form input.field { min-height: 34px; }

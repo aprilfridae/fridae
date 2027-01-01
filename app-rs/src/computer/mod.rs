@@ -7,10 +7,8 @@ mod browser;
 mod files;
 mod link;
 mod machine;
-mod mail;
 mod screen;
 mod totp;
-pub(crate) mod vaults;
 pub(crate) mod sign_in;
 pub(crate) mod work;
 
@@ -22,8 +20,6 @@ use screen::{Do, Screen};
 
 /// Nobody used it for this long: it is turned off. Its home stays, and it is back in seconds.
 const IDLE: Duration = secs(30 * 60);
-/// A Bot that used it within this long is still at it, and it is not turned off to make room for another.
-const AT_IT: Duration = secs(90);
 /// A Bot's chat that did nothing there for this long lets another chat of the Bot have it.
 const HELD: Duration = secs(180);
 /// How long a Bot's step waits for the user to give the mouse back, before it is told so.
@@ -103,12 +99,6 @@ pub(crate) fn owner(chat: &str) -> Option<String> {
     manager::job_id_for_notes(chat).map(|id| format!("job/{id}"))
 }
 
-/// The computer that the page shows for a chat. A Bot that a service of the user's answers for uses none itself, but the chats it
-/// hands work to do, and that one is its.
-fn shown_for(chat: &str) -> Option<String> {
-    owner(chat).or_else(|| manager::of_chat(chat).filter(|_| server()).map(|m| format!("bot/{}", m.seat())))
-}
-
 pub(crate) fn of(key: &str) -> Arc<Computer> {
     let mut all = lock(&ALL);
     all.get_or_insert_with(HashMap::new).entry(key.to_string()).or_insert_with(|| {
@@ -131,15 +121,6 @@ pub(crate) fn told(chat: &str) -> String {
     if owner(chat).is_none() { return String::new(); }
     let leads = manager::lock::locked(chat) && !crate::master::is(chat);
     include_str!("../text/computer.txt").replace("{who}", if leads { "You have a computer of your own on this server, and so have your jobs: it is the same one, used by one chat at a time. What needs only a website you do there yourself, at once; it is not project work and needs no job." } else { "You have a computer of your own on this server." })
-}
-
-/// How many may run at once: one for every 4 GB the server has, and at least two. `FRIDAE_BOT_COMPUTERS` says another number.
-fn most() -> usize {
-    static MOST: LazyLock<usize> = LazyLock::new(|| {
-        let kb: usize = fs::read_to_string("/proc/meminfo").ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("MemTotal:")).and_then(|l| l.split_whitespace().next()?.parse().ok())).unwrap_or(0);
-        env::var("FRIDAE_BOT_COMPUTERS").ok().and_then(|n| n.trim().parse().ok()).unwrap_or(kb / 4_000_000).clamp(if env::var_os("FRIDAE_BOT_COMPUTERS").is_some() { 1 } else { 2 }, 16)
-    });
-    *MOST
 }
 
 // ------------------------------------------------------------------------------------------------------- one at a time
@@ -185,50 +166,7 @@ impl Computer {
         }
     }
 
-    fn turn_on(&self) -> Result {
-        // (one after the other: two that turn on at once would both see the last free place)
-        static ONE: Mutex<()> = Mutex::new(());
-        let _one = (!self.on.get()).then(|| lock(&ONE));
-        if _one.is_some() { self.make_room()?; }
-        self.machine.turn_on()?;
-        self.on.set(true);
-        Ok(())
-    }
-
-    /// Whether nobody is at it or looks on, and since when.
-    fn idle(&self) -> Option<Duration> {
-        let mut g = lock(&self.gate);
-        self.look_at_hand(&mut g);
-        let since = g.used.get_or_insert_with(Instant::now).elapsed();
-        (!g.busy && g.person.is_none() && !self.asking.get() && !self.screen.watched()).then_some(since)
-    }
-    /// Turned off until it is needed again. False: somebody came first.
-    fn rest(&self) -> bool {
-        {
-            let mut g = lock(&self.gate);
-            if g.busy || g.person.is_some() { return false; }
-            // (held as busy, so that a step that comes now waits and then turns it on again)
-            g.busy = true;
-        }
-        let _step = Step(self);
-        self.close();
-        self.machine.turn_off();
-        true
-    }
-    /// As many run at once as the server has memory for. Past that the one that was idle longest goes off first: its pages and
-    /// sign-ins stay, and it is back in seconds.
-    fn make_room(&self) -> Result {
-        let mut on = machine::all_on();
-        on.retain(|m| *m != self.machine);
-        if on.len() < most() { return Ok(()); }
-        let all: Vec<Arc<Computer>> = lock(&ALL).iter().flat_map(|a| a.values()).cloned().collect();
-        // one that nobody has touched since fridae started
-        if let Some(m) = on.iter().find(|m| !all.iter().any(|c| c.machine == **m)) { m.turn_off(); return Ok(()); }
-        let mut free: Vec<(Duration, Arc<Computer>)> = all.into_iter().filter(|c| on.contains(&c.machine)).filter_map(|c| c.idle().filter(|t| *t > AT_IT).map(|t| (t, c))).collect();
-        free.sort_by_key(|f| std::cmp::Reverse(f.0));
-        if free.iter().any(|(_, c)| { let gone = c.rest(); if gone { c.say(); } gone }) { return Ok(()); }
-        bail!("This server has room for {} computers at once, and other Bots are using them all right now. Do something else first, or try again in a few minutes.", most())
-    }
+    fn turn_on(&self) -> Result { self.machine.turn_on()?; self.on.set(true); Ok(()) }
 
     /// The browser, with the machine under it turned on. One that closed or crashed comes back by itself.
     fn browser(&self) -> Result<Arc<Browser>> {
@@ -260,15 +198,12 @@ impl Computer {
     fn say(&self) { agents::BUS.put("computer", json!({"computer": self.id()})); }
     fn id(&self) -> &str { self.machine.name.rsplit('-').next().unwrap_or("") }
 
-    /// Whether the page in front waits for a file. (While the browser is just being opened, nothing does.)
-    fn wants_file(&self) -> bool { self.browser.try_lock().is_ok_and(|b| b.as_ref().is_some_and(|b| b.wants_file())) }
-
     fn state(&self, viewer: &str) -> Value {
         let mut g = lock(&self.gate);
         self.look_at_hand(&mut g);
         let by = match &g.person { Some(p) if p.viewer == viewer => "you", Some(_) => "other", None if g.busy || g.worked.is_some_and(|t| t.elapsed() < secs(8)) => "bot", None => "" };
         let on = self.on.get();
-        json!({"ok": true, "has": true, "computer": self.id(), "on": on, "preparing": !on && machine::preparing(), "wants_file": by != "bot" && self.wants_file(), "by": by, "bot": name_of(&self.key), "width": screen::WIDTH, "height": screen::HEIGHT})
+        json!({"ok": true, "has": true, "computer": self.id(), "on": on, "preparing": !on && machine::preparing(), "by": by, "bot": name_of(&self.key), "width": screen::WIDTH, "height": screen::HEIGHT})
     }
 }
 
@@ -290,7 +225,7 @@ const NONE: &str = "This chat's Bot has no computer here.";
 
 /// GET /api/computer?chat=&viewer=
 pub(crate) fn api_get(chat: &str, viewer: &str) -> Value {
-    let Some(key) = shown_for(chat) else { return json!({"ok": true, "has": false}) };
+    let Some(key) = owner(chat) else { return json!({"ok": true, "has": false}) };
     let c = of(&key);
     // (one that was on when fridae itself started again)
     if !c.on.get() && c.machine.running() { c.on.set(true); }
@@ -301,8 +236,8 @@ pub(crate) fn api_get(chat: &str, viewer: &str) -> Value {
 pub(crate) fn api_all() -> Value {
     let chats = manager::all().into_iter().map(|m| m.chat).chain([crate::master::chat_id()]);
     let on: Vec<String> = if server() { machine::all_on().into_iter().map(|m| m.name).collect() } else { Vec::new() };
-    json!({"ok": true, "most": most(), "on": on.len(), "all": chats.filter(|c| !c.is_empty()).filter_map(|chat| {
-        let c = of(&shown_for(&chat)?);
+    json!({"ok": true, "all": chats.filter(|c| !c.is_empty()).filter_map(|chat| {
+        let c = of(&owner(&chat)?);
         if !c.on.get() && on.contains(&c.machine.name) { c.on.set(true); }
         let mut s = c.state("");
         s["chat"] = json!(chat);
@@ -313,7 +248,7 @@ pub(crate) fn api_all() -> Value {
 /// GET /api/computer/still?chat=: one small picture of its screen, about now. It keeps no computer on.
 pub(crate) fn api_still(chat: &str) -> Value {
     use base64::Engine;
-    let Some(key) = shown_for(chat) else { return err_json(NONE) };
+    let Some(key) = owner(chat) else { return err_json(NONE) };
     let c = of(&key);
     if !c.on.get() { return json!({"ok": true, "on": false}); }
     match c.screen.glance() {
@@ -325,7 +260,7 @@ pub(crate) fn api_still(chat: &str) -> Value {
 /// GET /api/computer/frame?chat=&viewer=&after=: the screen once it differs from picture `after`, or nothing after a while.
 pub(crate) fn api_frame(chat: &str, viewer: &str, after: u64) -> Value {
     use base64::Engine;
-    let Some(key) = shown_for(chat) else { return err_json(NONE) };
+    let Some(key) = owner(chat) else { return err_json(NONE) };
     let c = of(&key);
     if let Some(p) = &mut lock(&c.gate).person && p.viewer == viewer { p.seen = Instant::now(); }
     if !c.on.get() { return c.state(viewer); }
@@ -340,7 +275,7 @@ pub(crate) fn api_frame(chat: &str, viewer: &str, after: u64) -> Value {
 
 /// GET /api/computer/sites?chat=: what the computer is signed in to. It has to be on for that.
 pub(crate) fn api_sites(chat: &str) -> Value {
-    let Some(key) = shown_for(chat) else { return err_json(NONE) };
+    let Some(key) = owner(chat) else { return err_json(NONE) };
     let c = of(&key);
     if !c.on.get() { return json!({"ok": true, "off": true, "sites": []}); }
     match c.browser().and_then(|b| b.sites()) { Ok(s) => json!({"ok": true, "sites": s}), Err(e) => err_json(e) }
@@ -368,10 +303,10 @@ fn hand(e: &Value) -> Option<Vec<Do<'_>>> {
     })
 }
 
-/// POST /api/computer {chat, viewer, action: start | take | give | input | file | sign_out | restart | erase}
+/// POST /api/computer {chat, viewer, action: start | take | give | input}
 pub(crate) fn api_post(body: &Value) -> Value {
     let (chat, viewer) = (body.text("chat"), body.text("viewer"));
-    let Some(key) = shown_for(chat) else { return err_json(NONE) };
+    let Some(key) = owner(chat) else { return err_json(NONE) };
     let c = of(&key);
     if viewer.is_empty() || viewer.len() > 64 { return err_json("The view has no name."); }
     match body.text("action") {
@@ -399,12 +334,6 @@ pub(crate) fn api_post(body: &Value) -> Value {
             if let Err(e) = c.screen.act(&all) { return err_json(e); }
             json!({"ok": true})
         }
-        // a file from the user's own device, for the page that asked for one. (It came in as an attachment does.)
-        "file" => {
-            if !lock(&c.gate).person.as_ref().is_some_and(|p| p.viewer == viewer) { return err_json("Press Take control first."); }
-            match c.hand_file(body.text("name"), body.text("label")) { Ok(()) => c.state(viewer), Err(e) => err_json(e) }
-        }
-        "no_file" => { if let Some(b) = &*lock(&c.browser) { b.no_file(); } c.state(viewer) }
         "sign_out" | "restart" | "erase" => match c.look_after(body.text("action"), body.text("site")) {
             Ok(()) => { lock(&c.gate).worked = None; c.say(); c.state(viewer) }
             Err(e) => err_json(e),
@@ -414,16 +343,6 @@ pub(crate) fn api_post(body: &Value) -> Value {
 }
 
 impl Computer {
-    fn hand_file(&self, name: &str, label: &str) -> Result {
-        let b = self.browser()?;
-        if !b.wants_file() { bail!("The page doesn't ask for a file right now. Press its upload button first."); }
-        let there = self.bring_file(&paths::work("attachments").join(paths::base_name(name)).shown(), None, Some(label))?;
-        match b.give_file(None, &there)? {
-            browser::Said::Done => { lock(&self.gate).touched = true; Ok(()) }
-            browser::Said::No(why) => Err(format!("The page didn't take the file: {why}.")),
-        }
-    }
-
     /// The user puts something right on it. Never in the middle of the Bot's step.
     fn look_after(&self, what: &str, site: &str) -> Result {
         let _step = {
@@ -461,7 +380,6 @@ impl Computer {
 pub(crate) fn start_up() {
     if !server() { return; }
     thread::spawn(|| {
-        thread::spawn(vaults::start_up);
         if manager::any() && let Err(e) = machine::prepare() { eprintln!("[computer] {e}"); }
         let mut unclaimed: HashMap<String, Instant> = HashMap::new();
         loop {
@@ -473,7 +391,16 @@ pub(crate) fn start_up() {
                     Some(c) => {
                         unclaimed.remove(&m.name);
                         c.keep();
-                        if c.idle().is_some_and(|t| t > IDLE) { c.rest(); }
+                        let mut g = lock(&c.gate);
+                        c.look_at_hand(&mut g);
+                        let idle = g.used.get_or_insert_with(Instant::now).elapsed() > IDLE;
+                        if !idle || g.busy || g.person.is_some() || c.asking.get() || c.screen.watched() { continue; }
+                        // (held as busy, so that a step that comes now waits and then turns it on again)
+                        g.busy = true;
+                        drop(g);
+                        let _step = Step(c);
+                        c.close();
+                        c.machine.turn_off();
                     }
                     // from before fridae was started again
                     None => if unclaimed.entry(m.name.clone()).or_insert_with(Instant::now).elapsed() > IDLE { m.turn_off(); unclaimed.remove(&m.name); },

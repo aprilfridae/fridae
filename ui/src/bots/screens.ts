@@ -10,8 +10,6 @@ import { master } from "./page";
 export type Seen = { on: boolean; working: boolean; jpeg: string };
 /** By chat, only the Bots that have a computer. */
 export const seen = cell<Record<string, Seen>>({});
-/** How many of the master's server run, and how many may at once. */
-export const room = cell({ on: 0, most: 0 });
 
 let lookers = 0, timer = 0, going = false, again = false;
 const chatsNow = () => new Set([master.get().chat, ...Object.values(managers.get()).map((m) => m.chat)].filter(Boolean));
@@ -20,7 +18,6 @@ async function stand() {
   const chats = chatsNow(), next: Record<string, Seen> = {}, was = seen.get();
   for (const m of new Set([...chats].map(machineOf))) {
     const r = await api(at(m, "/api/computer/all")).catch(() => null);
-    if (m === master.get().m && r?.most && (r.on !== room.get().on || r.most !== room.get().most)) room.set({ on: r.on, most: r.most });
     for (const x of Array.isArray(r?.all) ? r.all : []) {
       const chat = withM(m, String(x.chat || ""));
       if (chats.has(chat)) next[chat] = { on: !!x.on, working: x.by === "bot", jpeg: x.on ? was[chat]?.jpeg || "" : "" };

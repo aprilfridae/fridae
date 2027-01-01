@@ -20,7 +20,6 @@ import {
 } from "./integrationsCatalog";
 import { IntegrationsAdvanced } from "./IntegrationsAdvanced";
 import { Banners, FormField, usePending } from "./shared";
-import { Vaults } from "./Vaults";
 
 /* A connection made for one server agent, before those were retired, stays its own. */
 const owned = (ids?: string[] | null, id?: string | null) => !!id || ids?.length === 1;
@@ -428,7 +427,6 @@ export function IntegrationsTab({ machine }: { machine: string }) {
           </form>
         )}
 
-        <Vaults machine={machine} />
         {siteCredentials.length > 0 && (
           <div class="cn-connected">
             {siteCredentials.map((c) => {
