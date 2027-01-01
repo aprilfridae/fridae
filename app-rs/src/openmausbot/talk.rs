@@ -2,13 +2,14 @@
 //! main one. What the bot says and does comes over one connection for all of them.
 use crate::antigravity::Out;
 use crate::bots::{Came, grok::Heard};
-use super::{desk, follow, routines};
+use super::{apps, desk, follow, routines};
 use crate::manager;
 use crate::prelude::*;
 
 const NAME: &str = "OpenMausBot";
 pub const CHIEF: &str = "Chief of Staff";
 const GONE: &str = "This Bot is not there any more.";
+const SILENT: &str = "The Bots' engine did not answer. Try again.";
 
 fn web(limit: u64) -> ureq::Agent { rc::http_client(limit).proxy(None).max_redirects(0).build().new_agent() }
 pub(super) fn healthy(port: u16) -> bool { ask_at(port, "GET", "/api/health", None, 2).is_ok_and(|v| v["app"] == "openmausbot") }
@@ -23,12 +24,21 @@ fn ask_at(port: u16, method: &str, path: &str, body: Option<&Value>, limit: u64)
         "DELETE" => w.delete(url).call(),
         "PATCH" => w.patch(url).send_json(body.unwrap_or(&none)),
         _ => w.post(url).send_json(body.unwrap_or(&none)),
-    }.map_err(|_| "The Bots' engine did not answer. Try again.".to_string())?;
+    }.map_err(|_| SILENT.to_string())?;
     let status = r.status().as_u16();
     let v: Value = serde_json::from_reader(r.into_body().into_reader().take(64 << 20)).unwrap_or_default();
     if (200..300).contains(&status) { return Ok(v); }
     if status == 404 { bail!("{GONE}"); }
     Err(clamp_chars(v.str("error").unwrap_or("The Bots' engine refused that."), 300))
+}
+/// What the user decides for a Bot. The engine takes less caution from nobody on this machine while a Bot works (it may be that Bot),
+/// but for its owner's own page, and that is what this is.
+pub(super) fn ask_as_owner(path: &str, body: &Value) -> Result<Value> {
+    let port = super::port().ok_or_else(super::why_not)?;
+    let r = web(30).patch(format!("http://127.0.0.1:{port}{path}")).header("Origin", format!("http://127.0.0.1:{port}")).send_json(body).map_err(|_| "The Bots' engine did not answer. Try again.".to_string())?;
+    let ok = r.status().is_success();
+    let v: Value = serde_json::from_reader(r.into_body().into_reader().take(64 << 20)).unwrap_or_default();
+    if ok { Ok(v) } else { Err(clamp_chars(v.str("error").unwrap_or("The Bots' engine refused that."), 300)) }
 }
 pub(super) fn ask(method: &str, path: &str, body: Option<Value>) -> Result<Value> { ask_at(super::port().ok_or_else(super::why_not)?, method, path, body.as_ref(), 30) }
 /// Something that it takes its time for.
@@ -75,7 +85,7 @@ pub fn ensure(seat: &str) -> Result<Bot> {
     manager::bot_is(seat, manager::MAKING, "");
     let made = ask("POST", "/api/bots", Some(json!({"name": what["name"], "settings": {"cwd": what["cwd"], "description": what["description"], "soul": what["soul"]}}))).and_then(|v| bot_of(&v["bot"]).ok_or_else(|| "The Bot could not be made.".into()));
     match made {
-        Ok(b) => { manager::bot_lives(seat, &b.id, &told); desk::again(); Ok(b) }
+        Ok(b) => { manager::bot_lives(seat, &b.id, &told); apps::hold(); desk::again(); Ok(b) }
         Err(e) => { manager::bot_is(seat, manager::FAILED, &e); Err(e) }
     }
 }
@@ -90,6 +100,7 @@ pub fn chief() -> Result<Bot> {
     }
     let b = bot_of(&ask("POST", "/api/bots", Some(json!({"name": CHIEF})))?["bot"]).ok_or("The Chief of Staff could not be made.")?;
     ask("PATCH", &format!("/api/bots/{}", b.id), Some(json!({"chiefOfStaff": true, "soul": chiefs()})))?;
+    apps::hold();
     Ok(b)
 }
 fn chiefs() -> &'static str { include_str!("../text/openmausbot_chief.txt").trim() }
@@ -207,7 +218,9 @@ static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(Mutex::default);
 pub(super) fn came_on(port: u16) {
     let gen_ = { let mut h = lock(&HUB); h.gen_ += 1; h.gen_ };
     crate::bots::engine_is_on();
-    thread::spawn(move || while runs(gen_) { for id in going(|_| ()) { let _ = end(&id); } routines::refresh(); for _ in 0..60 { if !runs(gen_) { return; } sleep(secs(1)); } });
+    // (before anything else: no Bot may use an app that it was not given)
+    apps::hold();
+    thread::spawn(move || while runs(gen_) { apps::hold(); for id in going(|_| ()) { let _ = end(&id); } routines::refresh(); for _ in 0..60 { if !runs(gen_) { return; } sleep(secs(1)); } });
     thread::spawn(|| if let Err(e) = lend_tools() { eprintln!("[openmausbot] fridae's tools: {e}"); });
     thread::spawn(|| { sleep(secs(20)); follow::catch_up(); });
     desk::tend(gen_);
@@ -241,6 +254,11 @@ fn listen(port: u16, gen_: u64) -> Result {
             // what came of a routine of its own is said in the Bot's conversation, by nobody's turn
             "message" if v["message"]["automation"].is_object() => { routines::again(); if let Some(w) = of_routine(&v["message"]) { shown(v.text("threadId"), w, true); } }
             "message" if hand_needed(&v["message"]) => take(json!({"type": "request.opened", "requestType": "hand", "requestId": v["message"]["id"], "threadId": v["threadId"], "card": v["message"]["signIn"]})),
+            // (one that another Bot made, or whose settings changed)
+            k if k.starts_with("bot") && !matches!(k, "bot.queued" | "bot.deleted") => apps::hold_soon(),
+            // it wants to send or delete something in an app, and waits for a yes
+            "message" if apps::to_allow(&v["message"]) => take(json!({"type": "request.opened", "requestType": "app", "requestId": v["message"]["card"]["requestId"], "threadId": v["threadId"], "card": v["message"]["card"]})),
+            "message" if apps::wanted(&v["message"]).is_some() => if let Some(w) = apps::asked_for(v.text("threadId"), &v["message"]) { let thread = v.text("threadId").to_string(); thread::spawn(move || tell(&thread, true, |a, _, who| a.said_event(who, w))); },
             k @ ("message" | "message.patch") => if let Some(w) = widget(v.text("threadId"), &v["message"]) { shown(v.text("threadId"), w, k == "message"); },
             _ => {}
         }
@@ -322,7 +340,7 @@ fn put(a: &Arc<agents::Agent>, bot: &str, e: &Value) {
     let what = What::of(e.text("requestType"));
     let leave = what == What::Leave;
     let words = crate::store_util::flat_ws(e.text("summary"));
-    let (question, why) = if what == What::Hand { hand(&e["card"]) } else if leave { (format!("May it use {}?", e.str("tool").nonempty().unwrap_or("this")), clamp_chars(&words, 240)) } else { (clamp_chars(&words, crate::app_mcp::tools::ask::QUESTION_MOST), String::new()) };
+    let (question, why) = if what == What::Hand { hand(&e["card"]) } else if e["requestType"] == "app" { apps::to_decide(&e["card"]) } else if leave { (format!("May it use {}?", e.str("tool").nonempty().unwrap_or("this")), clamp_chars(&words, 240)) } else { (clamp_chars(&words, crate::app_mcp::tools::ask::QUESTION_MOST), String::new()) };
     let choices: Vec<Value> = if what == What::Hand { vec![json!({"label": DONE}), json!({"label": NOT_NOW})] } else if leave { vec![json!({"label": YES}), json!({"label": NO})] } else { e["choices"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|c| !c.trim().is_empty()).map(|c| json!({"label": clamp_chars(&crate::store_util::flat_ws(c), 80)})).take(4).collect() };
     let card = json!({"card": format!("q{}", paths::random_hex(4)), "question": question, "why": why, "options": choices, "other": true, "plain": what != What::Question, "hand": what == What::Hand,
         "ask": {"id": e["requestId"], "what": e["requestType"], "bot": bot, "thread": e["threadId"]}, "state": "open", "asked": paths::now_secs()});
@@ -438,48 +456,81 @@ fn take_turn(b: &Bot, a: &Arc<agents::Agent>, text: &str, first_time: bool, news
     let nothing = || Ok(Came::Told(String::new()));
     if !text.starts_with("[Jobs] ") { follow::heard_user(); }
     let button = pressed(&a.id, text);
-    let mut answered = false;
-    if button.is_none() && let Some((q, card)) = a.last_question().and_then(|c| answers(&c, text)) {
-        answered = answer(&q, text);
-        a.question_told(&card);
-        let next = put_next(a);
-        if answered && q.thread != b.thread {
-            a.said_by("fridae", "Passed on. The Bot goes on with it, and what comes of it goes to whoever asked for it.");
-            return nothing();
-        }
-        // (it waits for that one too)
-        if answered && next.is_some_and(|t| t == b.thread) { return nothing(); }
-    }
+    let answered = if button.is_none() { answers_card(b, a, text) } else { None };
+    if answered == Some(Then::Nothing) { return nothing(); }
     // (it is at something else already: that ends first)
     let mut first = false;
-    if !answered {
+    if answered.is_none() {
         // one that was made anew, for a chat that is older than it, knows nothing of what was said there
         let text = if first_time && unheard(b) { a.said_so_far(&crate::bots::name_in(&a.id)) + text } else { text.to_string() };
-        let mut m = json!({"text": text});
-        if let Some(w) = button { (m["widgetAction"], m["sendId"], m["threadId"]) = (w, json!(format!("fridae-{}", rc::random_hex(12))), json!(b.thread)); }
-        first = ask("POST", &format!("/api/bots/{}/messages", b.id), Some(m))?["queued"] == true;
+        first = say(b, &format!("fridae-{}", rc::random_hex(12)), &text, button)?["queued"] == true;
         if first && a.open_question().and_then(|c| asked(&c)).is_some_and(|q| q.thread == b.thread && q.what != What::Hand) {
             a.said_by("fridae", "The Bot reads this once its question above is answered.");
             return nothing();
         }
     }
-    listen_to(b, a, first, news, hand, over, hear)
+    listen_to(b, a, first, true, news, hand, over, hear)
+}
+/// What is heard of the Bot after an answer to its question: it goes on, or it waits for another answer or works for somebody else.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then { GoesOn, Nothing }
+/// The message, when it is the answer to what the Bot asked. None: it is a message like any other.
+fn answers_card(b: &Bot, a: &Arc<agents::Agent>, text: &str) -> Option<Then> {
+    let (q, card) = a.last_question().and_then(|c| answers(&c, text))?;
+    let taken = answer(&q, text);
+    a.question_told(&card);
+    let next = put_next(a);
+    if !taken { return None; }
+    if q.thread != b.thread {
+        a.said_by("fridae", "Passed on. The Bot goes on with it, and what comes of it goes to whoever asked for it.");
+        return Some(Then::Nothing);
+    }
+    // (it waits for that one too)
+    Some(if next.is_some_and(|t| t == b.thread) { Then::Nothing } else { Then::GoesOn })
+}
+/// The user's words go to the Bot. While it works they reach it at its next step, or wait there until it is done, as its AI allows.
+/// The engine knows a message by `id`: one whose receipt got lost is sent again and still counts once.
+fn say(b: &Bot, id: &str, text: &str, button: Option<Value>) -> Result<Value> {
+    let (path, mut m) = (format!("/api/bots/{}/messages", b.id), json!({"text": text, "sendId": id, "threadId": b.thread}));
+    if let Some(w) = button { m["widgetAction"] = w; }
+    ask("POST", &path, Some(m.clone())).or_else(|e| if e == SILENT { ask("POST", &path, Some(m)) } else { Err(e) })
 }
 /// What a conversation says and does, until the Bot is done there or asks something. `first`: something else is done there before.
-fn listen_to(b: &Bot, a: &Arc<agents::Agent>, mut first: bool, news: &mpsc::Receiver<News>, hand: &mut Option<Value>, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
+/// `talks`: it is the one with the user, and what they say meanwhile goes to the Bot while it works.
+#[allow(clippy::too_many_arguments)]
+fn listen_to(b: &Bot, a: &Arc<agents::Agent>, mut first: bool, talks: bool, news: &mpsc::Receiver<News>, hand: &mut Option<Value>, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<Came> {
     let (mut said, mut ended): (Vec<String>, Option<Instant>) = (vec![], None);
     // (when the last word came, and how often it was seen doing nothing since)
     let (mut heard, mut idle) = (Instant::now(), 0);
     // (it picked its computer: the engine ends the turn for that, turns it on, and goes on by itself)
     let (mut switching, mut patience) = (false, millis(1500));
+    // (the user said more: the engine may end the turn for it, and answers in the one after. And what it would not take, for its own turn)
+    let (mut more, mut failed, mut refused) = (false, false, Vec::new());
     let all_of = |said: &[String]| Ok(Came::Told(said.join("\n\n")));
     loop {
         if over() {
             if !agents::shutting() { let _ = ask("POST", &format!("/api/bots/{}/interrupt", b.id), Some(json!({"threadId": b.thread}))); }
             return Ok(Came::Stopped);
         }
+        if talks && let Some((id, text)) = a.next_steer(&refused) {
+            follow::heard_user();
+            let button = pressed(&a.id, &text);
+            if button.is_some() || answers_card(b, a, &text).is_none() {
+                if let Err(e) = say(b, &id, &text, button) {
+                    eprintln!("[openmausbot] a message while it works: {e}");
+                    refused.push(id);
+                    continue;
+                }
+                (more, ended) = (true, ended.map(|_| Instant::now()));
+            }
+            a.steer_told(&id);
+            continue;
+        }
         // (what waited behind that turn has one of its own, which takes a moment to start)
-        if ended.is_some_and(|t| t.elapsed() > patience) { if !at_work(b)? { return all_of(&said); } ended = Some(Instant::now()); }
+        if ended.is_some_and(|t| t.elapsed() > patience) {
+            if !at_work(b)? { return if failed { Err(trouble(b)) } else { all_of(&said) }; }
+            ended = Some(Instant::now());
+        }
         let e = match news.recv_timeout(millis(200)) {
             Ok(News::Event(e)) => e,
             Ok(News::Widget(w)) => { said.push(w.text("text").into()); hear(Heard::Said(w)); continue }
@@ -495,11 +546,12 @@ fn listen_to(b: &Bot, a: &Arc<agents::Agent>, mut first: bool, news: &mpsc::Rece
         };
         (heard, idle) = (Instant::now(), 0);
         match e.text("type") {
-            "turn.started" => (ended, patience) = (None, millis(1500)),
+            "turn.started" => (ended, patience, failed) = (None, millis(1500), false),
             "turn.completed" if e["ok"] == true && switching => {
                 hear(Heard::Doing("Turning on its computer".into()));
                 (switching, patience, ended) = (false, secs(20), Some(Instant::now()));
             }
+            "turn.completed" if more => (ended, patience, failed) = (Some(Instant::now()), millis(1500), e["ok"] != true && e["stopReason"] != "interrupted"),
             "turn.completed" if e["ok"] == true && first => { first = false; ended = Some(Instant::now()); }
             "turn.completed" => {
                 if e["ok"] != true && e["stopReason"] != "interrupted" { return Err(trouble(b)); }
@@ -536,7 +588,7 @@ pub fn errand(seat: &str, who: &str, title: &str, task: &str, over: &dyn Fn() ->
     loop {
         let mut hand = None;
         let over = || over() || Instant::now() > end;
-        let came = listen_to(&b, &a, false, &news, &mut hand, &over, &mut |h| if let Heard::Out(Out::Text(t)) = h && !t.trim().is_empty() { last = t; });
+        let came = listen_to(&b, &a, false, false, &news, &mut hand, &over, &mut |h| if let Heard::Out(Out::Text(t)) = h && !t.trim().is_empty() { last = t; });
         let waits = hand.is_some();
         if let Some(e) = hand { put(&a, &b.id, &e); }
         match came {

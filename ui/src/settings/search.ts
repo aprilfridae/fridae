@@ -49,6 +49,9 @@ export const entries: Entries = {
     ["set-publishing", "Publishing accounts", "connections sign in google meta youtube instagram tiktok reels shorts schedule"],
     ["set-elevenlabs", "ElevenLabs", "elevenlabs eleven labs voice tts api key speech narration audio music soundtrack sound effects sfx elevencreative sign in"],
   ],
+  apps: [
+    ["set-apps", "Connected apps", "integrations connections bots connect gmail mail google calendar drive slack notion github linear composio disconnect sign in again account access permission allow which bots"],
+  ],
   computers: [
     ["set-computers", "Computers & Tools", "devices network"],
     ["set-remote-pair-with", "Pair another computer", "network tools connection laptop other computers tailscale address remote"],
@@ -59,8 +62,8 @@ export const entries: Entries = {
     ["set-bots", "CLIs as Bots", "bots cli command line agent acp goose qwen kimi copilot muse code grok build add own program key"],
     ["set-bots", "Grok Bot", "bots xai agent browser cloud computer connected accounts gmail webhook mcp manager"],
     ["set-agy-fast", "Antigravity accelerator", "agy fast cli health"],
+    ["set-earlier", "Earlier connections", "telegram discord slack alerts mcp webhooks website logins passwords remove"],
     ["set-check", "Check everything", "external tools other apps diagnostics"],
-    ["set-connections", "Connections", "integrations apps discord telegram slack mcp webhooks"],
   ],
   cleanup: [
     ["set-cleanup-disk", "Disk cleanup", "cleanup storage disk space free leftovers cache logs releases"],

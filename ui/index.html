@@ -14,9 +14,9 @@ window.firstAnswers = Object.fromEntries((location.pathname === "/console" ? ["/
   : ["/api/status", "/api/projects", "/api/reviews", "/api/events?after=0&wait=0&recent=1", "/api/history"])
   .map((url) => [url, fetch(url, { headers: API_HEADERS }).catch(() => null)]));
 </script>
-<link rel="modulepreload" href="app.js?v=30681dd128b4">
+<link rel="modulepreload" href="app.js?v=09a24dfbb633">
 <!-- PRELOAD_CHUNKS:START -->
-<link rel="modulepreload" href="chunks/chunk-PGZSDLQJ.js">
+<link rel="modulepreload" href="chunks/chunk-D5FRRHUD.js">
 <!-- PRELOAD_CHUNKS:END -->
 <style>
 @font-face { font-family: "Geist"; src: url("/fonts/Geist-Variable.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
@@ -62,7 +62,7 @@ html[data-appearance="light"] {
   --lg-sheen-bar: none; --lg-rim: 0 0 0 0 transparent;
 }
 </style>
-<link rel="stylesheet" href="app.css?v=91fbe8169435">
+<link rel="stylesheet" href="app.css?v=d7b6823ea280">
 <script>
 const ROLES = "canvas sidebar surface surfaceOverlay text textMuted sidebarMutedForeground border input focus accent accentForeground messageSurface accentSurface messageAction messageActionHover error warning sidebarRowHover sidebarRowSelected sidebarBorder codeBackground sidebarForeground iconMuted errorForeground warningForeground".split(" ");
 const P = (line) => Object.fromEntries(line.split("|").map((v, i) => [ROLES[i], v]));
@@ -244,6 +244,6 @@ if (window.__fridaeFrame !== "mac" && /Chrome|Chromium|Edg\//.test(navigator.use
 <div id="light-host"></div>
 <div id="win-bar"></div>
 
-<script type="module" src="app.js?v=30681dd128b4"></script>
+<script type="module" src="app.js?v=09a24dfbb633"></script>
 </body>
 </html>

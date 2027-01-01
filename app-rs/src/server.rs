@@ -572,6 +572,7 @@ fn get(path: &str, url: &str) -> Reply {
             reply(200, events_json_bytes(&evs, &BOOT), "application/json; charset=utf-8")
         }
         "/api/history" => reply(200, agents::history_reply(), "application/json"),
+        "/api/computer/frame" if rc::query_param(url, "raw") == Some("1") => reply(200, crate::openmausbot::desk::api_frame_raw(&qp(url, "chat"), &qp(url, "viewer"), number(url, "after").unwrap_or(0), rc::query_param(url, "more") == Some("1")), "application/octet-stream"),
         "/api/tasks" => {
             let tasks = crate::task_queue::list_json_bytes(rc::query_param(url, "agent_id"), rc::query_param(url, "state"), rc::query_param(url, "project"));
             reply(200, tasks, "application/json; charset=utf-8")
@@ -601,6 +602,8 @@ fn view(path: &str, url: &str) -> Option<Value> {
         "/api/manager" => crate::manager::api_get(),
         "/api/bots" => crate::bots::api_get(),
         "/api/openmausbot" => crate::openmausbot::state(),
+        "/api/bot-apps" => crate::openmausbot::apps::api_get(&qp(url, "app"), &qp(url, "account")),
+        "/api/bot-apps/catalog" => crate::openmausbot::apps::api_catalog(),
         "/api/computer" => crate::openmausbot::desk::api_get(&qp(url, "chat"), &qp(url, "viewer")),
         "/api/computer/frame" => crate::openmausbot::desk::api_frame(&qp(url, "chat"), &qp(url, "viewer"), number(url, "after").unwrap_or(0)),
         "/api/agy-fast" => crate::agy_fast::status(),
@@ -1209,6 +1212,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/manager" => crate::manager::api_post(body),
         "/api/bots" => crate::bots::api_post(body),
         "/api/openmausbot" => crate::openmausbot::talk::press(body),
+        "/api/bot-apps" => crate::openmausbot::apps::api_post(body),
         "/api/computer" => crate::openmausbot::desk::api_post(body),
         "/api/git" => projects::git(&text_of("path"), &text_of("action"), body),
         "/api/pick-files" => json!({"paths": promo::pick_files(&text_of("kind"))}),

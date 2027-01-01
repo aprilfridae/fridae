@@ -19,7 +19,6 @@ import { Fold } from "./Fold";
 import { catalog, installs } from "./catalog";
 import { Marketplace, PluginPage, Workspaces, PluginNotice } from "./Plugins";
 import { General } from "./General";
-import { useHeadlessServers } from "../agents/servers";
 import "./sheet.css";
 import { halt, listen, still } from "../util";
 
@@ -44,6 +43,8 @@ export function lazyPage(load: () => Promise<ComponentType<any>>, asks?: boolean
 const LazyAppearance = lazyPage(() => import("./Appearance").then((m) => m.Appearance));
 const LazyConnections = lazyPage(() => import("./Connections").then((m) => m.Connections));
 
+const LazyApps = lazyPage(() => import("../apps/ConnectedApps").then((m) => m.ConnectedApps));
+
 const LazySkills = lazyPage(() => import("./Skills").then((m) => m.Skills));
 const LazyCleanup = lazyPage(() => import("./Cleanup").then((m) => m.Cleanup));
 const LazyAbout = lazyPage(() => import("./About").then((m) => m.About));
@@ -51,19 +52,8 @@ const LazyAbout = lazyPage(() => import("./About").then((m) => m.About));
 const LazyImport = lazyPage(() => import("./ImportChats").then((m) => m.ImportChats), true);
 
 const LazyComputersToolsPage = lazyPage(async () => {
-  const [{ Remote }, { Tools }, { IntegrationsTab }] = await Promise.all([
-    import("./Remote"),
-    import("./Tools"),
-    import("../agents/IntegrationsTab"),
-  ]);
-  return function ComputersToolsPage() {
-    const { primary } = useHeadlessServers();
-    return <><Remote /><Tools />{primary && <Group id="set-connections" title="Integrations">
-      <Fold id="set-connections-fold" title="App integrations" hint={primary.name}>
-        <IntegrationsTab machine={primary.id} />
-      </Fold>
-    </Group>}</>;
-  };
+  const [{ Remote }, { Tools }] = await Promise.all([import("./Remote"), import("./Tools")]);
+  return function ComputersToolsPage() { return <><Remote /><Tools /></>; };
 });
 
 const LazyMemoryPage = lazyPage(async () => {
@@ -91,7 +81,7 @@ const LazyMemoryPage = lazyPage(async () => {
 
 export type Views = Record<string, ComponentType<{ onReady?: () => void }>>;
 export const VIEWS: Views = {
-  general: General, appearance: LazyAppearance, import: LazyImport, ais: LazyConnections, plugins: Marketplace, workspaces: Workspaces,
+  general: General, appearance: LazyAppearance, import: LazyImport, ais: LazyConnections, apps: LazyApps, plugins: Marketplace, workspaces: Workspaces,
   ...Object.fromEntries(catalog.map(item => [item.id, PluginPage])),
   memory: LazyMemoryPage, skills: LazySkills, computers: LazyComputersToolsPage, cleanup: LazyCleanup, about: LazyAbout,
 };

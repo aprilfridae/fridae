@@ -957,6 +957,12 @@ pub fn runs_chat(chat: &str) -> Option<String> {
     home_of(chat).filter(|s| ready(s)).map(|_| String::new())
 }
 
+/// Whether the Bot that answers in this chat is one of the engine's, which can be told something while it works.
+pub fn on_engine(chat: &str) -> bool {
+    if let Some(m) = manager::of_chat(chat) { return m.by == ENGINE && m.bot_runs(); }
+    home_of(chat).is_some_and(|s| s == ENGINE && ready(&s))
+}
+
 // ------------------------------------------------------------------------------------------------------ what comes back
 
 fn chat_of(id: &str) -> Result<Arc<Agent>> { agents::get(id).or_else(|| agents::open_chat(id)).ok_or_else(|| "That chat is not there any more.".into()) }

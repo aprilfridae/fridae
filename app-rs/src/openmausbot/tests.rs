@@ -20,8 +20,7 @@ fn it_hears_of_no_key_that_fridae_was_started_with() {
 fn the_engines_opencode_is_signed_in_as_fridaes_and_holds_no_key() {
     let mut env = Command::new("x");
     env.env("XDG_DATA_HOME", "/u/it's here/data").env("OPENCODE_CONFIG_DIR", "/u/c").env("OPENCODE_PASSWORD", "sekrit").env_remove("XDG_CONFIG_DIRS");
-    let s = wrapper(Path::new("/u/my bin/opencode"), &env);
-    assert!(s.starts_with("#!/bin/sh\n") && s.ends_with("exec '/u/my bin/opencode' \"$@\"\n"), "{s}");
+    let s = places(&env);
     assert!(s.contains("export XDG_DATA_HOME='/u/it'\\''s here/data'\n"), "{s}");
     assert!(!s.contains("sekrit") && !s.contains("CONFIG_DIR") && !s.contains("XDG_CONFIG_DIRS"), "{s}");
 }
