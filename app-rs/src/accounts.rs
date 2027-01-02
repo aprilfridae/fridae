@@ -970,6 +970,22 @@ fn hard_link_in(dir: &Path, name: &str, from: &Path) -> bool {
     true
 }
 
+/// A folder that stands in for one of the user's has all that theirs has, but for `but`. (On Windows, where a link to a folder takes a
+/// program's start and one to a file a right that few have, it is what git's and npm's tools need.)
+pub(crate) fn link_all(dir: &Path, users: &Path, but: &str) {
+    #[cfg(unix)]
+    for e in fs::read_dir(users).into_iter().flatten().flatten().filter(|e| e.file_name() != but) {
+        let to = dir.join(e.file_name());
+        if fs::symlink_metadata(&to).is_ok_and(|m| is_link(&m)) && !to.exists() { remove_link(&to); }
+        if fs::symlink_metadata(&to).is_err() { let _ = std::os::unix::fs::symlink(e.path(), &to); }
+    }
+    #[cfg(windows)]
+    for name in ["GitHub CLI", "npm"].into_iter().filter(|n| *n != but) {
+        let (from, to) = (users.join(name), dir.join(name));
+        if from.is_dir() && fs::symlink_metadata(&to).is_err() { let _ = junction(&from, &to); }
+    }
+}
+
 pub fn env_of(cmd: &mut Command, ai: &str, account: Option<&str>) -> bool {
     let Some(name) = account else { return true };
     match (ai, ready_of(ai, name)) {

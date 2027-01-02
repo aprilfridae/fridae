@@ -1,4 +1,5 @@
 import { isChief } from "../bots/page";
+import { onEngine } from "./AccountChip";
 import { workspaceFor } from "./treePref";
 import { api, apiRaw, reqId, TOKEN } from "../api";
 import { store, type FollowUp } from "../store";
@@ -138,7 +139,7 @@ function placeModels(ai: string): [string, string][] | null {
   const rootAi = boxAi(), by = rootAi.models_by_place?.[ai] as Record<string, [string, string][]> | undefined;
   if (!by) return null;
   const p = pickerChat(cur());
-  let n: number = p && H.chatAi(p) === ai ? (p.accountPick || p.account || (p.started ? 1 : 0)) : 0;
+  let n: number = p && H.chatAi(p) === ai ? (p.accountPick || (onEngine(p) ? 0 : p.account || (p.started ? 1 : 0))) : 0;
   if (!n && !p && C.draftAccount?.ai === ai) {
     const accts: any[] = rootAi.accounts?.[ai]?.accounts || [];
     n = C.draftAccount.name ? accts.find((a) => a.name === C.draftAccount!.name)?.n || 0 : 1;

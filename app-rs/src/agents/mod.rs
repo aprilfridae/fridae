@@ -749,11 +749,13 @@ pub fn account_removed(ai: &str, name: &str) {
     while stopped.iter().any(|a| a.lock().phase == TurnPhase::Running) && Instant::now() < until {
         sleep(millis(50));
     }
+    crate::openmausbot::accounts::removed(name);
 }
 
 /// Lets go of what chats kept open on an account that was signed in anew: a kept process holds the sign-in it began
 /// with, and would say "not signed in" to the next message. A turn that runs is left to end by itself.
 pub fn signed_in_again(ai: &str, account: Option<&str>) {
+    crate::openmausbot::accounts::signed_in_again(ai, account);
     for a in agents() {
         let live = {
             let mut st = a.lock();
@@ -791,6 +793,13 @@ static GATE_FOR_TEST: Mutex<Vec<(String, &'static crate::accounts::TurnGate)>> =
 #[cfg(test)]
 static ALIVE_FOR_TEST: Mutex<Vec<Arc<Agent>>> = Mutex::new(Vec::new());
 
+#[cfg(test)]
+pub(crate) fn gate_for_test(chat: &str) -> &'static accounts::TurnGate {
+    let gate: &'static accounts::TurnGate = Box::leak(Box::new(accounts::TurnGate::new()));
+    GATE_FOR_TEST.lock().unwrap().push((chat.to_string(), gate));
+    gate
+}
+
 /// The gate a chat's turn of `kind` goes through: Gemini, once an added Google account exists on this computer.
 #[cfg_attr(not(test), allow(unused_variables))]
 fn turn_gate(chat: &str, kind: &str) -> Option<&'static accounts::TurnGate> {
@@ -815,6 +824,9 @@ fn turn_alive(id: &str) -> bool {
 fn account_pick_place(ai: &str, pick: &str) -> u8 {
     if pick.is_empty() { 1 } else { accounts::position(ai, pick).unwrap_or(0) }
 }
+
+/// `name`: which one it is, also when its number changed since or it is not there any more (0).
+fn account_pick_event(ai: &str, pick: &str) -> Value { json!({"account": account_pick_place(ai, pick), "name": pick}) }
 
 fn takes_night_checkpoint(ask: &Ask, auto: bool, resumed: bool) -> bool {
     ask.overnight && !auto && !resumed
@@ -3719,12 +3731,6 @@ impl Agent {
         if account > 0 {
             out.push(json!({"agent": self.id, "kind": "account", "account": account}));
         }
-        if let Some(ref pick) = account_pick {
-            let place = account_pick_place(&ai, pick);
-            if place > 0 {
-                out.push(json!({"agent": self.id, "kind": "account_pick", "account": place}));
-            }
-        }
         let settled = log.last().is_some_and(|e| e["kind"] == "done");
         // a busy chat's turn opens right after its latest message, before that turn's steps, the order a page that was
         // open saw: opening a turn resets the page's label, so a page that loads mid-turn still shows the latest step
@@ -3748,6 +3754,12 @@ impl Agent {
             }
         } else if !settled {
             out.push(json!({"agent": self.id, "kind": "done"}));
+        }
+        // (after the chat's events: one that tells which account it was on before takes a pick back)
+        if let Some(pick) = &account_pick {
+            let mut e = account_pick_event(&ai, pick);
+            (e["agent"], e["kind"]) = (json!(self.id), json!("account_pick"));
+            out.push(e);
         }
         if let Some(q) = queue {
             out.push(q);
@@ -3775,10 +3787,6 @@ impl Agent {
             v["agent"] = json!(self.id);
             batch.push((kind.to_string(), v));
         };
-        let place = st.account_pick.as_deref().map_or(0, |pick| account_pick_place(ai, pick));
-        if place > 0 {
-            add("account_pick", json!({"account": place}));
-        }
         for (kind, e) in log.into_iter().filter_map(|e| tag_log_event_owned(e, &self.id)) {
             add(&kind, e);
         }
@@ -3791,6 +3799,7 @@ impl Agent {
         if st.log.last().is_none_or(|e| e["kind"] != "done") {
             add("done", json!({}));
         }
+        if let Some(pick) = &st.account_pick { add("account_pick", account_pick_event(ai, pick)); }
         let (items, kept) = queue_shown(&st);
         if !items.is_empty() {
             add("queued", json!({"items": items, "paused": false, "kept": kept}));
@@ -4600,8 +4609,46 @@ impl Agent {
         if choice.is_empty() { st.account <= 1 } else { st.account_name.as_deref() == Some(choice) }
     }
 
+    /// The account that the user picked for the engine's Bot in this chat, "" for their own; None when they picked none. Unlike a chat
+    /// of one of their AIs, a Bot stays on it, and is not started when it can't be used: no other account takes its place.
+    fn bot_account(&self, kind: &str) -> Result<Option<String>> {
+        if !accounts::AIS.contains(&kind) { return Ok(None); }
+        let pick = self.lock().account_pick.clone();
+        if let Some(a) = &pick { crate::openmausbot::accounts::usable(kind, a)?; }
+        let (n, name) = (pick.as_deref().map_or(0, |a| account_pick_place(kind, a)), pick.clone().nonempty());
+        let (moved, talked) = {
+            let mut st = self.lock();
+            let moved = (st.account, &st.account_name) != (n, &name);
+            (st.account, st.account_name) = (n, name);
+            (moved, st.log.user_count() > 1)
+        };
+        if moved {
+            self.put("account", json!({"account": n, "picked": n > 0 && talked}));
+            if let Some(a) = &pick { self.put("account_pick", account_pick_event(kind, a)); }
+        }
+        Ok(pick)
+    }
+
+    /// Why a Bot that is one of the user's AIs can't run on the added account they picked for it, when it can't: it was removed or
+    /// signed out since. (One that ran out of usage is another matter: the chat says that it moves on, and to which.)
+    fn lost_pick(&self, kind: &str) -> Option<String> {
+        let (name, new) = {
+            let st = self.lock();
+            (st.account_pick.clone().or_else(|| st.account_name.clone().filter(|_| st.account_pinned))?, st.account_pick.is_some())
+        };
+        if !accounts::name_ok(kind, &name) { return None; }
+        let what = match accounts::position(kind, &name) {
+            // (one it is on already may not be known for a moment, as after a start: it stays on it)
+            Some(_) if !accounts::signed_out_of(kind, &name) && (!new || accounts::ready(kind, &name)) => return None,
+            Some(n) => format!("{} account {n}, picked for this Bot, isn't signed in. Sign it in under Settings, Connections, or pick another one under the message box.", ai_label(kind)),
+            None => format!("The {} account picked for this Bot is not set up any more. Pick another one under the message box.", ai_label(kind)),
+        };
+        Some(what)
+    }
+
     pub fn pick_account(&self, choice: &str) -> Result<u8> {
         let kind = self.ai();
+        if crate::bots::on_engine(&self.id) && accounts::AIS.contains(&kind.as_str()) { crate::openmausbot::accounts::usable(&kind, choice)?; }
         if !accounts::AIS.contains(&kind.as_str()) {
             bail!("{} has only the one account here.", ai_label(&kind));
         }
@@ -4617,7 +4664,7 @@ impl Agent {
             place
         };
         self.lock().account_pick = Some(choice.to_string());
-        self.put("account_pick", json!({"account": place}));
+        self.put("account_pick", account_pick_event(&kind, choice));
         self.save();
         Ok(place)
     }
@@ -6128,10 +6175,17 @@ impl Agent {
             self.lock().sent = Some((raw, text.clone(), sent));
         }
         if compacting.is_none() && let Some(project) = crate::bots::runs_chat(&self.id) {
-            let pick = crate::openmausbot::talk::Pick { ai: kind, model: model_owned.clone(), effort: ask.effort.clone() };
+            let account = match if bot { self.bot_account(&kind) } else { Ok(None) } {
+                Ok(account) => account,
+                Err(why) => return cannot_start(&why),
+            };
+            // (one Google account at a time on a computer, whoever runs on it)
+            if let Some(a) = &account && !self.hold_gate(&kind, Some(a)) { return self.stopped_before_start(); }
+            let pick = crate::openmausbot::talk::Pick { ai: kind, model: model_owned.clone(), effort: ask.effort.clone(), account };
             return self.bot_turn(project, text, pick);
         }
         crate::bots::answers_else(&self.id);
+        if fresh && crate::manager::is_manager(&self.id) && let Some(why) = self.lost_pick(&kind) { return cannot_start(&why); }
         #[cfg(test)]
         {
             if self.before_it_goes_for(&kind, model).is_none() {
@@ -7909,7 +7963,11 @@ impl Agent {
             self.save();
             for (text, ask) in &waited { self.put_steered(text, ask); }
         }
+        #[cfg(test)]
+        let stand_ins = crate::openmausbot::stand_ins();
         thread::spawn(move || {
+            #[cfg(test)]
+            stand_ins();
             let mut t = TurnEnd { result_said: true, ..Default::default() };
             // (a Bot that is spoken to directly says things one by one: each is shown when it comes)
             let got = crate::bots::turn(&seat, &me.id, &text, &pick, || { let st = me.lock(); st.stopped || st.closed || shutting() }, |h| match h {

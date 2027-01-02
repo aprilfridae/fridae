@@ -239,7 +239,7 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
     if (account !== undefined && (reuse || !createdAccount)) {
       const picked = await quiet("/api/chat-account", {agent:id, account});
       if (!picked?.ok) { sayTop(picked?.error || "Could not select that account."); return null; }
-      q.accountPick = picked.account;
+      q.accountPick = picked.account; q.accountPickName = account;
     }
     if (app.curProj === targetKey) select(id);
     if (typedFor) fridaeApp().chat.moveDraft(typedFor, id);

@@ -12,7 +12,7 @@ New projects get a Bot by themselves. Switch that off in Settings, Computers & T
 
 ## What a Bot runs on
 
-Pick the AI, the model and the effort under the message box, as in any chat. It counts from the next message. Bots use the AIs the server is signed in to.
+Pick the AI, the model, the effort and the account under the message box, as in any chat. It counts from the next message. Bots use the AIs the server is signed in to. An account you pick is for that Bot only. It stays on it, and says so when the account can't be used.
 
 ## A Bot's own computer
 

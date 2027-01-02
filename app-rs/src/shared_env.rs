@@ -348,7 +348,7 @@ fn allowed_key(key: &str, ai: Option<&str>, keys_switch: bool) -> bool {
     if !valid_name(key) || paths::shell_injected(key) {
         return false;
     }
-    const BLOCKED: [&str; 18] = [
+    const BLOCKED: [&str; 20] = [
         "HOME",
         "USERPROFILE",
         "PATH",
@@ -367,6 +367,8 @@ fn allowed_key(key: &str, ai: Option<&str>, keys_switch: bool) -> bool {
         "CLAUDE_SECURESTORAGE_CONFIG_DIR",
         "CURSOR_CONFIG_DIR",
         "CURSOR_DATA_DIR",
+        "AGENT_CLI_CREDENTIAL_STORE",
+        "APPDATA",
     ];
     if BLOCKED.iter().any(|k| key.eq_ignore_ascii_case(k))
         || starts_with_ignore_ascii_case(key, "FRIDAE_")

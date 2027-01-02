@@ -606,6 +606,7 @@ export function event(p: any, e: any): string | void {
     case "ai":
       p.ai = e.ai;
       if (e.from) {
+        p.accountPick = 0; p.accountPickName = undefined;
         p.ctx = null; p.lastCompacted = false;
         if (live && !p.replay) providerNotice(tl, e.from, e.ai);
         p.turn = null;
@@ -645,13 +646,13 @@ export function event(p: any, e: any): string | void {
     case "job_result": put(tl, mk("tag", { cls: "tag ai-tag", text: String(e.text || "").replace(/^\[[^:\]]+: (.+) \(\w+\)\]\n/, "$1: ") })); break;
     case "tree_note": put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); p.turn = null; break;
     case "account":
-      p.account = e.account; p.accountPick = 0;
+      p.account = e.account; p.accountPick = 0; p.accountPickName = undefined;
       if (e.picked) {
         put(tl, mk("tag", { cls: "tag ai-tag", text: `On ${e.account >= 2 ? `${H.aiName(H.chatAi(p))} account ${e.account}` : `your own ${H.aiName(H.chatAi(p))} account`} from here, as you picked.` }));
         p.turn = null;
       }
       break;
-    case "account_pick": p.accountPick = e.account; break;
+    case "account_pick": p.accountPick = e.account; p.accountPickName = e.name; break;
     case "moved": case "rollover": case "woke": put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); p.turn = null; break;
     case "learned": learnedEvent(p, e); break;
     case "learned_item": learnedItem(p, e); break;
