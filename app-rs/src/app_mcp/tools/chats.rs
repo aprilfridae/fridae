@@ -26,7 +26,7 @@ pub fn defs() -> Vec<ToolDef> {
     vec![
         tool_def("chat_list", "List chats", "List chats newest first, in one project or with `allProjects`. Page with `cursor`.", schema_list, READ_IDEM, reads, |_| words("List", "Listing", "Listed", "chats", "Listed", "chat list", "chat lists"), list),
         tool_def("chat_search", "Search chats", "Search past chats by the words in them, best first. The top match brings its message with 3 before and 3 after (`around`); the others a snippet and its `index` (read more: chat_read `around`). Skips your own chat and helper chats. `projectId`: one project, else yours, else all outside a chat.", schema_search, Hints::READ, reads, |_| words("Search", "Searching", "Searched", "past chats", "Searched", "search", "searches"), search),
-        tool_def("chat_read", "Read a chat", "Read any chat by id. View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Near a chat_search hit: `around=index` (`radius` items each side, default 6). Cut-off text: `itemId`, `textOffset=nextTextOffset`. In your reply, name it as its `link` verbatim.", schema_read, read_idem_mut, reads, |_| words("Read", "Reading", "Read", "a chat", "Read", "chat", "chats"), read),
+        tool_def("chat_read", "Read a chat", "Read any chat by id, or this one without `chatId` (also what was said in it before you joined). View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Near a chat_search hit: `around=index` (`radius` items each side, default 6). `find`: only items with these words. Cut-off text: `itemId`, `textOffset=nextTextOffset`. In your reply, name it as its `link` verbatim.", schema_read, read_idem_mut, reads, |_| words("Read", "Reading", "Read", "a chat", "Read", "chat", "chats"), read),
         tool_def("chat_launch", "Start a chat", "Create a top-level chat in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (on another `machine`, its project of the same name; `scratch` for no project); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Its result confirms it: answer the user with its `link` at once; wait for or read it only when the user asks what it said or your task needs its reply.", schema_launch, Hints::WRITE, starts_threads, |_| words("Start", "Starting", "Started", "a chat", "Started", "chat", "chats"), launch),
         tool_def("chat_send", "Send to a chat", "Send a message to any chat. The target cannot run with broader modes than yours. `mode:'auto'` starts an idle chat or queues behind a running turn. `restart`: stop the running turn and start with this message. Its result confirms it: never wait for or read the chat just to check. In your reply, name it as its `link` verbatim.", schema_send, Hints::WRITE, writes_threads, |_| words("Send", "Sending", "Sent", "a message to a chat", "Sent", "message", "messages"), send),
         tool_def("chat_wait", "Wait for a chat", "Wait for a chat's run to finish. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.", schema_wait, READ_IDEM, reads, |_| words("Wait", "Waiting", "Waited", "for a chat", "Waited for", "chat", "chats"), wait),
@@ -78,7 +78,8 @@ fn schema_read() -> Value {
         ("itemId", prop_str("")), ("textOffset", prop_int(0, None, "")),
         ("around", prop_int(0, None, "A position (a chat_search hit's `index`): the items around it.")),
         ("radius", prop_int(1, Some(50), "With `around`: items each side. Default 6.")),
-    ], &["chatId"])
+        ("find", prop_str_max(256, "")),
+    ], &[])
 }
 
 fn schema_launch() -> Value {
@@ -299,7 +300,8 @@ fn search(call: &Call, args: &Object) -> Outcome {
 /// Note attached to `chat_search` results when OR fallback was used.
 pub(crate) const SOME_WORDS: &str = "No chat had every word; these have some.";
 
-fn read_item(position: usize, e: &Value, offset: usize, max: usize) -> Value {
+/// An item's words as an AI may have them: keys and passwords masked.
+fn item_text(e: &Value, secrets: &[String]) -> Option<String> {
     let full = match e.str("text") {
         Some(t) => Some(t.to_string()),
         None => {
@@ -309,6 +311,11 @@ fn read_item(position: usize, e: &Value, offset: usize, max: usize) -> Value {
             (!rest.is_empty()).then(|| Value::Object(rest).to_string())
         }
     };
+    full.map(|t| crate::compact::mask_known(&t, secrets))
+}
+
+fn read_item(position: usize, e: &Value, offset: usize, max: usize, secrets: &[String]) -> Value {
+    let full = item_text(e, secrets);
     let mut item = json!({"position": position, "itemId": format!("i{position}"), "type": e.text("kind"), "text": null, "textTruncated": false});
     if let Some(full) = full {
         let shown: String = full.chars().skip(offset).take(max).collect();
@@ -335,8 +342,8 @@ fn relay_remote_chat(
 }
 
 fn read(call: &Call, args: &Object) -> Outcome {
-    access::read_caller(call.scope)?;
-    let id = text(args, "chatId").ok_or_else(|| fail("target_required", "Pass chatId."))?;
+    let caller = access::read_caller(call.scope)?;
+    let id = text(args, "chatId").unwrap_or(&caller.agent.id);
     if let Some(res) = relay_remote_chat(call, id, |m, r| crate::chat_relay::read_remote_chat(m, r, args), |o, _| o["chat"].str("title").unwrap_or("Chat").into()) {
         if let Ok(got) = &res { crate::manager::saw(&call.scope.chat, got); }
         return res;
@@ -368,7 +375,9 @@ fn read(call: &Call, args: &Object) -> Outcome {
     let offset = opt_int(args, "textOffset", 0, i64::MAX)?.unwrap_or(0) as usize;
     let around = opt_int(args, "around", 0, i64::MAX)?.map(|a| a as usize);
     let radius = opt_int(args, "radius", 1, 50)?.unwrap_or(6) as usize;
-    let part = Part { activity: view == "activity", item: text(args, "itemId"), offset: if args.contains_key("itemId") { offset } else { 0 }, limit, max, after, before, around, radius };
+    let find = trim_opt_str(args, "find")?;
+    if let Some(f) = &find { max_len("find", f, 256)?; }
+    let part = Part { find: find.as_deref(), activity: view == "activity", item: text(args, "itemId"), offset: if args.contains_key("itemId") { offset } else { 0 }, limit, max, after, before, around, radius };
     let got = read_part(&chat, &events, 0, &part).ok_or_else(|| invalid(NOT_IN_VIEW))?;
     crate::manager::saw(&call.scope.chat, &got);
     Ok(got)
@@ -376,6 +385,7 @@ fn read(call: &Call, args: &Object) -> Outcome {
 
 /// Which items of a chat `chat_read` is asked for, and how much of each.
 pub(crate) struct Part<'a> {
+    pub find: Option<&'a str>,
     pub activity: bool,
     pub item: Option<&'a str>,
     pub offset: usize,
@@ -393,7 +403,13 @@ pub(crate) const NOT_IN_VIEW: &str = "That item is not in this chat's view. Read
 /// would not fit. None when the one item asked for is not in view.
 pub(crate) fn read_part(chat: &Value, events: &[Value], base: usize, part: &Part) -> Option<Value> {
     let Part { limit, around, radius, .. } = *part;
-    let viewed: Vec<_> = events.iter().enumerate().map(|(i, e)| (base + i, e)).filter(|(_, e)| part.activity || matches!(e.str("kind"), Some("user" | "text" | "error"))).collect();
+    let secrets = crate::compact::known_secrets();
+    let words = part.find.map(str::to_lowercase);
+    let viewed: Vec<_> = events.iter().enumerate().map(|(i, e)| (base + i, e))
+        // (what an AI only thought is no one else's to read)
+        .filter(|(_, e)| if part.activity { e["kind"] != "thinking" } else { matches!(e.str("kind"), Some("user" | "text" | "error")) })
+        .filter(|(_, e)| words.as_ref().is_none_or(|w| item_text(e, &secrets).is_some_and(|t| t.to_lowercase().contains(w))))
+        .collect();
     let (picked, has_more, newest_first) = if let Some(item) = part.item {
         let pos = item.strip_prefix('i').and_then(|p| p.parse::<usize>().ok());
         (vec![viewed.iter().find(|(p, _)| Some(*p) == pos).copied()?], false, false)
@@ -414,7 +430,7 @@ pub(crate) fn read_part(chat: &Value, events: &[Value], base: usize, part: &Part
     };
     // Format each item once; trimming drops items from either end using sizes known up front instead of
     // re-formatting and re-serialising the whole page for every removal.
-    let items: Vec<_> = picked.iter().map(|(p, e)| read_item(*p, e, part.offset, part.max)).collect();
+    let items: Vec<_> = picked.iter().map(|(p, e)| read_item(*p, e, part.offset, part.max, &secrets)).collect();
     let item_lens: Vec<usize> = items.iter().map(|v| v.to_string().len() + 1).collect();
     let (mut start, mut end) = (0usize, picked.len());
     // generous upper bound for everything but the items (keys, chat, positions, booleans)
@@ -1023,6 +1039,39 @@ mod tests {
         crate::chat_db::ChatDb::shared().purge_chat(&id);
         let _ = std::fs::remove_file(&file);
         drop_chat(&a);
+    }
+
+    #[test]
+    fn a_chat_reads_what_was_said_in_it_before_its_ai_joined() {
+        let _serial = serial();
+        let a = caller(false);
+        a.put("user", json!({"text": "The port is 4100, key sk-ant-api03-Zq7xK2mP9vL4wR8tY1uB6nC3"}));
+        a.put("thinking", json!({"text": "PRIVATE port thought"}));
+        a.put("tool", json!({"label": "Running a command", "detail": "listen on port 4100", "call": "k1"}));
+        a.put("text", json!({"text": "It listens."}));
+        // its own chat, without an id; the words; and the steps in the other view
+        let got = ok(&call(&a, "chat_read", json!({"find": "PORT"})));
+        assert_eq!(got["chat"]["chatId"], a.id.as_str());
+        let texts: Vec<&str> = got["items"].as_array().unwrap().iter().map(|x| x["text"].as_str().unwrap()).collect();
+        assert_eq!(texts, ["The port is 4100, key [masked]"]);
+        let all = ok(&call(&a, "chat_read", json!({"chatId": a.id, "view": "activity"}))).to_string();
+        assert!(all.contains("listen on port 4100") && all.contains("It listens."), "{all}");
+        assert!(!all.contains("PRIVATE") && !all.contains("Zq7xK2mP"), "no thoughts, no keys: {all}");
+        // a key that an AI had here is worth nothing once the chat is another AI's
+        let keys = crate::app_mcp::keys::global();
+        let was = keys.prepare(&a.id, "claude", false).raw;
+        assert!(keys.resolve(&was).is_ok());
+        a.set_running_for_test(false);
+        a.switch_ai("gemini").unwrap();
+        assert!(keys.resolve(&was).is_err());
+        let now = keys.prepare(&a.id, "gemini", false).raw;
+        assert!(keys.resolve(&now).is_ok_and(|s| s.chat == a.id && s.ai == "gemini"));
+        // a chat that is not there is not read, whoever asks
+        drop_chat(&a);
+        let b = caller(false);
+        let r = call(&b, "chat_read", json!({"chatId": "c404-404", "find": "port"}));
+        assert_eq!(r["isError"], true, "{r}");
+        drop_chat(&b);
     }
 
     #[test]
