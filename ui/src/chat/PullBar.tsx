@@ -92,8 +92,8 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
     if (!el || !main) return;
     const b = el.getBoundingClientRect();
     if (b.width <= 0) return;
-    /* (a manager's jobs stand over its message box, and a drawer comes down over them) */
-    const dock = main.querySelector(":scope > .dock") as HTMLElement | null, box = dock?.querySelector<HTMLElement>(":scope > .mg-jobs ~ .composer") || dock;
+    /* (what a manager's jobs ask stands over its message box, and a drawer comes down over that) */
+    const dock = main.querySelector(":scope > .dock") as HTMLElement | null, box = dock?.querySelector<HTMLElement>(":scope > .mg-asks ~ .composer") || dock;
     layout.current = { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height, dockTop: box ? box.getBoundingClientRect().top : main.getBoundingClientRect().bottom, ready: true };
   };
   /* where the line ends, in its own pixels. A Bot's panel beside the chat hangs from the same line: two lines next to each other

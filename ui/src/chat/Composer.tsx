@@ -631,9 +631,9 @@ export function Dock() {
     <div class="dock" ref={dock}>
       <ExpertBar h={p} />
       {!helper && p?.id && <Asks key={p.id} chat={p.id} />}
-      {!helper && p?.id && <Jobs chat={p.id} />}
       <div class="composer" hidden={helper}>
         <div class="cm-glass" aria-hidden="true" />
+        {!helper && p?.id && <Jobs chat={p.id} aside={popOn || hits.length > 0} />}
         <div class="c-bar" onWheel={scrollFromBar}>
           <span class="c-picks">
             <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title={`Add images, documents or video clips. You can also paste them or drop them on the window. Long text becomes a .txt file; ${MAC ? "⌘⇧V" : "Ctrl+Shift+V"} pastes it inline.`} onClick={pop("add")}>{stroke(16, 16, 1.5, "M8 3.5v9M3.5 8h9")}</button></span>

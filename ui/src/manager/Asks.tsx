@@ -1,6 +1,6 @@
 /* What a Bot's jobs ask the user, over its jobs: one card at a time, with the job's name. It is the card of the job's own
    chat (Question, AppCard, SecretCard) and goes to that chat, so an answer from either place is the same answer. */
-import { useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import { host } from "../host";
 import { AppCard } from "../chat/AppCard";
 import { CardFold } from "../chat/CardFold";
@@ -12,6 +12,7 @@ import { AiLogo, AI_NAME } from "../ui/AiLogo";
 import { Chevron } from "../ui/icons";
 import { useExits } from "../ui/useExits";
 import { askManager, asksDue, frontAsk, managerByChat, managers, type Ask } from "./model";
+import { frontCard } from "./jobActions";
 import "./manager.css";
 
 function Card({ a, bot, n, of, next }: { a: Ask; /** the Bot that shows it */ bot: string; n: number; of: number; next: () => void }) {
@@ -35,6 +36,8 @@ function Card({ a, bot, n, of, next }: { a: Ask; /** the Bot that shows it */ bo
 
 export function Asks({ chat }: { chat: string }) {
   const m = managerByChat(managers.use(), chat), [was, setWas] = useState("");
+  const wanted = frontCard.use();
+  useEffect(() => { if (wanted) { setWas(wanted); frontCard.set(""); } }, [wanted]);
   const due = m ? asksDue(m) : [], front = frontAsk(due, was), at = front ? due.indexOf(front) : 0;
   // (the one in front stays there while others come: noted as it is drawn, and drawn again only when it changed)
   if (front && front.card !== was) setWas(front.card);
