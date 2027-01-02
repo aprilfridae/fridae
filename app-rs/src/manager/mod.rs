@@ -306,7 +306,7 @@ impl Manager {
             "jobs": self.jobs.iter().map(|j| { let (state, note) = j.shown(); json!({"cost": j.bill, "id": j.id, "title": j.title, "issue": j.issue, "chat": j.chat, "state": state, "note": note, "after": j.after, "verification": j.proof, "attempt": j.attempt(), "history": j.attempts.history, "lateReport": j.attempts.late, "at": j.at, "own": (!j.own.is_empty()).then_some(&j.own),
                 "checked": j.checked, "decisions": j.decisions,
                 "far": j.far.as_ref().map(|f| json!({"machine": f.machine, "name": f.name, "asleep": f.asleep}))}) }).collect::<Vec<_>>(),
-            "ready": true, "there": self.bot_runs(), "asks": self.asks(), "status": self.status,
+            "ready": true, "there": self.bot_runs(), "asks": self.asks(), "status": self.status, /* the page may offer Retry and Stop: an older app has neither */ "acts": true,
             "bot": json!({"name": self.bot.name, "state": if !self.bot_runs() { READY } else if self.bot.state.is_empty() { "new" } else { &self.bot.state }, "error": self.bot.error}),
         })
     }
@@ -1488,7 +1488,9 @@ pub(crate) fn say(a: Arc<Agent>, text: String, ask: Ask) {
 }
 
 /// A message from the manager to a job's chat, for the bots' door (an AI in the app uses `chat_send`).
-pub fn message_job(project: &str, id: &str, text: &str) -> Result {
+pub fn message_job(project: &str, id: &str, text: &str) -> Result { tell_job(project, id, text, &[FAILED]) }
+/// `afresh`: the states a job leaves for a new attempt with this message, which only one sender at a time can start.
+fn tell_job(project: &str, id: &str, text: &str, afresh: &[&str]) -> Result {
     let text = clamp_chars(text.trim(), 60_000);
     if text.is_empty() { bail!("Pass a message."); }
     let m = of_project(project).ok_or("This project has no manager.")?;
@@ -1497,10 +1499,10 @@ pub fn message_job(project: &str, id: &str, text: &str) -> Result {
     if j.uncertain() { bail!("The worker is offline or has not reported. Wait before retrying."); }
     if away::is_far(j) { return away::message(j, &m.chat, &text); }
     let a = agents::get(&j.chat).or_else(|| (!j.chat.is_empty()).then(|| agents::open_chat(&j.chat)).flatten()).ok_or("That job has no chat yet.")?;
-    if j.state == FAILED {
+    if afresh.contains(&j.state.as_str()) {
         if a.is_working() { bail!("This worker is still running."); }
         let reserved = change(project, |m| {
-            if !m.jobs.iter().any(|x| x.id == id && x.chat == j.chat && x.state == FAILED && x.attempts == j.attempts) { return false; }
+            if !m.jobs.iter().any(|x| x.id == id && x.chat == j.chat && x.state == j.state && x.attempts == j.attempts) { return false; }
             m.began(id, false);
             true
         });
@@ -1517,6 +1519,32 @@ pub fn stop_job(project: &str, id: &str) -> Result {
     let Some(j) = m.jobs.iter().find(|j| j.id == id) else { return Ok(()) };
     if away::is_far(j) { return if j.state == WORKING { away::stop(j, &m.chat) } else { Ok(()) }; }
     if let Some(a) = agents::get(&j.chat) { a.stop_with_helpers(); }
+    Ok(())
+}
+/// The user's Retry (or Resume) in the Jobs menu: the same worker goes on, as when its Bot sends it on. The Bot hears of it.
+fn retry_by_user(project: &str, id: &str) -> Result {
+    let j = of_project(project).and_then(|m| m.jobs.into_iter().find(|j| j.id == id)).ok_or("That job is not there.")?;
+    let (text, what) = match j.state.as_str() {
+        FAILED => (format!("The user pressed Retry: your last attempt failed{}. Find out what went wrong, fix it and finish the job.", if j.note.is_empty() { String::new() } else { format!(" ({})", j.note.trim_end_matches('.')) }), "Retry"),
+        STOPPED => ("The user pressed Resume: go on with the job from where you stopped.".to_string(), "Resume"),
+        _ => bail!("That job is not stopped any more."),
+    };
+    // (a turn that was stopped a moment ago is still putting its work away)
+    if let Some(a) = agents::get(&j.chat) { for _ in 0..80 { if !a.is_working() { break; } sleep(Duration::from_millis(100)); } }
+    tell_job(project, id, &text, &[FAILED, STOPPED])?;
+    change(project, |m| m.note(format!("The user pressed {what} on \"{}\" (job {id}), so it works again. Don't start it a second time.", j.title)));
+    Ok(())
+}
+/// The user's Stop there. What the Bot does itself has no chat to stop: that is the Bot's own turn.
+fn stop_by_user(project: &str, id: &str) -> Result {
+    let j = of_project(project).and_then(|m| m.jobs.into_iter().find(|j| j.id == id)).ok_or("That job is not there.")?;
+    if j.state != WORKING { bail!("That job is not working any more."); }
+    if !j.own.is_empty() { bail!("The Bot does this itself. Stop the Bot in its chat."); }
+    if j.uncertain() { bail!("Its computer can't be reached now."); }
+    stop_job(project, id)?;
+    // (it may have ended by itself in that moment: then it stays what it is)
+    if of_project(project).is_some_and(|m| m.jobs.iter().any(|x| x.id == id && x.state == WORKING)) { set_job(project, id, STOPPED, Some("You stopped it.")); }
+    change(project, |m| m.note(format!("The user stopped \"{}\" (job {id}). Leave it until they want it again.", j.title)));
     Ok(())
 }
 /// What a job on another computer asks: that computer said so.
@@ -1666,6 +1694,7 @@ pub fn api_post(body: &Value) -> Value {
         "off" => { turn_off(project); now() }
         "job" => {
             let id = body.text("id");
+            if let Some(r) = match body.text("state") { "retry" => Some(retry_by_user(project, id)), "stop" => Some(stop_by_user(project, id)), _ => None } { return match r { Ok(()) => now(), Err(e) => err_json(e) }; }
             let ok = match body.text("state") { "drop" => drop_job(project, id), s @ (DONE | STOPPED) => set_job(project, id, s, None), _ => false };
             if ok { now() } else { err_json("That job is not there.") }
         }
