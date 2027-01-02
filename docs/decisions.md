@@ -1,5 +1,7 @@
 # Earlier project decisions
 
+- Paired sign-in needs an explicit reachable server origin. Validate it before reserving a grant, keep CLI loopback for SSH tunnels, and distinguish setup, capacity and clipboard failures.
+- 2027-01-01 — Group completed notes reads during the turn and keep the individual calls available. One long Markdown file can span many tool calls.
 - 2026-12-29 — PR #52 keeps issue links alongside attempt history in both job responses so retries retain tracker context. Verify with manager tests and a pinned UI rebuild.
 - 2026-12-29 — Use short, directly read Markdown files. Keep personal data and backups outside Git. Export before switching readers because the old database and Markdown can hold different information.
 - 2026-12-29 — Resolve notes from the active chat and carry a job checkpoint on handoff. Bind offline preferences to the paired server. Create USER.md only after verified export and only for unambiguous explicit global rules, so a conflict or old profile cannot silently become a preference.
@@ -48,4 +50,3 @@
 - 2026-12-31 — A Bot that has routines of its own uses those: OpenMausBot's, Grok Bot's and those of every bot at the bots' door. Fridae's `cronjob` is for ordinary chats and for Bots that are one of the user's AIs or a program on this computer, which have none. One system on top of another confused the user. What an engine routine finds comes as a message with `automation`, by nobody's turn.
 - 2026-12-31 — A question's card carries what the engine waits for (`ask`: id, kind, Bot, conversation) and whether the Bot has the answer (`told`). Only the message that answered the card is the answer. A job's report or a queued message never is, and questions survive a restart. Deleting a Bot is on a list until the engine has done it.
 - 2026-12-31 — A Bot's panel takes its place beside the chat in one step behind a short fade: a width that grows rewraps the chat in every frame. Its edge is dragged (320 to 760px, 440px left for the chat; `ui/src/computer/width.ts`) and each browser keeps its own. The header line over the panel is the chat bar's own, drawn on (`lineEnd` in `PullBar.tsx`): an SVG stroke and a CSS box next to each other round differently at 110%. Check it at fractional scales and in WebKit.
-- Paired sign-in needs an explicit reachable server origin. Validate it before reserving a grant, keep CLI loopback for SSH tunnels, and distinguish setup, capacity and clipboard failures.

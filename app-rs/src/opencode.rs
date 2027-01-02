@@ -475,10 +475,20 @@ fn default_from(answer: &Value) -> Option<String> {
     Some(format!("{}/{}", d.str("providerID")?, d.str("id")?)).filter(|m| crate::expert_ai::model_id_ok(m))
 }
 
+/// How much each model takes, for a chat that is handed over to one (`agents::handover`).
+fn note_windows(models: &Value) {
+    for m in models.items("data") {
+        if let (Some(from), Some(id), Some(n)) = (m.str("providerID"), m.str("id"), m["limit"]["context"].as_u64()) {
+            agents::handover::learn_window("opencode", Some(&format!("{from}/{id}")), n);
+        }
+    }
+}
+
 fn note_costs(conn: Conn) {
     thread::spawn(move || {
         let Ok((200, models)) = call(&conn, "GET", "/api/model", None) else { return };
         let default = call(&conn, "GET", "/api/model/default", None).ok().filter(|(s, _)| *s == 200).and_then(|(_, v)| default_from(&v));
+        note_windows(&models);
         keep_prices(with_answer(&prices(), free_from(&models), default));
     });
 }
@@ -3681,6 +3691,9 @@ mod tests {
             {"id":"no-cost-given","providerID":"opencode"}]}"#,
         )
         .unwrap();
+        // how much a model takes, where it says so, whatever thinking is picked with it
+        note_windows(&json!({"data": [{"id": "own-test-only", "providerID": "ollama", "limit": {"context": 65_536, "output": 8_192}}, {"id": "says-nothing", "providerID": "ollama"}]}));
+        assert_eq!(agents::handover::window_for_test("ollama/own-test-only#high"), 65_536);
         // only OpenCode Zen's prices say "free": a plan's models (OpenCode Go) may be listed at no price per use
         let free = free_from(&answer);
         assert_eq!(free, ["opencode/big-pickle", "opencode/beam-free"]);
