@@ -1,45 +1,98 @@
-/* The jobs over a manager's message box. */
-.mg-jobs { position: relative; max-width: min(800px, var(--measure, 800px)); pointer-events: auto; margin: 0 auto 8px; border: 1px solid var(--outline); border-radius: var(--r-l); background: var(--panel); overflow: hidden; }
-.mg-head { display: flex; align-items: center; gap: 10px; width: 100%; height: 40px; padding: 0 14px 0 16px; background: none; border: 0; text-align: left; font-size: 13px; color: var(--dim); }
+/* The jobs, in their manager's message box: a line that grows into the menu (jobsMorph.ts sets the heights and places). */
+.mg-wrap { padding: 5px 5px 0; }
+/* (placed by the script, all in one frame: where motion is reduced the page gives everything a very short transition) */
+.mg-jobs, .mg-sep, .mg-scroll, .mg-group, .mg-group > ul, .mg-rest, .mg-filter, .mg-word { transition-property: none; }
+.mg-jobs { --mg-bar: 36px; --mg-bg: color-mix(in srgb, var(--text) 7%, var(--panel)); --mg-r: calc(var(--r-l) - 6px); position: relative; height: var(--mg-bar); border-radius: var(--mg-r); background: var(--mg-bg); overflow: hidden; }
+.composer:has(.mg-jobs)::before { inset: -23px 8px auto; height: 22px; border-radius: 0; box-shadow: none; background: linear-gradient(transparent, color-mix(in srgb, var(--bg) 82%, transparent)); opacity: var(--jobs, 0); }
+/* Blurring what is behind it anew in each frame took most of the time of the way up, and the menu covers it. */
+.composer[data-jobs] > .cm-glass { background: var(--panel); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.mg-head { position: absolute; z-index: 3; inset: 0 0 auto; display: flex; align-items: center; justify-content: space-between; width: 100%; height: var(--mg-bar); padding: 0 12px; border: 0; border-radius: var(--mg-r); text-align: left; font-size: 13px; line-height: 20px; touch-action: none; }
+.mg-head:focus-visible { outline-offset: -2px; }
 .mg-head b { font-weight: 600; color: var(--text); }
-.mg-sum { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-.mg-sum.needs { color: var(--text); }
-.mg-chev { display: grid; color: var(--faint); transition: transform 200ms cubic-bezier(.22,1,.36,1), color 140ms ease; }
-.mg-jobs.open .mg-chev { transform: rotate(90deg); }
+.mg-sum { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } /* said, not seen: the headings are what shows */
+.mg-chev { display: grid; color: var(--dim); transform: rotate(calc(var(--jobs, 0) * 90deg)); transition: color 140ms ease; }
 .mg-head:hover .mg-chev, .mg-head:focus-visible .mg-chev { color: var(--text); }
-.mg-fold { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 160ms ease-in; }
-.mg-jobs.open .mg-fold { grid-template-rows: 1fr; transition: grid-template-rows 240ms cubic-bezier(.22,1,.36,1); }
-.mg-fold > div { min-height: 0; overflow: hidden auto; max-height: min(300px, 34vh); scrollbar-width: thin; }
-.mg-fold ul { list-style: none; margin: 0; padding: 0 6px 4px; }
-.mg-fold li { position: relative; display: flex; align-items: center; }
-.mg-job { display: flex; align-items: center; gap: 11px; flex: 1; min-width: 0; min-height: 44px; padding: 5px 10px; border: 0; border-radius: calc(var(--r-l) - 6px); background: none; text-align: left; color: var(--text); transition: background-color 140ms ease; }
-.mg-job:hover:not(:disabled), .mg-job:focus-visible { background: var(--ctl-hover); }
-.mg-job:disabled { opacity: 1; cursor: default; }
+.mg-jobs:not(.open):hover { --mg-bg: color-mix(in srgb, var(--text) 10%, var(--panel)); }
+.mg-jobs[data-rest] .mg-head { background: var(--mg-bg); } /* the list scrolls under it */
+.mg-sep { position: absolute; z-index: 2; left: 0; top: 0; line-height: var(--mg-bar); font-size: 13px; color: var(--dim); pointer-events: none; opacity: calc(1 - var(--jobs, 0) * 6); }
+.mg-note { position: absolute; z-index: 4; inset: 0 36px auto 62px; height: var(--mg-bar); display: flex; align-items: center; justify-content: flex-end; gap: 10px; font-size: 12.5px; color: var(--dim); pointer-events: none; opacity: 0; transition: opacity 120ms ease-in; }
+.mg-note.on { opacity: 1; transition: opacity 200ms var(--ease); }
+.mg-note span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-note button { flex: none; height: 26px; padding: 0 9px; border-radius: 6px; background: var(--press); font-weight: 500; color: var(--text); }
+.mg-note.on button { pointer-events: auto; }
+.mg-note button:hover { background: color-mix(in srgb, var(--text) 16%, transparent); }
+.mg-scroll { position: absolute; inset: 0 0 auto; overflow: hidden; padding-top: var(--mg-bar); scroll-padding-top: calc(var(--mg-bar) + 4px); scrollbar-width: thin; }
+.mg-jobs[data-rest] .mg-scroll { overflow-y: auto; overscroll-behavior: contain; }
+.mg-list { position: relative; padding-bottom: 5px; }
+.mg-filter { display: flex; padding: 2px 10px 6px; opacity: calc((var(--jobs, 0) - .6) * 2.5); }
+.mg-h { display: flex; align-items: center; justify-content: space-between; height: 30px; padding: 0 12px; font-size: 13px; line-height: 20px; color: var(--dim); }
+.mg-word { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mg-group.is-needs .mg-word { color: var(--text); }
+.mg-all { height: 26px; margin-right: -4px; padding: 0 8px; border-radius: 6px; font-size: 12.5px; color: var(--dim); opacity: calc((var(--jobs, 0) - .6) * 2.5); }
+.mg-all:hover { background: var(--press); color: var(--text); }
+.mg-list ul { list-style: none; margin: 0; padding: 0 5px; overflow: hidden; }
+.mg-row { position: relative; border-radius: 6px; }
+.mg-row.open { background: var(--hover); }
+.mg-job { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 46px; padding: 5px 46px 5px 7px; border: 0; border-radius: 6px; text-align: left; color: var(--text); transition: background-color 140ms ease; }
+.mg-job:hover { background: var(--hover); }
+.mg-row.open .mg-job:hover { background: none; }
+:is(.mg-job, .mg-quick, .mg-dots, .mg-more, .mg-acts > *):focus-visible { outline-offset: -2px; }
 .mg-mark { flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--dim); }
+.is-failed > .mg-job .mg-mark { color: var(--bad-ink); }
 .mg-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text); }
 .mg-t { flex: 1; min-width: 0; display: grid; gap: 1px; }
 .mg-t :is(b, small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mg-t b { font-size: 13.5px; line-height: 18px; font-weight: 500; }
-.mg-t small { font-size: 12px; line-height: 16px; color: var(--dim); }
-.mg-job.is-needs small { color: var(--text); }
-.mg-job:has(+ .mg-dots) { padding-right: 42px; }
-.mg-filter { display: flex; padding: 2px 16px 8px; }
-.mg-pr { font-size: 12px; color: var(--dim); padding: 8px; white-space: nowrap; }
-.mg-pr:hover { color: var(--text); }
-.mg-pr:has(+ .mg-dots) { margin-right: 34px; }
-.mg-clear { color: var(--dim); margin: 0 16px 12px; font-size: 12px; }
-.mg-job:is(.is-waiting, .is-failed, .is-needs) .mg-t small { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.mg-dots { position: absolute; right: 8px; width: 26px; height: 26px; border-radius: calc(var(--r-l) - 8px); color: var(--faint); }
-.mg-dots:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
-.mg-job:is(.is-waiting, .is-done, .is-stopped, .is-failed) b { color: var(--dim); }
-.mg-job:is(.is-waiting, .is-done, .is-stopped, .is-failed) small { color: var(--faint); }
+.mg-t small { font-size: 12.5px; line-height: 17px; color: var(--dim); }
+.is-needs > .mg-job small { color: var(--text); }
+.mg-quick, .mg-dots { width: 32px; height: 32px; min-width: 0; min-height: 0; border-radius: 6px; }
+.mg-row > :is(.mg-quick, .mg-dots) { position: absolute; top: 7px; right: 5px; }
+.mg-quick:disabled { opacity: .45; }
 .mg-time { flex: none; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .mg-on { display: flex; align-items: center; gap: 5px; flex: none; max-width: 34%; font-size: 12px; color: var(--faint); }
 .mg-on span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mg-on svg { flex: none; }
-.mg-ai { flex: none; display: grid; place-items: center; width: 16px; color: var(--dim); opacity: .7; }
-.mg-more { display: block; margin: -2px 6px 6px; padding: 5px 10px 6px 37px; width: calc(100% - 12px); text-align: left; font-size: 12px; color: var(--dim); background: none; border: 0; border-radius: calc(var(--r-l) - 6px); font-variant-numeric: tabular-nums; }
-.mg-more:hover { color: var(--text); background: var(--ctl-hover); }
+.mg-ai { flex: none; display: grid; place-items: center; width: 16px; color: var(--dim); }
+.mg-detail { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 150ms ease-in; }
+.mg-row.open > .mg-detail { grid-template-rows: 1fr; transition: grid-template-rows 240ms var(--ease); }
+.mg-detail > div { min-height: 0; overflow: hidden; }
+.mg-in { padding: 1px 12px 11px 34px; font-size: 13px; line-height: 1.5; color: var(--dim); }
+.mg-in p { margin: 0 0 8px; max-width: 62ch; overflow-wrap: anywhere; }
+/* a reason too long for its line unfolds where it stands */
+.mg-row.mg-long > .mg-detail { transition: grid-template-rows 150ms ease-in, margin-top 150ms ease-in; }
+.mg-row.mg-long.open > .mg-detail { margin-top: -23px; transition: grid-template-rows 240ms var(--ease), margin-top 240ms var(--ease); }
+.mg-row.mg-long .mg-t small { transition: opacity 100ms ease; }
+.mg-row.mg-long.open .mg-t small { opacity: 0; }
+.mg-detail { position: relative; pointer-events: none; }
+.mg-acts { pointer-events: auto; }
+.mg-in .mg-whole { max-width: calc(62ch + 90px); padding-right: 90px; font-size: 12.5px; line-height: 17px; }
+.mg-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mg-acts > :is(button, a):not(.icon) { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border-radius: 6px; background: var(--press); font-size: 13px; font-weight: 500; color: var(--text); text-decoration: none; }
+.mg-acts > :is(button, a):not(.icon):hover { background: color-mix(in srgb, var(--text) 16%, transparent); }
+.mg-acts > .first:not(.icon) { background: var(--main); color: var(--main-ink); }
+.mg-acts > .first:not(.icon):hover { background: var(--main-hover); }
+.mg-acts > .quiet:not(.icon) { background: none; color: var(--dim); }
+.mg-acts > .quiet:not(.icon):hover { background: var(--press); color: var(--text); }
+.mg-acts > button:disabled { opacity: .45; }
+.mg-more { display: block; width: calc(100% - 10px); min-height: 32px; margin: 0 5px; padding: 0 10px 0 34px; border-radius: 6px; text-align: left; font-size: 12.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.mg-more:hover { color: var(--text); background: var(--hover); }
+@media (max-width: 640px), (pointer: coarse) {
+  .mg-jobs { --mg-bar: 44px; }
+  .mg-h { height: 34px; }
+  .mg-all { height: 34px; padding: 0 10px; }
+  .mg-job { min-height: 52px; padding-right: 50px; }
+  .mg-row > :is(.mg-quick, .mg-dots) { top: 4px; right: 1px; }
+  .mg-quick, .mg-dots { width: 44px; height: 44px; }
+  .mg-acts > :is(button, a):not(.icon) { height: 40px; }
+  .mg-in { padding-right: 4px; }
+  .mg-acts { gap: 4px; }
+  .mg-acts > .quiet:not(.icon) { padding-inline: 10px; }
+  .mg-more { min-height: 44px; }
+  .mg-row.mg-long.open > .mg-detail { margin-top: -26px; }
+  .mg-note button { height: 32px; }
+  .mg-on { max-width: 26%; }
+}
+@media (prefers-reduced-motion: reduce) { .mg-row > .mg-detail, .mg-row:is(.open, .mg-long, .mg-long.open) > .mg-detail, .mg-row.mg-long .mg-t small, .mg-note, .mg-note.on { transition: none; } }
 
 /* What the jobs ask, over them: the frame is the panel's, so the card in it has none of its own. */
 .mg-asks { position: relative; max-width: min(800px, var(--measure, 800px)); pointer-events: auto; margin: 0 auto 8px; border: 1px solid var(--outline); border-radius: var(--r-l); background: var(--panel); overflow: hidden; }
@@ -50,8 +103,6 @@
 :is(.mg-ask-job, .mg-ask-next):is(:hover, :focus-visible) { background: var(--ctl-hover); color: var(--text); }
 .mg-asks .card-fold .ask:is(.q-card, .appcard) { width: 100%; max-width: none; margin: 0; padding: 4px 16px 14px; border: 0; border-radius: 0; background: none; }
 .mg-asks .q-body { max-height: min(15rem, 32vh); }
-.mg-asks + .mg-jobs .mg-fold > div { max-height: min(180px, 20vh); }
-@media (max-width: 640px), (max-height: 720px) { .mg-asks + .mg-jobs .mg-fold > div { max-height: 92px; } }
 
 /* The project's panel. */
 .pmg-block { border-top: 1px solid var(--line); }

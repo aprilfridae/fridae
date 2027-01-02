@@ -58,6 +58,68 @@ fn retry_keeps_the_worker_and_a_durable_record_of_the_failed_attempt() {
     assert!(!keeps_tree(&job.chat));
 }
 
+/// The Jobs menu's own buttons, as the page sends them.
+fn press(r: &Rig, job: &str, state: &str) -> Value { api_post(&json!({"project": r.project, "action": "job", "id": job, "state": state})) }
+
+#[test]
+fn the_user_retries_a_failed_job_once_and_its_bot_hears_of_it() {
+    let _s = serial();
+    let r = Rig::new("user-retry");
+    let job = r.start("Package", &[]);
+    assert_eq!(press(&r, &job.id, "retry")["ok"], false, "it has not stopped");
+    chat_started(&job.chat, false);
+    chat_ended(&job.chat, &Outcome::Failed, "build failed");
+    let before = r.said_to(&job.chat).len();
+    let v = press(&r, &job.id, "retry");
+    assert_eq!((v["ok"].as_bool(), v["manager"]["jobs"][0]["state"].as_str()), (Some(true), Some(WORKING)), "{v}");
+    assert_eq!(v["manager"]["acts"], true);
+    assert_eq!(press(&r, &job.id, "retry")["ok"], false, "a second press starts nothing");
+    let said = r.said_to(&job.chat);
+    assert_eq!(said.len(), before + 1);
+    assert!(said.last().unwrap().contains("pressed Retry"), "{said:?}");
+    let j = r.job(&job.id);
+    assert_eq!((j.chat.as_str(), j.attempts.history.len()), (job.chat.as_str(), 1), "the same worker, and the failed attempt is kept");
+    assert!(news_for(&r.chat).contains("pressed Retry on \"Package\""));
+}
+
+#[test]
+fn the_user_stops_a_working_job_and_resumes_it() {
+    let _s = serial();
+    let r = Rig::new("user-stop");
+    let job = r.start("Package", &[]);
+    let next = r.start("Ship", &[&job.id]);
+    chat_started(&job.chat, false);
+    let v = press(&r, &job.id, "stop");
+    assert_eq!(v["ok"], true, "{v}");
+    let j = r.job(&job.id);
+    assert_eq!((j.state.as_str(), j.note.as_str(), j.news), (STOPPED, "You stopped it.", false));
+    assert_eq!(r.job(&next.id).state, WAITING, "what comes after it still waits");
+    assert_eq!(press(&r, &job.id, "stop")["ok"], false);
+    assert_eq!(press(&r, &job.id, "drop")["ok"], false, "another job needs it");
+    // pressed while the stopped turn still puts its work away: it waits for that
+    let a = agents::get(&job.chat).unwrap();
+    a.set_running_for_test(true);
+    let ends = thread::spawn(move || { sleep(Duration::from_millis(300)); a.set_running_for_test(false); });
+    assert_eq!(press(&r, &job.id, "retry")["ok"], true);
+    ends.join().unwrap();
+    assert_eq!(r.job(&job.id).state, WORKING);
+    assert!(r.said_to(&job.chat).last().unwrap().contains("pressed Resume"));
+    assert_eq!(press(&r, "j-none", "stop")["ok"], false);
+}
+
+#[test]
+fn a_limit_the_user_set_holds_their_retry_too() {
+    let _s = serial();
+    let r = Rig::new("user-retry-limit");
+    let job = r.start("Package", &[]);
+    chat_started(&job.chat, false);
+    chat_ended(&job.chat, &Outcome::Failed, "build failed");
+    assert_eq!(api_post(&json!({"project": r.project, "action": "limits", "limits": {"usd": 0, "attempts": 1, "minutes": 0}}))["ok"], true);
+    let v = press(&r, &job.id, "retry");
+    assert!(v["ok"] == false && v.to_string().contains("limit reached"), "{v}");
+    assert_eq!(r.job(&job.id).state, FAILED);
+}
+
 #[test]
 fn on_and_off() {
     let _s = serial();

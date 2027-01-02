@@ -10,7 +10,7 @@ import { managers, onManagerEvent } from "../src/manager/model";
 
 /* Just enough of a page for Preact to draw on. */
 class El {
-  nodeType: number; childNodes: El[] = []; parentNode: El | null = null; attrs: Record<string, string> = {}; style: any = { setProperty() {} }; data = "";
+  nodeType: number; childNodes: El[] = []; parentNode: El | null = null; attrs: Record<string, string> = {}; style: any = { setProperty() {}, removeProperty() {} }; data = "";
   constructor(public localName: string, text?: string) { this.nodeType = text === undefined ? 1 : 3; if (text !== undefined) this.data = text; }
   namespaceURI = "http://www.w3.org/1999/xhtml";
   get firstChild() { return this.childNodes[0] || null; }
@@ -23,13 +23,15 @@ class El {
   appendChild(el: El) { return this.insertBefore(el, null); }
   removeChild(el: El) { this.childNodes = this.childNodes.filter((x) => x !== el); el.parentNode = null; return el; }
   remove() { this.parentNode?.removeChild(this); }
-  querySelector() { return null; }
+  querySelector() { return null; } querySelectorAll() { return []; } closest() { return null; } animate() {} focus() {}
+  dataset: Record<string, string> = {}; offsetHeight = 0; offsetWidth = 0; offsetLeft = 0; offsetTop = 0; scrollHeight = 0; scrollTop = 0;
+  getBoundingClientRect() { return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }; }
   contains(el: El): boolean { return el === this || this.childNodes.some((x) => x.contains(el)); }
 }
 Object.assign(document, {
   createElement: (n: string) => new El(n), createElementNS: (_: string, n: string) => new El(n), createTextNode: (t: string) => new El("#text", t),
 });
-Object.assign(globalThis, { requestAnimationFrame: (f: any) => setTimeout(f, 0), cancelAnimationFrame: clearTimeout });
+Object.assign(globalThis, { ResizeObserver: class { observe() {} disconnect() {} }, requestAnimationFrame: (f: any) => setTimeout(f, 0), cancelAnimationFrame: clearTimeout });
 const SAID = ["title", "aria-label", "aria-description", "alt", "placeholder"];
 const words = (el: El): string => el.nodeType === 3 ? el.data
   : [...SAID.map((k) => el.attrs[k] ?? (el as any)[k === "aria-label" ? "ariaLabel" : k]).filter((x) => typeof x === "string"), ...el.childNodes.map(words)].filter(Boolean).join("\n");

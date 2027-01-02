@@ -21,7 +21,7 @@ export type Ask = { job: string; chat: string; kind: "question" | "allow" | "sec
   /** when it is the user's (ms, by this computer's clock): the Bot may answer a question first */ due: number;
   question: string; why: string; options: { label: string; description?: string }[]; other: boolean; name: string; text: string; allow: string;
   /** its job is on another computer than the Bot: the answer goes by way of the Bot's */ far?: boolean };
-export type Manager = { limits?:Limits; /** what names it here: its project's path, and more for one that is not the project's first */ key: string; project: string; id: string; /** what the user made it for */ role: string; name: string; on: boolean; chat: string; /** "fridae" for one of the user's AIs, else the service its Bot lives on */ by: string; at_once: number; jobs: Job[]; asks: Ask[]; /** what it is doing, in its own words; "" when it says nothing */ status: string; /** chats can be moved to it and taken back: an older app cannot */ moves: boolean; /** its service takes work */ ready: boolean; /** that service answers in its chat too, and not one of the user's AIs */ there: boolean;
+export type Manager = { limits?:Limits; /** what names it here: its project's path, and more for one that is not the project's first */ key: string; project: string; id: string; /** what the user made it for */ role: string; name: string; on: boolean; chat: string; /** "fridae" for one of the user's AIs, else the service its Bot lives on */ by: string; at_once: number; jobs: Job[]; asks: Ask[]; /** what it is doing, in its own words; "" when it says nothing */ status: string; /** chats can be moved to it and taken back: an older app cannot */ moves: boolean; /** its jobs can be retried and stopped from the page: an older app can't */ acts?: boolean; /** its service takes work */ ready: boolean; /** that service answers in its chat too, and not one of the user's AIs */ there: boolean;
   /** what it is there */ bot?: { name: string; state: "new" | "making" | "ready" | "failed"; error?: string };
   /** what makes the project the same on every computer it is on (its name) */ share: string;
   /** the user wrote to it, or it has jobs */ used: boolean; /** it is one of the user's Grok Bots, not only to become one */ made: boolean;
@@ -87,7 +87,7 @@ const read = (m: string, x: any): Manager => ({
     after: Array.isArray(j.after) ? j.after : [], at: Number(j.at) || 0, ...(j.own ? { own: j.own } : null),
     ...(j.far ? { far: { name: String(j.far.name || "another computer"), asleep: j.far.asleep === true } } : null),
   })),
-  status: String(x.status || ""), moves: typeof x.status === "string",
+  status: String(x.status || ""), moves: typeof x.status === "string", acts: x.acts === true,
   asks: (Array.isArray(x.asks) ? x.asks : []).map((a: any) => ((far) => ({
     ...(far ? { far: true } : null), job: String(a.job), chat: chatHere(m, String(a.chat), far), kind: a.kind === "allow" || (a.kind === "secret" && a.private) ? a.kind as "allow" | "secret" : "question" as const, card: String(a.card), title: String(a.title || "Job"), due: Date.now() + (Number(a.in) || 0) * 1000,
     question: String(a.question || ""), why: String(a.why || ""), options: Array.isArray(a.options) ? a.options : [], other: a.other !== false, name: String(a.name || ""), text: String(a.text || ""), allow: String(a.allow || "Allow"), ...(a.private ? { private: a.private } : null),
