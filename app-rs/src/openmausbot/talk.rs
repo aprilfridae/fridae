@@ -2,7 +2,7 @@
 //! main one. What the bot says and does comes over one connection for all of them.
 use crate::antigravity::Out;
 use crate::bots::{Came, grok::Heard};
-use super::{apps, desk, follow, google, routines};
+use super::{accounts, apps, desk, follow, routines};
 use crate::manager;
 use crate::prelude::*;
 
@@ -148,7 +148,7 @@ fn end(id: &str) -> Result {
 
 /// What the user picked under the message box, as in any other chat.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Pick { pub ai: String, pub model: Option<String>, pub effort: Option<String>, /** the Google account for Antigravity, "" for the user's own; None when nobody picked one (`google`) */ pub account: Option<String> }
+pub struct Pick { pub ai: String, pub model: Option<String>, pub effort: Option<String>, /** the account of that AI, "" for the user's own; None when nobody picked one (`accounts`) */ pub account: Option<String> }
 
 /// What fridae's AIs are called there, the likelier one first.
 fn names(ai: &str) -> &'static [&'static str] {
@@ -159,29 +159,34 @@ fn model_of(options: &[&str], want: &str) -> Option<String> {
     let want = want.to_lowercase();
     options.iter().find(|o| o.eq_ignore_ascii_case(&want)).or_else(|| options.iter().find(|o| { let o = o.to_lowercase(); !want.contains(['-', '/', '.']) && o.split(['-', '/']).any(|p| p == want) })).map(|o| o.to_string())
 }
-/// An Antigravity model as agy lists it has its thinking level in its name ("gemini-4-neon-high"). The engine lists the model, and the
-/// level apart from it.
-fn thinking(options: &[Value], want: &str) -> Option<(String, String)> {
+/// agy and Cursor have a model's level in its name ("gemini-4-neon-high"). The engine lists the model, and the level apart from it.
+/// (Cursor also lists some with what they are set to: "gpt-5.3[fast=true]".)
+fn thinking(options: &[Value], want: &str) -> Option<(String, Option<String>)> {
     options.iter().filter_map(|o| {
-        let (id, level) = (o.str("id")?, want.strip_prefix(o.str("id")?)?.strip_prefix('-')?);
-        let levels: Vec<&str> = o["variants"].as_array().into_iter().flatten().filter_map(|v| v.str("id")).collect();
-        (if levels.is_empty() { ["low", "medium", "high"].contains(&level) } else { levels.contains(&level) }).then(|| (id.to_string(), level.to_string()))
-    }).max_by_key(|(id, _)| id.len())
+        let id = o.str("id")?;
+        let rest = want.strip_prefix(id.split('[').next()?)?;
+        if rest.is_empty() { return Some((id.to_string(), None)); }
+        let (level, levels) = (rest.strip_prefix('-')?, o["variants"].as_array().into_iter().flatten().filter_map(|v| v.str("id")).collect::<Vec<_>>());
+        (if levels.is_empty() { ["low", "medium", "high"].contains(&level) } else { levels.contains(&level) }).then(|| (id.to_string(), Some(level.to_string())))
+    }).max_by_key(|(id, _)| id.split('[').next().map_or(0, str::len))
 }
 /// What the engine is to be told. None: as it is. An error names what it can't do. `on`: the engine's account for the one that was
 /// picked, and no other will do.
 fn selection(all: &Value, now: &Value, p: &Pick, on: Option<&str>) -> Result<Option<Value>> {
-    let label = match p.ai.as_str() { "claude" => "Claude", "chatgpt" => "ChatGPT", "gemini" => "Gemini", "opencode" => "OpenCode", "cursor" => "Cursor", _ => "that AI" };
+    let label = accounts::label(&p.ai);
     let there = |n: &str| all["instances"].as_array().into_iter().flatten().find(|i| i["instanceId"] == *n && i["snapshot"]["state"] == "available");
-    let Some(i) = on.map_or_else(|| names(&p.ai).iter().find_map(|n| there(n)), there) else { bail!("Bots can't use {label} on this server yet. Pick another AI under the message box.") };
-    if on.is_some() && i["snapshot"]["authenticated"] == false { bail!("Google doesn't accept the sign-in of the Antigravity account picked for this Bot. Sign it in again under Settings, Connections, or pick another one under the message box."); }
+    let Some(i) = on.map_or_else(|| names(&p.ai).iter().find_map(|n| there(n)), there) else {
+        if on.is_none() && p.ai == "cursor" { bail!("No Cursor account is picked for this Bot. Pick one under the message box, beside the models."); }
+        bail!("Bots can't use {label} on this server yet. Pick another AI under the message box.")
+    };
+    if on.is_some() && i["snapshot"]["authenticated"] == false { bail!("The {label} account picked for this Bot isn't accepted any more. Sign it in again under Settings, Connections, or pick another one under the message box."); }
     // (the engine's own account, which nobody can sign in to from fridae: it lists no more than a sample)
-    if on.is_none() && p.ai == google::AI && i["snapshot"]["authenticated"] == false { bail!("No Antigravity account is picked for this Bot. Pick one under the message box, beside the models."); }
+    if on.is_none() && p.ai == accounts::ANTIGRAVITY && i["snapshot"]["authenticated"] == false { bail!("No Antigravity account is picked for this Bot. Pick one under the message box, beside the models."); }
     let listed = i["models"]["options"].as_array().map_or(&[][..], Vec::as_slice);
     let options: Vec<&str> = listed.iter().filter_map(|o| o.str("id")).collect();
     let same = now["instanceId"] == i["instanceId"];
     let (model, level) = match p.model.as_deref().filter(|m| !m.is_empty() && *m != "auto") {
-        Some(m) => model_of(&options, m).map(|m| (m, None)).or_else(|| thinking(listed, m).filter(|_| p.ai == google::AI).map(|(m, level)| (m, Some(level)))).ok_or_else(|| format!("Bots can't use the model {m}. Pick another one under the message box."))?,
+        Some(m) => model_of(&options, m).map(|m| (m, None)).or_else(|| thinking(listed, m).filter(|_| p.ai == accounts::ANTIGRAVITY || p.ai == "cursor")).ok_or_else(|| format!("Bots can't use the model {m}. Pick another one under the message box."))?,
         None if same => (now.text("model").into(), now.str("variant").owned()),
         None => (i["models"].text("default").into(), None),
     };
@@ -195,7 +200,7 @@ fn selection(all: &Value, now: &Value, p: &Pick, on: Option<&str>) -> Result<Opt
 /// A Bot runs on what the user picked, from this message on. False: it was stopped before that.
 pub fn use_model(b: &Bot, p: &Pick, over: &dyn Fn() -> bool, hear: &mut dyn FnMut(Heard)) -> Result<bool> {
     let row = || -> Result<Value> { Ok(all()?.into_iter().find(|x| x["id"] == b.id.as_str()).ok_or(GONE)?) };
-    let on = match &p.account { Some(a) if p.ai == google::AI => Some(google::instance(a)?), _ => None };
+    let on = p.account.as_ref().map(|a| accounts::instance(&p.ai, a)).transpose()?;
     let mut now: Value = row()?;
     // (one that is at work keeps what it runs on until it is done: the message waits for that, and the next one changes it. But what
     // the user says never goes to another account than the one they picked)
@@ -245,6 +250,7 @@ struct Hub {
 static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(Mutex::default);
 
 pub(super) fn came_on(port: u16) {
+    thread::spawn(accounts::came_on);
     let gen_ = { let mut h = lock(&HUB); h.gen_ += 1; h.gen_ };
     crate::bots::engine_is_on();
     // (before anything else: no Bot may use an app that it was not given)

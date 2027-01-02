@@ -34,8 +34,6 @@ export function onEngine(p: any): boolean {
 /** `lost`: the account that was picked for a Bot can't be used now, so the Bot doesn't start before another one is picked. */
 type Choice = { list: Acct[]; n: number; bot?: boolean; lost?: boolean };
 function botChoice(p: any, ai: string, list: Acct[], host: any): Choice | null {
-  // (with its other AIs a Bot has the server's own sign-in: there is nothing to pick)
-  if (ai !== "gemini") return null;
   const name: string | undefined = p.accountPickName, picked = name !== undefined || p.accountPick > 0;
   const on = picked ? list.find((a) => (name !== undefined ? a.name === name : a.n === p.accountPick)) : undefined;
   const out = on?.name === "" && ["out", "failed"].includes(host.sign_in?.[ai]?.state);

@@ -731,7 +731,6 @@ fn keychain_line(which: &str) -> String {
 
 /// Stops running turns and closes kept processes on a removed added account before deleting its folder.
 pub fn account_removed(ai: &str, name: &str) {
-    if ai == crate::openmausbot::google::AI { crate::openmausbot::google::removed(name); }
     let mut stopped: Vec<Arc<Agent>> = Vec::new();
     for a in agents() {
         let (on_it, working_now, live) = {
@@ -752,12 +751,13 @@ pub fn account_removed(ai: &str, name: &str) {
     while stopped.iter().any(|a| a.lock().phase == TurnPhase::Running) && Instant::now() < until {
         sleep(millis(50));
     }
+    crate::openmausbot::accounts::removed(name);
 }
 
 /// Lets go of what chats kept open on an account that was signed in anew: a kept process holds the sign-in it began
 /// with, and would say "not signed in" to the next message. A turn that runs is left to end by itself.
 pub fn signed_in_again(ai: &str, account: Option<&str>) {
-    if ai == crate::openmausbot::google::AI { crate::openmausbot::google::signed_in_again(account); }
+    crate::openmausbot::accounts::signed_in_again(ai, account);
     for a in agents() {
         let live = {
             let mut st = a.lock();
@@ -4769,10 +4769,9 @@ impl Agent {
     /// The account that the user picked for the engine's Bot in this chat, "" for their own; None when they picked none. Unlike a chat
     /// of one of their AIs, a Bot stays on it, and is not started when it can't be used: no other account takes its place.
     fn bot_account(&self, kind: &str) -> Result<Option<String>> {
-        use crate::openmausbot::google;
-        if kind != google::AI { return Ok(None); }
+        if !accounts::AIS.contains(&kind) { return Ok(None); }
         let pick = self.lock().account_pick.clone();
-        if let Some(a) = &pick { google::sign_in(a)?; }
+        if let Some(a) = &pick { crate::openmausbot::accounts::usable(kind, a)?; }
         let (n, name) = (pick.as_deref().map_or(0, |a| account_pick_place(kind, a)), pick.clone().nonempty());
         let (moved, talked) = {
             let mut st = self.lock();
@@ -4806,11 +4805,7 @@ impl Agent {
 
     pub fn pick_account(&self, choice: &str) -> Result<u8> {
         let kind = self.ai();
-        if crate::bots::on_engine(&self.id) {
-            use crate::openmausbot::google;
-            if kind != google::AI { bail!("A Bot uses this server's own {} sign-in. An account can be picked for it on Antigravity only.", ai_label(&kind)); }
-            google::sign_in(choice)?;
-        }
+        if crate::bots::on_engine(&self.id) && accounts::AIS.contains(&kind.as_str()) { crate::openmausbot::accounts::usable(&kind, choice)?; }
         if !accounts::AIS.contains(&kind.as_str()) {
             bail!("{} has only the one account here.", ai_label(&kind));
         }

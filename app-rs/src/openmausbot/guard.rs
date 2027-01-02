@@ -21,9 +21,14 @@ const CHANGES: [(&str, &str, &str); 5] = [
     ("chunk-CCHSKJYS.js", "function isReadOnlyAction(slug,toolkit){", r#"function isReadOnlyAction(slug,toolkit){if(/_(DELETE|REMOVE|ERASE|PURGE|DESTROY|WIPE)(_|$)/i.test(slug))return!1;"#),
     ("index.js", r#"{command:"/bin/sh",args:script=>["-c",script]}"#, r#"{command:process.env.FRIDAE_SH||"/bin/sh",args:script=>["-c",script]}"#),
 ];
-/// An account that fridae added for a Bot (`google`) is that Bot's: the engine doesn't choose it by itself, for a new Bot, one that has
-/// none yet or as what takes over.
-const PICKED_ONLY: (&str, &str, &str) = ("index.js", "&&context.refusal?.(instance)===void 0&&!signedOut(instance)}", r#"&&context.refusal?.(instance)===void 0&&!signedOut(instance)&&!/^(fridae|removed) /.test(instance.displayName??"")}"#);
+/// What lets a Bot run on an account that was picked for it (`accounts`). The engine doesn't choose such an account by itself, for a new
+/// Bot, one that has none yet or as what takes over. And it can be told of one with its folders, which it has ways of its own for with
+/// Claude only. It is told where its own way for Antigravity is, with what that has at hand.
+const ACCOUNTS: [(&str, &str, &str); 2] = [
+    ("index.js", "&&context.refusal?.(instance)===void 0&&!signedOut(instance)}", r#"&&context.refusal?.(instance)===void 0&&!signedOut(instance)&&!/^fridae-/.test(instance.instanceId)}"#),
+    ("index.js", "function createAntigravityAccountRoutes(deps){return async({req,res,path:path5,method,json:json4,readBody:readBody2})=>{",
+        r#"function createAntigravityAccountRoutes(deps){return async({req,res,path:path5,method,json:json4,readBody:readBody2})=>{if(method==="POST"&&path5==="/api/instances/fridae"){let b=await readBody2(req,16384),id=String(b?.instanceId);if(!/^fridae-[a-z0-9-]+$/.test(id))return json4(res,400,{error:"Not an account of fridae's."});return deps.exclusive(async()=>{let all=deps.instances();if(b.entry)all[id]=b.entry;else delete all[id];await deps.persist(id,all);return json4(res,200,{ok:!0})})??json4(res,409,{error:"provider settings are already being updated"})}"#),
+];
 /// The programs that Bots run on.
 const PROGRAMS: [&str; 6] = ["claude", "codex", "opencode", "agy", "antigravity", "cursor-agent"];
 /// Folders of the engine's that a program may need, and that have to be there before the first one is started.
@@ -32,9 +37,9 @@ const FOLDERS: [&str; 12] = ["attachments", "bots", "codex-instructions", "hook-
 /// Why apps can't be connected on this server, or None.
 static WHY: Mutex<Option<String>> = Mutex::new(None);
 pub fn why_not() -> Option<String> { lock(&WHY).clone() }
-/// Whether the engine would give an account that was added for one Bot to others too. Then none is added.
-static SPREADS: AtomicBool = AtomicBool::new(false);
-pub(super) fn accounts_spread() -> bool { SPREADS.load(Ordering::SeqCst) }
+/// Whether accounts can't be picked for Bots, because the engine is not the one that is known here.
+static NO_ACCOUNTS: AtomicBool = AtomicBool::new(false);
+pub(super) fn accounts_off() -> bool { NO_ACCOUNTS.load(Ordering::SeqCst) }
 
 /// The engine's settings and its older copies of them, in which Composio's key is: no chat of fridae's may read them either.
 pub fn key_files() -> Vec<PathBuf> {
@@ -49,9 +54,9 @@ pub fn key_files() -> Vec<PathBuf> {
 /// Before each start of the engine.
 pub(super) fn prepare(base: &Path, program: &Path) {
     let at = program.with_file_name("dist-server");
-    let picked_only = change_to(&at, &[PICKED_ONLY], "This version of the engine can't keep an account to one Bot.");
-    if let Err(e) = &picked_only { eprintln!("[openmausbot] accounts: {e}"); }
-    SPREADS.store(picked_only.is_err(), Ordering::SeqCst);
+    let accounts = change_to(&at, &ACCOUNTS, "This version of the engine can't be given accounts for its Bots.");
+    if let Err(e) = &accounts { eprintln!("[openmausbot] accounts: {e}"); }
+    NO_ACCOUNTS.store(accounts.is_err(), Ordering::SeqCst);
     let done = change(&at).and_then(|()| {
         for f in FOLDERS { fs::create_dir_all(base.join("data").join(f)).context("The engine's folders could not be made")?; }
         wrap(base)
@@ -110,9 +115,9 @@ fn wrap(base: &Path) -> Result {
     if seen.is_ok() { put(&hider, &hide(&[paths::private_dir(), base.join("data")]))?; put(&bin.join("sh-hidden"), &format!("#!/bin/sh\nexec {} /bin/sh \"$@\"\n", quoted(&hider.shown())))?; }
     for name in PROGRAMS {
         let file = bin.join(name);
-        // (the engine takes no script for agy, unless it is told of one and that is called antigravity: `google` tells it)
+        // (the engine takes no script for agy, unless it is told of one and that is called antigravity: `accounts` tells it)
         let Some(real) = (if name == "antigravity" { paths::which("agy") } else { None }).or_else(|| paths::which(name)).filter(|r| !r.starts_with(&bin)) else { let _ = fs::remove_file(&file); continue };
-        let set = if name == "opencode" { super::opencode_env(&real) } else { String::new() };
+        let set = if name == "opencode" { format!("if [ -z \"$FRIDAE_ACCOUNT\" ]; then\n{}fi\n", super::opencode_env(&real)) } else { String::new() };
         // (OpenCode's is always there: it is signed in elsewhere)
         if seen.is_err() && set.is_empty() { let _ = fs::remove_file(&file); continue; }
         put(&file, &format!("#!/bin/sh\n{set}exec {}{} \"$@\"\n", if seen.is_ok() { quoted(&hider.shown()) + " " } else { String::new() }, quoted(&real.shown())))?;
@@ -150,9 +155,9 @@ mod tests {
         change(&d).unwrap();
         let after = |name: &str| fs::read_to_string(d.join(name)).unwrap();
         for (file, _, is) in CHANGES { assert_eq!(after(file).matches(is).count(), 1, "{is}"); }
-        fs::write(d.join("index.js"), after("index.js") + &format!("function f(){{return a{}", PICKED_ONLY.1)).unwrap();
-        for _ in 0..2 { change_to(&d, &[PICKED_ONLY], "no").unwrap(); change(&d).unwrap(); }
-        assert!(after("index.js").matches(PICKED_ONLY.2).count() == 1 && after("index.js").matches(CHANGES[4].2).count() == 1, "the two don't get in each other's way");
+        fs::write(d.join("index.js"), after("index.js") + &format!("function f(){{return a{};{}}}}}", ACCOUNTS[0].1, ACCOUNTS[1].1)).unwrap();
+        for _ in 0..2 { change_to(&d, &ACCOUNTS, "no").unwrap(); change(&d).unwrap(); }
+        assert!(ACCOUNTS.iter().all(|c| after("index.js").matches(c.2).count() == 1) && after("index.js").matches(CHANGES[4].2).count() == 1, "the two don't get in each other's way");
         assert!(change_to(&d, &[("index.js", "not there", "nor this")], "no").unwrap_err().contains("no"));
         let first = after("index.js");
         change(&d).unwrap();

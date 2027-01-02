@@ -47,13 +47,19 @@ test("a pick that can't be used is flagged, and no other account looks picked", 
   assert.equal(accountChoice(one, "gemini")!.lost, true, "the user's own, signed out");
 });
 
-test("a Bot's other AIs have no account to pick, and another AI takes the pick back", () => {
-  const { one, pick } = bots(both);
-  assert.equal(accountChoice(one, "claude"), null);
-  pick(one, 2, "gemini-2-aaaa");
-  event(one, { kind: "ai", ai: "claude", from: "gemini" });
-  event(one, { kind: "ai", ai: "gemini", from: "claude" });
-  assert.deepEqual([accountChoice(one, "gemini")!.n, accountChoice(one, "gemini")!.lost], [0, false]);
+test("an engine's Bot has the picker of every AI, and another AI takes the pick back", () => {
+  for (const ai of ["claude", "gemini", "chatgpt", "cursor", "opencode"]) {
+    const { one, two, pick } = bots(both);
+    H.status.ai = { accounts: { [ai]: { accounts: [acct(ai + "-2-aaaa", 2), acct(ai + "-2-bbbb", 3)] } }, sign_in: { [ai]: { state: "in" } } };
+    one.ai = two.ai = ai;
+    assert.deepEqual([accountChoice(one, ai)!.list.map((a) => a.n), accountChoice(one, ai)!.n, accountChoice(one, ai)!.bot], [[1, 2, 3], 0, true], ai);
+    pick(one, 3, ai + "-2-bbbb");
+    assert.deepEqual([accountChoice(one, ai)!.n, accountChoice(two, ai)!.n], [3, 0], ai);
+    const other = ai === "claude" ? "gemini" : "claude";
+    event(one, { kind: "ai", ai: other, from: ai });
+    event(one, { kind: "ai", ai, from: other });
+    assert.deepEqual([accountChoice(one, ai)!.n, accountChoice(one, ai)!.lost], [0, false], ai);
+  }
 });
 
 test("ordinary chats and Bots on the user's own AIs keep the picker of every AI", () => {

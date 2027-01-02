@@ -149,10 +149,22 @@ pub fn profile_env(cmd: &mut Command, dir: &Path) {
     set_folders(cmd, &folders_for(Some(dir)));
 }
 
+/// Cursor on Linux keeps its sign-in in `cursor/auth.json` of the user's settings folder, whatever `CURSOR_CONFIG_DIR` says, so that is
+/// what makes an added account one of its own (2026.12.29). git and gh find their settings there as ever.
+#[cfg(target_os = "linux")]
+fn own_config(account: &Path) -> PathBuf {
+    let (at, users) = (account.join("config").join("xdg"), accounts::said_or_home("XDG_CONFIG_HOME", ".config"));
+    let _ = rc::ensure_private_dir(&at);
+    for name in ["git", "gh"] { if users.join(name).is_dir() && fs::symlink_metadata(at.join(name)).is_err() { let _ = std::os::unix::fs::symlink(users.join(name), at.join(name)); } }
+    at
+}
+
 fn set_folders(cmd: &mut Command, dirs: &Folders) {
     environment(cmd);
     if dirs.1 != data_dir() {
         cmd.env_remove("CURSOR_API_KEY");
+        #[cfg(target_os = "linux")]
+        if let Some(account) = dirs.1.parent() { cmd.env("XDG_CONFIG_HOME", own_config(account)); }
     }
     cmd.env("CURSOR_CONFIG_DIR", &dirs.0).env("CURSOR_DATA_DIR", &dirs.1);
 }
@@ -655,6 +667,8 @@ mod tests {
             assert_eq!(path("CURSOR_CONFIG_DIR"), Some(profile.join("config")));
             assert_eq!(path("CURSOR_DATA_DIR"), Some(profile.join("data")));
             assert!(cmd.get_envs().any(|(k, v)| k == "CURSOR_API_KEY" && v.is_none()));
+            #[cfg(target_os = "linux")]
+            assert_eq!(path("XDG_CONFIG_HOME"), Some(profile.join("config/xdg")), "its sign-in is not the one of the user's own account");
         }
         assert!(dirs.0.join("cli-config.json").is_file());
         assert!(dirs.1.join("projects").join(project_slug(&ws)).join("mcp-disabled.json").is_file());
