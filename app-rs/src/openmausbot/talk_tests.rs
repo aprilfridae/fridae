@@ -394,8 +394,9 @@ fn bot_on(ai: &str, name: &str) -> (Rig, Arc<agents::Agent>) {
 }
 fn say_to(a: &Arc<agents::Agent>, text: &str) -> Vec<String> {
     let at = a.log_snapshot().len();
-    a.send(text, &agents::Ask::default());
     let end = Instant::now() + secs(20);
+    // (`send` takes nothing while the turn before is being put away, where the page's message would wait in the queue)
+    while !a.log_snapshot()[at..].iter().any(|e| e["kind"] == "user" && e["text"] == text) { assert!(Instant::now() < end, "it never took the message"); a.send(text, &agents::Ask::default()); sleep(millis(5)); }
     while a.busy() { assert!(Instant::now() < end, "the turn never ended: {:?}", a.log_snapshot()); sleep(millis(10)); }
     // (not what fridae says of its settings, which other tests change meanwhile)
     a.log_snapshot()[at..].iter().filter(|e| e["kind"] == "error" && !e.text("text").starts_with("A setting was changed")).map(|e| e.text("text").to_string()).collect()

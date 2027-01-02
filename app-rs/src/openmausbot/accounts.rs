@@ -9,7 +9,7 @@
 //! | ChatGPT | `CODEX_HOME` |
 //! | Antigravity | the engine's profile for it, whose sign-in is a link to fridae's |
 //! | OpenCode | `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` |
-//! | Cursor | `XDG_CONFIG_HOME`; the engine doesn't know Cursor, which speaks ACP like others that it knows |
+//! | Cursor | `XDG_CONFIG_HOME`, with the sign-in in a file; the engine doesn't know Cursor, which speaks ACP like others that it knows |
 //!
 //! The user's own account is the engine's own provider where that runs on the same sign-in, and one like the others where not.
 //! An account that can't be used is an error that says so. Nothing else is used in its place.
@@ -74,7 +74,7 @@ fn engines_own(ai: &str) -> Option<&'static str> {
 fn places(ai: &str, account: &str) -> Result<Map<String, Value>> {
     let mut cmd = Command::new(ai);
     if !account.is_empty() && !accounts::env_of(&mut cmd, ai, Some(account)) { bail!("The folder of that {} account is not there. Remove the account under Settings, Connections, and add it again.", label(ai)); }
-    Ok(cmd.get_envs().filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?))).filter(|(k, _)| k.starts_with("XDG_") || matches!(*k, "CODEX_HOME" | "CLAUDE_CONFIG_DIR")).map(|(k, v)| (k.to_string(), json!(v))).collect())
+    Ok(cmd.get_envs().filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?))).filter(|(k, _)| k.starts_with("XDG_") || matches!(*k, "CODEX_HOME" | "CLAUDE_CONFIG_DIR" | "AGENT_CLI_CREDENTIAL_STORE")).map(|(k, v)| (k.to_string(), json!(v))).collect())
 }
 /// An account as the engine is told of it.
 fn entry(ai: &str, account: &str, base: &Path) -> Result<Value> {

@@ -149,22 +149,29 @@ pub fn profile_env(cmd: &mut Command, dir: &Path) {
     set_folders(cmd, &folders_for(Some(dir)));
 }
 
-/// Cursor on Linux keeps its sign-in in `cursor/auth.json` of the user's settings folder, whatever `CURSOR_CONFIG_DIR` says, so that is
-/// what makes an added account one of its own (2026.12.29). git and gh find their settings there as ever.
-#[cfg(target_os = "linux")]
-fn own_config(account: &Path) -> PathBuf {
-    let (at, users) = (account.join("config").join("xdg"), accounts::said_or_home("XDG_CONFIG_HOME", ".config"));
+/// Where Cursor keeps a sign-in in a file on a system: the variable that says which folder, that folder's name for an account, and
+/// Cursor's own in it (2026.12.29). `CURSOR_CONFIG_DIR` has no say in that.
+fn sign_in_place(system: &str) -> (&'static str, &'static str, &'static str) {
+    match system { "windows" => ("APPDATA", "appdata", "Cursor"), "macos" => ("HOME", "home", ".cursor"), _ => ("XDG_CONFIG_HOME", "xdg", "cursor") }
+}
+
+/// An added account has a sign-in of its own, in its folder. Left alone, Cursor has one for the user: in the keychain of a Mac, a
+/// protected file on Windows, the keyring of a Linux desktop or a file. What else the programs it runs look for in that folder (git's
+/// and gh's settings, keys) is the user's, by links.
+fn own_sign_in(cmd: &mut Command, account: &Path, system: &str) {
+    let (var, folder, cursors) = sign_in_place(system);
+    let at = account.join("config").join(folder);
     let _ = rc::ensure_private_dir(&at);
-    for name in ["git", "gh"] { if users.join(name).is_dir() && fs::symlink_metadata(at.join(name)).is_err() { let _ = std::os::unix::fs::symlink(users.join(name), at.join(name)); } }
-    at
+    let users = match system { "windows" => env::var_os(var).map(PathBuf::from), "macos" => Some(cursor_home()), _ => Some(accounts::said_or_home(var, ".config")) };
+    if let Some(users) = users.filter(|u| *u != at) { accounts::link_all(&at, &users, cursors); }
+    cmd.env("AGENT_CLI_CREDENTIAL_STORE", "file").env(var, at);
 }
 
 fn set_folders(cmd: &mut Command, dirs: &Folders) {
     environment(cmd);
     if dirs.1 != data_dir() {
         cmd.env_remove("CURSOR_API_KEY");
-        #[cfg(target_os = "linux")]
-        if let Some(account) = dirs.1.parent() { cmd.env("XDG_CONFIG_HOME", own_config(account)); }
+        if let Some(account) = dirs.1.parent() { own_sign_in(cmd, account, env::consts::OS); }
     }
     cmd.env("CURSOR_CONFIG_DIR", &dirs.0).env("CURSOR_DATA_DIR", &dirs.1);
 }
@@ -652,6 +659,28 @@ pub fn explain(stderr: &str, got_result: bool) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// On each system, whichever this runs on.
+    #[test]
+    fn two_cursor_accounts_never_share_a_sign_in_and_the_users_own_is_left_alone() {
+        for (system, var, file) in [("linux", "XDG_CONFIG_HOME", "config/xdg/cursor/auth.json"), ("macos", "HOME", "config/home/.cursor/auth.json"), ("windows", "APPDATA", "config/appdata/Cursor/auth.json")] {
+            let signed = |name: &str| {
+                let (mut cmd, account) = (Command::new("cursor-agent"), paths::test_dir(&format!("cursor-two-{system}-{name}")));
+                own_sign_in(&mut cmd, &account, system);
+                let at = |k: &str| cmd.get_envs().find(|(n, _)| *n == k).and_then(|(_, v)| v).map(PathBuf::from);
+                assert_eq!(at("AGENT_CLI_CREDENTIAL_STORE"), Some("file".into()), "{system}");
+                let it = at(var).unwrap().join(sign_in_place(system).2).join("auth.json");
+                assert_eq!(it, account.join(file), "{system}");
+                // (with the account's folder, and so out of a chat's reach and gone with the account)
+                assert!(it.starts_with(account.join("config")) && !it.parent().unwrap().exists(), "{system}: nothing of the user's own is in its place");
+                it
+            };
+            assert_ne!(signed("a"), signed("b"), "{system}");
+        }
+        let mut own = Command::new("cursor-agent");
+        environment(&mut own);
+        assert!(!own.get_envs().any(|(k, _)| k == "AGENT_CLI_CREDENTIAL_STORE" || k == "APPDATA" || k == "XDG_CONFIG_HOME"));
+    }
+
     #[test]
     fn an_added_cursor_account_is_used_for_signin_and_streaming() {
         let profile = paths::test_dir("cursor-extra");
@@ -667,8 +696,9 @@ mod tests {
             assert_eq!(path("CURSOR_CONFIG_DIR"), Some(profile.join("config")));
             assert_eq!(path("CURSOR_DATA_DIR"), Some(profile.join("data")));
             assert!(cmd.get_envs().any(|(k, v)| k == "CURSOR_API_KEY" && v.is_none()));
-            #[cfg(target_os = "linux")]
-            assert_eq!(path("XDG_CONFIG_HOME"), Some(profile.join("config/xdg")), "its sign-in is not the one of the user's own account");
+            let (var, folder, _) = sign_in_place(env::consts::OS);
+            assert_eq!(path(var), Some(profile.join("config").join(folder)), "its sign-in is not the one of the user's own account");
+            assert_eq!(path("AGENT_CLI_CREDENTIAL_STORE"), Some("file".into()), "nor one that all accounts share");
         }
         assert!(dirs.0.join("cli-config.json").is_file());
         assert!(dirs.1.join("projects").join(project_slug(&ws)).join("mcp-disabled.json").is_file());
