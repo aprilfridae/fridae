@@ -883,7 +883,8 @@ pub fn turn(project: &str, chat: &str, text: &str, pick: &crate::openmausbot::ta
     let service = if project.is_empty() { home_of(chat) } else { manager::of_project(project).map(|m| m.by) }.ok_or("No bot answers here any more.")?;
     if service == ENGINE {
         use crate::openmausbot::talk;
-        let got = if project.is_empty() { talk::chief() } else { talk::ensure(project) }.and_then(|b| { talk::use_model(&b, pick)?; talk::turn(&b, chat, text, &|| over() || !runs(project, chat, &service), &mut hear) });
+        let over = || over() || !runs(project, chat, &service);
+        let got = if project.is_empty() { talk::chief() } else { talk::ensure(project) }.and_then(|b| if talk::use_model(&b, pick, &over, &mut hear)? { talk::turn(&b, chat, text, &over, &mut hear) } else { Ok(Came::Stopped) });
         edit(&service, |s| match &got { Err(e) => s.error.clone_from(e), Ok(_) => { s.error.clear(); s.heard = paths::now_secs(); } });
         return got;
     }
@@ -957,6 +958,8 @@ pub fn runs_chat(chat: &str) -> Option<String> {
     home_of(chat).filter(|s| ready(s)).map(|_| String::new())
 }
 
+#[cfg(test)]
+pub(crate) fn add_engine_for_test(on: bool) { change(|all| { all.services.retain(|s| s.kind != ENGINE); if on { all.services.push(Service { id: ENGINE.into(), kind: ENGINE.into(), name: "x".into(), ..Default::default() }); } }); }
 /// Whether the Bot that answers in this chat is one of the engine's, which can be told something while it works.
 pub fn on_engine(chat: &str) -> bool {
     if let Some(m) = manager::of_chat(chat) { return m.by == ENGINE && m.bot_runs(); }

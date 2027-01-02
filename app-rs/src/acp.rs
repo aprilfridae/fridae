@@ -752,7 +752,7 @@ pub fn is_conversation_notice(text: &str) -> bool {
 }
 
 /// Runs one turn on a kept ACP process (initializing/resuming if needed, then streaming `session/prompt`).
-pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fresh: Option<&str>, host: &mut dyn Host) -> End {
+pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fresh: Option<&dyn Fn() -> String>, host: &mut dyn Host) -> End {
     run(live, spec, resume, Some(text), fresh, host)
 }
 
@@ -773,9 +773,9 @@ impl Host for Unheard {
 pub fn open(live: &Arc<Live>, spec: &Spec, resume: Option<&str>) -> bool { !run(live, spec, resume, None, None, &mut Unheard).ended }
 
 /// One turn; without a `text` only what comes before it.
-fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, fresh: Option<&str>, host: &mut dyn Host) -> End {
+fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, fresh: Option<&dyn Fn() -> String>, host: &mut dyn Host) -> End {
     let ahead = text.is_none();
-    let mut text = text.unwrap_or("");
+    let (mut text, started_again) = (text.unwrap_or(""), OnceLock::new());
     let rx = live.lines();
     let mut c = Client { live, host, commands: None };
     let gone = |c: &mut Client, unfit: bool| {
@@ -828,7 +828,7 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
                     }
                     match tried {
                         Err(CallError::Rpc(e)) if lost_session(&e) && !ahead => {
-                            c.host.out(Out::Error(if let Some(first) = fresh { text = first; GEMINI_RENEWED } else { LOST_CONVERSATION }.into()));
+                            c.host.out(Out::Error(if let Some(first) = fresh { text = started_again.get_or_init(first); GEMINI_RENEWED } else { LOST_CONVERSATION }.into()));
                             c.call(&rx, "session/new", place(None))
                         }
                         Err(CallError::Rpc(e)) if !signed_out(&e) => return gone(&mut c, false),

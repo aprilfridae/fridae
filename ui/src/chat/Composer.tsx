@@ -491,7 +491,7 @@ export function Dock() {
   }, []);
   useEffect(() => { const m = C.pop === "model" && byId("model-menu"); if (m) showRow(m.querySelector(".mlist"), m.querySelector('.mlist [aria-selected="true"]')); }, [C.pop]);
 
-  const { ai, chosen, eff } = choiceFor(p), cur = rowOf(ai, chosen);
+  const { ai, chosen, eff } = choiceFor(p), cur = rowOf(ai, chosen), lostAcct = !!p && !!accountChoice(p, ai)?.lost;
   const targets = canMultiModel(p) ? multiTargets() : [];
   const multiActive = targets.length >= 2;
   useEffect(() => {
@@ -644,7 +644,7 @@ export function Dock() {
               <button class="chip" id="model" aria-haspopup="dialog" aria-expanded={C.pop === "model"} aria-controls={C.pop === "model" ? "settings-panel" : undefined} onClick={pop("model")}
                 title={multiActive
                   ? `${targets.map((t) => t.label).join(" · ")}. Each runs in its own worktree. Press to change.`
-                  : [H.aiName(ai), cur?.name || "", eff?.on ? EFFORT_NAMES[eff.on] || wayName(eff.on) : ""].filter(Boolean).join(" · ") + ". Press to change the AI, its model or the effort, from your next message."}>
+                  : [H.aiName(ai), cur?.name || "", eff?.on ? EFFORT_NAMES[eff.on] || wayName(eff.on) : ""].filter(Boolean).join(" · ") + (lostAcct ? ". The account picked for this Bot can't be used. Press to pick another." : ". Press to change the AI, its model or the effort, from your next message.")}>
                 {multiActive ? (
                   <>
                     {targets.slice(0, 3).map((t) => <AiLogo key={t.key} ai={t.ai} size={14} cls="mm-logo" />)}
@@ -652,7 +652,7 @@ export function Dock() {
                   </>
                 ) : (
                   <>
-                    <AiLogo ai={ai} size={16} /><span id="model-name">{cur ? modelParts(ai, cur.name)[1] : H.aiName(ai)}</span>{eff?.on && <span class="m-eff">{effortWord(eff.on)}</span>}
+                    <AiLogo ai={ai} size={16} /><span id="model-name">{cur ? modelParts(ai, cur.name)[1] : H.aiName(ai)}</span>{eff?.on && <span class="m-eff">{effortWord(eff.on)}</span>}{lostAcct && <span class="dot miss" role="img" aria-label="The picked account can't be used" />}
                   </>
                 )}
               </button>

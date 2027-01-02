@@ -446,7 +446,7 @@ impl StreamTurn {
 }
 
 /// Runs one turn on a kept `codex app-server --stdio` process.
-pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fresh_handover: Option<&str>, images: &[PathBuf], host: &mut dyn Host) -> End {
+pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fresh_handover: Option<&dyn Fn() -> String>, images: &[PathBuf], host: &mut dyn Host) -> End {
     run(live, spec, resume, Some(text), fresh_handover, images, host)
 }
 
@@ -454,7 +454,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
 pub fn open(live: &Arc<Live>, spec: &Spec, resume: Option<&str>) -> bool { !run(live, spec, resume, None, None, &[], &mut crate::acp::Unheard).ended }
 
 /// One turn; without a `text` only what comes before it.
-fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, fresh_handover: Option<&str>, images: &[PathBuf], host: &mut dyn Host) -> End {
+fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, fresh_handover: Option<&dyn Fn() -> String>, images: &[PathBuf], host: &mut dyn Host) -> End {
     let state = state_of(live);
     let rx = live.lines();
 
@@ -499,7 +499,7 @@ fn run(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: Option<&str>, 
                     Ok(id) => thread = id,
                     // Thread missing or incompatible on disk — start a fresh thread with handover context.
                     Err(CallErr::Rpc) if text.is_none() => return End { ended: true, ..Default::default() },
-                    Err(CallErr::Rpc) => if let Some(h) = fresh_handover.nonempty() { prompt_text = h.to_string(); }
+                    Err(CallErr::Rpc) => if let Some(h) = fresh_handover { prompt_text = h(); }
                     Err(_) => return End { ended: true, ..Default::default() },
                 }
             }

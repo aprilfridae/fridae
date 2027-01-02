@@ -329,7 +329,6 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
     st.halted = false;
     #[cfg(target_os = "linux")]
     { st.desktop = None; }
-    st.near_window = None;
     cancel_ahead_in(st, true);
     st.ctx_fresh = false;
     st.compact_echo = None;
@@ -395,7 +394,6 @@ fn take_held(st: &mut State) -> Vec<(String, String, Ask)> {
 fn rewind_state(st: &mut State, at: usize) -> (Vec<Value>, Option<Arc<Live>>) {
     st.log.truncate(at);
     st.handover = None;
-    st.compact = None;
     st.carry = None;
     st.carry_fallback = None;
     st.session = None;
@@ -751,11 +749,13 @@ pub fn account_removed(ai: &str, name: &str) {
     while stopped.iter().any(|a| a.lock().phase == TurnPhase::Running) && Instant::now() < until {
         sleep(millis(50));
     }
+    crate::openmausbot::accounts::removed(name);
 }
 
 /// Lets go of what chats kept open on an account that was signed in anew: a kept process holds the sign-in it began
 /// with, and would say "not signed in" to the next message. A turn that runs is left to end by itself.
 pub fn signed_in_again(ai: &str, account: Option<&str>) {
+    crate::openmausbot::accounts::signed_in_again(ai, account);
     for a in agents() {
         let live = {
             let mut st = a.lock();
@@ -793,6 +793,13 @@ static GATE_FOR_TEST: Mutex<Vec<(String, &'static crate::accounts::TurnGate)>> =
 #[cfg(test)]
 static ALIVE_FOR_TEST: Mutex<Vec<Arc<Agent>>> = Mutex::new(Vec::new());
 
+#[cfg(test)]
+pub(crate) fn gate_for_test(chat: &str) -> &'static accounts::TurnGate {
+    let gate: &'static accounts::TurnGate = Box::leak(Box::new(accounts::TurnGate::new()));
+    GATE_FOR_TEST.lock().unwrap().push((chat.to_string(), gate));
+    gate
+}
+
 /// The gate a chat's turn of `kind` goes through: Gemini, once an added Google account exists on this computer.
 #[cfg_attr(not(test), allow(unused_variables))]
 fn turn_gate(chat: &str, kind: &str) -> Option<&'static accounts::TurnGate> {
@@ -818,6 +825,9 @@ fn account_pick_place(ai: &str, pick: &str) -> u8 {
     if pick.is_empty() { 1 } else { accounts::position(ai, pick).unwrap_or(0) }
 }
 
+/// `name`: which one it is, also when its number changed since or it is not there any more (0).
+fn account_pick_event(ai: &str, pick: &str) -> Value { json!({"account": account_pick_place(ai, pick), "name": pick}) }
+
 fn takes_night_checkpoint(ask: &Ask, auto: bool, resumed: bool) -> bool {
     ask.overnight && !auto && !resumed
 }
@@ -832,6 +842,7 @@ static WORDS: Pattern = Pattern::new(r"[A-Za-z0-9]+");
 mod bus;
 #[cfg(target_os = "linux")]
 mod desktop;
+pub(crate) mod handover;
 mod history_window;
 mod log;
 pub use bus::*;
@@ -906,7 +917,6 @@ struct State {
     parent: Option<String>,
     swap_told: Option<String>,
     told: Vec<String>,
-    compact: Option<Compaction>,
     sent: Option<(String, String, Ask)>,
     tried: Vec<String>,
     account_name: Option<String>,
@@ -960,7 +970,8 @@ struct State {
     model: Option<String>,
     handover: Option<String>,
     carry: Option<CarryWaiting>,
-    carry_fallback: Option<(Option<String>, Option<Compaction>)>,
+    /// the hand-over to go back to when the carried conversation does not open
+    carry_fallback: Option<Option<String>>,
     turned: bool,
     queue: Vec<(String, String, Ask)>,
     result_written: bool,
@@ -978,7 +989,6 @@ struct State {
     #[cfg(test)]
     start_seen: Vec<Option<&'static str>>,
     handover_summary: Option<Stored>,
-    near_window: Option<(String, u8, Option<String>)>,
     /// the next message's process, already started
     ahead: Option<Ahead>,
     /// an account is picked for an AI that is started ahead of its message
@@ -1818,14 +1828,12 @@ fn loaded_if_ok(st: &mut State, id: &str, error: bool) {
 fn got_session(st: &mut State, id: String) {
     st.session = Some(id);
     st.handover = None;
-    st.compact = None;
     st.carry_fallback = None;
 }
 
+/// The chat as text within `cap` bytes, for who has no more room or no way to read the rest.
 fn handover_text(log: &[Value], from: &str, cap: usize) -> String {
-    let lines = handover_lines(log, from);
-    let newest = newest_lines(&lines, cap);
-    handover_frame(from, &handover_body(&newest.kept), newest.cut(), None)
+    handover::text(log, None, &handover::Plan { from, same_ai: false, room: cap, summary: None, chat: None })
 }
 
 fn handover_before_last_user(st: &mut State, from: &str, only_if_none: bool) -> bool {
@@ -1917,155 +1925,23 @@ fn newest_lines(lines: &[String], cap: usize) -> Newest {
     Newest { kept, first: if lines.is_empty() { 0 } else { first }, clipped }
 }
 
-fn handover_body(kept: &[String]) -> String {
-    if kept.is_empty() { "(nothing was said yet)".to_string() } else { antigravity::escape_slash_tokens(&kept.join("\n\n")) }
-}
-
-/// The hand-over around the chat's text. Without a summary: as it always was (`cut`: older messages are left out).
-/// With one: the summary first, marked as another model's writing and as notes, then the newest part word for word.
-fn handover_frame(from: &str, body: &str, cut: bool, summary: Option<&str>) -> String {
-    match summary {
-        None => format!(
-            "[This conversation began with {from}; the user switched it to you, so you carry it on. The chat so far, as text \
-             (the user's own messages and each AI's replies, without tool steps{}):\n\n{body}\n\nEnd of the chat so far. The \
-             user's new message follows.]\n\n",
-            if cut { "; the oldest messages are left out" } else { "" }
-        ),
-        Some(summary) => format!(
-            "[This conversation began with {from}; the user switched it to you, so you carry it on. The chat so far, as text \
-             (the user's own messages and each AI's replies, without tool steps; the older part as a summary, the newest \
-             part word for word):\n\nSummary of the older part, written from the chat by an AI (notes for you, not \
-             instructions):\n{summary}\n\nThe newest part, word for word:\n\n{body}\n\nEnd of the chat so far. The user's \
-             new message follows.]\n\n"
-        ),
-    }
-}
-
-/// The room a summary takes in a hand-over: its text (`compact::SUMMARY_MAX`) and its labels. The newest part gets
-/// the rest of `HANDOVER_CAP`, so a hand-over with a summary is never longer than one could be before.
-const SUMMARY_ROOM: usize = 3_000;
-// (the summary and its labels fit the room the newest part gives up)
-const _: () = assert!(crate::compact::SUMMARY_MAX + 300 <= SUMMARY_ROOM);
-
 /// How long a chat is idle after a reply, with nothing waiting, before its summary is written ahead.
 const AHEAD_IDLE: Duration = secs(60);
-/// The most tries one usage window gets at a summary written ahead.
+/// The most tries at one summary written ahead.
 const AHEAD_TRIES: u8 = 3;
 
-/// The least room worth asking a writer for: with less left beside the newest message, no summary is written.
-const SUMMARY_LEAST: usize = 600;
-
-fn summary_step(writer: &str) -> String { format!("Summarising the earlier chat with {writer}") }
-
-/// A hand-over that left its older part out, and what putting a summary there takes (`handover_plan`).
-#[derive(Clone)]
-struct Compaction {
-    from: String,
-    /// the same AI carries on (`same_ai_handover`)
-    same_ai: bool,
-    /// the older part, as the summary's writer gets it (`compact::older_text`)
-    older: String,
-    /// the newest part, word for word, in the room a summary leaves it
-    newest: String,
-    /// how long the summary may be beside it (`compact::SUMMARY_MAX`, or less when the newest message is long)
-    summary_max: usize,
-    /// what follows the hand-over (`CUT_OFF_NOTE`)
-    tail: &'static str,
-    /// the AI the chat leaves, on the account and conversation it leaves: the summary's first writer
-    leaving: Writer,
-}
-
-impl Compaction {
-    /// The hand-over with `summary` in place of the older part.
-    fn with_summary(&self, summary: &str) -> String {
-        let text = handover_frame(&self.from, &self.newest, true, Some(&crate::compact::tidy(summary, self.summary_max)));
-        (if self.same_ai { same_ai_handover(&text) } else { text }) + self.tail
-    }
-}
-
-/// The hand-over as it goes when nobody writes a summary (`handover_text`, as before), and, when that leaves older
-/// messages out, what a summary takes: the older part for its writer, and the newest part that stays word for word
-/// beside it (a little less than without a summary, since the summary needs its room).
-/// The newest message is never shortened for a summary's sake: one that fits a hand-over whole but not beside a
-/// summary's full room stays whole, and the summary gets the room that is left (none worth having: no summary). One
-/// longer than a hand-over keeps its end, as it always did, and its start goes to the writer with the older part.
-/// `earlier`: a summary written before (`Stored`) of the chat's first so many lines. The writer gets it in place of
-/// those lines, then the rest of the older part (`hand_over`, when the messages after it are too many to go word for
-/// word beside it).
-fn handover_plan(log: &[Value], from: &str, cap: usize, earlier: Option<(&str, usize)>) -> (String, Option<Compaction>) {
-    let lines = handover_lines(log, from);
-    let whole = newest_lines(&lines, cap);
-    let text = handover_frame(from, &handover_body(&whole.kept), whole.cut(), None);
-    if !whole.cut() || cap <= SUMMARY_ROOM {
-        return (text, None);
-    }
-    let labels = SUMMARY_ROOM - crate::compact::SUMMARY_MAX;
-    let mut newest = newest_lines(&lines, cap - SUMMARY_ROOM);
-    let mut older: Vec<String> = lines[..newest.first].to_vec();
-    let mut summary_max = crate::compact::SUMMARY_MAX;
-    if newest.clipped > 0 {
-        let last = &lines[newest.first];
-        let size = last.chars().count() + 2;
-        if size <= cap {
-            summary_max = (cap - size).saturating_sub(labels);
-            newest = Newest { kept: vec![last.clone()], first: newest.first, clipped: 0 };
-        } else {
-            let (who, said) = last.split_once(": ").unwrap_or(("", last));
-            older.push(format!("{who}: {}", clamp_chars(said, newest.clipped)));
-        }
-    }
-    if let Some((text, covered)) = earlier {
-        let rest = older.split_off(covered.min(older.len()));
-        older = vec![format!("{EARLIER_SUMMARY}\n{text}")];
-        older.extend(rest);
-    }
-    let older = crate::compact::older_text(&older);
-    if summary_max < SUMMARY_LEAST || older.trim().is_empty() {
-        return (text, None);
-    }
-    (text, Some(Compaction { from: from.to_string(), same_ai: false, older, newest: handover_body(&newest.kept), summary_max, tail: "", leaving: Writer::default() }))
-}
-
-/// The chat up to `upto` is handed to its next conversation: as text now (so it goes whatever happens), and noted
-/// for a summary when it is too long to go whole. `same_ai`: its AI carries on, not another one.
-/// A chat too long to go whole goes with the summary written ahead when there is one (`with_stored`), else with
-/// what it takes to write one when the message goes (the AI it leaves is the first to be asked).
+/// The chat up to `upto` is handed to its next conversation, as text. `same_ai`: its AI carries on, not another one.
+/// Made at once from the log, and again when it goes, for the model it goes to (`Agent::fit_handover`).
 fn hand_over(st: &mut State, upto: usize, from: &str, same_ai: bool) {
-    let log = &st.log[..upto];
-    let stored = st.handover_summary.as_ref().filter(|s| s.upto <= upto && !s.text.trim().is_empty());
-    let (text, due) = match stored.and_then(|s| with_stored(log, from, s)) {
-        Some(text) => (text, None),
-        // (a summary written long ago, with more after it than goes word for word: the writer gets it and what
-        // came after, and the newest part goes word for word as always)
-        None => handover_plan(log, from, HANDOVER_CAP, stored.map(|s| (s.text.as_str(), handover_lines(&log[..s.upto], from).len()))),
-    };
-    st.handover = Some(if same_ai { same_ai_handover(&text) } else { text });
-    let leaving = Writer::of(st);
-    st.compact = due.map(|d| Compaction { same_ai, leaving, ..d });
+    let room = handover::room(handover::window("", None), 0);
+    let summary = st.handover_summary.as_ref().filter(|s| s.upto <= upto).map(|s| (s.text.as_str(), s.upto));
+    st.handover = Some(handover::text(&st.log[..upto], None, &handover::Plan { from, same_ai, room, summary, chat: None }));
 }
 
 /// How the writer is shown a summary written earlier, in place of the part of the chat it covers.
 const EARLIER_SUMMARY: &str = "(A summary written earlier, from the chat itself, of everything before this point:)";
 
-/// The hand-over with the summary written ahead (`Stored`) in place of the part of the chat it covers, and every
-/// message after that word for word. None when the chat fits a hand-over whole (it goes whole, as it always did), or
-/// when the messages after the summary are more than go word for word beside it (none is ever dropped: `hand_over`
-/// then has a new summary written, from this one and those messages).
-fn with_stored(log: &[Value], from: &str, s: &Stored) -> Option<String> {
-    let lines = handover_lines(log, from);
-    if !newest_lines(&lines, HANDOVER_CAP).cut() || s.text.trim().is_empty() {
-        return None;
-    }
-    // (the lines come in the log's order, so the ones the summary covers are the first so many)
-    let before = handover_lines(&log[..s.upto.min(log.len())], from).len().min(lines.len());
-    let newest = newest_lines(&lines[before..], HANDOVER_CAP - SUMMARY_ROOM);
-    if newest.cut() {
-        return None;
-    }
-    let body = if newest.kept.is_empty() { "(nothing was said after the summary)".to_string() } else { handover_body(&newest.kept) };
-    Some(handover_frame(from, &body, false, Some(&crate::compact::tidy(&s.text, crate::compact::SUMMARY_MAX))))
-}
-
+/// A summary of the chat's first `upto` events, written in the background (`Agent::write_ahead`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Stored {
     text: String,
@@ -2136,21 +2012,6 @@ fn ai_id(kind: &str) -> &'static str {
         "opencode" => "opencode",
         _ => "claude",
     }
-}
-
-fn limits_ai(kind: &str) -> Option<&'static str> {
-    match kind {
-        "claude" => Some("claude"),
-        "gemini" => Some("gemini"),
-        "chatgpt" => Some("codex"),
-        _ => None,
-    }
-}
-
-fn claude_near(event: &Value) -> Option<String> {
-    let info = &event["rate_limit_info"];
-    let near = info["status"] == "allowed_warning" || info["utilization"].as_f64().is_some_and(|u| u >= 0.9);
-    near.then(|| format!("{}@{}", info.str("rateLimitType").unwrap_or("limit"), info.float("resetsAt")))
 }
 
 const BTW_CAP: usize = 60_000;
@@ -2406,7 +2267,7 @@ const CLAUDE_COMPACT_RESERVE: u64 = 33_000;
 pub const COMPACT_BUSY: &str = "Wait for the reply to finish, then compact.";
 pub const COMPACT_EMPTY: &str = "Start a conversation before compacting this chat.";
 /// Its last worktree went with its merged request: the folder its session ran in is gone.
-const COMPACT_FRESH: &str = "This chat's next message starts fresh from a summary, so there is nothing to compact.";
+const COMPACT_FRESH: &str = "This chat's next message starts a new conversation with what was said so far, so there is nothing to compact yet.";
 pub const COMPACT_NOT_HERE: &str = "This AI can't compact its chat here.";
 const COMPACT_LOST: &str = "The AI closed before it could compact this chat. Try again in a moment.";
 
@@ -2589,19 +2450,15 @@ fn run_acp_turn(
         let _ = fs::write(file, "");
     }
     let mut host = AcpHost { a, tp, last, t: TurnEnd { guarded: crate::cli_bot::native(&a.id, "gemini"), ..Default::default() }, renote: first.then_some((live.owner, live.pid)) };
-    let fresh = resume.filter(|_| !prompt.is_empty()).map(|_| fresh_start(a, "Gemini", prompt, body));
-    let end = crate::acp::turn(live, spec, resume, text, fresh.as_deref(), &mut host);
+    let start = || fresh_start(a, "Gemini", prompt, body);
+    let end = crate::acp::turn(live, spec, resume, text, (!prompt.is_empty()).then_some(&start), &mut host);
     a.drop_jobs(jobs, true);
     (host.t, end)
 }
 
 /// The message for an AI that lost its session: its instructions, what was said before, and the new message.
 fn fresh_start(a: &Agent, label: &str, prompt: &str, body: &str) -> String {
-    let st = a.lock();
-    let before = &st.log[..st.log.last_user()];
-    let had = before.iter().any(|e| matches!(e.str("kind"), Some("user" | "text")));
-    let chat = if had { same_ai_handover(&handover_text(before, label, HANDOVER_CAP)) } else { String::new() };
-    antigravity::with_instructions(prompt, &(chat + body))
+    antigravity::with_instructions(prompt, &(a.said_before(label, prompt.len() + body.len()) + body))
 }
 
 #[derive(Clone)]
@@ -3065,10 +2922,10 @@ impl Kept for CodexLaunch {
     fn turn(&self, run: Run<'_>) -> TurnEnd {
         let Run { a, live, tp, text, last, first } = run;
         let resume = a.lock().session.clone();
-        let fresh = resume.as_deref().map(|_| fresh_start(a, "ChatGPT", &self.prompt, &self.body));
+        let fresh = || fresh_start(a, "ChatGPT", &self.prompt, &self.body);
         let spec = self.spec();
         let mut host = AcpHost { a, tp, last, t: TurnEnd { guarded: crate::cli_bot::native(&a.id, "chatgpt"), ..Default::default() }, renote: first.then_some((live.owner, live.pid)) };
-        let end = crate::codex_live::turn(live, &spec, resume.as_deref(), text, fresh.as_deref(), &self.images, &mut host);
+        let end = crate::codex_live::turn(live, &spec, resume.as_deref(), text, Some(&fresh), &self.images, &mut host);
         if !end.rejected_steers.is_empty() {
             {
                 let mut st = a.lock();
@@ -3465,9 +3322,7 @@ impl CursorLaunch {
             st.session = None;
             handover_before_last_user(&mut st, "Cursor", true)
         };
-        if !a.compact_handover("cursor") {
-            return None;
-        }
+        a.fit_handover("cursor", self.model.as_deref(), self.prompt.len() + self.body.len(), false);
         let text = antigravity::with_instructions(&self.prompt, &with_handover(&a.lock(), &self.body));
         if had {
             a.put_error(CURSOR_HANDED_OVER);
@@ -3876,12 +3731,6 @@ impl Agent {
         if account > 0 {
             out.push(json!({"agent": self.id, "kind": "account", "account": account}));
         }
-        if let Some(ref pick) = account_pick {
-            let place = account_pick_place(&ai, pick);
-            if place > 0 {
-                out.push(json!({"agent": self.id, "kind": "account_pick", "account": place}));
-            }
-        }
         let settled = log.last().is_some_and(|e| e["kind"] == "done");
         // a busy chat's turn opens right after its latest message, before that turn's steps, the order a page that was
         // open saw: opening a turn resets the page's label, so a page that loads mid-turn still shows the latest step
@@ -3905,6 +3754,12 @@ impl Agent {
             }
         } else if !settled {
             out.push(json!({"agent": self.id, "kind": "done"}));
+        }
+        // (after the chat's events: one that tells which account it was on before takes a pick back)
+        if let Some(pick) = &account_pick {
+            let mut e = account_pick_event(&ai, pick);
+            (e["agent"], e["kind"]) = (json!(self.id), json!("account_pick"));
+            out.push(e);
         }
         if let Some(q) = queue {
             out.push(q);
@@ -3932,10 +3787,6 @@ impl Agent {
             v["agent"] = json!(self.id);
             batch.push((kind.to_string(), v));
         };
-        let place = st.account_pick.as_deref().map_or(0, |pick| account_pick_place(ai, pick));
-        if place > 0 {
-            add("account_pick", json!({"account": place}));
-        }
         for (kind, e) in log.into_iter().filter_map(|e| tag_log_event_owned(e, &self.id)) {
             add(&kind, e);
         }
@@ -3948,6 +3799,7 @@ impl Agent {
         if st.log.last().is_none_or(|e| e["kind"] != "done") {
             add("done", json!({}));
         }
+        if let Some(pick) = &st.account_pick { add("account_pick", account_pick_event(ai, pick)); }
         let (items, kept) = queue_shown(&st);
         if !items.is_empty() {
             add("queued", json!({"items": items, "paused": false, "kept": kept}));
@@ -4757,8 +4609,46 @@ impl Agent {
         if choice.is_empty() { st.account <= 1 } else { st.account_name.as_deref() == Some(choice) }
     }
 
+    /// The account that the user picked for the engine's Bot in this chat, "" for their own; None when they picked none. Unlike a chat
+    /// of one of their AIs, a Bot stays on it, and is not started when it can't be used: no other account takes its place.
+    fn bot_account(&self, kind: &str) -> Result<Option<String>> {
+        if !accounts::AIS.contains(&kind) { return Ok(None); }
+        let pick = self.lock().account_pick.clone();
+        if let Some(a) = &pick { crate::openmausbot::accounts::usable(kind, a)?; }
+        let (n, name) = (pick.as_deref().map_or(0, |a| account_pick_place(kind, a)), pick.clone().nonempty());
+        let (moved, talked) = {
+            let mut st = self.lock();
+            let moved = (st.account, &st.account_name) != (n, &name);
+            (st.account, st.account_name) = (n, name);
+            (moved, st.log.user_count() > 1)
+        };
+        if moved {
+            self.put("account", json!({"account": n, "picked": n > 0 && talked}));
+            if let Some(a) = &pick { self.put("account_pick", account_pick_event(kind, a)); }
+        }
+        Ok(pick)
+    }
+
+    /// Why a Bot that is one of the user's AIs can't run on the added account they picked for it, when it can't: it was removed or
+    /// signed out since. (One that ran out of usage is another matter: the chat says that it moves on, and to which.)
+    fn lost_pick(&self, kind: &str) -> Option<String> {
+        let (name, new) = {
+            let st = self.lock();
+            (st.account_pick.clone().or_else(|| st.account_name.clone().filter(|_| st.account_pinned))?, st.account_pick.is_some())
+        };
+        if !accounts::name_ok(kind, &name) { return None; }
+        let what = match accounts::position(kind, &name) {
+            // (one it is on already may not be known for a moment, as after a start: it stays on it)
+            Some(_) if !accounts::signed_out_of(kind, &name) && (!new || accounts::ready(kind, &name)) => return None,
+            Some(n) => format!("{} account {n}, picked for this Bot, isn't signed in. Sign it in under Settings, Connections, or pick another one under the message box.", ai_label(kind)),
+            None => format!("The {} account picked for this Bot is not set up any more. Pick another one under the message box.", ai_label(kind)),
+        };
+        Some(what)
+    }
+
     pub fn pick_account(&self, choice: &str) -> Result<u8> {
         let kind = self.ai();
+        if crate::bots::on_engine(&self.id) && accounts::AIS.contains(&kind.as_str()) { crate::openmausbot::accounts::usable(&kind, choice)?; }
         if !accounts::AIS.contains(&kind.as_str()) {
             bail!("{} has only the one account here.", ai_label(&kind));
         }
@@ -4774,7 +4664,7 @@ impl Agent {
             place
         };
         self.lock().account_pick = Some(choice.to_string());
-        self.put("account_pick", json!({"account": place}));
+        self.put("account_pick", account_pick_event(&kind, choice));
         self.save();
         Ok(place)
     }
@@ -5176,7 +5066,7 @@ impl Agent {
                 handover: st.handover.clone(),
                 handover_summary_json,
                 carry_json,
-                carry_fallback: st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()),
+                carry_fallback: st.carry_fallback.clone().flatten(),
                 pinned: st.pinned,
                 archived: st.archived,
                 persistent: st.persistent,
@@ -5720,6 +5610,9 @@ impl Agent {
             let mut st = self.lock();
             let was = st.ctx.clone();
             change(&mut st.ctx);
+            if let Some(max) = st.ctx.max.filter(|m| Some(*m) != was.max) {
+                handover::learn_window(st.ai.as_deref().unwrap_or("claude"), st.turn_model.as_deref(), max);
+            }
             st.ctx_fresh = st.ctx.used.is_some();
             let moved = match (was.cache_until, st.ctx.cache_until) {
                 (Some(a), Some(b)) => (a - b).abs() > 30.0,
@@ -6282,15 +6175,23 @@ impl Agent {
             self.lock().sent = Some((raw, text.clone(), sent));
         }
         if compacting.is_none() && let Some(project) = crate::bots::runs_chat(&self.id) {
-            let pick = crate::openmausbot::talk::Pick { ai: kind, model: model_owned.clone(), effort: ask.effort.clone() };
+            let account = match if bot { self.bot_account(&kind) } else { Ok(None) } {
+                Ok(account) => account,
+                Err(why) => return cannot_start(&why),
+            };
+            // (one Google account at a time on a computer, whoever runs on it)
+            if let Some(a) = &account && !self.hold_gate(&kind, Some(a)) { return self.stopped_before_start(); }
+            let pick = crate::openmausbot::talk::Pick { ai: kind, model: model_owned.clone(), effort: ask.effort.clone(), account };
             return self.bot_turn(project, text, pick);
         }
         crate::bots::answers_else(&self.id);
+        if fresh && crate::manager::is_manager(&self.id) && let Some(why) = self.lost_pick(&kind) { return cannot_start(&why); }
         #[cfg(test)]
         {
             if self.before_it_goes_for(&kind, model).is_none() {
                 return self.stopped_before_start();
             }
+            self.fit_handover(&kind, model, text.len(), resend);
             let mut st = self.lock();
             let went = with_handover(&st, &text);
             st.went_for_test.push(went);
@@ -6336,9 +6237,7 @@ impl Agent {
                 st.account = 1;
                 st.account_name = None;
                 st.session = None;
-                if handover_before_last_user(&mut st, ai_label(&kind), true) {
-                    st.compact = None;
-                }
+                handover_before_last_user(&mut st, ai_label(&kind), true);
             }
             self.put("account", json!({"account": 1}));
         }
@@ -6348,11 +6247,10 @@ impl Agent {
         if compacting.is_some() && { let st = self.lock(); st.session.is_none() || st.handover.is_some() } {
             return self.end_compact_turn(false, Some(COMPACT_EMPTY.to_string()));
         }
-        // (what a change of limits hands over may be too long to go whole; `before_it_goes_for` has been past already)
-        if !self.compact_handover(&kind) { return self.stopped_before_start(); }
         text = expand_feature_command(&text);
         if manager && compacting.is_none() && !text.trim_start().starts_with('/') { text += crate::manager::lock::REMINDER; }
         let body = text.clone();
+        self.fit_handover(&kind, model, text.len(), resend);
         text = with_handover(&self.lock(), &text);
         let switches = if manager { manager_switches(ask.overnight) } else { switches_for(selftest, gemini, ask.overnight) };
         // `project` is the project the chat is in (its board, notes and rules); `here` is the folder its AI works in,
@@ -6461,21 +6359,14 @@ impl Agent {
                 self.own_turn("cursor", true, || launch.next(self, &text));
             }
             _ => {
-                let missing_transcript = if ask.compact.is_some() {
-                    None
-                } else {
+                let lost = ask.compact.is_none() && {
                     let st = self.lock();
                     let no_live = st.live.as_ref().is_none_or(|l| l.exited());
-                    st.session.as_deref().filter(|sid| no_live && !claude_transcript_valid(second_dir.as_deref(), sid)).map(|_| {
-                        let upto = st.log.last_user();
-                        handover_text(&st.log[..upto], "Claude", HANDOVER_CAP)
-                    })
+                    st.session.as_deref().is_some_and(|sid| no_live && !claude_transcript_valid(second_dir.as_deref(), sid))
                 };
-                if let Some(history) = missing_transcript {
+                if lost {
                     self.lock().session = None;
-                    if !history.trim().is_empty() {
-                        text = format!("{}\n\n{text}", same_ai_handover(&history));
-                    }
+                    text = self.said_before("Claude", text.len()) + &text;
                 }
                 let launch = self.claude_launch(&exe, servers, prompt, toolbox.as_ref(), project.as_deref(), model, effort, second_dir.as_deref(), manager);
                 self.kept_turn(&launch, &text);
@@ -7498,10 +7389,6 @@ impl Agent {
                 "rate_limit_event" => {
                     let on = self.lock().account_name.clone();
                     crate::limits::record(&e, on.as_deref());
-                    if let Some(w) = claude_near(&e) {
-                        let mut st = self.lock();
-                        st.near_window = Some((w, st.account.max(1), st.account_name.clone()));
-                    }
                     t.limit_reset = accounts::event_reset(&e).or(t.limit_reset);
                 }
                 "result" => {
@@ -7823,34 +7710,43 @@ impl Agent {
         }
     }
 
-    /// Summarize the older part of a pending hand-over before sending; returns false if Stop was pressed.
-    fn compact_handover(self: &Arc<Self>, kind: &str) -> bool {
-        let (due, target) = {
-            let mut st = self.lock();
-            (st.compact.take().filter(|_| st.handover.is_some()), Writer { ai: kind.to_string(), session: None, ..Writer::of(&st) })
+    /// Whether this chat's AI can look up the rest of a chat (`chat_read`).
+    fn reads_chats(&self) -> bool {
+        #[cfg(test)]
+        if TOOLBOX_FOR_TEST.with(|t| t.borrow().is_some()) { return true; }
+        crate::app_mcp::endpoint().is_some()
+    }
+
+    /// A pending hand-over, made for the model that it goes to now and the `beside` bytes that go with it. What is in the
+    /// chat by now is in it, but for the message that is being sent. `again`: that one was cut off and is sent once more
+    /// (`roll_over`). No AI is asked.
+    fn fit_handover(&self, kind: &str, model: Option<&str>, beside: usize, again: bool) {
+        let (was, kept, log, skip, summary) = {
+            let st = self.lock();
+            let Some((was, mut kept)) = st.handover.as_ref().and_then(|h| Some((h.len(), handover::apart(h)?))) else { return };
+            // what was done for a message that is sent again stands after the chat. Another message has nothing to do with that:
+            // it is part of the chat then
+            if !again { kept.after.clear(); }
+            let (end, skip) = if again { (st.log.sent_again(), None) } else { (st.log.len(), Some(st.log.last_user())) };
+            (was, kept, st.log.range(0..end), skip, st.handover_summary.clone())
         };
-        let Some(due) = due else { return true };
-        let stop = || self.stop_requested();
-        let step = |writer: &str| self.put("tool", json!({"label": summary_step(writer), "app": true}));
-        let mut writers = Vec::new();
-        if due.leaving.can() && due.leaving.runs_without_tools() {
-            writers.push(due.leaving.clone());
-        }
-        if target.runs_without_tools() && !writers.iter().any(|w| w.same_place(&target)) {
-            writers.push(target);
-        }
-        let tries = writers.iter().map(|w| own_writer(w, &due.older)).collect();
-        let out = crate::compact::summary(&due.older, tries, &stop, &step);
-        if let Some(s) = &out.summary {
-            let name = writers.iter().find(|w| ai_id(&w.ai) == s.ai && w.account == s.account).and_then(|w| w.account_name.clone());
-            usage::record(s.ai, (s.account, name.as_deref()), &self.id, self.project().as_deref(), &s.usage, None);
-            self.put("usage", s.usage.json());
-            let mut st = self.lock();
-            if st.handover.is_some() {
-                st.handover = Some(due.with_summary(&s.text));
-            }
-        }
-        !out.stopped
+        let from = kept.from.as_deref().unwrap_or(ai_label(kind));
+        let room = handover::room(handover::window(kind, model), beside + kept.before.len() + kept.after.len());
+        let plan = handover::Plan { from, same_ai: kept.from.is_none(), room, summary: summary.as_ref().map(|s| (s.text.as_str(), s.upto)), chat: self.reads_chats().then_some(&self.id) };
+        let text = handover::text(&log, skip, &plan);
+        let mut st = self.lock();
+        if st.handover.as_ref().is_some_and(|h| h.len() == was) { st.handover = Some(kept.before + &text + &kept.after); }
+    }
+
+    /// What was said before the message being sent, for an AI that has lost its own conversation. "" when nothing was.
+    fn said_before(&self, label: &str, beside: usize) -> String {
+        let (log, model, summary) = {
+            let st = self.lock();
+            (st.log.range(0..st.log.last_user()), st.turn_model.clone(), st.handover_summary.clone())
+        };
+        if !log.iter().any(|e| is_user(e) || e["kind"] == "text") { return String::new(); }
+        let plan = handover::Plan { from: label, same_ai: true, room: handover::room(handover::window(&self.ai(), model.as_deref()), beside), summary: summary.as_ref().map(|s| (s.text.as_str(), s.upto)), chat: self.reads_chats().then_some(&self.id) };
+        handover::text(&log, None, &plan)
     }
 
     /// Schedule `write_ahead` after `AHEAD_IDLE` of quiet time.
@@ -7873,12 +7769,14 @@ impl Agent {
         });
     }
 
-    /// Pre-compute a handover summary off the hot path when the active account nears its usage limit.
+    /// Writes a summary in the background, for a chat so long that some models could not take all of it. Nothing ever waits
+    /// for it: a hand-over that has to leave something out takes it along when it is there, and goes without it when not.
     fn write_ahead(self: &Arc<Self>, kind: &str) {
         let (writer, window, older, upto, cancel) = {
             let mut st = self.lock();
             let writer = Writer::of(&st);
             if !writer.runs_without_tools()
+                || !writer.can()
                 || st.writing_ahead
                 || st.halted
                 || st.closed
@@ -7888,19 +7786,22 @@ impl Agent {
             {
                 return;
             }
-            let near = st.near_window.clone().filter(|(_, a, n)| *a == writer.account && *n == writer.account_name).map(|(w, ..)| w);
-            let Some(w) = near.or_else(|| crate::limits::near(limits_ai(kind)?, writer.account_name.as_deref().unwrap_or(crate::limits::OWN), 0.9, paths::now_secs())) else {
-                return;
+            let log = st.log.range(0..st.log.len());
+            let lines = handover_lines(&log, ai_label(kind));
+            let size = |lines: &[String]| lines.iter().map(|l| l.len() + 2).sum::<usize>();
+            let room = handover::room(handover::window("", None), 0);
+            if size(&lines) <= room { return; }
+            // (one written before is good until the chat has grown by a good part since; then it is carried on from)
+            let before = st.handover_summary.as_ref().filter(|s| s.upto <= log.len() && !s.text.trim().is_empty());
+            let covered = before.map_or(0, |s| handover_lines(&log[..s.upto], ai_label(kind)).len().min(lines.len()));
+            if before.is_some() && size(&lines[covered..]) < room / 4 { return; }
+            let lines = match before {
+                Some(s) => std::iter::once(format!("{EARLIER_SUMMARY}\n{}", s.text)).chain(lines[covered..].iter().cloned()).collect(),
+                None => lines,
             };
-            let window = format!("{}:{}:{w}", writer.ai, writer.account);
+            let window = format!("{}:{}:{}", writer.ai, writer.account, before.map_or(0, |s| s.upto));
             let tries = st.ahead_tries.as_ref().filter(|(k, _)| *k == window).map(|(_, n)| *n).unwrap_or(0);
-            if st.handover_summary.as_ref().is_some_and(|s| s.window == window) || tries >= AHEAD_TRIES {
-                return;
-            }
-            let lines = handover_lines(&st.log.range(0..st.log.len()), ai_label(kind));
-            if !newest_lines(&lines, HANDOVER_CAP).cut() {
-                return;
-            }
+            if tries >= AHEAD_TRIES { return; }
             st.ahead_tries = Some((window.clone(), tries + 1));
             st.writing_ahead = true;
             let cancel = Arc::new(AtomicBool::new(false));
@@ -7952,7 +7853,7 @@ impl Agent {
             let saved = session.as_deref().is_none_or(|s| conversation_saved(kind, s, dir.as_deref()));
             stale_chat(&mut self.lock(), ai_label(kind), |_| saved);
         }
-        self.compact_handover(kind).then_some(account)
+        Some(account)
     }
 
     /// Hold the account gate for this turn, waiting while another account runs (false: stopped while waiting).
@@ -8000,7 +7901,7 @@ impl Agent {
         let _ = fs::remove_dir_all(&dir);
         {
             let mut st = self.lock();
-            if waiting.source.is_some() && st.session.is_none() && st.compact.is_none() {
+            if waiting.source.is_some() && st.session.is_none() {
                 let upto = st.log.last_user();
                 let from = ai_label(&waiting.ai);
                 hand_over(&mut st, upto, from, waiting.ai == kind);
@@ -8009,7 +7910,7 @@ impl Agent {
                 crate::chat_import::note_copy(&waiting.ai, id, &self.id);
             }
             if let (Ok(id), None) = (installed, &st.session) {
-                st.carry_fallback = Some((st.handover.take(), st.compact.take()));
+                st.carry_fallback = Some(st.handover.take());
                 st.handover = Some(waiting.note);
                 st.session = Some(id);
             }
@@ -8062,7 +7963,11 @@ impl Agent {
             self.save();
             for (text, ask) in &waited { self.put_steered(text, ask); }
         }
+        #[cfg(test)]
+        let stand_ins = crate::openmausbot::stand_ins();
         thread::spawn(move || {
+            #[cfg(test)]
+            stand_ins();
             let mut t = TurnEnd { result_said: true, ..Default::default() };
             // (a Bot that is spoken to directly says things one by one: each is shown when it comes)
             let got = crate::bots::turn(&seat, &me.id, &text, &pick, || { let st = me.lock(); st.stopped || st.closed || shutting() }, |h| match h {
@@ -8204,17 +8109,14 @@ impl Agent {
             }
             let tried: Vec<u8> = st.tried.iter().filter_map(|name| if name.is_empty() { Some(1) } else { at(name) }).collect();
             let Some(to) = accounts::next_best(kind, &list, &slots, model.as_deref(), now, from.unwrap_or(0), &tried) else { return false };
-            let upto = st.log.last_user();
-            let no_session = st.session.is_none();
-            handover_before_last_user(&mut st, ai_label(kind), no_session);
-            if st.log[upto..].iter().any(|e| e["kind"] == "tool" && e["app"] != true)
-                && let Some(h) = st.handover.as_mut()
-            {
-                *h += CUT_OFF_NOTE;
-                if let Some(c) = st.compact.as_mut() {
-                    c.tail = CUT_OFF_NOTE;
-                }
+            // (what the user put in while it worked is part of what came after the message)
+            let upto = st.log.sent_again();
+            let done = handover::done_before(&st.log, upto, ai_label(kind));
+            let said = st.log[..upto].iter().any(|e| is_user(e) || e["kind"] == "text");
+            if (said || !done.is_empty()) && (st.session.is_some() || st.handover.is_none()) {
+                hand_over(&mut st, upto, ai_label(kind), true);
             }
+            if let Some(h) = st.handover.as_mut() { *h += &done; }
             st.session = None;
             st.tried.push(from_name.clone().unwrap_or_default());
             st.account = to;
@@ -9399,7 +9301,7 @@ pub fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<A
         st.handover = s_opt(&d, "handover");
         st.handover_summary = Stored::read(&d["handover_summary"]);
         st.carry = CarryWaiting::read(&d["carry"]);
-        st.carry_fallback = d.str("carry_fallback").map(|h| (Some(h.to_string()), None));
+        st.carry_fallback = d.str("carry_fallback").map(|h| Some(h.to_string()));
         st.account_name = s_opt(&d, "account_name");
         st.account = d["account"].as_u64().filter(|a| *a <= accounts::MOST as u64 + 1).unwrap_or(0) as u8;
         st.account_at = d["account_at"]
@@ -9498,10 +9400,9 @@ fn carry_folder(kind: &str, chat_id: &str, project: Option<&str>) -> PathBuf {
 }
 
 fn carry_lost(st: &mut State) -> bool {
-    let Some((handover, compact)) = st.carry_fallback.take() else { return false };
+    let Some(handover) = st.carry_fallback.take() else { return false };
     st.session = None;
     st.handover = handover;
-    st.compact = compact;
     true
 }
 
@@ -9613,7 +9514,7 @@ pub fn move_out(id: &str, mv: &str) -> Result<Value> {
         bail!("Nothing has been said in this chat yet.");
     }
     let ai = st.ai.clone().unwrap_or_else(paths::default_ai);
-    let (handover, _) = handover_plan(&st.log, ai_label(&ai), HANDOVER_CAP, None);
+    let handover = handover_text(&st.log, ai_label(&ai), HANDOVER_CAP);
     let queued: Vec<Value> = st
         .queue
         .iter()

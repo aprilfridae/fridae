@@ -36,6 +36,8 @@
 .pk-acct .pk-er b { font-weight: inherit; }
 .pk-acct .pk-er small { font-size: 12px; color: var(--dim); }
 .pk-acct .ac-note { margin: 0 12px 10px; font-size: 12px; line-height: 1.35; color: var(--dim); }
+.pk-acct .lost { color: var(--warn-ink, var(--bad-ink)); }
+#model .dot.miss { flex: none; margin-left: 2px; }
 .turn .label .acct { color: var(--faint); }
 
 /* App toolbox rows and links */

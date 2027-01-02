@@ -4,6 +4,8 @@ import { poke } from "./chatStore";
 import { C } from "./compose";
 import { boxMachine, boxStatus } from "../remote/remote";
 import { stroke } from "../ui/icons";
+import { managerByChat, managers } from "../manager/model";
+import { bots, homeOf } from "../settings/bots";
 
 export const TICK = <span class="tick">{stroke(10, 10, 1.6, "M1.5 5.5l2.5 2.5 4.5-5.5")}</span>;
 
@@ -23,10 +25,27 @@ const usedLine = (until: number | null) => {
   return "Out of usage, back in about " + (mins < 90 ? mins + " min" : Math.round(mins / 60) + " h");
 };
 
-export function accountChoice(p: any, ai: string): { list: Acct[]; n: number } | null {
+/** A server's Bot answers in this chat (app-rs/src/openmausbot). It runs on the account that was picked for it and on no other. */
+export function onEngine(p: any): boolean {
+  const m = p && managerByChat(managers.get(), p.id);
+  return !!p && (m ? m.by === "openmausbot" && m.there : homeOf(bots.get(), p.id)?.kind === "openmausbot");
+}
+
+/** `lost`: the account that was picked for a Bot can't be used now, so the Bot doesn't start before another one is picked. */
+type Choice = { list: Acct[]; n: number; bot?: boolean; lost?: boolean };
+function botChoice(p: any, ai: string, list: Acct[], host: any): Choice | null {
+  const name: string | undefined = p.accountPickName, picked = name !== undefined || p.accountPick > 0;
+  const on = picked ? list.find((a) => (name !== undefined ? a.name === name : a.n === p.accountPick)) : undefined;
+  const out = on?.name === "" && ["out", "failed"].includes(host.sign_in?.[ai]?.state);
+  const lost = picked && (!on || out);
+  return host.sign_in?.[ai]?.state !== "in" && list.length < 2 && !picked ? null : { list, n: on?.n || 0, bot: true, lost };
+}
+
+export function accountChoice(p: any, ai: string): Choice | null {
   if (H.isHelper(p)) return null;
   const m = boxMachine(), host = hostAi(), list = pickable(ai, host);
   if (m && !boxStatus(m)) return null;
+  if (onEngine(p)) return botChoice(p, ai, list, host);
   const draft = !p && C.draftAccount && C.draftAccount.ai === ai ? list.find((a) => a.name === C.draftAccount!.name) : null;
   const n: number = p ? p.accountPick || p.account || (p.started ? 1 : 0) : draft ? draft.n : 0;
   const signedInPrimary = ai === "gemini" && host.sign_in?.gemini?.state === "in";
@@ -36,7 +55,7 @@ export function accountChoice(p: any, ai: string): { list: Acct[]; n: number } |
 export function AccountSection({ p, ai }: { p: any; ai: string }) {
   const got = accountChoice(p, ai);
   if (!got) return null;
-  const { list, n } = got;
+  const { list, n, bot, lost } = got;
   const choose = async (a: Acct) => {
     if (!p) { C.draftAccount = { ai, name: a.name }; poke(); return; }
     const r = await api("/api/chat-account", { agent: p.id, account: a.name }).catch(() => ({ ok: false }));
@@ -45,7 +64,7 @@ export function AccountSection({ p, ai }: { p: any; ai: string }) {
   const missing: number[] = (hostAi().accounts?.[ai]?.accounts || []).filter((a: any) => !a.ready).map((a: any) => a.n);
   return (
     <div class="pk-acct">
-      <div class="pk-eh"><span>Account</span><em>{n ? title(n).replace("Your own account", "Yours") : "Auto"}</em></div>
+      <div class="pk-eh"><span>Account</span><em class={lost ? "lost" : undefined}>{lost ? "Can't be used" : n ? title(n).replace("Your own account", "Yours") : "Auto"}</em></div>
       <div class="pk-er-list" id="account-pick" role="radiogroup" aria-label={"Which " + H.aiName(ai) + " account it uses"}>
         {list.map((a) => {
           const small = [a.who, usedLine(a.used)].filter(Boolean).join(" · ");
@@ -56,8 +75,9 @@ export function AccountSection({ p, ai }: { p: any; ai: string }) {
           );
         })}
       </div>
+      {lost && <p class="ac-note lost" role="status">The account picked for this Bot {n ? "is signed out" : "isn't signed in or was removed"}. The Bot won't start until you pick another one or sign it in again.</p>}
       <p class="ac-note">{"From your next message."
-        + (list.length > 1 ? " If it runs out of usage, the chat moves on to your next account by itself." : "")
+        + (bot ? " For this Bot only. It never moves to another account by itself." : list.length > 1 ? " If it runs out of usage, the chat moves on to your next account by itself." : "")
         + (missing.length ? " " + (missing.length === 1 ? "Account " + missing[0] + " isn't" : "Accounts " + missing.join(", ") + " aren't") + " signed in yet: Settings, Connections." : "")}</p>
     </div>
   );
